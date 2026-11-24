@@ -122,12 +122,8 @@ fn matched_segments(
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
         .collect();
-    let normalized = without_heredoc_bodies(command)
-        .replace("&&", "\n")
-        .replace("||", "\n")
-        .replace([';', '|'], "\n");
-    normalized
-        .split('\n')
+    split_shell_commands(&without_heredoc_bodies(command))
+        .into_iter()
         .filter(|sub| {
             let lower = sub.to_ascii_lowercase();
             pats.iter().any(|p| contains_command(&lower, p)) && !subcommand_is_read_only(sub)
@@ -135,6 +131,46 @@ fn matched_segments(
         .map(|sub| sub.trim().to_string())
         .collect::<Vec<_>>()
         .into_iter()
+}
+
+/// `command` split at the shell operators `&&`, `||`, `;`, `|` and newlines,
+/// but only where they are outside single and double quotes; a backslash
+/// escapes the next character (outside single quotes).
+fn split_shell_commands(command: &str) -> Vec<String> {
+    let mut parts = Vec::new();
+    let mut cur = String::new();
+    let (mut single, mut double) = (false, false);
+    let mut chars = command.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '\\' if !single => {
+                cur.push(c);
+                if let Some(next) = chars.next() {
+                    cur.push(next);
+                }
+            }
+            '\'' if !double => {
+                single = !single;
+                cur.push(c);
+            }
+            '"' if !single => {
+                double = !double;
+                cur.push(c);
+            }
+            '&' if !single && !double && chars.peek() == Some(&'&') => {
+                chars.next();
+                parts.push(std::mem::take(&mut cur));
+            }
+            // `||` gives an empty piece between its two bars, which the
+            // caller's pattern filter drops.
+            ';' | '|' | '\n' if !single && !double => {
+                parts.push(std::mem::take(&mut cur));
+            }
+            _ => cur.push(c),
+        }
+    }
+    parts.push(cur);
+    parts
 }
 
 /// A report path as two collectors compare it: `./x.json` is `x.json`, a
@@ -4281,6 +4317,23 @@ mod tests {
             "RUST_LOG=debug bun run test:collect 2>&1 | tail -5",
             &extra,
         ));
+    }
+
+    #[test]
+    fn detect_test_run_does_not_split_a_command_inside_quotes() {
+        let extra = ["test:collect".to_string()];
+        assert!(!detect_test_run(
+            r#"grep -n "test:fast\"\|test:collect\"" package.json"#,
+            &extra
+        ));
+        assert!(!detect_test_run(r#"grep "a;test:collect" f"#, &extra));
+        assert!(!detect_test_run("grep 'a|test:collect' f", &extra));
+        // A real operator outside quotes still splits.
+        assert!(detect_test_run(
+            r#"echo "x;y" && bun run test:collect"#,
+            &extra
+        ));
+        assert!(detect_test_run(r"echo a\;b; bun run test:collect", &extra));
     }
 
     #[test]
