@@ -1,12 +1,15 @@
 import { useActionAnchor, useRunner } from "../commands/RunnerContext.js";
 import { InlineError } from "../kit/InlineError.js";
-import type { CSSProperties, MouseEvent as ReactMouseEvent, ReactNode } from "react";
+import type { CSSProperties, ReactNode } from "react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { gitRebase, vcsDeleteBranch, vcsMerge, vcsRenameBranch } from "../api.js";
 import type { BranchRef, GroupedGitRefs } from "../vcsHistory.js";
 import { readRefGroups } from "../vcsHistory.js";
 import { awaitGitOp, gitOpErrorMessage } from "../git-op.js";
-import { ContextMenu } from "./ContextMenu.js";
+import type { MenuItem } from "../menu.js";
+import { useRowContextMenu } from "./useRowContextMenu.js";
+import { DisclosureGlyph } from "../kit/Disclosure.js";
+import { formatRelative } from "./format.js";
 import { InlineConfirm } from "./InlineConfirm.js";
 import { Slideover } from "./Slideover.js";
 
@@ -82,17 +85,13 @@ export function BranchPicker({
   const runner = useRunner();
   const failure = useActionAnchor(BRANCH_PICKER);
   const [busy, setBusy] = useState(false);
-  const [expanded, setExpanded] = useState<Record<string, boolean>>({
-    recent: true,
-    local: true,
-    remote: true,
-    tags: false,
-  });
+  // One section open at a time (Recent first), as in the launcher; a search
+  // opens every section that has a match.
+  const [openSection, setOpenSection] = useState<SectionKey | null>("recent");
   const btnRef = useRef<HTMLButtonElement | null>(null);
   const popRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
   const [popoverCoords, setPopoverCoords] = useState<CSSProperties>({});
-  const [contextMenu, setContextMenu] = useState<{ x: number; y: number; branch: BranchRef } | null>(null);
   const [renaming, setRenaming] = useState<{ from: string; value: string } | null>(null);
   // A destructive branch op waiting on the person's inline confirmation
   // (delete, merge and rebase are `Confirm::Destructive` commands).
@@ -131,6 +130,10 @@ export function BranchPicker({
     if (!open) return;
     const t = setTimeout(() => inputRef.current?.focus(), 0);
     function onKey(e: KeyboardEvent) {
+      // Escape closes what is on top first: a row's menu (drawn in the
+      // picker), the rename or a confirmation, each of which handles it;
+      // then the picker.
+      if (renaming || confirming || popRef.current?.querySelector("[data-oxplow-menu]")) return;
       if (e.key === "Escape") setOpen(false);
     }
     function onDocClick(e: MouseEvent) {
@@ -140,7 +143,7 @@ export function BranchPicker({
       // Don't auto-close while a secondary UI (context menu, rename, delete
       // confirmation) is open on top of the popover — those render outside
       // popRef but are semantically part of this picker.
-      if (contextMenu || renaming || confirming) return;
+      if (renaming || confirming) return;
       setOpen(false);
     }
     window.addEventListener("keydown", onKey);
@@ -150,21 +153,7 @@ export function BranchPicker({
       window.removeEventListener("keydown", onKey);
       window.removeEventListener("mousedown", onDocClick);
     };
-  }, [open, contextMenu, renaming, confirming]);
-
-  function openBranchMenu(event: ReactMouseEvent, branch: BranchRef) {
-    event.preventDefault();
-    event.stopPropagation();
-    // Position the submenu to the LEFT of the picker popover, vertically
-    // aligned with the clicked row. IntelliJ-style flyout. We measure the
-    // popover's bounding rect so the menu sits flush against its left edge.
-    const popRect = popRef.current?.getBoundingClientRect();
-    const rowRect = (event.currentTarget as HTMLElement).getBoundingClientRect();
-    const menuWidth = 240;
-    const x = popRect ? Math.max(8, popRect.left - menuWidth - 4) : event.clientX;
-    const y = rowRect.top;
-    setContextMenu({ x, y, branch });
-  }
+  }, [open, renaming, confirming]);
 
   async function refresh() {
     try {
@@ -290,11 +279,51 @@ export function BranchPicker({
     };
   }, [grouped, q]);
 
-  // When filtering, auto-expand all groups so matches are visible.
-  const effectiveExpanded = useMemo<Record<string, boolean>>(() => {
-    if (q) return { recent: true, local: true, remote: true, tags: true };
-    return expanded;
-  }, [expanded, q]);
+  const isOpen = (key: SectionKey) => !!q || openSection === key;
+
+  /** A branch row's menu (a right-click, a long press or its ›), in manage
+   *  mode. */
+  const menuOf = (branch: BranchRef | undefined): (() => MenuItem[]) | undefined =>
+    mode === "manage" && branch ? () => branchMenu(branch) : undefined;
+
+  /** What a branch's menu offers. */
+  function branchMenu(b: BranchRef): MenuItem[] {
+    const isLocal = b.kind === "local";
+    const isCurrent = isLocal && b.name === currentBranch;
+    const other = b.name; // short ref; git accepts e.g. "origin/main" directly
+    return [
+      {
+        id: "branch.checkout",
+        label: "Checkout",
+        enabled: !busy && !isCurrent && !elsewhere(b, streamId),
+        run: () => { void pickBranch(b); },
+      },
+      {
+        id: "branch.merge",
+        label: currentBranch ? `Merge "${other}" into "${currentBranch}"` : `Merge "${other}" into current`,
+        enabled: !busy && !isCurrent && !!streamId && !!currentBranch,
+        run: () => setConfirming({ kind: "merge", other, message: `Merge "${other}" into "${currentBranch}"?` }),
+      },
+      {
+        id: "branch.rebase",
+        label: currentBranch ? `Rebase "${currentBranch}" onto "${other}"` : `Rebase current onto "${other}"`,
+        enabled: !busy && !isCurrent && !!streamId && !!currentBranch,
+        run: () => setConfirming({ kind: "rebase", other, message: `Rebase "${currentBranch}" onto "${other}"? Its commits are rewritten.` }),
+      },
+      {
+        id: "branch.rename",
+        label: "Rename…",
+        enabled: !busy && isLocal,
+        run: () => setRenaming({ from: b.name, value: b.name }),
+      },
+      {
+        id: "branch.delete",
+        label: "Delete",
+        enabled: !busy && isLocal && !isCurrent,
+        run: () => setConfirming({ kind: "delete", branch: b.name, force: false, message: `Delete branch "${b.name}"?` }),
+      },
+    ];
+  }
 
   async function pickBranch(branch: BranchRef) {
     const done = await act(`Switch to ${branch.name}`, async () => {
@@ -317,16 +346,18 @@ export function BranchPicker({
     if (branch) void pickBranch(branch);
   }
 
-  function groupHeader(key: string, label: string, count: number, forceOpen?: boolean) {
-    const isOpen = forceOpen ?? effectiveExpanded[key] ?? false;
+  function groupHeader(key: SectionKey, label: string, count: number) {
+    const shown = isOpen(key);
     return (
       <button
         type="button"
-        onClick={() => !forceOpen && setExpanded((p) => ({ ...p, [key]: !isOpen }))}
+        data-testid={`branch-section-${key}`}
+        aria-expanded={shown}
+        onClick={() => setOpenSection((open) => (open === key ? null : key))}
         style={groupHeaderStyle}
-        disabled={!!forceOpen}
+        disabled={!!q}
       >
-        <span style={{ display: "inline-block", width: 10, color: "var(--muted)" }}>{isOpen ? "▾" : "▸"}</span>
+        <span style={{ display: "inline-flex", color: "var(--muted)" }}><DisclosureGlyph open={shown} /></span>
         <span style={{ flex: 1, textAlign: "left", fontWeight: 600 }}>{label}</span>
         <span style={{ color: "var(--muted)", fontSize: "var(--text-xs)" }}>{count}</span>
       </button>
@@ -400,19 +431,21 @@ export function BranchPicker({
                 {filtered.recent.length > 0 ? (
                   <div>
                     {groupHeader("recent", "Recent", filtered.recent.length)}
-                    {effectiveExpanded.recent ? filtered.recent.map((name) => {
+                    {isOpen("recent") ? filtered.recent.map((name) => {
                       const branch = grouped?.local.find((b) => b.name === name);
-                      const manageHere = mode === "manage" && !!branch;
                       return (
-                        <RowButton
+                        <BranchRow
                           key={`recent:${name}`}
-                          onClick={(e) => manageHere ? openBranchMenu(e, branch!) : pickRecent(name)}
+                          testId={`branch-row-local-${name}`}
+                          onPick={() => branch ? void pickBranch(branch) : pickRecent(name)}
+                          menuItems={menuOf(branch)}
+                          clickOpensMenu={!!branch && mode === "manage" && elsewhere(branch, streamId)}
                           disabled={busy}
                           current={name === currentBranch}
                           icon="⟲"
                           name={name}
-                          meta="local"
-                          showChevron={manageHere}
+                          branch={branch}
+                          streamId={streamId}
                         />
                       );
                     }) : null}
@@ -422,34 +455,38 @@ export function BranchPicker({
                 {filtered.local.length > 0 ? (
                   <div>
                     {groupHeader("local", "Local", filtered.local.length)}
-                    {effectiveExpanded.local ? filtered.local.map((b) => {
-                      const manageHere = mode === "manage";
-                      return (
-                        <RowButton
-                          key={b.ref}
-                          onClick={(e) => manageHere ? openBranchMenu(e, b) : void pickBranch(b)}
-                          disabled={busy}
-                          current={b.name === currentBranch}
-                          icon="⎇"
-                          name={b.name}
-                          showChevron={manageHere}
-                        />
-                      );
-                    }) : null}
+                    {isOpen("local") ? filtered.local.map((b) => (
+                      <BranchRow
+                        key={b.ref}
+                        testId={`branch-row-local-${b.name}`}
+                        onPick={() => void pickBranch(b)}
+                        menuItems={menuOf(b)}
+                        clickOpensMenu={mode === "manage" && elsewhere(b, streamId)}
+                        disabled={busy}
+                        current={b.name === currentBranch}
+                        icon="⎇"
+                        name={b.name}
+                        branch={b}
+                        streamId={streamId}
+                      />
+                    )) : null}
                   </div>
                 ) : null}
 
                 {filtered.remotes.length > 0 ? (
                   <div>
                     {groupHeader("remote", "Remote", filtered.remotes.reduce((n, g) => n + g.branches.length, 0))}
-                    {effectiveExpanded.remote ? filtered.remotes.map((g) => (
+                    {isOpen("remote") ? filtered.remotes.map((g) => (
                       <RemoteGroup
                         key={g.remote}
                         remote={g.remote}
                         branches={g.branches}
                         busy={busy}
-                        onPick={pickBranch}
-                        onOpenMenu={mode === "manage" ? openBranchMenu : undefined}
+                        onPick={(b) => void pickBranch(b)}
+                        menuOf={menuOf}
+                        streamId={streamId}
+                        // One remote needs no heading of its own.
+                        flat={filtered.remotes.length === 1}
                         forceOpen={!!q}
                       />
                     )) : null}
@@ -459,10 +496,11 @@ export function BranchPicker({
                 {filtered.tags.length > 0 ? (
                   <div>
                     {groupHeader("tags", "Tags", filtered.tags.length)}
-                    {effectiveExpanded.tags ? filtered.tags.map((tag) => (
-                      <RowButton
+                    {isOpen("tags") ? filtered.tags.map((tag) => (
+                      <BranchRow
                         key={`tag:${tag.name}`}
-                        onClick={() => void pickTag(tag.name)}
+                        testId={`branch-row-tag-${tag.name}`}
+                        onPick={() => void pickTag(tag.name)}
                         disabled={busy}
                         current={false}
                         icon="🏷"
@@ -481,65 +519,6 @@ export function BranchPicker({
           {error ? <div style={errorStyle}>{error}</div> : failure ? <div style={errorStyle}><InlineError failure={failure} testId="branch-picker-error" /></div> : null}
         </div>
       ) : null}
-      {contextMenu ? (() => {
-        const b = contextMenu.branch;
-        const isLocal = b.kind === "local";
-        const isCurrent = isLocal && b.name === currentBranch;
-        const other = b.name; // short ref; git accepts e.g. "origin/main" directly
-        return (
-          <ContextMenu
-            items={[
-              {
-                id: "branch.checkout",
-                label: "Checkout",
-                enabled: !busy && !isCurrent,
-                run: () => { void pickBranch(b); },
-              },
-              {
-                id: "branch.merge",
-                label: currentBranch ? `Merge "${other}" into "${currentBranch}"` : `Merge "${other}" into current`,
-                enabled: !busy && !isCurrent && !!streamId && !!currentBranch,
-                run: () => setConfirming({
-                  kind: "merge",
-                  other,
-                  message: `Merge "${other}" into "${currentBranch}"?`,
-                }),
-              },
-              {
-                id: "branch.rebase",
-                label: currentBranch ? `Rebase "${currentBranch}" onto "${other}"` : `Rebase current onto "${other}"`,
-                enabled: !busy && !isCurrent && !!streamId && !!currentBranch,
-                run: () => setConfirming({
-                  kind: "rebase",
-                  other,
-                  message: `Rebase "${currentBranch}" onto "${other}"? Its commits are rewritten.`,
-                }),
-              },
-              {
-                id: "branch.rename",
-                label: "Rename…",
-                enabled: !busy && isLocal,
-                run: () => setRenaming({ from: b.name, value: b.name }),
-              },
-              {
-                id: "branch.delete",
-                label: "Delete",
-                enabled: !busy && isLocal && !isCurrent,
-                run: () => setConfirming({
-                  kind: "delete",
-                  branch: b.name,
-                  force: false,
-                  message: `Delete branch "${b.name}"?`,
-                }),
-              },
-            ]}
-            position={{ x: contextMenu.x, y: contextMenu.y }}
-            onClose={() => setContextMenu(null)}
-            minWidth={220}
-            zIndex={1250}
-          />
-        );
-      })() : null}
       <Slideover
         open={!!renaming}
         onClose={() => setRenaming(null)}
@@ -578,72 +557,152 @@ export function BranchPicker({
   );
 }
 
-function RemoteGroup({ remote, branches, busy, onPick, onOpenMenu, forceOpen }: {
+function RemoteGroup({ remote, branches, busy, onPick, menuOf, streamId, flat, forceOpen }: {
   remote: string;
   branches: BranchRef[];
   busy: boolean;
-  onPick(branch: BranchRef): void | Promise<void>;
-  onOpenMenu?(event: ReactMouseEvent, branch: BranchRef): void;
+  onPick(branch: BranchRef): void;
+  menuOf(branch: BranchRef): (() => MenuItem[]) | undefined;
+  streamId: string | null;
+  flat: boolean;
   forceOpen: boolean;
 }) {
   const [open, setOpen] = useState(false);
-  const isOpen = forceOpen || open;
+  const isOpen = flat || forceOpen || open;
   return (
     <div>
-      <button type="button" onClick={() => setOpen((v) => !v)} style={{ ...groupHeaderStyle, paddingLeft: 18, fontWeight: "var(--weight-regular)" }}>
-        <span style={{ display: "inline-block", width: 10, color: "var(--muted)" }}>{isOpen ? "▾" : "▸"}</span>
-        <span style={{ flex: 1, textAlign: "left" }}>{remote}</span>
-        <span style={{ color: "var(--muted)", fontSize: "var(--text-xs)" }}>{branches.length}</span>
-      </button>
-      {isOpen ? branches.map((b) => {
-        return (
-          <RowButton
-            key={b.ref}
-            onClick={(e) => onOpenMenu ? onOpenMenu(e, b) : void onPick(b)}
-            disabled={busy}
-            current={false}
-            icon="⎇"
-            name={b.name}
-            indent={30}
-            showChevron={!!onOpenMenu}
-          />
-        );
-      }) : null}
+      {flat ? null : (
+        <button type="button" onClick={() => setOpen((v) => !v)} style={{ ...groupHeaderStyle, paddingLeft: 18, fontWeight: "var(--weight-regular)" }}>
+          <span style={{ display: "inline-flex", color: "var(--muted)" }}><DisclosureGlyph open={isOpen} /></span>
+          <span style={{ flex: 1, textAlign: "left" }}>{remote}</span>
+          <span style={{ color: "var(--muted)", fontSize: "var(--text-xs)" }}>{branches.length}</span>
+        </button>
+      )}
+      {isOpen ? branches.map((b) => (
+        <BranchRow
+          key={b.ref}
+          testId={`branch-row-remote-${remote}/${b.name}`}
+          onPick={() => onPick(b)}
+          menuItems={menuOf(b)}
+          disabled={busy}
+          current={false}
+          icon="⎇"
+          name={flat ? `${remote}/${b.name}` : b.name}
+          branch={b}
+          streamId={streamId}
+          indent={flat ? 18 : 30}
+        />
+      )) : null}
     </div>
   );
 }
 
-function RowButton({ onClick, disabled, current, icon, name, meta, indent = 18, showChevron = false }: {
-  onClick(event: ReactMouseEvent): void;
+/** Whether another stream has `branch` checked out: git keeps a branch in
+ *  one working copy, so it can't be checked out here. */
+function elsewhere(branch: BranchRef, streamId: string | null): boolean {
+  return !!branch.streamId && branch.streamId !== streamId;
+}
+
+/** One branch (or tag): a click or Enter takes it (`onPick`); with
+ *  `menuItems`, a right-click, a long press, Menu / Shift+F10 and the › at
+ *  its end open its menu (the shared row menu, `useRowContextMenu`), and
+ *  with `clickOpensMenu` a click does too. It says what is known of it: the
+ *  current branch is marked, a branch another stream has names that
+ *  stream, and a branch shows its upstream counts and its last commit's
+ *  age. */
+function BranchRow({ testId, onPick, menuItems, clickOpensMenu = false, disabled, current, icon, name, branch, streamId, indent = 18 }: {
+  testId: string;
+  onPick(): void;
+  menuItems?: () => MenuItem[];
+  clickOpensMenu?: boolean;
   disabled: boolean;
   current: boolean;
   icon: string;
   name: string;
-  meta?: string;
+  branch?: BranchRef;
+  streamId?: string | null;
   indent?: number;
-  showChevron?: boolean;
 }) {
+  const { menu, openAt, ...menuProps } = useRowContextMenu(menuItems ?? NO_MENU);
+  const inStream = branch && elsewhere(branch, streamId ?? null) ? branch.streamTitle ?? branch.streamId : null;
+  const counts = [branch?.ahead ? `↑${branch.ahead}` : null, branch?.behind ? `↓${branch.behind}` : null].filter(Boolean).join(" ");
+  const openBeside = (el: HTMLElement) => {
+    const r = el.getBoundingClientRect();
+    openAt({ x: r.right, y: r.top });
+  };
   return (
-    <button
-      type="button"
-      onClick={(e) => onClick(e)}
-      disabled={disabled}
+    <div
+      role="button"
+      tabIndex={disabled ? -1 : 0}
+      data-testid={testId}
+      aria-current={current ? "true" : undefined}
+      aria-disabled={disabled || undefined}
+      title={branch?.committedAt ? `Last commit ${formatRelative(branch.committedAt)}` : undefined}
+      {...(menuItems ? menuProps : {})}
+      onClick={(e) => {
+        if (disabled) return;
+        if (clickOpensMenu && menuItems) openAt({ x: e.clientX, y: e.clientY });
+        else onPick();
+      }}
+      onKeyDown={(e) => {
+        if (disabled) return;
+        if (e.key === "Enter") {
+          if (clickOpensMenu && menuItems) openBeside(e.currentTarget);
+          else onPick();
+        } else if (menuItems) menuProps.onKeyDown(e);
+      }}
       style={{
         ...itemStyle,
         paddingLeft: indent,
         fontWeight: current ? 600 : 400,
-        color: current ? "var(--fg)" : "var(--fg)",
         background: current ? "var(--bg-2)" : "transparent",
+        opacity: disabled ? 0.6 : 1,
       }}
     >
-      <span style={{ width: 14, color: "var(--muted)", fontSize: "var(--text-xs)" }}>{icon}</span>
+      <span style={{ width: 14, color: current ? "var(--accent)" : "var(--muted)", fontSize: "var(--text-xs)" }}>{current ? "✓" : icon}</span>
       <span style={{ flex: 1, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{name}</span>
-      {current ? <span style={{ fontSize: "var(--text-xs)", color: "var(--accent)" }}>current</span> : null}
-      {meta && !current ? <span style={{ fontSize: "var(--text-xs)", color: "var(--muted)" }}>{meta}</span> : null}
-      {showChevron ? <span style={{ fontSize: "var(--text-xs)", color: "var(--muted)" }}>›</span> : null}
-    </button>
+      {inStream ? <span style={metaStyle} title={`Checked out in stream ${inStream}`}>in {inStream}</span> : null}
+      {counts ? <span style={metaStyle} title="Commits ahead of / behind its upstream">{counts}</span> : null}
+      {branch?.committedAt ? <span style={metaStyle}>{formatRelative(branch.committedAt)}</span> : null}
+      {menuItems ? (
+        <button
+          type="button"
+          data-testid={`branch-row-menu-${name}`}
+          aria-label={`Actions for ${name}`}
+          disabled={disabled}
+          onClick={(e) => { e.stopPropagation(); openBeside(e.currentTarget); }}
+          style={menuButtonStyle}
+        >
+          ›
+        </button>
+      ) : null}
+      {menu}
+    </div>
   );
 }
+
+const NO_MENU = (): MenuItem[] => [];
+
+type SectionKey = "recent" | "local" | "remote" | "tags";
+
+const metaStyle: CSSProperties = {
+  flexShrink: 0,
+  fontSize: "var(--text-xs)",
+  color: "var(--muted)",
+  whiteSpace: "nowrap",
+};
+
+const menuButtonStyle: CSSProperties = {
+  flexShrink: 0,
+  minWidth: "var(--hit-min)",
+  background: "transparent",
+  border: "none",
+  color: "var(--muted)",
+  cursor: "pointer",
+  fontFamily: "inherit",
+  fontSize: "var(--text-sm)",
+  padding: 0,
+};
 
 const chipStyle: CSSProperties = {
   display: "inline-flex",

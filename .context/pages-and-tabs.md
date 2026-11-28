@@ -1538,7 +1538,17 @@ global search field just after it. The stream and thread names open the
 navigator panel (`navigator-bus.ts`, `requestNavigatorOpen`); right-clicked,
 they ask the Navigator for that stream's or thread's menu at the pointer
 (`requestNavigatorMenu`) — the same menu as its rows, which the Navigator
-owns. The branch opens the branch picker. On macOS it *is* the window's top (an
+owns. The branch opens the branch picker (`BranchPicker`, its branches
+from `readRefGroups` over `v_branch` and `v_stream`): Recent (the local
+branches with the newest commits), Local, Remote and Tags, one section
+open at a time as in the launcher, every section with a match open while
+searching. A row's click or Enter checks it out; its ›, a right-click, a
+long press and Menu / Shift+F10 open its menu (the shared row menu,
+`useRowContextMenu`: Checkout, Merge, Rebase, Rename…, Delete). It marks the
+current branch, names the stream that has a branch checked out (git keeps
+a branch in one working copy, so that row's click opens its menu instead),
+and shows its upstream counts (↑ ahead ↓ behind) and its last commit's
+age. Escape closes the row menu first, then the picker. On macOS it *is* the window's top (an
 Overlay titlebar): its start leaves 78 px for the floating traffic lights,
 and its empty space carries `data-tauri-drag-region` (Tauri drags only from
 elements that carry it, so the controls stay clickable). Elsewhere it sits
