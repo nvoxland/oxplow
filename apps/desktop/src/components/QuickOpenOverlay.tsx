@@ -17,6 +17,7 @@ import {
 } from "../api.js";
 import {
   buildLauncherTree,
+  toggleSection as nextOpenSection,
   buildQuickOpenResults,
   buildRecentEntries,
   searchableCommands,
@@ -30,7 +31,6 @@ import {
 import { kindForTabId, PageKindIcon, pageKindLabel } from "../pageKinds.js";
 import type { TabRef } from "../tabs/tabState.js";
 import { RAIL_HISTORY_EXCLUDE_KINDS } from "./RailHud/history.js";
-import type { PageCategory } from "./RailHud/sections.js";
 import { launcherDirectory, useLauncherCounts } from "./extensionLauncher.js";
 
 interface Props {
@@ -83,9 +83,9 @@ export function QuickOpenOverlay({ open, initialQuery, stream, threadId, selecte
   const [error, setError] = useState<string | null>(null);
   // The query the search last answered: "No matches." only once it has.
   const [answered, setAnswered] = useState<string | null>(null);
-  const [expandedList, setExpandedList] = useAppPreference<PageCategory[]>("quickOpen.expandedCategories", []);
-  const expandedCategories = useMemo(() => new Set(expandedList), [expandedList]);
-  const [recentCollapsed, setRecentCollapsed] = useAppPreference<boolean>("quickOpen.recentCollapsed", false);
+  // The one section of the empty launcher that is open (Recent at first):
+  // opening another closes it.
+  const [openSection, setOpenSection] = useAppPreference<LauncherSection | null>("quickOpen.openSection", "Recent");
   const [panelCoords, setPanelCoords] = useState<CSSProperties>(centeredFallbackCoords);
   const inputRef = useRef<HTMLInputElement>(null);
   const panelRef = useRef<HTMLDivElement>(null);
@@ -125,20 +125,10 @@ export function QuickOpenOverlay({ open, initialQuery, stream, threadId, selecte
     };
   }, [open]);
 
-  function toggleCategory(category: PageCategory) {
-    setExpandedList(
-      expandedCategories.has(category) ? expandedList.filter((c) => c !== category) : [...expandedList, category],
-    );
-  }
-
-  /** Toggle any launcher section header — the static categories via the
-   *  expanded-set, "Recent" via its own default-expanded collapse flag. */
+  /** Toggle a launcher section header: it opens, closing the one that was
+   *  open, or closes when it was the open one. */
   function toggleSection(section: LauncherSection) {
-    if (section === "Recent") {
-      setRecentCollapsed(!recentCollapsed);
-      return;
-    }
-    toggleCategory(section);
+    setOpenSection(nextOpenSection(openSection, section));
   }
 
   // A fresh query each time it opens — only then: the stream finishing
@@ -238,20 +228,12 @@ export function QuickOpenOverlay({ open, initialQuery, stream, threadId, selecte
   );
   const launcherMode = query.trim() === "";
 
-  // Effective expanded sections: the persisted static categories, plus
-  // "Recent" unless the user has explicitly collapsed it (default open).
-  const expandedSections = useMemo<Set<LauncherSection>>(() => {
-    const set = new Set<LauncherSection>(expandedCategories);
-    if (!recentCollapsed) set.add("Recent");
-    return set;
-  }, [expandedCategories, recentCollapsed]);
-
   // Navigable rows: the collapsible section tree in launcher mode, the
   // flat ranked list while searching. One array drives both the keyboard
   // cursor and the render so they can't drift apart.
   const rows = useMemo<Row[]>(
-    () => (launcherMode ? buildLauncherTree(recentEntries, pages, expandedSections) : results),
-    [launcherMode, recentEntries, pages, expandedSections, results],
+    () => (launcherMode ? buildLauncherTree(recentEntries, pages, openSection) : results),
+    [launcherMode, recentEntries, pages, openSection, results],
   );
 
   // The one list contract: ↑/↓/Enter/Escape (kit `useListNav`), a cursor

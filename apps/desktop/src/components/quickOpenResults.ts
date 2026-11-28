@@ -122,18 +122,17 @@ export function buildRecentEntries(
 /// Assemble the launcher tree. The `recent` entries lead as a "Recent"
 /// section (only when non-empty), then the (already category-grouped) page
 /// directory: categories in first-seen order, aligned with
-/// `PAGE_CATEGORY_ORDER`. A section's page rows are emitted only when it's
-/// in `expanded`, so a section absent from the set renders just its header.
+/// `PAGE_CATEGORY_ORDER`. Only the `open` section's page rows are emitted;
+/// every other section renders just its header.
 export function buildLauncherTree(
   recent: LauncherPageEntry[],
   pages: PageDirectoryEntry[],
-  expanded: ReadonlySet<LauncherSection>,
+  open: LauncherSection | null,
 ): LauncherRow[] {
   const rows: LauncherRow[] = [];
   if (recent.length > 0) {
-    const isExpanded = expanded.has("Recent");
-    rows.push({ kind: "category", category: "Recent", expanded: isExpanded });
-    if (isExpanded) {
+    rows.push({ kind: "category", category: "Recent", expanded: open === "Recent" });
+    if (open === "Recent") {
       for (const entry of recent) rows.push({ kind: "page", entry });
     }
   }
@@ -141,13 +140,20 @@ export function buildLauncherTree(
   for (const entry of pages) {
     if (entry.category !== current) {
       current = entry.category;
-      rows.push({ kind: "category", category: current, expanded: expanded.has(current) });
+      rows.push({ kind: "category", category: current, expanded: open === current });
     }
-    if (expanded.has(entry.category)) {
+    if (open === entry.category) {
       rows.push({ kind: "page", entry });
     }
   }
   return rows;
+}
+
+/// The section open after `section`'s header is toggled: one section is
+/// open at a time, so opening one closes the one that was open; toggling
+/// the open one closes it.
+export function toggleSection(open: LauncherSection | null, section: LauncherSection): LauncherSection | null {
+  return open === section ? null : section;
 }
 
 /// A navigable launcher row: the collapsible section tree (launcher mode)

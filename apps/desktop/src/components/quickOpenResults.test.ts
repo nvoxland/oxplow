@@ -6,6 +6,7 @@ import type { PageDirectoryEntry } from "./RailHud/sections.js";
 import type { PageCategory } from "./RailHud/sections.js";
 import {
   buildLauncherTree,
+  toggleSection,
   buildQuickOpenResults,
   buildRecentEntries,
   searchableCommands,
@@ -102,7 +103,7 @@ describe("buildLauncherTree", () => {
   const recentEntry = (id: string) => ({ id, label: id, ref: { id, kind: "file", payload: null } as PageDirectoryEntry["ref"] });
 
   test("collapsed by default — only category headers, in first-seen order", () => {
-    const rows = buildLauncherTree([], treePages, new Set());
+    const rows = buildLauncherTree([], treePages, null);
     expect(rows.map((r) => (r.kind === "category" ? r.category : `page:${r.entry.id}`))).toEqual([
       "Work",
       "Code",
@@ -112,7 +113,7 @@ describe("buildLauncherTree", () => {
   });
 
   test("expanding a category reveals its pages beneath its header", () => {
-    const rows = buildLauncherTree([], treePages, new Set<LauncherSection>(["Work"]));
+    const rows = buildLauncherTree([], treePages, "Work");
     expect(rows.map((r) => (r.kind === "category" ? `${r.category}${r.expanded ? "▾" : "▸"}` : `· ${r.entry.id}`))).toEqual([
       "Work▾",
       "· tasks",
@@ -122,9 +123,9 @@ describe("buildLauncherTree", () => {
     ]);
   });
 
-  test("Recent leads the tree when there are recent visits, expanded by default set", () => {
+  test("Recent leads the tree when there are recent visits, open when it is the open section", () => {
     const recent = [recentEntry("recent:a"), recentEntry("recent:b")];
-    const rows = buildLauncherTree(recent, treePages, new Set<LauncherSection>(["Recent"]));
+    const rows = buildLauncherTree(recent, treePages, "Recent");
     expect(rows.map((r) => (r.kind === "category" ? `${r.category}${r.expanded ? "▾" : "▸"}` : `· ${r.entry.id}`))).toEqual([
       "Recent▾",
       "· recent:a",
@@ -135,15 +136,28 @@ describe("buildLauncherTree", () => {
     ]);
   });
 
-  test("Recent header still shows (collapsed) when not in the expanded set, hiding its rows", () => {
-    const rows = buildLauncherTree([recentEntry("recent:a")], treePages, new Set());
+  test("Recent header still shows (collapsed) when another section is open, hiding its rows", () => {
+    const rows = buildLauncherTree([recentEntry("recent:a")], treePages, "Work");
     expect(rows[0]).toEqual({ kind: "category", category: "Recent", expanded: false });
     expect(rows.some((r) => r.kind === "page" && r.entry.id === "recent:a")).toBe(false);
   });
 
   test("no Recent header at all when there are no recent visits", () => {
-    const rows = buildLauncherTree([], treePages, new Set<LauncherSection>(["Recent"]));
+    const rows = buildLauncherTree([], treePages, "Recent");
     expect(rows.some((r) => r.kind === "category" && r.category === "Recent")).toBe(false);
+  });
+
+  // One section open at a time: opening one closes the one that was open,
+  // and opening the open one closes it.
+  test("opening a section closes the others", () => {
+    expect(toggleSection("Recent", "Work")).toBe("Work");
+    const rows = buildLauncherTree([recentEntry("recent:a")], treePages, toggleSection("Recent", "Code"));
+    expect(rows.filter((r) => r.kind === "category" && r.expanded).map((r) => (r.kind === "category" ? r.category : ""))).toEqual(["Code"]);
+  });
+
+  test("opening the open section closes it", () => {
+    expect(toggleSection("Work", "Work")).toBeNull();
+    expect(toggleSection(null, "Git")).toBe("Git");
   });
 });
 

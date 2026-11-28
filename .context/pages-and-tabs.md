@@ -1560,11 +1560,13 @@ useful — there is no separate command palette or search overlay anymore
 The launcher does everything in one box:
 - **Empty input** → start-menu: a **collapsible tree** led by a **"Recent"**
   section, then the page `category` headers (Work / Code / Git / Activity /
-  Knowledge / System). Categories are **collapsed by default** so the empty
-  launcher is a short list of sections rather than all ~21 pages; **Recent
-  is expanded by default** (it exists to *show* the recent pages). Expanding
-  a section reveals its pages (indented). The tree assembly is the pure
-  helper `buildLauncherTree(recent, pages, expanded)` in
+  Knowledge / System). **One section is open at a time**: opening a
+  section closes the one that was open, and toggling the open one closes
+  it (`toggleSection`). **Recent is the one open at first** (it exists to
+  *show* the recent pages), so the empty launcher is a short list of
+  sections rather than all ~21 pages. The open section shows its pages
+  (indented). The tree assembly is the pure
+  helper `buildLauncherTree(recent, pages, open)` in
   `quickOpenResults.ts`; section rows and page rows share one navigable
   `Row[]` so the keyboard cursor and render can't drift (Enter toggles a
   section, opens a page).
@@ -1578,12 +1580,9 @@ The launcher does everything in one box:
     "Recent"`; recent rows are the lighter `LauncherPageEntry` (no static
     category). The section only renders when there are visits, and self-hides
     while searching (recent entries never enter `buildQuickOpenResults`).
-  - **Persistence:** static category expansion is an app preference
-    (`quickOpen.expandedCategories`); Recent's collapse is another
-    (`quickOpen.recentCollapsed`, default un-collapsed) so
-    its default-open state doesn't disturb the category choice. The
-    effective expanded set is `expandedCategories ∪ {Recent unless
-    collapsed}`.
+  - **Persistence:** the open section is an app preference
+    (`quickOpen.openSection`, `"Recent"` until the person picks another,
+    null when they closed it).
 - **Typing** → one ranked list from the backend (`searchSite` with the
   current stream; `ipc-and-stores.md` "Search index"): pages and their
   switch sections, commands, this stream's files (by name, and by contents
