@@ -11,4 +11,13 @@ answers:
 loaders:
   divergence:
     sql: "SELECT ahead, behind, readiness, overlapping_files FROM v_branch_divergence WHERE base = :base AND head = :head"
-view: { viz: table, from: divergence }
+  # The commits `head` has that `base` lacks, and the other way, newest first.
+  ahead_commits:
+    sql: "SELECT short_sha, subject, author, committed_at FROM v_commit_between WHERE base = :base AND head = :head ORDER BY committed_at DESC"
+  behind_commits:
+    sql: "SELECT short_sha, subject, author, committed_at FROM v_commit_between WHERE base = :head AND head = :base ORDER BY committed_at DESC"
+view:
+  stack:
+  - { id: summary, title: How far apart, viz: table, from: divergence }
+  - { id: ahead, title: Only on the branch, viz: table, from: ahead_commits }
+  - { id: behind, title: Only on the base, viz: table, from: behind_commits }

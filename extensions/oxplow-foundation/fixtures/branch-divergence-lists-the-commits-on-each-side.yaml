@@ -1,0 +1,20 @@
+# Branch divergence (the branch picker's "Compare with …") lists the
+# commits each side has that the other lacks, beside how far apart they are.
+given:
+  - observe: { turn: { prompt: base, write: { path: base.txt, body: "x\n" } } }
+  - { command: oxplow.vcs.stage, input: { stream: str1, paths: [base.txt] } }
+  - { command: oxplow.vcs.commit, input: { stream: str1, message: base } }
+  - { command: oxplow.vcs.checkout_branch, input: { stream: str1, name: feat, create: true } }
+  - observe: { turn: { prompt: feat, write: { path: feat.txt, body: "f\n" } } }
+  - { command: oxplow.vcs.stage, input: { stream: str1, paths: [feat.txt] } }
+  - { command: oxplow.vcs.commit, input: { stream: str1, message: feat work } }
+  - { command: oxplow.vcs.checkout_branch, input: { stream: str1, name: main, create: false } }
+  - observe: { turn: { prompt: main, write: { path: main.txt, body: "m\n" } } }
+  - { command: oxplow.vcs.stage, input: { stream: str1, paths: [main.txt] } }
+  - { command: oxplow.vcs.commit, input: { stream: str1, message: main work } }
+when: { page: branch-divergence, params: { base: main, head: feat } }
+expect:
+  loaders:
+    divergence: { rows: [{ ahead: 1, behind: 1 }] }
+    ahead_commits: { rows: [{ subject: feat work }] }
+    behind_commits: { rows: [{ subject: main work }] }

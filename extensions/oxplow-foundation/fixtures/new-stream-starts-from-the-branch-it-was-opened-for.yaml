@@ -1,0 +1,21 @@
+# New Stream opened for a branch (the branch picker's "New stream from
+# here…") starts its New Branch form from that branch; opened plainly, from
+# the default branch.
+given:
+  - observe: { turn: { prompt: base, write: { path: base.txt, body: "x\n" } } }
+  - { command: oxplow.vcs.stage, input: { stream: str1, paths: [base.txt] } }
+  - { command: oxplow.vcs.commit, input: { stream: str1, message: base }, bind: base }
+  - observe:
+      refs:
+        branches:
+          - { name: main, head: $base.rev, stream: 1, default: true }
+          - { name: feat, head: $base.rev }
+when: { page: new-stream, params: { tab: new, start_point: feat } }
+expect:
+  loaders:
+    new_form: { rows: [{ source: new, start_point: feat }] }
+steps:
+  - when: { page: new-stream, params: { tab: new } }
+    expect:
+      loaders:
+        new_form: { rows: [{ source: new, start_point: main }] }

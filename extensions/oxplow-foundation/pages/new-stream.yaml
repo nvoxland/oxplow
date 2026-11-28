@@ -11,6 +11,12 @@ params:
   - { value: new, label: New Branch }
   - { value: worktree, label: From Worktree }
   - { value: branch, label: From Branch }
+# What a new branch starts from, when the page was opened for one (the
+# branch picker's "New stream from here…"): the New Branch form's start.
+- name: start_point
+  role: view
+  label: Start from
+  default: ''
 answers:
 - {"question":"Which branches could a new stream start on?","params":{},"skill":"oxplow-codebase"}
 - {"question":"Which worktrees of this repository could a new stream adopt?","params":{"tab":"worktree"},"skill":"oxplow-codebase"}
@@ -43,7 +49,8 @@ loaders:
   new_form:
     sql: |
       SELECT 'new' AS source, CAST(NULL AS TEXT) AS new_branch,
-             (SELECT name FROM v_branch WHERE kind = 'local' ORDER BY is_default DESC, name LIMIT 1) AS start_point
+             coalesce(nullif(:start_point, ''),
+                      (SELECT name FROM v_branch WHERE kind = 'local' ORDER BY is_default DESC, name LIMIT 1)) AS start_point
   # What a new branch can start from: any revision; these are offered.
   start_points:
     sql: |

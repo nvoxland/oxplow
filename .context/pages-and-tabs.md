@@ -1544,7 +1544,13 @@ branches with the newest commits), Local, Remote and Tags, one section
 open at a time as in the launcher, every section with a match open while
 searching. A row's click or Enter checks it out; its ›, a right-click, a
 long press and Menu / Shift+F10 open its menu (the shared row menu,
-`useRowContextMenu`: Checkout, Merge, Rebase, Rename…, Delete). It marks the
+`useRowContextMenu`): Checkout; Pull and Push on the current branch;
+Compare with the current branch (foundation's `branch-divergence`: how far
+apart, and the commits only on each side); Show History (`git-history`
+filtered to it); Open in New Stream (`oxplow.stream.create` on it, then the
+stream) or, for a branch another stream has, Go to Stream; New Stream from
+Here… (`new-stream` with its `start_point` view param); Copy Name; Merge,
+Rebase, Rename…, Delete. It marks the
 current branch, names the stream that has a branch checked out (git keeps
 a branch in one working copy, so that row's click opens its menu instead),
 and shows its upstream counts (↑ ahead ↓ behind) and its last commit's

@@ -2,6 +2,7 @@ import { afterAll, afterEach, expect, mock, test } from "bun:test";
 import { cleanup, fireEvent, render, waitFor } from "@testing-library/react";
 
 import type { BranchRef, GroupedGitRefs } from "../vcsHistory.js";
+import { pageUri, streamUri } from "../uri/uri.js";
 
 const local = (name: string, extra: Partial<BranchRef> = {}): BranchRef => ({
   kind: "local",
@@ -26,13 +27,42 @@ const REFS: GroupedGitRefs = {
   recent: ["fix", "main"],
 };
 
+// What the menu's actions did: pages opened, commands run, text copied.
+const opened: string[] = [];
+const ran: { id: string; input: unknown }[] = [];
+const copied: string[] = [];
+
 const realHistory = { ...(await import("../vcsHistory.js")) }; // a copy: `mock.module` patches a loaded module in place
+const realOpenRef = { ...(await import("../tabs/openRef.js")) };
+const realApi = { ...(await import("../api.js")) };
+const realClipboard = { ...(await import("../clipboard.js")) };
 mock.module("../vcsHistory.js", () => ({ ...realHistory, readRefGroups: async () => REFS }));
+mock.module("../tabs/openRef.js", () => ({ ...realOpenRef, openRefInWindow: (ref: string) => opened.push(ref) }));
+mock.module("../api.js", () => ({
+  ...realApi,
+  runCommand: async (id: string, input: unknown) => {
+    ran.push({ id, input });
+    return { result: { id: "str9" } };
+  },
+  runCommandInBackground: async (_label: string, id: string, input: unknown) => {
+    ran.push({ id, input });
+    return { id: "op1" };
+  },
+}));
+mock.module("../clipboard.js", () => ({ ...realClipboard, copyText: async (text: string) => (copied.push(text), true) }));
 const { BranchPicker } = await import("./BranchPicker.js");
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  opened.length = 0;
+  ran.length = 0;
+  copied.length = 0;
+});
 afterAll(() => {
   mock.module("../vcsHistory.js", () => realHistory);
+  mock.module("../tabs/openRef.js", () => realOpenRef);
+  mock.module("../api.js", () => realApi);
+  mock.module("../clipboard.js", () => realClipboard);
 });
 
 async function openPicker(onPick: (name: string) => void = () => {}) {
@@ -95,4 +125,58 @@ test("a branch another stream has opens its menu on a click: git won't check it 
   fireEvent.click(view.getByTestId("branch-row-local-fix"));
   expect(view.getByTestId("menu-item-branch.checkout")).toBeTruthy();
   expect(picked).toEqual([]);
+});
+
+/** Open the menu of local branch `name` (opening Local first) in a fresh
+ *  picker: an action that opens a page closes the picker. */
+async function menuOf(name: string) {
+  cleanup();
+  const view = await openPicker();
+  fireEvent.click(view.getByTestId("branch-section-local"));
+  fireEvent.click(view.getByTestId(`branch-row-menu-${name}`));
+  return view;
+}
+
+/** Run menu item `item` of branch `name`. */
+async function choose(name: string, item: string) {
+  const view = await menuOf(name);
+  fireEvent.click(view.getByTestId(`menu-item-${item}`));
+  return view;
+}
+
+test("a branch's menu compares it with the current one, shows its history, copies its name", async () => {
+  const view = await menuOf("old");
+  expect(view.getByTestId("menu-item-branch.compare").textContent).toContain('Compare with "main"');
+  await choose("old", "branch.compare");
+  await choose("old", "branch.history");
+  expect(opened).toEqual([pageUri("branch-divergence", { base: "main", head: "old" }), pageUri("git-history", {}, { branch: "old" })]);
+  await choose("old", "branch.copy_name");
+  await waitFor(() => expect(copied).toEqual(["old"]));
+});
+
+test("a branch no stream has opens in a new stream, or starts one from it", async () => {
+  await choose("old", "branch.new_stream");
+  await waitFor(() => expect(ran).toEqual([{ id: "oxplow.stream.create", input: { source: "existing", existing_branch: "old" } }]));
+  await waitFor(() => expect(opened).toEqual([streamUri("str9")]));
+  await choose("old", "branch.new_stream_from");
+  expect(opened[1]).toBe(pageUri("new-stream", { tab: "new" }, { start_point: "old" }));
+});
+
+test("a branch another stream has goes to that stream instead", async () => {
+  const view = await menuOf("fix");
+  expect(view.queryByTestId("menu-item-branch.new_stream")).toBeNull();
+  expect(view.getByTestId("menu-item-branch.go_to_stream").textContent).toContain("Fixes");
+  fireEvent.click(view.getByTestId("menu-item-branch.go_to_stream"));
+  expect(opened).toEqual([streamUri("str3")]);
+});
+
+test("the current branch pulls and pushes; another branch doesn't", async () => {
+  await choose("main", "branch.pull");
+  await choose("main", "branch.push");
+  await waitFor(() => expect(ran).toEqual([
+    { id: "oxplow.vcs.pull", input: { stream: "str1" } },
+    { id: "oxplow.vcs.push", input: { stream: "str1" } },
+  ]));
+  const view = await menuOf("old");
+  expect(view.queryByTestId("menu-item-branch.pull")).toBeNull();
 });

@@ -2,7 +2,10 @@ import { useActionAnchor, useRunner } from "../commands/RunnerContext.js";
 import { InlineError } from "../kit/InlineError.js";
 import type { CSSProperties, ReactNode } from "react";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { gitRebase, vcsDeleteBranch, vcsMerge, vcsRenameBranch } from "../api.js";
+import { gitRebase, runCommand, runCommandInBackground, vcsDeleteBranch, vcsMerge, vcsRenameBranch } from "../api.js";
+import { copyText } from "../clipboard.js";
+import { openRefInWindow } from "../tabs/openRef.js";
+import { pageUri, streamUri } from "../uri/uri.js";
 import type { BranchRef, GroupedGitRefs } from "../vcsHistory.js";
 import { readRefGroups } from "../vcsHistory.js";
 import { awaitGitOp, gitOpErrorMessage } from "../git-op.js";
@@ -286,17 +289,87 @@ export function BranchPicker({
   const menuOf = (branch: BranchRef | undefined): (() => MenuItem[]) | undefined =>
     mode === "manage" && branch ? () => branchMenu(branch) : undefined;
 
+  /** Open `uri` in the window, and close the picker. */
+  function openPage(uri: string) {
+    setOpen(false);
+    openRefInWindow(uri, {});
+  }
+
+  /** Put `branch` in a stream of its own, and go there. */
+  async function openInNewStream(branch: string) {
+    const made = await act(`New stream on ${branch}`, async () => {
+      const outcome = await runCommand("oxplow.stream.create", { source: "existing", existing_branch: branch });
+      return (outcome.result as { id?: string } | null)?.id ?? null;
+    });
+    if (made) openPage(streamUri(made));
+  }
+
   /** What a branch's menu offers. */
   function branchMenu(b: BranchRef): MenuItem[] {
     const isLocal = b.kind === "local";
     const isCurrent = isLocal && b.name === currentBranch;
-    const other = b.name; // short ref; git accepts e.g. "origin/main" directly
+    // How git names it: a remote one with its remote (`origin/main`).
+    const other = b.remote ? `${b.remote}/${b.name}` : b.name;
+    const inOther = elsewhere(b, streamId);
     return [
       {
         id: "branch.checkout",
         label: "Checkout",
         enabled: !busy && !isCurrent && !elsewhere(b, streamId),
         run: () => { void pickBranch(b); },
+      },
+      ...(isCurrent && streamId
+        ? [
+            {
+              id: "branch.pull",
+              label: "Pull",
+              enabled: !busy,
+              run: () => { void act("Pull", () => runCommandInBackground("Pull", "oxplow.vcs.pull", { stream: streamId })); },
+            },
+            {
+              id: "branch.push",
+              label: "Push",
+              enabled: !busy,
+              run: () => { void act("Push", () => runCommandInBackground("Push", "oxplow.vcs.push", { stream: streamId })); },
+            },
+          ]
+        : []),
+      {
+        id: "branch.compare",
+        label: currentBranch ? `Compare with "${currentBranch}"` : "Compare with current",
+        enabled: !isCurrent && !!currentBranch,
+        run: () => openPage(pageUri("branch-divergence", { base: currentBranch!, head: other })),
+      },
+      {
+        id: "branch.history",
+        label: "Show History",
+        enabled: true,
+        run: () => openPage(pageUri("git-history", {}, { branch: other })),
+      },
+      inOther
+        ? {
+            id: "branch.go_to_stream",
+            label: `Go to Stream "${b.streamTitle ?? b.streamId}"`,
+            enabled: true,
+            run: () => openPage(streamUri(b.streamId!)),
+          }
+        : {
+            id: "branch.new_stream",
+            label: "Open in New Stream",
+            enabled: !busy && !isCurrent,
+            run: () => { void openInNewStream(other); },
+          },
+      {
+        id: "branch.new_stream_from",
+        label: "New Stream from Here…",
+        enabled: true,
+        run: () => openPage(pageUri("new-stream", { tab: "new" }, { start_point: other })),
+      },
+      {
+        id: "branch.copy_name",
+        label: "Copy Name",
+        enabled: true,
+        run: () => { void copyText(other); },
       },
       {
         id: "branch.merge",
