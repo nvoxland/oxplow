@@ -1713,7 +1713,13 @@ doesn't help): that CTE is computed for every change first. `v_change_fact`
   dataset, every shipped extension's datasets and every page loader with
   `oxplow_db::sql_tokens::cte_reads` (a CTE named after `FROM`/`JOIN` more than
   once, a recursive one's reads of itself aside), against a ratchet of today's
-  sites (`KEPT`): a new site fails, a fixed one must leave the list. The
+  sites (`KEPT`), each with why it stays: a new site fails, a fixed one must
+  leave the list. A CTE filtered inside itself to a few rows (one person's
+  tasks, one thread's sessions) stays, since reading it again is free and the
+  read-once rewrite reads worse; a self-join of a CTE's rows stays too. The
+  rest were rewritten (2026-11-28): the ready queue, deviation, struggle,
+  `v_ref_pin`, `v_subagent`, and the page loaders, among them metrics-recorded,
+  whose per-metric `metric = c.key` couldn't reach a `pts` CTE it read twice. The
   extension skill's `loaders.md` says it to authors. One such shape (a CTE in
   one `UNION ALL` arm and in `NOT EXISTS` in the other, over deep views) is also
   what SQLite 3.54.1 refuses with "no such table": next-task and Change Review's

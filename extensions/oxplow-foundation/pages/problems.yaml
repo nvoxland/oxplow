@@ -25,19 +25,17 @@ loaders:
   problems:
     sql: |
       WITH shown AS (
-        SELECT * FROM v_diagnostic
-        WHERE stream_id = :stream_id AND (:severity = 'all' OR severity = :severity)),
-      files AS (
-        SELECT path,
-               sum(severity = 'error') AS errors,
-               sum(severity = 'warning') AS warnings
-        FROM shown GROUP BY path)
+        -- Each file's counts by a window, so the diagnostics are read once.
+        SELECT *, sum(severity = 'error') OVER (PARTITION BY path) AS errors,
+               sum(severity = 'warning') OVER (PARTITION BY path) AS warnings
+        FROM v_diagnostic
+        WHERE stream_id = :stream_id AND (:severity = 'all' OR severity = :severity))
       SELECT d.path, d.severity, d.message,
              trim(coalesce(d.source, '') || ' ' || coalesce(d.code, '')) AS origin,
              d.line || ':' || d.col AS position, d.line,
              CASE d.severity WHEN 'error' THEN 'danger' WHEN 'warning' THEN 'warning' ELSE 'muted' END AS tone
-      FROM shown d JOIN files f ON f.path = d.path
-      ORDER BY f.errors DESC, f.warnings DESC, d.path,
+      FROM shown d
+      ORDER BY d.errors DESC, d.warnings DESC, d.path,
                CASE d.severity WHEN 'error' THEN 0 WHEN 'warning' THEN 1 WHEN 'information' THEN 2 ELSE 3 END,
                d.line, d.col
 view:

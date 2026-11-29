@@ -48,15 +48,16 @@ params:
 loaders:
   metrics:
     sql: |
-      WITH pts AS (
-        SELECT p.metric, p.captured_at, p.value FROM v_metric_point p
-        WHERE (:branch IS NULL OR p.branch = :branch)
-          AND (:range_from IS NULL OR p.captured_at >= :range_from)
-          AND (:range_to IS NULL OR p.captured_at <= :range_to)
-      ), m AS (
+      WITH m AS (
         SELECT c.key, c.title, c.category, c.language, s.unit, s.direction, s.target, s.warn_at, s.fail_at,
-               (SELECT t.value FROM pts t WHERE t.metric = c.key ORDER BY t.captured_at DESC LIMIT 1) AS latest,
-               (SELECT json_group_array(t.value) FROM (SELECT value FROM pts WHERE metric = c.key ORDER BY captured_at) t) AS trend
+               (SELECT t.value FROM v_metric_point t WHERE t.metric = c.key
+                  AND (:branch IS NULL OR t.branch = :branch)
+                  AND (:range_from IS NULL OR t.captured_at >= :range_from)
+                  AND (:range_to IS NULL OR t.captured_at <= :range_to) ORDER BY t.captured_at DESC LIMIT 1) AS latest,
+               (SELECT json_group_array(u.value) FROM (SELECT t.value, t.captured_at FROM v_metric_point t WHERE t.metric = c.key
+                  AND (:branch IS NULL OR t.branch = :branch)
+                  AND (:range_from IS NULL OR t.captured_at >= :range_from)
+                  AND (:range_to IS NULL OR t.captured_at <= :range_to) ORDER BY t.captured_at) u) AS trend
         FROM v_metric_catalog c LEFT JOIN v_metric_spec s ON s.key = c.key
         WHERE (c.enabled = 1 OR :show = 'all')
           AND (:q IS NULL OR lower(c.title) LIKE '%' || lower(:q) || '%' OR lower(c.key) LIKE '%' || lower(:q) || '%')

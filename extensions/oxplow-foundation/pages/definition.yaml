@@ -62,22 +62,23 @@ loaders:
         FROM definition
       ),
       lines(n, line) AS (
-        SELECT 1, CASE WHEN draws = 0 THEN NULL
-                       WHEN "default" THEN 'It draws ' || kinds || ' and is the page that opens one.'
-                       ELSE 'It draws ' || kinds || ', but another page is the one that opens.' END FROM p
-        UNION ALL
-        SELECT 2, CASE WHEN draws > 0 THEN 'It is a display mode of ' || kinds || ' (View as).'
-                       WHEN category IS NOT NULL THEN 'It is in the launcher, under ' || category || '.'
-                       ELSE 'It isn''t in the launcher: links from other pages open it.' END FROM p
-        UNION ALL
-        SELECT 3, CASE WHEN label IS NULL THEN 'Its tab is named by its title' ELSE 'Its tab is named `' || label || '`' END
-                  || CASE WHEN pinned THEN ' and stays pinned.' ELSE '.' END FROM p
-        UNION ALL
-        SELECT 4, CASE WHEN refresh THEN 'It runs again when its data changes, and has a Refresh button.'
-                       ELSE 'It runs again when its data changes.' END FROM p
-        UNION ALL
-        SELECT 5, CASE WHEN tool IS NOT NULL THEN 'Agents get it as the tool `' || tool || '`, and read it with `oxplow_run_page`.'
-                       ELSE 'An agent reads it with `oxplow_run_page`; it isn''t offered as a tool of its own.' END FROM p
+        -- One read of the page, a line each (`n.value`) from the five.
+        SELECT n.value,
+               CASE n.value
+                 WHEN 1 THEN CASE WHEN draws = 0 THEN NULL
+                                  WHEN "default" THEN 'It draws ' || kinds || ' and is the page that opens one.'
+                                  ELSE 'It draws ' || kinds || ', but another page is the one that opens.' END
+                 WHEN 2 THEN CASE WHEN draws > 0 THEN 'It is a display mode of ' || kinds || ' (View as).'
+                                  WHEN category IS NOT NULL THEN 'It is in the launcher, under ' || category || '.'
+                                  ELSE 'It isn''t in the launcher: links from other pages open it.' END
+                 WHEN 3 THEN CASE WHEN label IS NULL THEN 'Its tab is named by its title' ELSE 'Its tab is named `' || label || '`' END
+                             || CASE WHEN pinned THEN ' and stays pinned.' ELSE '.' END
+                 WHEN 4 THEN CASE WHEN refresh THEN 'It runs again when its data changes, and has a Refresh button.'
+                                  ELSE 'It runs again when its data changes.' END
+                 ELSE CASE WHEN tool IS NOT NULL THEN 'Agents get it as the tool `' || tool || '`, and read it with `oxplow_run_page`.'
+                           ELSE 'An agent reads it with `oxplow_run_page`; it isn''t offered as a tool of its own.' END
+               END
+        FROM p, json_each('[1,2,3,4,5]') n
         UNION ALL
         SELECT 6 + j.key, 'Agents find it for "' || (j.value ->> '$.question') || '"' FROM definition, json_each(definition.answers) j
       )

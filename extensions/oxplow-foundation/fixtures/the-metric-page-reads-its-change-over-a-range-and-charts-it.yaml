@@ -1,0 +1,11 @@
+# A metric's page says what its points did over the range by its aggregation
+# (a sum totals them), and charts them as a running series.
+given:
+  - observe: { facts: { measure: oxplow.tokens, items: [{ value: 10, path: a.rs }, { value: 5, path: b.rs }] } }
+when:
+  page: oxplow/metric
+  params: { uri: "oxplow:oxplow/metric?metric=agent.tokens.total", metric: agent.tokens.total }
+expect:
+  loaders:
+    about: { rows: [{ aggregation: sum, in_range: "Total: 15.0" }] }
+    chart: { rows: [{ series: all, value: $any }] }

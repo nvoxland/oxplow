@@ -22,8 +22,9 @@ loaders:
         UNION
         SELECT p.value FROM reach JOIN v_commit c ON c.sha = reach.sha, json_each(c.parents) p
       )
-      SELECT EXISTS (SELECT 1 FROM reach WHERE sha = :sha) AS in_history,
-             NOT EXISTS (SELECT 1 FROM reach WHERE sha = :sha) AS not_in_history
+      -- The walk is read once: whether it met the commit, said both ways.
+      SELECT hit AS in_history, NOT hit AS not_in_history
+      FROM (SELECT coalesce(max(sha = :sha), 0) AS hit FROM reach)
   row:
     sql: |
       SELECT id AS change_id, base_revision, head_revision

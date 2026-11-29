@@ -36,19 +36,24 @@ loaders:
           AND (:branch IS NULL OR p.branch = :branch)
           AND (:range_from IS NULL OR p.captured_at >= :range_from)
           AND (:range_to IS NULL OR p.captured_at <= :range_to)
-      ), agg AS (
-        SELECT coalesce(json_extract(s.entity_json, '$.aggregation'), s.aggregation) AS aggregation
-        FROM v_metric_spec s WHERE s.key = :metric
+      ), st AS (
+        -- What the range's points come to, from the one read of them: the
+        -- first and last values by a window, the rest by the aggregate.
+        SELECT sum(value) AS total, avg(value) AS average, count(*) AS n,
+               max(last_value) AS last_value, max(first_value) AS first_value
+        FROM (SELECT value,
+                     first_value(value) OVER (ORDER BY captured_at DESC ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING) AS last_value,
+                     first_value(value) OVER (ORDER BY captured_at ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING) AS first_value
+              FROM pts)
       )
       SELECT c.title AS name, c.key, s.description,
-             s.display_kind AS type, (SELECT aggregation FROM agg) AS aggregation,
+             s.display_kind AS type,
+             coalesce(json_extract(s.entity_json, '$.aggregation'), s.aggregation) AS aggregation,
              s.unit, s.direction, s.target, s.warn_at, s.fail_at,
-             CASE (SELECT aggregation FROM agg)
-               WHEN 'sum' THEN 'Total: ' || (SELECT round(sum(value), 2) FROM pts)
-               WHEN 'avg' THEN 'Average: ' || (SELECT round(avg(value), 2) FROM pts)
-               ELSE CASE WHEN (SELECT count(*) FROM pts) >= 2
-                         THEN 'Change: ' || (SELECT round((SELECT value FROM pts ORDER BY captured_at DESC LIMIT 1)
-                                                           - (SELECT value FROM pts ORDER BY captured_at LIMIT 1), 2)) END
+             CASE coalesce(json_extract(s.entity_json, '$.aggregation'), s.aggregation)
+               WHEN 'sum' THEN 'Total: ' || round(st.total, 2)
+               WHEN 'avg' THEN 'Average: ' || round(st.average, 2)
+               ELSE CASE WHEN st.n >= 2 THEN 'Change: ' || round(st.last_value - st.first_value, 2) END
              END AS in_range,
              m.title AS measure,
              CASE WHEN m.key IS NOT NULL THEN uri('oxplow/measure', 'measure', m.key) || '#oxplow.renderer=oxplow/measure' END AS measure_target,
@@ -58,6 +63,7 @@ loaders:
       FROM v_metric_catalog c
       LEFT JOIN v_metric_spec s ON s.key = c.key
       LEFT JOIN v_measure m ON m.key = s.source_measure
+      CROSS JOIN st
       WHERE c.key = :metric
   chart:
     sql: |
@@ -72,13 +78,13 @@ loaders:
         FROM v_metric_spec s WHERE s.key = :metric
       )
       SELECT p.captured_at AS at,
-             CASE (SELECT aggregation FROM agg)
+             CASE a.aggregation
                WHEN 'sum' THEN sum(p.value) OVER (PARTITION BY p.group_value ORDER BY p.captured_at)
                WHEN 'avg' THEN avg(p.value) OVER (PARTITION BY p.group_value ORDER BY p.captured_at ROWS BETWEEN 4 PRECEDING AND CURRENT ROW)
                ELSE p.value END AS value,
              coalesce(p.group_value, 'all') AS series,
-             CASE WHEN coalesce((SELECT aggregation FROM agg), '') NOT IN ('sum', 'avg') THEN (SELECT target FROM agg) END AS target
-      FROM pts p ORDER BY p.captured_at
+             CASE WHEN coalesce(a.aggregation, '') NOT IN ('sum', 'avg') THEN a.target END AS target
+      FROM pts p LEFT JOIN agg a ON 1 ORDER BY p.captured_at
   # The extension it comes from, and the measure it is built on (a metric
   # may have neither).
   links:

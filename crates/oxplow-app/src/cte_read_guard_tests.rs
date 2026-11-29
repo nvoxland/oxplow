@@ -6,105 +6,57 @@
 //! extension's datasets and every page loader of theirs
 //! (`oxplow_db::sql_tokens::cte_reads`).
 //!
-//! Today's sites are a ratchet (`KEPT`): the list must match the source
-//! exactly, so a new site fails, and a fixed one must leave the list.
+//! The sites that stay (`KEPT`) each say why, and the list must match the
+//! source exactly: a new site fails, and a fixed one must leave the list.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-/// Sites still to read each CTE once: source -> the CTEs read more than
-/// once, each `name×reads`.
-const KEPT: &[(&str, &str)] = &[
-    ("crates/oxplow-db/datasets/ref_pin.sql", "pins×3"),
-    ("crates/oxplow-db/datasets/subagent.sql", "calls×2, ev×2"),
+/// The sites that read a CTE more than once on purpose: source, the CTEs
+/// read more than once (each `name×reads`), and why it stays. A read twice
+/// costs when the CTE is large and a filter from outside could have reached
+/// it; a CTE already filtered to a few rows (one person's tasks, one page's
+/// row) costs nothing read again, and a rewrite of it would read worse.
+const KEPT: &[(&str, &str, &str)] = &[
     (
         "crates/oxplow-db/datasets/tree_fact.sql",
         "rel×4, winners×2",
+        "read whole or by stream, so no filter reaches it; folding the arms needs an OR join that loses idx_fact_measure_path",
     ),
     (
         "extensions/oxplow-bundled/datasets/co_change_pair.sql",
         "recent×3",
+        "a self-join of a commit's files (pairs), materialized: read once per commit-index move",
     ),
-    (
-        "extensions/oxplow-bundled/datasets/deviation.sql",
-        "area×2, files×2, scored×2",
-    ),
-    ("extensions/oxplow-bundled/datasets/struggle.sql", "calls×2"),
     (
         "extensions/oxplow-bundled/datasets/thread_tasks.sql",
         "doing×2, epic×3, item×5",
+        "an epic is a join of a thread's items to their children; no window makes the (thread, epic) rows",
     ),
     (
         "extensions/oxplow-bundled/pages/assigned-to-you.yaml#lines",
         "epic×2, grouped×3",
-    ),
-    (
-        "extensions/oxplow-bundled/pages/metrics-recorded.yaml#metrics",
-        "pts×2",
-    ),
-    (
-        "extensions/oxplow-foundation/pages/commit.yaml#branch",
-        "reach×2",
-    ),
-    (
-        "extensions/oxplow-foundation/pages/definition.yaml#usage",
-        "p×5",
-    ),
-    (
-        "extensions/oxplow-foundation/pages/diff-view.yaml#files",
-        "ch×2",
-    ),
-    (
-        "extensions/oxplow-foundation/pages/diff-view.yaml#header",
-        "shown×2",
-    ),
-    (
-        "extensions/oxplow-foundation/pages/diff-view.yaml#row",
-        "res×4",
-    ),
-    (
-        "extensions/oxplow-foundation/pages/git-history.yaml#graph",
-        "ordered×2",
-    ),
-    (
-        "extensions/oxplow-foundation/pages/git-history.yaml#history",
-        "matches×2",
-    ),
-    (
-        "extensions/oxplow-foundation/pages/management.yaml#capabilities",
-        "p×2",
-    ),
-    (
-        "extensions/oxplow-foundation/pages/metric.yaml#about",
-        "agg×2, pts×5",
-    ),
-    (
-        "extensions/oxplow-foundation/pages/metric.yaml#chart",
-        "agg×3",
+        "one person's open tasks, filtered inside the CTE; the epic header line is a join of them",
     ),
     (
         "extensions/oxplow-foundation/pages/new-session.yaml#earlier",
         "convs×3, rich×3",
-    ),
-    (
-        "extensions/oxplow-foundation/pages/problems.yaml#problems",
-        "shown×2",
+        "a harness's saved conversations beside the thread's sessions, both small and read whole",
     ),
     (
         "extensions/oxplow-foundation/pages/streams.yaml#streams",
         "apart×3",
+        "a branch's divergence from the base, filtered inside the CTE: a row per stream",
     ),
     (
         "extensions/oxplow-foundation/pages/symbols.yaml#symbols",
         "matched×3",
+        "a symbol's parent is another matched row (a self-join)",
     ),
     (
         "extensions/oxplow-foundation/pages/thread-sessions.yaml#thread_sessions",
         "ss×2",
-    ),
-    (
-        "extensions/oxtask/datasets/ready_queue.sql",
-        "below×2, epics×3, head×2, held×2, items×4, ready×2",
+        "one thread's sessions, filtered inside the CTE; the subagent arm joins them",
     ),
 ];
 
@@ -198,15 +150,18 @@ fn each_cte_is_read_once_ratchet() {
     }
     let kept: BTreeMap<String, String> = KEPT
         .iter()
-        .map(|(s, r)| (s.to_string(), r.to_string()))
+        .map(|(s, r, why)| {
+            assert!(!why.is_empty(), "{s}: say why it stays");
+            (s.to_string(), r.to_string())
+        })
         .collect();
     let listing: String = found
         .iter()
-        .map(|(s, r)| format!("    (\"{s}\", \"{r}\"),\n"))
+        .map(|(s, r)| format!("    (\"{s}\", \"{r}\", \"<why>\"),\n"))
         .collect();
     assert_eq!(
         found, kept,
         "a CTE read more than once is computed whole before any filter reaches it: \
-         read it once (or let each UNION arm spell its own join). Today's sites:\n{listing}"
+         read it once (or let each UNION arm spell its own join), or say in KEPT why it stays. Today's sites:\n{listing}"
     );
 }

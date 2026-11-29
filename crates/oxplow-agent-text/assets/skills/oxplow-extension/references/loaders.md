@@ -152,3 +152,5 @@ CTE read again (in a second `FROM`/`JOIN`, a `NOT EXISTS`, the other arm of
 a `UNION`) is computed whole first, for every row the dataset has. Read it
 once: fold "the thread's items, else the pool" into one pass with a flag and
 a window (`max(mine) OVER ()`), or let each `UNION` arm spell its own join.
+A CTE that already filters itself to a few rows (one thread's sessions, one
+page's row) costs nothing read again: keep the plainer SQL there.

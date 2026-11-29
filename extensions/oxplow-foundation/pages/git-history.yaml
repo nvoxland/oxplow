@@ -62,9 +62,13 @@ loaders:
                c.sha = :reveal_sha AS revealed,
                row_number() OVER (ORDER BY c.committed_at DESC, c.sha) AS n
         FROM v_commit c JOIN reach USING (sha)
+      ),
+      placed AS (
+        -- The revealed commit's place, by a window over the one read.
+        SELECT o.*, max(CASE WHEN o.revealed THEN o.n END) OVER () AS revealed_n FROM ordered o
       )
-      SELECT sha, subject, author, committed_at, parents, refs, revealed FROM ordered
-      WHERE n <= max(CAST(:limit AS INTEGER), coalesce((SELECT n FROM ordered WHERE revealed), 0))
+      SELECT sha, subject, author, committed_at, parents, refs, revealed FROM placed
+      WHERE n <= max(CAST(:limit AS INTEGER), coalesce(revealed_n, 0))
       ORDER BY n
   # The matches: every reachable commit matching `q`, `author`, `branch`
   # and `path` (a file, or any file under a folder), filtered before the
@@ -98,14 +102,15 @@ loaders:
         LIMIT :limit
       ),
       lines AS (
-        SELECT m.sha, count(f.path) AS files, max(f.status) AS status,
+        -- Each match with its files' counts: `matches` is read here only.
+        SELECT m.sha, m.subject, m.author, m.committed_at, count(f.path) AS files, max(f.status) AS status,
                coalesce(sum(f.additions), 0) AS additions, coalesce(sum(f.deletions), 0) AS deletions
         FROM matches m LEFT JOIN v_commit_file f ON f.sha = m.sha
           AND (:path = '' OR f.path = :path OR substr(f.path, 1, length(:path) + 1) = :path || '/')
         GROUP BY m.sha
       ),
       changed AS (
-        SELECT m.*, l.files, l.additions, l.deletions,
+        SELECT l.sha, l.subject, l.author, l.committed_at, l.files, l.additions, l.deletions,
                CASE WHEN l.files > 1 THEN l.files || ' files'
                     WHEN l.files = 0 OR l.status = 'modified' THEN NULL
                     WHEN l.status = 'added' THEN 'created'
@@ -113,9 +118,9 @@ loaders:
                (SELECT CASE WHEN count(*) > 0 THEN json_group_array(json(ref)) END FROM (
                   SELECT json_object('text', b.name, 'tone',
                            CASE WHEN b.name = (SELECT branch FROM v_stream WHERE id = :stream_id) THEN 'success' ELSE 'accent' END) AS ref
-                  FROM v_branch b WHERE b.kind = 'local' AND b.head_sha = m.sha
-                  UNION ALL SELECT json_object('text', t.name, 'tone', 'warning') FROM v_tag t WHERE t.sha = m.sha)) AS refs
-        FROM matches m JOIN lines l USING (sha)
+                  FROM v_branch b WHERE b.kind = 'local' AND b.head_sha = l.sha
+                  UNION ALL SELECT json_object('text', t.name, 'tone', 'warning') FROM v_tag t WHERE t.sha = l.sha)) AS refs
+        FROM lines l
       )
       SELECT sha, subject, author, committed_at, refs, change, additions, deletions,
              CASE WHEN files = 0 THEN NULL

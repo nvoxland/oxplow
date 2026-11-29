@@ -5,41 +5,45 @@
 -- descendants as one unit, else every ready one that isn't an epic. The
 -- pool (`thread_id` NULL): ready items assigned to nobody that aren't
 -- epics, by priority.
-WITH held AS (
-  SELECT l.to_uri FROM ref('oxplow/task_link') l JOIN ref('oxplow/task') b ON b.uri = l.from_uri
-  WHERE l.link_type = 'blocks' AND b.state NOT IN ('done', 'canceled')),
-items AS (
-  SELECT t.id AS thread_id, w.uri, w.title, w.native_id, w.state, w.parent_uri, w.rank, w.created_at
+WITH items AS (
+  SELECT t.id AS thread_id, w.uri, w.title, w.native_id, w.parent_uri, w.rank, w.created_at,
+         w.state = 'todo' AND NOT EXISTS (
+           SELECT 1 FROM ref('oxplow/task_link') l JOIN ref('oxplow/task') b ON b.uri = l.from_uri
+           WHERE l.link_type = 'blocks' AND l.to_uri = w.uri AND b.state NOT IN ('done', 'canceled')) AS ready,
+         EXISTS (SELECT 1 FROM ref('oxplow/task') c WHERE c.parent_uri = w.uri AND c.assignee = w.assignee) AS is_epic
   FROM ref('oxplow/task') w JOIN ref('thread') t ON t.uri = w.assignee),
-epics AS (SELECT DISTINCT thread_id, parent_uri AS uri FROM items WHERE parent_uri IS NOT NULL),
-ready AS (
-  SELECT * FROM items WHERE state = 'todo' AND uri NOT IN (SELECT to_uri FROM held)),
-head AS (
-  SELECT thread_id, uri FROM (
-    SELECT thread_id, uri,
-           row_number() OVER (PARTITION BY thread_id ORDER BY rank IS NULL, rank, created_at) AS n
-    FROM ready)
-  WHERE n = 1),
-below(thread_id, uri) AS (
-  SELECT i.thread_id, i.uri FROM items i JOIN head h ON i.thread_id = h.thread_id AND i.parent_uri = h.uri
-  UNION SELECT i.thread_id, i.uri FROM items i JOIN below b ON i.thread_id = b.thread_id AND i.parent_uri = b.uri),
+-- Each item carries its thread's head: the first ready one, and whether it is an epic.
+queue AS (
+  SELECT *,
+         first_value(CASE WHEN ready THEN uri END) OVER w AS head_uri,
+         first_value(CASE WHEN ready THEN is_epic END) OVER w AS head_epic
+  FROM items
+  WINDOW w AS (PARTITION BY thread_id ORDER BY ready DESC, rank IS NULL, rank, created_at)),
+-- Every item under `root`, in the thread the item is assigned to.
+below(thread_id, uri, root) AS (
+  SELECT t.id, c.uri, c.parent_uri FROM ref('oxplow/task') c JOIN ref('thread') t ON t.uri = c.assignee
+  WHERE c.parent_uri IS NOT NULL
+  UNION SELECT t.id, c.uri, b.root FROM ref('oxplow/task') c JOIN ref('thread') t ON t.uri = c.assignee
+        JOIN below b ON b.thread_id = t.id AND c.parent_uri = b.uri),
 mine AS (
   SELECT r.thread_id, r.uri, r.title, r.native_id,
-         CASE WHEN r.uri = h.uri AND EXISTS (SELECT 1 FROM epics e WHERE e.thread_id = r.thread_id AND e.uri = r.uri) THEN 'epic'
-              WHEN EXISTS (SELECT 1 FROM below b WHERE b.thread_id = r.thread_id AND b.uri = r.uri) THEN 'child'
+         CASE WHEN r.uri = r.head_uri AND r.is_epic THEN 'epic'
+              WHEN b.uri IS NOT NULL THEN 'child'
               ELSE 'ready' END AS role,
          r.rank, r.created_at
-  FROM ready r JOIN head h ON h.thread_id = r.thread_id
-  WHERE CASE WHEN EXISTS (SELECT 1 FROM epics e WHERE e.thread_id = h.thread_id AND e.uri = h.uri)
-             THEN r.uri = h.uri OR EXISTS (SELECT 1 FROM below b WHERE b.thread_id = r.thread_id AND b.uri = r.uri)
-             ELSE NOT EXISTS (SELECT 1 FROM epics e WHERE e.thread_id = r.thread_id AND e.uri = r.uri) END),
+  FROM queue r LEFT JOIN below b ON b.thread_id = r.thread_id AND b.uri = r.uri AND b.root = r.head_uri
+  WHERE r.ready
+    AND CASE WHEN r.head_epic THEN r.uri = r.head_uri OR b.uri IS NOT NULL
+             ELSE NOT r.is_epic END),
 pool AS (
   SELECT p.uri, p.title, p.native_id, p.rank, p.created_at,
          CASE json_extract(CASE WHEN json_valid(p.native) THEN p.native END, '$.priority')
            WHEN 'urgent' THEN 0 WHEN 'high' THEN 1 WHEN 'low' THEN 3 ELSE 2 END AS urgency
   FROM ref('oxplow/task') p
   WHERE p.assignee IS NULL AND p.state = 'todo'
-    AND p.uri NOT IN (SELECT to_uri FROM held)
+    AND NOT EXISTS (
+      SELECT 1 FROM ref('oxplow/task_link') l JOIN ref('oxplow/task') b ON b.uri = l.from_uri
+      WHERE l.link_type = 'blocks' AND l.to_uri = p.uri AND b.state NOT IN ('done', 'canceled'))
     AND p.uri NOT IN (SELECT parent_uri FROM ref('oxplow/task') WHERE parent_uri IS NOT NULL))
 SELECT thread_id, uri, title, native_id, CAST(role AS TEXT) AS role,
        CAST(row_number() OVER (PARTITION BY thread_id ORDER BY role = 'child', rank IS NULL, rank, created_at) AS INTEGER) AS ord

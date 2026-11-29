@@ -24,10 +24,11 @@ params:
 loaders:
   row:
     sql: |
-      WITH res AS (
-        SELECT uri_resource(:uri) AS kind, uri_param(:uri, 'id') AS id
-      ), rq_id AS (
-        SELECT CAST(substr(res.id, 4) AS INTEGER) AS id FROM res WHERE res.kind = 'oxplow/request'
+      -- The URI's kind and id are read where they are used (`uri_resource(:uri)`,
+      -- `uri_param(:uri, 'id')`: constants of the statement), so no CTE of them is
+      -- read by each arm.
+      WITH rq_id AS (
+        SELECT CAST(substr(uri_param(:uri, 'id'), 4) AS INTEGER) AS id WHERE uri_resource(:uri) = 'oxplow/request'
       ), rq AS (
         -- A request on the snapshot line of the stream of its first turn.
         -- Its turns are found from its id (the request index); joined to
@@ -54,8 +55,8 @@ loaders:
                                            OR p.id IN (SELECT o.snapshot_id FROM v_snapshot_op o
                                                         WHERE o.trigger = 'turn_end' AND o.turn_id = t.id))
                                     ORDER BY p.created_at DESC, p.id DESC LIMIT 1), 'working') END AS en
-        FROM res, v_agent_turn t JOIN v_thread th ON th.id = t.thread_id
-        WHERE res.kind = 'oxplow/turn' AND t.id = CAST(substr(res.id, 4) AS INTEGER)
+        FROM v_agent_turn t JOIN v_thread th ON th.id = t.thread_id
+        WHERE uri_resource(:uri) = 'oxplow/turn' AND t.id = CAST(substr(uri_param(:uri, 'id'), 4) AS INTEGER)
         UNION ALL
         -- A request: the same, across its turns on the stream.
         SELECT 'request', NULL, rq.id,
@@ -78,9 +79,9 @@ loaders:
         SELECT 'snapshot', NULL, NULL,
                coalesce((SELECT 'snap:' || max(p.id) FROM v_snapshot p WHERE p.stream_id = n.stream_id AND p.id < n.id), ''),
                'snap:' || n.id
-        FROM res, v_snapshot n WHERE res.kind = 'oxplow/snapshot' AND n.id = CAST(res.id AS INTEGER)
+        FROM v_snapshot n WHERE uri_resource(:uri) = 'oxplow/snapshot' AND n.id = CAST(uri_param(:uri, 'id') AS INTEGER)
         UNION ALL
-        SELECT 'range', NULL, NULL, '', '' FROM res WHERE res.kind IS NULL
+        SELECT 'range', NULL, NULL, '', '' WHERE uri_resource(:uri) IS NULL
       ), chosen AS (
         SELECT CASE WHEN coalesce(:end, '') <> '' THEN 'range' ELSE d.subject END AS subject,
                CASE WHEN coalesce(:end, '') <> '' THEN NULL ELSE d.turn_row END AS turn_row,
@@ -143,6 +144,7 @@ loaders:
       WITH ends AS (
         SELECT 'from' AS role, :start_rev AS rev UNION ALL SELECT 'to', :end_rev
       ), shown AS (
+        -- Both ends' labels, folded to the one row below.
         SELECT role,
                CASE WHEN rev = '' THEN '(initial)'
                     WHEN rev = 'working' THEN 'working tree'
@@ -153,12 +155,14 @@ loaders:
       )
       SELECT CASE WHEN :subject = 'turn' THEN 'Turn' WHEN :subject = 'request' THEN 'Request'
                   WHEN :subject = 'snapshot' THEN 'Snapshot' ELSE 'Comparison' END AS what,
-             (SELECT label FROM shown WHERE role = 'from') AS from_label,
-             (SELECT label FROM shown WHERE role = 'to') AS to_label,
+             sh.from_label, sh.to_label,
              CASE WHEN :in_progress THEN CASE :subject
                   WHEN 'turn' THEN 'Turn is still running - diffing its start snapshot against the live working tree, which keeps changing until the turn ends.'
                   WHEN 'request' THEN 'Request is still running - diffing its start snapshot against the live working tree, which keeps changing until it ends.'
                   ELSE 'Diffing against the live working tree, which keeps changing.' END END AS note
+      FROM (SELECT max(CASE WHEN role = 'from' THEN label END) AS from_label,
+                   max(CASE WHEN role = 'to' THEN label END) AS to_label
+            FROM shown) sh
     params:
       subject:
         from: row.subject
@@ -208,13 +212,10 @@ loaders:
         from: row.range_change_id
   files:
     sql: |
-      WITH ch(base_revision, head_revision) AS (
-        SELECT base_revision, head_revision FROM v_change WHERE id = :range_change_id
-      )
-      SELECT path, status, (SELECT base_revision FROM ch) AS base_revision, (SELECT head_revision FROM ch) AS head_revision
-      FROM v_change_file
-      WHERE change_id = :range_change_id
-      ORDER BY path
+      SELECT f.path, f.status, c.base_revision, c.head_revision
+      FROM v_change_file f LEFT JOIN v_change c ON c.id = :range_change_id
+      WHERE f.change_id = :range_change_id
+      ORDER BY f.path
     params:
       range_change_id:
         from: row.range_change_id
