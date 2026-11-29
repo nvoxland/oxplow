@@ -16,19 +16,10 @@ export interface TabMenuInput {
   onActivate(id: string): void;
 }
 
-/** The tab's own entries (if any) followed by the universal Close, Close
- *  Other Tabs and Close Tabs to the Right. The close entries only appear when
- *  `onClose` is wired; the bulk ones are disabled when they have no targets.
- *  Closing the active tab with a bulk close falls the selection back to `tab`. */
-export function buildTabMenu(input: TabMenuInput): MenuItem[] | Promise<MenuItem[]> {
-  const { tab } = input;
-  const later = tab.menuAtOpen?.() ?? [];
-  if (later instanceof Promise) return later.then((atOpen) => withCloseItems(input, [...(tab.contextMenu ?? []), ...atOpen]));
-  return withCloseItems(input, [...(tab.contextMenu ?? []), ...later]);
-}
-
-function withCloseItems({ tab, bulkClosable, activeId, onClose, onActivate }: TabMenuInput, items: MenuItem[]): MenuItem[] {
-  if (!onClose) return items;
+/** Close the clicked tab or a batch of its neighbors. A batch that closes
+ *  the active tab selects the clicked tab. */
+export function buildTabMenu({ tab, bulkClosable, activeId, onClose, onActivate }: TabMenuInput): MenuItem[] {
+  if (!onClose) return [];
   // Close a batch through the single-tab close path, then, only if that swept
   // away the active tab, fall the selection back to the anchor.
   const closeMany = (ids: string[]): void => {
@@ -39,9 +30,7 @@ function withCloseItems({ tab, bulkClosable, activeId, onClose, onActivate }: Ta
   };
   const others = tabsToCloseOthers(bulkClosable, tab.id);
   const toRight = tabsToCloseRight(bulkClosable, tab.id);
-  if (items.length > 0) {
-    items.push({ id: "tab.close-sep", label: "", enabled: false, separator: true });
-  }
+  const items: MenuItem[] = [];
   if (tab.closable && !tab.pinned) {
     items.push({ id: "tab.close", label: "Close", enabled: true, run: () => onClose(tab.id) });
   }

@@ -10,7 +10,7 @@ import type { ShellKind } from "./shellChoice.js";
 export const SHELL_CONTRIBUTIONS = [
   /** The shown thread's tabs and their bodies (`WindowTab`, `TabBodies`). */
   "tabs",
-  /** A tab's menu: its own entries, its commands, Close… (`buildTabMenu`). */
+  /** A tab's menu: close, move, and show beside (`buildTabMenu`). */
   "tab menus",
   /** The streams and threads, and their menus and flows (`useStreamThreadMenus`). */
   "streams and threads",

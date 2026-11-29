@@ -43,8 +43,6 @@ function setup(
       extensions: (over.extensions ?? null) as never,
       sessionStatuses: { ses1: { status: "working" } } as never,
       harnesses: [],
-      liveTerminals: new Set<string>(),
-      offerDeps: { run: async () => null } as never,
       bookmarks: [],
       tabs: {
         sessions: over.sessions ? over.sessions() : { thr1: thread() },
@@ -59,9 +57,7 @@ function setup(
         pageTitles: over.pageTitles ?? {},
         setPageTitle: noop,
         dirtyTabs: over.dirtyTabs ?? {},
-        tabActions: {},
         editingSetterFor: () => noop,
-        actionsSetterFor: () => noop,
       },
       openers: { handleOpenPage: noop, handleNavigateInTab: noop, handleOpenDiffInTab: noop, openRefRef: { current: noop } },
       tabLabelByIdRef: { current: {} },

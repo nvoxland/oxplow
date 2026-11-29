@@ -199,7 +199,7 @@ export function useWindowCommands({
     return () => window.removeEventListener("keydown", handleKeyDown);
   }, [offers]);
 
-  return { whenContext, liveTerminals, personSpecs, offerCtx, offerDeps, offers };
+  return { whenContext, offers };
 }
 
 /** Whether a key press lands in a field that takes typed text: a shortcut

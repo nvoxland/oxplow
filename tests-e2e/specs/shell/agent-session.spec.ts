@@ -11,7 +11,7 @@ function setAgents(daemon: import("../../support/daemon.js").Daemon, on: string[
   return run(daemon, "oxplow.config.update", { level: "project", set });
 }
 
-test("an agent terminal has usable height when opened and restored", async ({ page }) => {
+test("a live agent terminal offers restart in its page menu and keeps its height after reload", async ({ page }) => {
   await load(page);
   await newSessionPage(page).locator('[data-node="start"]').getByRole("button", { name: "Start a new session", exact: true }).click();
   const terminal = page.getByTestId("viz-terminal");
@@ -20,6 +20,28 @@ test("an agent terminal has usable height when opened and restored", async ({ pa
     await expect.poll(async () => (await terminal.boundingBox())?.height ?? 0).toBeGreaterThan(200);
   };
   await hasSpace();
+  const tab = tabsWith(page, "oxplow:oxplow/agent_session?").first();
+  const menu = page.getByTestId("page-nav-menu");
+  const restart = page.getByTestId("menu-item-action-agent_terminal.restart");
+  await expect(async () => {
+    await menu.click();
+    await expect(page.getByTestId("menu-item-action-page-action-rename")).toBeVisible();
+    const visible = await restart.isVisible();
+    await page.keyboard.press("Escape");
+    expect(visible).toBe(true);
+  }).toPass({ timeout: 15_000 });
+  await tab.click({ button: "right" });
+  await expect(page.getByTestId("menu-item-tab.close-others")).toBeVisible();
+  await expect(page.getByText("Restart Terminal", { exact: true })).not.toBeVisible();
+  await expect(page.getByText("Rename…", { exact: true })).not.toBeVisible();
+  await page.keyboard.press("Escape");
+  await menu.click();
+  const restarted = page.waitForResponse((response) =>
+    response.url().endsWith("/ipc/run_command") &&
+    response.request().postDataJSON()?.id === "oxplow.agent_terminal.restart",
+  );
+  await restart.click();
+  expect((await restarted).ok()).toBe(true);
   await reload(page);
   await hasSpace();
 });
@@ -55,6 +77,10 @@ test("an ended terminal session says so and its tab closes it", async ({ page, d
   const tab = tabsWith(page, "oxplow:oxplow/agent_session?").first();
   await expect(tab).toBeVisible();
   await expect(page.getByTestId("terminal-ended")).toBeVisible();
+  await page.getByTestId("page-nav-menu").click();
+  await expect(page.getByTestId("menu-item-action-page-action-rename")).toBeVisible();
+  await expect(page.getByText("Restart Terminal", { exact: true })).not.toBeVisible();
+  await page.keyboard.press("Escape");
   const id = await tabUri(tab);
   await closeTab(page, id);
   await expect(tabOf(page, id)).not.toBeVisible();

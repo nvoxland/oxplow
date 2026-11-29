@@ -176,12 +176,12 @@ export function TabletShell({ win, host: given }: { win: ShellWindow; host?: Swi
  *  what it shows, the two read at once); on the tab already beside, Stop
  *  Showing Beside. */
 function withBeside(
-  items: MenuItem[] | Promise<MenuItem[]>,
+  items: MenuItem[],
   tab: WindowTab,
   besideId: string | null,
   activeId: string | null,
   setBeside: (id: string | null) => void,
-): MenuItem[] | Promise<MenuItem[]> {
+): MenuItem[] {
   const isBeside = tab.id === besideId;
   const item: MenuItem = {
     id: "tab.beside",
@@ -190,13 +190,13 @@ function withBeside(
     enabled: isBeside || tab.id !== activeId,
     run: () => setBeside(isBeside ? null : tab.id),
   };
-  return items instanceof Promise ? items.then((list) => [item, ...list]) : [item, ...items];
+  return [item, ...items];
 }
 
 /** A finger cannot drag a tab: its menu moves it a place left or right
  *  (Move Left / Move Right), never before a pinned session, as the desktop
  *  strip's drag does. */
-function withMoves(items: MenuItem[] | Promise<MenuItem[]>, tab: WindowTab, shown: WindowTab[], reorder: (ids: string[]) => void): MenuItem[] | Promise<MenuItem[]> {
+function withMoves(items: MenuItem[], tab: WindowTab, shown: WindowTab[], reorder: (ids: string[]) => void): MenuItem[] {
   const movable = (t: WindowTab | undefined) => !!t && t.closable && !t.pinned;
   if (!movable(tab)) return items;
   const ids = shown.map((t) => t.id);
@@ -206,7 +206,7 @@ function withMoves(items: MenuItem[] | Promise<MenuItem[]>, tab: WindowTab, show
     { id: "tab.move-left", label: "Move Left", enabled: movable(shown[at - 1]), run: () => reorder(moveToIndex(ids, tab.id, at - 1)) },
     { id: "tab.move-right", label: "Move Right", enabled: movable(shown[at + 1]), run: () => reorder(moveToIndex(ids, tab.id, at + 2)) },
   ];
-  return items instanceof Promise ? items.then((list) => [...list, ...moves]) : [...items, ...moves];
+  return [...items, ...moves];
 }
 
 /** One tab of the strip: a tap shows it, its × closes it, and a long press

@@ -487,10 +487,10 @@ without Enter, a swipe scrolls a shell back; a mouse gets no bar).
 
 ## When a session ends or goes away
 
-**Restart Terminal** is available in Quick Open while an agent terminal
-is shown and in the agent session tab's right-click menu, both only while
-a process runs in its pane (`agentTerminalLive`: the pane opened it and it
-has not ended, `useLiveTerminals` in `useTerminalSession.ts`). An ended
+**Restart Terminal** is available in the agent session page's ☰ menu
+and in Quick Open while that page is active. Both surfaces offer it while
+a process runs in its pane (`useTerminalLive` for the page and
+`agentTerminalLive` for Quick Open, from `useTerminalSession.ts`). An ended
 pane offers Start Again instead. `restart_agent_terminal` refuses when no
 PTY is registered for the session: no pane would follow the replacement,
 so it would start an agent nobody sees

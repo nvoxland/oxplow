@@ -58,7 +58,7 @@ export function CenterTabs({ tabs, activeId, onActivate, onClose, header, onReor
   // What the bulk closes may close: never a pinned tab.
   const bulkClosable = stripTabs.map((t) => ({ id: t.id, closable: t.closable && !t.pinned }));
 
-  const tabMenu = (tab: WindowTab): MenuItem[] | Promise<MenuItem[]> =>
+  const tabMenu = (tab: WindowTab): MenuItem[] =>
     buildTabMenu({ tab, bulkClosable, activeId, onClose, onActivate });
 
   useLayoutEffect(() => {

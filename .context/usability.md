@@ -569,7 +569,7 @@ markdown itself, nor edits it in a `<textarea>`.
   Undo toast: one click on its × runs `oxplow.agent_session.close`
   through `personCommands`, and Undo runs its inverse,
   `oxplow.agent_session.reopen`, which brings the tab back and resumes
-  the saved conversation. Rename… is on the tab's right-click menu; it sets
+  the saved conversation. Rename… is in the session page's ☰ menu; it sets
   oxplow's name for the session (the strip says so, and what clearing it
   falls back to — the harness's own name, shown as the placeholder), with
   an "Also rename it in <harness>" box only where the harness can.
@@ -639,12 +639,12 @@ directory and commit links silently ignored it. A new link kind
 gets the behaviour by being added to `linkRef`, not by growing
 another branch.
 
-## Open In ▸ on every path and URL
+## Open In ▸ for paths and URLs
 
-Every right-click menu of something the window knows as a file, a
-directory or a web URL has one **Open In ▸** submenu: a markdown link,
-a page's file or directory tab, the page ☰ menu, the editor, a stream
-row in the Navigator, a project row in the launcher, and a page's row
+A file, directory or web URL has one **Open In ▸** submenu in its
+page ☰ menu and in resource context menus. These include a markdown link,
+the editor, a stream row in the Navigator, a project row in the launcher,
+and a page's row
 that names a file, a directory or a web URL (`rowOpenInRef`: a `file`
 link, a `page` link to one, or a `diff-at` link whose newer side is the
 working copy, as the changes lists have). In the terminal, it is for the path or
@@ -671,8 +671,6 @@ surface calls it and adds nothing of its own.
 - **Terminal** runs `oxplow.terminal.open { stream, dir }` and shows the
   new terminal.
 - A failure goes to the error toast (`recordOpError`).
-- A tab builds its Open In as its menu opens (`WindowTab.menuAtOpen`), so
-  it reads the window as it is then.
 - **Extensions add links.** `links:` (a pattern and a URI) make text a
   link in the terminal and markdown, with the same menu
   ([extensions-manifest.md](./extensions-manifest.md) `links`).
@@ -681,7 +679,7 @@ surface calls it and adds nothing of its own.
   other commands keep their own groups): [extensions-slots.md](./extensions-slots.md)
   "Links: `url` and `path`".
 
-## Git ▸ on every file and folder
+## Git ▸ for files and folders
 
 Beside Open In ▸, the same menus of a working-copy file or folder
 (not the repository root, not a file at a revision or on another

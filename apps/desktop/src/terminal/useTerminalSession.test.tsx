@@ -1,5 +1,5 @@
-import { afterAll, afterEach, expect, mock, test } from "bun:test";
-import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
+import { afterAll, afterEach, expect, mock, spyOn, test } from "bun:test";
+import { act, cleanup, fireEvent, render, renderHook, waitFor } from "@testing-library/react";
 import type { Terminal } from "@xterm/xterm";
 
 // A terminal's session: opened at the surface's size and replayed into
@@ -151,6 +151,34 @@ test("a session is live while its process runs, and not once it ends or the pane
   await waitFor(() => expect(live.result.current).toBe(true));
   unmount();
   expect(live.result.current).toBe(false);
+});
+
+test("the agent session page offers Restart Terminal only while its process runs", async () => {
+  const { PageMenu } = await import("../tabs/PageMenu.js");
+  const { personCommands } = await import("../personCommands.js");
+  const run = spyOn(personCommands, "run").mockResolvedValue(null);
+  try {
+    const view = render(<PageMenu ask={{ ref: `${AGENT}#mode=terminal` }} buttonStyle={{}} />);
+    const menu = () => fireEvent.click(view.getByTestId("page-nav-menu"));
+    const restart = "menu-item-action-agent_terminal.restart";
+    menu();
+    await view.findByTestId("menu-item-page-add-to-context");
+    expect(view.queryByTestId(restart)).toBeNull();
+
+    const { result } = renderHook(() => useTerminalSession(AGENT, { shown: true, startOnActivate: true }));
+    act(() => void result.current.attach(fakeTerm().term));
+    fireEvent.click(await view.findByTestId(restart));
+    expect(run).toHaveBeenCalledWith("Restart Terminal", "oxplow.agent_terminal.restart", { uri: AGENT });
+    await waitFor(() => expect(view.getByTestId("page-nav-menu").getAttribute("aria-expanded")).toBe("false"));
+
+    menu();
+    await view.findByTestId(restart);
+    act(() => listener({ sessionId: "term-1", message: JSON.stringify({ type: "exit", exitCode: 0 }) }));
+    expect(view.queryByTestId(restart)).toBeNull();
+    expect(view.getByTestId("menu-item-page-add-to-context")).toBeTruthy();
+  } finally {
+    run.mockRestore();
+  }
 });
 
 test("an attached agent follows a restarted PTY", async () => {

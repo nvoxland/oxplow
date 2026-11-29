@@ -15,6 +15,9 @@ import type { CommandEntry } from "../components/quickOpenResults.js";
 import { usePopoverDismiss } from "../components/usePopoverDismiss.js";
 import type { PageAction } from "../kit/actions.js";
 import type { MenuItem, MenuPosition } from "../menu.js";
+import { personCommands } from "../personCommands.js";
+import { useTerminalLive } from "../terminal/useTerminalSession.js";
+import { identityOf, isUriOfType } from "../uri/uri.js";
 import { pageMenuItems, type OpenWithProps, type PagePanel } from "./pageMenuItems.js";
 import type { TabRef } from "./tabState.js";
 import { gitItemFor } from "../gitMenu.js";
@@ -39,6 +42,8 @@ const MENU_WIDTH = 240;
 
 export function PageMenu({ actions, ask, label, openWith, seeAlso, backlinks, outbound, pin, buttonStyle }: PageMenuProps) {
   const offersFor = useRefOffers();
+  const terminalUri = ask && isUriOfType(ask.ref, "oxplow/agent_session") ? identityOf(ask.ref) : null;
+  const terminalLive = useTerminalLive(terminalUri);
   const [at, setAt] = useState<MenuPosition | null>(null);
   // The commands about the page's ref that apply now: asked when the menu
   // opens (the page's state may have changed since it last did).
@@ -57,7 +62,13 @@ export function PageMenu({ actions, ask, label, openWith, seeAlso, backlinks, ou
     ? mergeGroupOffers([own, git].filter((i): i is MenuItem => i !== null), offers)
     : { items: [], rest: offers };
   const items = pageMenuItems({
-    actions,
+    actions: terminalUri && terminalLive
+      ? [...(actions ?? []), {
+          id: "agent_terminal.restart",
+          label: "Restart Terminal",
+          run: () => void personCommands.run("Restart Terminal", "oxplow.agent_terminal.restart", { uri: terminalUri }),
+        }]
+      : actions,
     context: ask
       ? { add: () => void addToContext({ uri: ask.ref, label }) }
       : undefined,

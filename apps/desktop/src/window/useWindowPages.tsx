@@ -3,7 +3,6 @@ import { withViewParams } from "../tabs/pageRefs.js";
 import { navigate as sessionNavigate, type Session } from "../tabs/session.js";
 import type { AgentSessionRow } from "../agentSessions.js";
 import type { Stream, Thread } from "../api.js";
-import type { OfferDeps } from "../commandOffers.js";
 import type { Extension, HarnessListing } from "../tauri-bridge/generated/bindings.js";
 import type { WindowTab } from "./windowTab.js";
 import type { useWindowOpeners } from "./useWindowOpeners.js";
@@ -11,8 +10,8 @@ import type { useWindowTabs } from "./useWindowTabs.js";
 import { sessionLabel } from "../agentKinds.js";
 import { type AgentStatusEntry, type SqlCell } from "../api.js";
 import { type DiffSpec } from "../components/Diff/DiffPane.js";
+import { isAllowedExternalUrl } from "../external-url-allowlist.js";
 import { recordOpError } from "../opErrors.js";
-import { openInForRef, withLinkOffers } from "../openIn.js";
 import { MissingPage } from "../pages/MissingPage.js";
 import { PageFileView } from "../pages/PageFileView.js";
 import { PartNotAPage } from "../pages/PartNotAPage.js";
@@ -42,10 +41,6 @@ export interface WindowPagesOptions {
   /** Each agent session's status, by session id. */
   sessionStatuses: Record<string, AgentStatusEntry>;
   harnesses: HarnessListing[];
-  /** The agent terminals running now: Restart Terminal is offered for these. */
-  liveTerminals: ReadonlySet<string>;
-  /** How the window runs a command (Restart Terminal). */
-  offerDeps: OfferDeps;
   /** The thread's bookmarks: a page's star says where it is starred. */
   bookmarks: ReturnType<typeof useBookmarks>;
   tabs: Pick<
@@ -61,9 +56,7 @@ export interface WindowPagesOptions {
     | "pageTitles"
     | "setPageTitle"
     | "dirtyTabs"
-    | "tabActions"
     | "editingSetterFor"
-    | "actionsSetterFor"
   >;
   openers: Pick<ReturnType<typeof useWindowOpeners>, "handleOpenPage" | "handleNavigateInTab" | "handleOpenDiffInTab" | "openRefRef">;
   /** Each tab's label as drawn, for the page-visit history. */
@@ -82,8 +75,6 @@ export function useWindowPages({
   extensions,
   sessionStatuses,
   harnesses,
-  liveTerminals,
-  offerDeps,
   bookmarks,
   tabs: windowTabState,
   openers,
@@ -101,9 +92,7 @@ export function useWindowPages({
     pageTitles,
     setPageTitle,
     dirtyTabs,
-    tabActions,
     editingSetterFor,
-    actionsSetterFor,
   } = windowTabState;
   const { handleOpenPage, handleNavigateInTab, handleOpenDiffInTab, openRefRef } = openers;
   const selectedThreadId = selectedThread?.id ?? null;
@@ -269,8 +258,7 @@ export function useWindowPages({
         },
         title: registeredTitle,
         setEditing: isCurrent ? editingSetterFor(tabId) : undefined,
-        setTabActions: isCurrent ? actionsSetterFor(tabId) : undefined,
-        ask: parseUri(ref.id) ? { ref: ref.id } : undefined,
+        ask: parseUri(ref.id) || isAllowedExternalUrl(ref.id) ? { ref: ref.id } : undefined,
         bookmark: {
           visibilityScope: bookmarkScope,
           other: elsewhere ? { visibilityScope: elsewhere.visibilityScope } : null,
@@ -329,24 +317,6 @@ export function useWindowPages({
         tab.label = registeredTitle;
       }
       if (isCurrent && dirtyTabs[tabId]) tab.dirty = true;
-      // The page's actions are its tab's menu (ahead of the strip's own).
-      const pageActions = isCurrent ? tabActions[tabId] : undefined;
-      if (pageActions) {
-        tab.contextMenu = [
-          ...(tab.contextMenu ?? []),
-          ...pageActions.map((a) => ({ id: a.id, label: a.label, enabled: !a.disabled, run: () => void a.run() })),
-        ];
-      }
-      // A file's, a directory's or a web page's tab: Open In ▸ (`openIn.ts`)
-      // and a file's or folder's Git ▸ (`gitMenu.ts`).
-      tab.menuAtOpen = () => {
-        const elsewhere = openInForRef(ref.id);
-        return withLinkOffers(elsewhere ? [elsewhere] : [], ref.id).then((items) =>
-          // The tab's page menu has the ref's other commands; the tab adds
-          // only its Open In ▸ and Git ▸.
-          items.filter((i) => i.id === "open-in" || i.id === "git"),
-        );
-      };
       // An agent session's tab: its harness's logo and its status dot.
       if (typeOf(ref.id) === "oxplow/agent_session") {
         const sessionId = paramOf(ref.id, "id") ?? "";
@@ -356,15 +326,6 @@ export function useWindowPages({
         tab.agentStatus = status?.status ?? "waiting";
         tab.question = status?.question;
         tab.icon = session ? harnesses.find((h) => h.id === session.harness)?.icon : undefined;
-        tab.contextMenu = [
-          ...(tab.contextMenu ?? []),
-          {
-            id: "agent_terminal.restart",
-            label: "Restart Terminal",
-            enabled: liveTerminals.has(ref.id),
-            run: () => void offerDeps.run("Restart Terminal", "oxplow.agent_terminal.restart", { uri: ref.id }),
-          },
-        ];
         if (session && !registeredTitle) tab.label = session.displayName || sessionLabel(harnesses, session);
       }
       tab.render = () => (
@@ -383,7 +344,6 @@ export function useWindowPages({
     selectedThread,
     selectedThreadSessions,
     sessionStatuses,
-    liveTerminals,
     harnesses,
     stream,
     selectedThreadId,
@@ -400,9 +360,6 @@ export function useWindowPages({
     setPageTitle,
     dirtyTabs,
     editingSetterFor,
-    tabActions,
-    offerDeps,
-    actionsSetterFor,
     openTab,
     bookmarks,
     extensions,

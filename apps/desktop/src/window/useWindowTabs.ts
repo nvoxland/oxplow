@@ -3,7 +3,6 @@ import type { Stream, ThreadState } from "../api.js";
 import type { AgentSessionRow } from "../agentSessions.js";
 import { isDirty } from "../editor/buffers.js";
 import { buffers } from "../editor/openFiles.js";
-import type { PageAction } from "../kit/actions.js";
 import { logUi } from "../logger.js";
 import { newThreadOpening } from "../newThreadSession.js";
 import { liveItemsOf } from "../tabs/liveOrigin.js";
@@ -101,27 +100,6 @@ export function useWindowTabs({ selectedThreadId, stream, threadStates, selected
     editingSettersRef.current[tabId] = set;
     return set;
   }, []);
-  // Per-tab page actions (`useTabActions`): a page's actions are its tab's
-  // right-click menu too. One setter per tab, kept.
-  const [tabActions, setTabActionsState] = useState<Record<string, readonly PageAction[]>>({});
-  const actionSettersRef = useRef<Record<string, (actions: readonly PageAction[] | null) => void>>({});
-  const actionsSetterFor = useCallback((tabId: string) => {
-    const known = actionSettersRef.current[tabId];
-    if (known) return known;
-    const set = (actions: readonly PageAction[] | null) =>
-      setTabActionsState((prev) => {
-        if (!actions) {
-          if (!(tabId in prev)) return prev;
-          const next = { ...prev };
-          delete next[tabId];
-          return next;
-        }
-        return { ...prev, [tabId]: actions };
-      });
-    actionSettersRef.current[tabId] = set;
-    return set;
-  }, []);
-
   // Each thread's tabs as the pages they show now, in strip order.
   const threadPageTabs = useMemo(
     () => Object.fromEntries(Object.entries(sessions).map(([thread, session]) => [thread, refsOf(session)])),
@@ -323,8 +301,6 @@ export function useWindowTabs({ selectedThreadId, stream, threadStates, selected
     tabSavesRef,
     tabFindsRef,
     editingSetterFor,
-    tabActions,
-    actionsSetterFor,
     threadPageTabs,
     centerActive,
     pageTabsForActiveThread,

@@ -28,7 +28,7 @@ import { VizActionRunnerContext } from "../viz/vizActionRunner.js";
 import { useTabVisible } from "../tabs/TabVisible.js";
 import { usePageRunsStore, usePageRunWith, type PageKey, type PageRuns } from "../pageRuns.js";
 import { Page } from "../tabs/Page.js";
-import { useOptionalPageNavigation, usePageTitle, useTabActions } from "../tabs/PageNavigationContext.js";
+import { useOptionalPageNavigation, usePageTitle } from "../tabs/PageNavigationContext.js";
 import type { TabRef } from "../tabs/tabState.js";
 import type { Node, PageParam, PageRun, SqlCell } from "../tauri-bridge/generated/bindings.js";
 import { PageRail, PageRailTree, railTreeLast, switchSections } from "./PageRail.js";
@@ -172,7 +172,6 @@ export function PageHost({ pageKey, runs, focus = null, onOpenPage, onChange, re
         }))
       : []),
   ];
-  useTabActions(pageActions);
 
   // What an agent asking "what am I looking at" (`get_open_page`) reads:
   // the open run and the node landed on, under the id the tab shows.

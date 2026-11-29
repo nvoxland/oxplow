@@ -194,8 +194,6 @@ export function App() {
     tabSavesRef,
     tabFindsRef,
     editingSetterFor,
-    tabActions,
-    actionsSetterFor,
     centerActive,
     pageTabsForActiveThread,
     effectiveCenterActive,
@@ -483,7 +481,7 @@ export function App() {
   useEffect(() => visitTimerRef.current?.setVisible(windowVisible), [windowVisible]);
   // The window's commands: what their `when` reads, the person's offers,
   // and the keyboard shortcuts that run them.
-  const { liveTerminals, offerDeps, offers } = useWindowCommands({
+  const { offers } = useWindowCommands({
     stream,
     selectedThread,
     workspaceContext,
@@ -591,8 +589,6 @@ export function App() {
     extensions,
     sessionStatuses,
     harnesses,
-    liveTerminals,
-    offerDeps,
     bookmarks,
     tabs: {
       sessions,
@@ -606,9 +602,7 @@ export function App() {
       pageTitles,
       setPageTitle,
       dirtyTabs,
-      tabActions,
       editingSetterFor,
-      actionsSetterFor,
     },
     openers: { handleOpenPage, handleNavigateInTab, handleOpenDiffInTab, openRefRef },
     tabLabelByIdRef,

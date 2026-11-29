@@ -161,18 +161,16 @@ test("an `open` page action is offered by `when` and opens the URI the press ans
   await absent.findByTestId("page-file");
   expect(absent.queryByTestId("action-page-action-current")).toBeNull();
   cleanup();
-  // In a tab the page's actions go to its nav bar's ☰ (`setTabActions`).
   const opened: string[] = [];
-  let tabActions: readonly { id: string; run(): void }[] = [];
-  render(
-    <PageNavigationContext.Provider value={{ navigate() {}, goBack() {}, goForward() {}, canGoBack: false, canGoForward: false, openRef: (ref) => opened.push(ref), setTabActions: (a) => (tabActions = a ?? []) }}>
+  const view = render(
+    <PageNavigationContext.Provider value={{ navigate() {}, goBack() {}, goForward() {}, canGoBack: false, canGoForward: false, openRef: (ref) => opened.push(ref) }}>
       <PageActionContext.Provider value={press}>
         <PageHost pageKey={key} runs={withRow("oxplow:oxplow/file?path=a.rs")} />
       </PageActionContext.Provider>
     </PageNavigationContext.Provider>,
   );
-  await waitFor(() => expect(tabActions.map((a) => a.id)).toContain("page-action-current"));
-  act(() => tabActions.find((a) => a.id === "page-action-current")!.run());
+  fireEvent.click(await view.findByTestId("page-nav-menu"));
+  fireEvent.click(await view.findByTestId("menu-item-action-page-action-current"));
   await waitFor(() => expect(opened).toEqual(["oxplow:oxplow/file?path=a.rs"]));
   expect(calls).toEqual([["run-1", null, "current", null, null, null, null, false]]);
 });

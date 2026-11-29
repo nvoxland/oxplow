@@ -293,8 +293,8 @@ in `PageFileView` / `PageHost`; the desktop reads every page from a
 page file. A pinned renderer's tab
 (`pinned: true`, the agent session) is pinned; an agent session's tab also
 draws its harness's logo, its status dot and what it waits on, from the
-window's session list and statuses (`centerTabs`), and a page's actions
-(`useTabActions`, `setTabActions`) are its tab's right-click menu. Page memory (history state, scroll) is scoped by
+window's session list and statuses (`centerTabs`). Page memory (history
+state, scroll) is scoped by
 `keyIdentityOf` for a page or metric, and `resource:<resource>`
 otherwise. A tab's label and icon come from `recordedPageKind(ref)` /
 `kindForTabId`: a route's page id, else the URI's resource
@@ -1298,6 +1298,10 @@ menu (Add Selection to Context).
    open their panel under the ☰ (`page-nav-backlinks-popover`,
    `page-nav-outbound-popover`, `page-pin-menu`) rather than a submenu.
 
+The tab strip right-click menu manages tabs. It closes tabs and, on
+tablet, moves them or shows them beside the active tab. Page and
+resource operations live in the nav bar.
+
 An item may draw an icon (`MenuItem.icon`, a name in `src/icons.ts`'s
 `ICONS`) before its label; a bar button with one (`PageAction.icon`) is
 the icon alone, its label the hover (`title`) and its accessible name.
@@ -2021,9 +2025,10 @@ is `open`.
   skip them, and the cap never counts or evicts them; `reconcileSessionTabs`
   keeps them in step with the open `agent_session` rows (`setStrip`).
   Their nav bar has no Back/Forward. Their × runs
-  `oxplow.agent_session.close` with an Undo toast; the right-click menu
-  adds Rename…. When no tab is active, a thread shows its home tab — its
-  first session's, else the picker (`homeTabOf`, `HOME_TAB`).
+  `oxplow.agent_session.close` with an Undo toast. The page menu offers
+  Rename… and, while the terminal is running, Restart Terminal. When no
+  tab is active, a thread shows its home tab — its first session's, else
+  the picker (`homeTabOf`, `HOME_TAB`).
 - `closeOrGoBackPageTab` (a deleted knowledge page or task) is `dropCurrent`.
 
 The rule for new pages: a page is a `pages/<slug>.yaml` file (see "Adding a
