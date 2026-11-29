@@ -7,9 +7,11 @@
 -- epics, by priority.
 WITH items AS (
   SELECT t.id AS thread_id, w.uri, w.title, w.native_id, w.parent_uri, w.rank, w.created_at,
-         w.state = 'todo' AND NOT EXISTS (
-           SELECT 1 FROM ref('oxplow/task_link') l JOIN ref('oxplow/task') b ON b.uri = l.from_uri
-           WHERE l.link_type = 'blocks' AND l.to_uri = w.uri AND b.state NOT IN ('done', 'canceled')) AS ready,
+         -- An open blocker set read once per statement (an uncorrelated
+         -- NOT IN): a NOT EXISTS per item reran the link view for each.
+         w.state = 'todo' AND w.uri NOT IN (
+           SELECT l.to_uri FROM ref('oxplow/task_link') l JOIN ref('oxplow/task') b ON b.uri = l.from_uri
+           WHERE l.link_type = 'blocks' AND l.to_uri IS NOT NULL AND b.state NOT IN ('done', 'canceled')) AS ready,
          EXISTS (SELECT 1 FROM ref('oxplow/task') c WHERE c.parent_uri = w.uri AND c.assignee = w.assignee) AS is_epic
   FROM ref('oxplow/task') w JOIN ref('thread') t ON t.uri = w.assignee),
 -- Each item carries its thread's head: the first ready one, and whether it is an epic.
@@ -41,9 +43,9 @@ pool AS (
            WHEN 'urgent' THEN 0 WHEN 'high' THEN 1 WHEN 'low' THEN 3 ELSE 2 END AS urgency
   FROM ref('oxplow/task') p
   WHERE p.assignee IS NULL AND p.state = 'todo'
-    AND NOT EXISTS (
-      SELECT 1 FROM ref('oxplow/task_link') l JOIN ref('oxplow/task') b ON b.uri = l.from_uri
-      WHERE l.link_type = 'blocks' AND l.to_uri = p.uri AND b.state NOT IN ('done', 'canceled'))
+    AND p.uri NOT IN (
+      SELECT l.to_uri FROM ref('oxplow/task_link') l JOIN ref('oxplow/task') b ON b.uri = l.from_uri
+      WHERE l.link_type = 'blocks' AND l.to_uri IS NOT NULL AND b.state NOT IN ('done', 'canceled'))
     AND p.uri NOT IN (SELECT parent_uri FROM ref('oxplow/task') WHERE parent_uri IS NOT NULL))
 SELECT thread_id, uri, title, native_id, CAST(role AS TEXT) AS role,
        CAST(row_number() OVER (PARTITION BY thread_id ORDER BY role = 'child', rank IS NULL, rank, created_at) AS INTEGER) AS ord

@@ -136,6 +136,33 @@ live view; `materialize: on_change` would recompute on every task edit
 for a read that's cheap enough as is. Revisit when a What Deviated slot
 read shows up in a profile.
 
+## The task stack stays live (measured 2026-11-28)
+
+Every task dataset (the ready queue, `thread_tasks`, `commit_task`, the
+badges) reads `v_oxplow_task`, which rebuilds each task from the model tables.
+Single reads on this repo's 2,022 tasks, through `oxplow_query_sql` (its
+`v_tool_call.duration_ms`, about 7 ms of it the call itself):
+
+| Read | Time |
+|---|---|
+| `v_oxplow_task` | 18 ms |
+| `v_oxplow_thread_tasks` | 144 ms |
+| `v_oxplow_commit_task` | 127 ms |
+| `v_oxtask_ready_queue`, before | 272 ms |
+| `v_oxtask_ready_queue`, after | 107 ms |
+
+- **The cost was a correlated subquery over a view.** The ready queue's
+  blocker test was a `NOT EXISTS` per task over `v_oxplow_task_link` joined
+  to `v_oxplow_task`. A view has no index, so each task's test rebuilt both:
+  197 ms for the pool's 116 tasks. As an uncorrelated `uri NOT IN (SELECT
+  to_uri …)` SQLite builds the set once, with an index: 12 ms. (It filters
+  `to_uri IS NOT NULL`: one NULL in a `NOT IN` list makes every row fail.)
+- **`v_oxplow_task` isn't stored.** `materialize: on_change` refills after
+  its inputs go quiet, so a read right after a task write would see the old
+  task, and agents and pages read a task as soon as they change it;
+  `incremental` takes only append-only inputs. At 18 ms a read, the cost is
+  in how its readers look rows up in it, which a query shape fixes.
+
 ## The cube decision at 7.1 M facts (P4.4-09-29)
 
 Measured before `metric_grid()` (P4.5) builds on the engine: the harness on a
