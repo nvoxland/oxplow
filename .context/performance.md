@@ -169,6 +169,21 @@ Same rows in both. `review_plan_tests` guards both causes in the plan
 The arms each took 1 to 3 ms run alone with literal values; only the
 correlated plan showed the walk. Read the plan of the view as it is read.
 
+`findings`' analyzer arm was the larger cost. It joined a change to its
+request's latest static-analysis observation on `o.seq = (SELECT max(seq) …)`
+alone, but `request_observation`'s key starts with `request_id`, so the plan
+scanned every observation once per changed hunk: 6.4 s for the 13-file
+change, 57 s for the 55-file one. Reading the latest `seq` first and the
+observation by `(request_id, seq)`: 22 ms and 86 ms, the same rows (checked
+with findings written into a copy of the database). `review_plan_tests`
+refuses the scan.
+
+The whole review read (`v_oxplow_review_signal_shown` for one change) on the
+live database after both: 1.3 s for 13 files, 1.7 s for 55 (it timed out at
+5 s before). Nothing in the chain is stored: its depth (62 view references)
+cost nothing; two plans did. `scope` still reads `v_oxplow_deviation` whole
+(about 0.4 s a read).
+
 ## The task stack stays live (measured 2026-11-28)
 
 Every task dataset (the ready queue, `thread_tasks`, `commit_task`, the

@@ -182,3 +182,31 @@ async fn a_changes_facts_look_each_winner_up_once_from_the_path() {
         lines.join("\n")
     );
 }
+
+/// A change's analyzer findings come from its request's latest
+/// static-analysis observation, looked up by the request
+/// (`request_observation`'s key starts with `request_id`). Matched on `seq`
+/// alone, the plan scanned every observation once per changed hunk: 6.4 s
+/// for a 13-file change on this repo, 57 s for a 55-file one.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_changes_analyzer_findings_look_the_observation_up_by_its_request() {
+    let f = crate::test_fixtures::services_with_thread().await;
+    many_changes(&f.svc, 300).await;
+    let lines = plan(
+        &f.svc,
+        "SELECT * FROM v_oxplow_review_signal_findings WHERE change_id = 7",
+    )
+    .await;
+    let scans: Vec<&String> = lines
+        .iter()
+        .filter(|l| {
+            let l = l.trim_start();
+            l == "SCAN o" || l.starts_with("SCAN request_observation")
+        })
+        .collect();
+    assert!(
+        scans.is_empty(),
+        "the findings scan every observation {scans:?}:\n{}",
+        lines.join("\n")
+    );
+}

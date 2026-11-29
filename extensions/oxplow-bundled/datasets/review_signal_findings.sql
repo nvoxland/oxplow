@@ -27,18 +27,21 @@ facts AS (
 -- A request's latest static-analysis observation, looked up by its
 -- request: a window over every change's observations would rank them all
 -- before the read narrowed to one change.
+-- The latest `seq` comes first and the observation is read by its key's
+-- `request_id`: joined on `seq` alone, the plan scanned every observation
+-- once per changed hunk (seconds for one change; `review_plan_tests`).
 findings AS (
   SELECT c.id AS change_id, json_extract(x.value, '$.path') AS path,
          json_extract(x.value, '$.line') AS line,
          json_extract(x.value, '$.rule') AS rule,
          json_extract(x.value, '$.severity') AS severity,
          json_extract(x.value, '$.message') AS message
-  FROM ref('change') c
-  JOIN ref('request_observation') o ON o.seq = (
-    SELECT max(o2.seq) FROM ref('request_observation') o2
-     WHERE o2.request_id = CAST(c.target AS INTEGER) AND o2.kind = 'static-analysis')
+  FROM (SELECT c.id, CAST(c.target AS INTEGER) AS request_id,
+               (SELECT max(o2.seq) FROM ref('request_observation') o2
+                 WHERE o2.request_id = CAST(c.target AS INTEGER) AND o2.kind = 'static-analysis') AS seq
+          FROM ref('change') c WHERE c.kind = 'request' AND c.status = 'done') c
+  CROSS JOIN ref('request_observation') o ON o.request_id = c.request_id AND o.seq = c.seq
   , json_each(o.payload_json, '$.findings') AS x
-  WHERE c.kind = 'request' AND c.status = 'done'
 )
 SELECT DISTINCT facts.change_id, 'oxplow/review_signal_findings' AS source, 'code' AS area,
        'lint-' || coalesce(facts.rule, facts.measure_key) AS signal,
