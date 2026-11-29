@@ -449,11 +449,7 @@ fn column_hint(conn: &rusqlite::Connection, sql: &str, column: &str) -> Option<S
             let stmt = conn
                 .prepare(&format!("SELECT * FROM \"{v}\" LIMIT 0"))
                 .ok()?;
-            let cols = stmt
-                .column_names()
-                .into_iter()
-                .map(str::to_string)
-                .collect();
+            let cols = stmt.column_names().map(str::to_string).collect();
             Some((v, cols))
         })
         .collect();
@@ -1059,11 +1055,7 @@ fn run_read_only(
     });
 
     let result = (|| {
-        let columns: Vec<String> = stmt
-            .column_names()
-            .into_iter()
-            .map(str::to_string)
-            .collect();
+        let columns: Vec<String> = stmt.column_names().map(str::to_string).collect();
         let mut rows_out = Vec::new();
         let mut truncated = false;
         let mut rows = stmt.raw_query();

@@ -175,11 +175,7 @@ fn execute(tx: &Connection, batch: &[Statement]) -> Result<Answer, StoreError> {
                 answer.rows.push(Vec::new());
                 continue;
             }
-            let names: Vec<String> = prepared
-                .column_names()
-                .into_iter()
-                .map(str::to_string)
-                .collect();
+            let names: Vec<String> = prepared.column_names().map(str::to_string).collect();
             let mut rows = Vec::new();
             let mut cursor = prepared
                 .query(rusqlite::params_from_iter(params))

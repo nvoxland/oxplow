@@ -35,22 +35,24 @@ loaders:
           AND (coalesce(:severity, '') = '' OR s.severity = :severity)
           AND (coalesce(:source, '') = '' OR s.source = :source)
       ),
-      f AS (
-        SELECT path, min(rank) AS rank,
-               trim(CASE WHEN sum(rank = 1) > 0 THEN printf('%d high', sum(rank = 1)) ELSE '' END
-                    || CASE WHEN sum(rank = 1) > 0 AND sum(rank = 2) > 0 THEN ', ' ELSE '' END
-                    || CASE WHEN sum(rank = 2) > 0 THEN printf('%d medium', sum(rank = 2)) ELSE '' END) AS counts
-        FROM s GROUP BY path
+      w AS (
+        -- The file's counts by a window, so `s` is read once.
+        SELECT s.*, min(rank) OVER file AS file_rank,
+               sum(rank = 1) OVER file AS highs, sum(rank = 2) OVER file AS mediums
+        FROM s WINDOW file AS (PARTITION BY path)
       )
-      SELECT coalesce(s.path, 'The whole change') || CASE WHEN f.counts <> '' THEN ' · ' || f.counts ELSE '' END AS file,
-             s.path, s.line, s.severity,
-             CASE s.severity WHEN 'high' THEN 'danger' WHEN 'medium' THEN 'warning' END AS tone,
-             s.lines, s.related_shown AS related,
-             s.signal, s.title, s.why, s.source, s.area,
+      SELECT coalesce(w.path, 'The whole change')
+               || CASE WHEN w.highs + w.mediums > 0 THEN ' · ' || trim(
+                    CASE WHEN w.highs > 0 THEN printf('%d high', w.highs) ELSE '' END
+                    || CASE WHEN w.highs > 0 AND w.mediums > 0 THEN ', ' ELSE '' END
+                    || CASE WHEN w.mediums > 0 THEN printf('%d medium', w.mediums) ELSE '' END) ELSE '' END AS file,
+             w.path, w.line, w.severity,
+             CASE w.severity WHEN 'high' THEN 'danger' WHEN 'medium' THEN 'warning' END AS tone,
+             w.lines, w.related_shown AS related,
+             w.signal, w.title, w.why, w.source, w.area,
              c.base_revision, c.head_revision
-      FROM s JOIN f ON f.path IS s.path
-      JOIN v_change c ON c.id = s.change_id
-      ORDER BY f.rank, s.path IS NULL DESC, s.path, s.rank, s.line, s.title
+      FROM w JOIN v_change c ON c.id = w.change_id
+      ORDER BY w.file_rank, w.path IS NULL DESC, w.path, w.rank, w.line, w.title
 view:
   from: signals
   viz: table

@@ -1716,8 +1716,8 @@ doesn't help): that CTE is computed for every change first. `v_change_fact`
   sites (`KEPT`): a new site fails, a fixed one must leave the list. The
   extension skill's `loaders.md` says it to authors. One such shape (a CTE in
   one `UNION ALL` arm and in `NOT EXISTS` in the other, over deep views) is also
-  what SQLite 3.54.1 refuses with "no such table" (why rusqlite is held at 0.39:
-  the root `Cargo.toml`'s pin).
+  what SQLite 3.54.1 refuses with "no such table": next-task and Change Review's
+  signals did, and read once they prepare.
 - The guard is `review_plan_tests`: it reads the plan of `v_change_fact` and of
   `v_oxplow_review_signal_shown` (and each source on its own) for one change
   among 300 and refuses a `SCAN` of any per-change table. A new review source

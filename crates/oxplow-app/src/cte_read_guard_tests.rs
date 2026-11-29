@@ -39,10 +39,6 @@ const KEPT: &[(&str, &str)] = &[
         "epic×2, grouped×3",
     ),
     (
-        "extensions/oxplow-bundled/pages/change-review-signals.yaml#signals",
-        "s×2",
-    ),
-    (
         "extensions/oxplow-bundled/pages/metrics-recorded.yaml#metrics",
         "pts×2",
     ),
