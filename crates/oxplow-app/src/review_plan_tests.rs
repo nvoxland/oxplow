@@ -139,3 +139,46 @@ async fn reading_one_changes_facts_scans_no_change_table() {
         lines.join("\n")
     );
 }
+
+/// A change's facts pick each path's winning capture with one lookup per
+/// (change, path, producer), each arm of it starting from the path:
+/// - the lookup is computed once a row in each arm of the UNION: a lookup
+///   that returned a packed string read at several places was repeated at
+///   each (five times), one that returns the capture id is read twice;
+/// - the delta arm starts from the path's snapshot rows, the asserted arm
+///   from the path's facts, never from every capture of the producer (this
+///   repo has over a thousand delta captures a producer).
+///
+/// On this repo's database a 55-file change read in 6.7 s before, 1.0 s after.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_changes_facts_look_each_winner_up_once_from_the_path() {
+    let f = crate::test_fixtures::services_with_thread().await;
+    many_changes(&f.svc, 300).await;
+    let lines = plan(&f.svc, "SELECT * FROM v_change_fact WHERE change_id = 7").await;
+    let walks: Vec<&String> = lines
+        .iter()
+        .filter(|l| {
+            let l = l.trim_start();
+            l == "SEARCH c USING INDEX idx_metric_capture_stream_producer_snapshot (stream_id=? AND producer=?)"
+                || l == "SEARCH c USING INDEX idx_metric_capture_stream_producer_snapshot (stream_id=? AND producer=? AND snapshot_id<?)"
+        })
+        .collect();
+    assert!(
+        walks.is_empty(),
+        "an arm walks every capture of a producer {walks:?}:\n{}",
+        lines.join("\n")
+    );
+    let mut copies: std::collections::BTreeMap<&str, usize> = Default::default();
+    for l in &lines {
+        let l = l.trim_start();
+        if l.starts_with("CORRELATED SCALAR SUBQUERY") {
+            *copies.entry(l).or_default() += 1;
+        }
+    }
+    let repeated: Vec<_> = copies.iter().filter(|(_, n)| **n > 2).collect();
+    assert!(
+        repeated.is_empty(),
+        "a lookup is repeated at each use {repeated:?}:\n{}",
+        lines.join("\n")
+    );
+}

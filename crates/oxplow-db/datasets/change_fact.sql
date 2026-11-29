@@ -15,6 +15,13 @@
 -- SQLite pushes a filter into a subquery it reads once, but materialises a
 -- CTE read twice for every change. The chain (heads, keys, picked, winners)
 -- is therefore spelled out in each arm of the final UNION, not named once.
+-- The lookup returns the winning capture's id (NULL for a tombstone), not the
+-- packed sort key: a subquery flattened into its readers is repeated at each
+-- use, and three string reads of a packed key ran the lookup five times a
+-- row. Each arm starts from the path, fixed by CROSS JOIN: the delta arm from
+-- the path's snapshot rows, the asserted arm from the path's facts by measure
+-- (`idx_fact_measure_path`), never from every capture of the producer
+-- (`review_plan_tests`; `.context/performance.md` "A change's facts").
 -- The facts the winning capture holds for the path: its own rows, or through
 -- its hold (`fact_path_hold`, V43) at the lines it saw.
 SELECT w.change_id AS change_id, f.id, c.id AS capture_id, m.key AS measure_key, f.value, f.numerator,
@@ -22,16 +29,17 @@ SELECT w.change_id AS change_id, f.id, c.id AS capture_id, m.key AS measure_key,
        f.severity, f.rule, f.detail, d.json AS dims_json,
        c.stream_id, c.thread_id, c.turn_id, c.captured_at, c.branch
   FROM (
-  SELECT p.change_id, p.path_id, p.path,
-         CAST(substr(p.packed, instr(p.packed, '|') + 1, 12) AS INTEGER) AS capture_id
+  SELECT p.change_id, p.path_id, p.path, p.capture_id
     FROM (
   SELECT k.change_id, k.stream_id, k.path_id, k.path,
          (
-           SELECT cand.packed FROM (
+           SELECT CASE WHEN substr(cand.packed, instr(cand.packed, '|') + 14) = 'deleted' THEN NULL
+                       ELSE CAST(substr(cand.packed, instr(cand.packed, '|') + 1, 12) AS INTEGER) END
+             FROM (
              -- A delta capture restates the paths of its own snapshot.
              SELECT c.captured_at || '|' || printf('%012d', c.id) || '|' || fs.storage AS packed
                FROM source('file_snapshot') fs
-               JOIN source('metric_capture') c
+               CROSS JOIN source('metric_capture') c
                  ON c.snapshot_id = fs.snapshot_id AND c.stream_id = fs.stream_id
               WHERE fs.stream_id = k.stream_id AND fs.path = k.path
                 AND fs.snapshot_id IS NOT NULL AND fs.snapshot_id <= k.snap
@@ -67,14 +75,16 @@ SELECT w.change_id AS change_id, f.id, c.id AS capture_id, m.key AS measure_key,
              UNION ALL
              -- An asserted capture restates the paths it emitted facts for.
              SELECT c.captured_at || '|' || printf('%012d', c.id) || '|oxplow'
-               FROM source('fact') af
-               JOIN source('metric_capture') c ON c.id = af.capture_id
-              WHERE af.path_id = k.path_id AND c.stream_id = k.stream_id
+               FROM source('measure') am
+               CROSS JOIN source('fact') af INDEXED BY idx_fact_measure_path
+                 ON af.measure_id = am.id AND af.path_id = k.path_id
+               CROSS JOIN source('metric_capture') c ON c.id = af.capture_id
+              WHERE c.stream_id = k.stream_id
                 AND c.producer = k.producer AND c.scan_kind = 'asserted' AND c.status = 'done'
                 AND (k.bound IS NULL OR c.captured_at <= k.bound)
            ) cand
            ORDER BY cand.packed DESC LIMIT 1
-         ) AS packed
+         ) AS capture_id
     FROM (
   SELECT h.change_id, h.stream_id, h.snap, h.bound, cf.path AS path, fp.id AS path_id, pr.producer AS producer
     FROM (
@@ -100,7 +110,7 @@ SELECT w.change_id AS change_id, f.id, c.id AS capture_id, m.key AS measure_key,
    GROUP BY h.change_id, cf.path, pr.producer
 ) k
 ) p
-   WHERE p.packed IS NOT NULL AND substr(p.packed, instr(p.packed, '|') + 14) <> 'deleted'
+   WHERE p.capture_id IS NOT NULL
 ) w
   CROSS JOIN source('fact') f ON f.capture_id = w.capture_id AND f.path_id = w.path_id
   CROSS JOIN source('metric_capture') c ON c.id = f.capture_id
@@ -120,16 +130,17 @@ SELECT w.change_id, f.id, c.id AS capture_id, m.key AS measure_key, f.value, f.n
        f.severity, f.rule, f.detail, d.json AS dims_json,
        c.stream_id, c.thread_id, c.turn_id, c.captured_at, c.branch
   FROM (
-  SELECT p.change_id, p.path_id, p.path,
-         CAST(substr(p.packed, instr(p.packed, '|') + 1, 12) AS INTEGER) AS capture_id
+  SELECT p.change_id, p.path_id, p.path, p.capture_id
     FROM (
   SELECT k.change_id, k.stream_id, k.path_id, k.path,
          (
-           SELECT cand.packed FROM (
+           SELECT CASE WHEN substr(cand.packed, instr(cand.packed, '|') + 14) = 'deleted' THEN NULL
+                       ELSE CAST(substr(cand.packed, instr(cand.packed, '|') + 1, 12) AS INTEGER) END
+             FROM (
              -- A delta capture restates the paths of its own snapshot.
              SELECT c.captured_at || '|' || printf('%012d', c.id) || '|' || fs.storage AS packed
                FROM source('file_snapshot') fs
-               JOIN source('metric_capture') c
+               CROSS JOIN source('metric_capture') c
                  ON c.snapshot_id = fs.snapshot_id AND c.stream_id = fs.stream_id
               WHERE fs.stream_id = k.stream_id AND fs.path = k.path
                 AND fs.snapshot_id IS NOT NULL AND fs.snapshot_id <= k.snap
@@ -165,14 +176,16 @@ SELECT w.change_id, f.id, c.id AS capture_id, m.key AS measure_key, f.value, f.n
              UNION ALL
              -- An asserted capture restates the paths it emitted facts for.
              SELECT c.captured_at || '|' || printf('%012d', c.id) || '|oxplow'
-               FROM source('fact') af
-               JOIN source('metric_capture') c ON c.id = af.capture_id
-              WHERE af.path_id = k.path_id AND c.stream_id = k.stream_id
+               FROM source('measure') am
+               CROSS JOIN source('fact') af INDEXED BY idx_fact_measure_path
+                 ON af.measure_id = am.id AND af.path_id = k.path_id
+               CROSS JOIN source('metric_capture') c ON c.id = af.capture_id
+              WHERE c.stream_id = k.stream_id
                 AND c.producer = k.producer AND c.scan_kind = 'asserted' AND c.status = 'done'
                 AND (k.bound IS NULL OR c.captured_at <= k.bound)
            ) cand
            ORDER BY cand.packed DESC LIMIT 1
-         ) AS packed
+         ) AS capture_id
     FROM (
   SELECT h.change_id, h.stream_id, h.snap, h.bound, cf.path AS path, fp.id AS path_id, pr.producer AS producer
     FROM (
@@ -198,7 +211,7 @@ SELECT w.change_id, f.id, c.id AS capture_id, m.key AS measure_key, f.value, f.n
    GROUP BY h.change_id, cf.path, pr.producer
 ) k
 ) p
-   WHERE p.packed IS NOT NULL AND substr(p.packed, instr(p.packed, '|') + 14) <> 'deleted'
+   WHERE p.capture_id IS NOT NULL
 ) w
   CROSS JOIN source('fact_path_hold') ph ON ph.capture_id = w.capture_id AND ph.path_id = w.path_id
   CROSS JOIN source('metric_capture') c ON c.id = ph.capture_id

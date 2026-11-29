@@ -13,14 +13,11 @@ area AS MATERIALIZED (
   JOIN ref('task') w ON w.uri = q.task
   GROUP BY q.request_id
 ),
--- The files of the requests whose tasks name an area (the same requests
--- `area` has a row for, spelled without reading it a second time).
 files AS MATERIALIZED (
   SELECT DISTINCT t.request_id, f.path
   FROM ref('turn_file') f JOIN ref('agent_turn') t ON t.id = f.turn_id
+  JOIN area a ON a.request_id = t.request_id
   WHERE f.confidence IN ('claimed', 'sole')
-    AND t.request_id IN (
-      SELECT q.request_id FROM ref('request_link') q JOIN ref('task') w ON w.uri = q.task)
 ),
 -- Every directory prefix of every file (`a/`, `a/b/`, …).
 dirs(request_id, path, prefix, rest) AS (
@@ -29,16 +26,18 @@ dirs(request_id, path, prefix, rest) AS (
   SELECT request_id, path, prefix || substr(rest, 1, instr(rest, '/')), substr(rest, instr(rest, '/') + 1)
   FROM dirs WHERE instr(rest, '/') > 0
 ),
--- A file is in the area when its path, or a directory of it two levels
--- deep or more, is named: read from the file's own prefixes.
 scored AS MATERIALIZED (
-  SELECT d.request_id, d.path,
-         max(instr(a.text, d.path) > 0
-             OR (length(d.prefix) - length(replace(d.prefix, '/', '')) >= 2
-                 AND instr(a.text, rtrim(d.prefix, '/')) > 0)) AS in_area
-  FROM dirs d JOIN area a ON a.request_id = d.request_id
-  GROUP BY d.request_id, d.path
+  SELECT f.request_id, f.path,
+         instr(a.text, f.path) > 0
+         OR EXISTS (
+           SELECT 1 FROM dirs d
+           WHERE d.request_id = f.request_id AND d.path = f.path
+             AND length(d.prefix) - length(replace(d.prefix, '/', '')) >= 2
+             AND instr(a.text, rtrim(d.prefix, '/')) > 0
+         ) AS in_area
+  FROM files f JOIN area a ON a.request_id = f.request_id
 )
-SELECT request_id, path
-FROM (SELECT request_id, path, in_area, max(in_area) OVER (PARTITION BY request_id) AS any_in_area FROM scored)
-WHERE in_area = 0 AND any_in_area = 1
+SELECT s.request_id, s.path
+FROM scored s
+WHERE s.in_area = 0
+  AND EXISTS (SELECT 1 FROM scored o WHERE o.request_id = s.request_id AND o.in_area = 1)

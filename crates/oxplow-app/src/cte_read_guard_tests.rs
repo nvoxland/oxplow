@@ -29,6 +29,11 @@ const KEPT: &[(&str, &str, &str)] = &[
         "a self-join of a commit's files (pairs), materialized: read once per commit-index move",
     ),
     (
+        "extensions/oxplow-bundled/datasets/deviation.sql",
+        "area×2, files×2, scored×2",
+        "its CTEs are MATERIALIZED on purpose (built once, read by index); a read-once rewrite ran 0.76 s to 3.5 s",
+    ),
+    (
         "extensions/oxplow-bundled/datasets/thread_tasks.sql",
         "doing×2, epic×3, item×5",
         "an epic is a join of a thread's items to their children; no window makes the (thread, epic) rows",

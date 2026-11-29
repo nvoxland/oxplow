@@ -136,6 +136,39 @@ live view; `materialize: on_change` would recompute on every task edit
 for a read that's cheap enough as is. Revisit when a What Deviated slot
 read shows up in a profile.
 
+## A change's facts (measured 2026-11-28)
+
+A change's Review page timed out (5 s) on this repo for every request
+change: `v_oxplow_review_signal_shown` for a 13-file change took 11.7 s on
+a copy of the database (release build). Measured per source, three were
+slow: `findings` 7.8 s, `v_change_fact` 1.6 s, `scope` 1.5 s; the rest
+were milliseconds.
+
+`v_change_fact` picks each (change, path, producer)'s winning capture with
+a correlated lookup over three arms (delta, full, asserted). Two things
+made it slow:
+- **The lookup ran five times a row.** It returned a packed sort key
+  (`captured_at|id|storage`) that three expressions then read (`IS NOT
+  NULL`, the tombstone test, the id). SQLite flattens the subquery into its
+  readers and repeats the lookup at each use. Returning the capture id
+  (NULL for a tombstone) leaves two uses.
+- **Two arms started from the producer.** Correlated with the outer row,
+  the planner drove the delta arm from every delta capture of the producer
+  (1,336 here) and the asserted arm from every capture, instead of from the
+  path's few snapshot rows and facts. `CROSS JOIN` fixes the order, and the
+  asserted arm reads the path's facts by measure (`idx_fact_measure_path`).
+
+| Change | Before | After |
+|---|---|---|
+| 1047 (13 files) | 1.65 s | 0.23 s |
+| 1035 (55 files) | 6.7 s | 1.0 s |
+
+Same rows in both. `review_plan_tests` guards both causes in the plan
+(no lookup copied more than twice; no arm walking a producer's captures).
+
+The arms each took 1 to 3 ms run alone with literal values; only the
+correlated plan showed the walk. Read the plan of the view as it is read.
+
 ## The task stack stays live (measured 2026-11-28)
 
 Every task dataset (the ready queue, `thread_tasks`, `commit_task`, the
@@ -1744,9 +1777,12 @@ doesn't help): that CTE is computed for every change first. `v_change_fact`
   leave the list. A CTE filtered inside itself to a few rows (one person's
   tasks, one thread's sessions) stays, since reading it again is free and the
   read-once rewrite reads worse; a self-join of a CTE's rows stays too. The
-  rest were rewritten (2026-11-28): the ready queue, deviation, struggle,
+  rest were rewritten (2026-11-28): the ready queue, struggle,
   `v_ref_pin`, `v_subagent`, and the page loaders, among them metrics-recorded,
-  whose per-metric `metric = c.key` couldn't reach a `pts` CTE it read twice. The
+  whose per-metric `metric = c.key` couldn't reach a `pts` CTE it read twice. Deviation
+  stays: its CTEs are `MATERIALIZED` so each is built once and read by
+  index, and the read-once rewrite took it from 0.76 s to 3.5 s. Time a
+  rewrite on real data, not only its fixtures. The
   extension skill's `loaders.md` says it to authors. One such shape (a CTE in
   one `UNION ALL` arm and in `NOT EXISTS` in the other, over deep views) is also
   what SQLite 3.54.1 refuses with "no such table": next-task and Change Review's
