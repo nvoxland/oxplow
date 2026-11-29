@@ -146,3 +146,9 @@ evaluated once and uses the index; for a two-step lookup, `f.capture_id IN
 Order newest-first by the row's `id`, not a timestamp from a joined table.
 A fixture's throwaway data is too small to show this: check such a page with
 `oxplow_run_page` on the project's own data.
+
+**Read each CTE once.** SQLite pushes a `WHERE` into a CTE read once, but a
+CTE read again (in a second `FROM`/`JOIN`, a `NOT EXISTS`, the other arm of
+a `UNION`) is computed whole first, for every row the dataset has. Read it
+once: fold "the thread's items, else the pool" into one pass with a flag and
+a window (`max(mine) OVER ()`), or let each `UNION` arm spell its own join.

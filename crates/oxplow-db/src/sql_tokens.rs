@@ -759,6 +759,73 @@ pub fn cte_names(sql: &str) -> Result<std::collections::BTreeSet<String>, Domain
     Ok(out)
 }
 
+/// The CTEs `sql` reads more than once, each with how many times (by
+/// name, in order). A CTE read twice is computed whole before any filter
+/// reaches it: SQLite pushes a `WHERE` into a CTE it reads once, not into
+/// one it reads again (`.context/performance.md` "Per-change datasets").
+/// A read is the CTE named after `FROM` or `JOIN`; a recursive CTE's reads
+/// of itself, inside its own body, aren't counted, nor a qualified column
+/// (`f.x`), which is no read.
+pub fn cte_reads(sql: &str) -> Result<Vec<(String, usize)>, DomainError> {
+    let tokens = tokenize(sql)?;
+    let sig: Vec<&Token<'_>> = significant(&tokens).collect();
+    let ident = |t: &Token<'_>| match t.kind {
+        TokenKind::Word => Some(t.text.to_string()),
+        TokenKind::QuotedIdent => Some(t.text[1..t.text.len() - 1].replace("\"\"", "\"")),
+        _ => None,
+    };
+    // Each CTE: its name and the token range of its body.
+    let mut defined: Vec<(String, usize, usize)> = Vec::new();
+    for i in 0..sig.len() {
+        let Some(name) = ident(sig[i]) else { continue };
+        let mut j = i + 1;
+        if sig.get(j).is_some_and(|t| t.is_punct('(')) {
+            j = closing(&sig, j) + 1;
+        }
+        if !sig.get(j).is_some_and(|t| t.is_word("AS")) {
+            continue;
+        }
+        j += 1;
+        while sig
+            .get(j)
+            .is_some_and(|t| t.is_word("NOT") || t.is_word("MATERIALIZED"))
+        {
+            j += 1;
+        }
+        if sig.get(j).is_some_and(|t| t.is_punct('(')) {
+            defined.push((name, j, closing(&sig, j)));
+        }
+    }
+    let mut reads: Vec<(String, usize)> = Vec::new();
+    for (name, start, end) in &defined {
+        let count = (1..sig.len())
+            .filter(|&i| sig[i - 1].is_word("FROM") || sig[i - 1].is_word("JOIN"))
+            .filter(|&i| !(*start..=*end).contains(&i))
+            .filter(|&i| ident(sig[i]).is_some_and(|n| n.eq_ignore_ascii_case(name)))
+            .count();
+        if count > 1 && !reads.iter().any(|(n, _)| n.eq_ignore_ascii_case(name)) {
+            reads.push((name.clone(), count));
+        }
+    }
+    Ok(reads)
+}
+
+/// The index of the `)` that closes the `(` at `open`, or the last token.
+fn closing(sig: &[&Token<'_>], open: usize) -> usize {
+    let mut depth = 0usize;
+    for (i, t) in sig.iter().enumerate().skip(open) {
+        if t.is_punct('(') {
+            depth += 1;
+        } else if t.is_punct(')') {
+            depth = depth.saturating_sub(1);
+            if depth == 0 {
+                return i;
+            }
+        }
+    }
+    sig.len().saturating_sub(1)
+}
+
 /// 1-based line and column of byte `offset` in `sql`.
 pub fn line_col(sql: &str, offset: usize) -> (usize, usize) {
     let before = &sql[..offset.min(sql.len())];
@@ -856,6 +923,33 @@ mod tests {
         let (line, col) = line_col(sql, found[1].start);
         assert_eq!((line, col), (2, 8));
         assert!(calls("SELECT ref('a'", "ref").is_err());
+    }
+
+    #[test]
+    fn a_cte_read_twice_is_named_with_its_reads() {
+        let sql = "WITH a AS (SELECT 1 AS x), b AS (SELECT x FROM a) \
+                   SELECT * FROM a JOIN b ON a.x = b.x WHERE NOT EXISTS (SELECT 1 FROM a)";
+        assert_eq!(cte_reads(sql).unwrap(), vec![("a".to_string(), 3)]);
+    }
+
+    #[test]
+    fn a_cte_read_once_or_qualified_columns_are_no_reads() {
+        let sql = "WITH f AS (SELECT 1 AS x, 2 AS y) SELECT f.x, f.y, f.x + f.y FROM f";
+        assert_eq!(cte_reads(sql).unwrap(), vec![]);
+    }
+
+    #[test]
+    fn a_recursive_ctes_reads_of_itself_dont_count() {
+        let sql = "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 5) \
+                   SELECT i FROM n";
+        assert_eq!(cte_reads(sql).unwrap(), vec![]);
+    }
+
+    #[test]
+    fn a_quoted_cte_name_counts_as_its_name() {
+        let sql =
+            "WITH \"x y\" AS (SELECT 1) SELECT * FROM \"x y\" UNION ALL SELECT * FROM \"x y\"";
+        assert_eq!(cte_reads(sql).unwrap(), vec![("x y".to_string(), 2)]);
     }
 
     #[test]

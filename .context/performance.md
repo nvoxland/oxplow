@@ -1709,6 +1709,15 @@ doesn't help): that CTE is computed for every change first. `v_change_fact`
   analysed event of a change is a column (`v_change.files_analyzed_seq`, kept
   by a trigger on the log) instead of a `json_extract` scan of every
   `change.analyzed` event.
+- **The rule holds everywhere now:** `cte_read_guard_tests` reads every core
+  dataset, every shipped extension's datasets and every page loader with
+  `oxplow_db::sql_tokens::cte_reads` (a CTE named after `FROM`/`JOIN` more than
+  once, a recursive one's reads of itself aside), against a ratchet of today's
+  sites (`KEPT`): a new site fails, a fixed one must leave the list. The
+  extension skill's `loaders.md` says it to authors. One such shape (a CTE in
+  one `UNION ALL` arm and in `NOT EXISTS` in the other, over deep views) is also
+  what SQLite 3.54.1 refuses with "no such table" (why rusqlite is held at 0.39:
+  the root `Cargo.toml`'s pin).
 - The guard is `review_plan_tests`: it reads the plan of `v_change_fact` and of
   `v_oxplow_review_signal_shown` (and each source on its own) for one change
   among 300 and refuses a `SCAN` of any per-change table. A new review source

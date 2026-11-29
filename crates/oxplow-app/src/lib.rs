@@ -58,6 +58,8 @@ pub mod conformance;
 pub mod context_watch;
 pub mod contribution_health;
 pub mod credential_lint;
+#[cfg(test)]
+mod cte_read_guard_tests;
 pub mod daemon_supervisor;
 pub mod datasets_changed;
 pub mod diagnostics;
