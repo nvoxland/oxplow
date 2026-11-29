@@ -79,11 +79,7 @@ serde_path_to_error = "0.1"
 serde_yaml = "0.9"
 csv = "1.4"
 # The three specta crates are version-locked to each other: move them together.
-# Held at rc.25 with tauri-specta: rc.28 + tauri-specta rc.29 generate commands
-# that throw instead of returning `{status, data|error}` and split each type into
-# `_Serialize`/`_Deserialize`, which every IPC call site and the daemon's
-# envelope (`oxplow_rpc::ipc_envelope`) would have to move to.
-specta = { version = "=2.0.0-rc.25", features = ["derive", "time", "serde_json"] }
+specta = { version = "=2.0.0-rc.28", features = ["derive", "time", "serde_json"] }
 quick-xml = "0.42"
 regex = "1.13"
 # XPath over report XML, exposed to collection plugins. Pure Rust.
@@ -151,8 +147,8 @@ rmcp = { version = "3.12", features = ["server", "transport-io", "macros"] }
 # Tauri
 tauri = { version = "2", features = [] }
 tauri-build = "2"
-tauri-specta = { version = "=2.0.0-rc.25", features = ["derive", "typescript"] }
-specta-typescript = "0.0.12"
+tauri-specta = { version = "=2.0.0-rc.29", features = ["derive", "typescript"] }
+specta-typescript = "0.0.15"
 tauri-plugin-dialog = "2"
 tauri-plugin-clipboard-manager = "2"
 tauri-plugin-shell = "2"

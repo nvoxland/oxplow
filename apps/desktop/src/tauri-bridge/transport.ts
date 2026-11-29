@@ -25,7 +25,7 @@
 // "menu:command") use Tauri listen even with a daemon — except in a
 // plain-browser session (no Tauri host at all), where they're inert.
 
-import { invoke as tauriInvoke } from "@tauri-apps/api/core";
+import { invoke as tauriInvoke, type InvokeOptions } from "@tauri-apps/api/core";
 import { listen as tauriListen, type UnlistenFn } from "@tauri-apps/api/event";
 import { CHANNEL_ROUTING, EVENT_CHANNELS, type ListenChannel } from "./channels";
 import { SHELL_COMMANDS } from "./generated/shellCommands";
@@ -295,9 +295,11 @@ export function createLanes(limits: { bulk: number; priority: number }) {
 
 const inLane = createLanes({ bulk: BULK_IN_FLIGHT, priority: PRIORITY_IN_FLIGHT });
 
-export async function invoke<T>(name: string, args?: Record<string, unknown>): Promise<T> {
+export async function invoke<T>(name: string, args?: Record<string, unknown>, options?: InvokeOptions): Promise<T> {
   const route = invokeRoute(name, remoteBase, shellAvailable());
-  if (route === "tauri") return tauriInvoke<T>(name, args);
+  // `options` (the bindings' optional last argument) are Tauri's: the HTTP
+  // route's headers are its own.
+  if (route === "tauri") return tauriInvoke<T>(name, args, options);
   if (route === "none") {
     throw { code: "NOT_FOUND", message: `${name} is the desktop shell's, and this window has none`, cause: null };
   }

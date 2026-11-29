@@ -128,7 +128,7 @@ export function hostsOf(extensions: readonly Extension[], id: string): string[] 
   const names = (node: Node): boolean => {
     if (node.kind === "embed" && node.page === id) return true;
     if (node.kind === "viz" && (node.config?.columns ?? []).some((c) => c.expand === id)) return true;
-    return (node.children ?? []).some(names);
+    return ("children" in node ? node.children : []).some(names);
   };
   for (const ext of extensions) {
     if (!ext.enabled) continue;

@@ -87,7 +87,7 @@ sha2 = { version = "0.10" }
 simd-adler32 = { version = "0.3" }
 slab = { version = "0.4", default-features = false, features = ["std"] }
 smallvec = { version = "1", default-features = false, features = ["const_new", "serde", "union"] }
-specta = { version = "2.0.0-rc.25", features = ["derive", "function", "serde_json", "time"] }
+specta = { version = "2.0.0-rc.28", features = ["derive", "function", "serde_json", "time"] }
 stable_deref_trait = { version = "1" }
 syn-7b89eefb6aaa9bf3 = { package = "syn", version = "3", features = ["extra-traits", "fold", "full", "visit", "visit-mut"] }
 sync_wrapper = { version = "1", default-features = false, features = ["futures"] }
@@ -177,8 +177,8 @@ sha2 = { version = "0.10" }
 simd-adler32 = { version = "0.3" }
 slab = { version = "0.4", default-features = false, features = ["std"] }
 smallvec = { version = "1", default-features = false, features = ["const_new", "serde", "union"] }
-specta = { version = "2.0.0-rc.25", features = ["derive", "function", "serde_json", "time"] }
-specta-macros = { version = "2.0.0-rc.25", features = ["DO_NOT_USE_function", "serde"] }
+specta = { version = "2.0.0-rc.28", features = ["derive", "function", "serde_json", "time"] }
+specta-macros = { version = "2.0.0-rc.28", features = ["DO_NOT_USE_function"] }
 stable_deref_trait = { version = "1" }
 syn-7b89eefb6aaa9bf3 = { package = "syn", version = "3", features = ["extra-traits", "fold", "full", "visit", "visit-mut"] }
 syn-f595c2ba2a3f28df = { package = "syn", version = "2", features = ["extra-traits", "full", "visit", "visit-mut"] }

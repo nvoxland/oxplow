@@ -13,7 +13,7 @@ pub mod windows;
 pub use error::IpcError;
 pub use state::{AppState, PluginRuntime, PluginRuntimeState, RecentProjectsState};
 
-use tauri_specta::{collect_commands, Builder};
+use tauri_specta::{collect_commands, Builder, ErrorHandlingMode};
 
 pub use oxplow_app::OxplowEvent;
 
@@ -95,6 +95,13 @@ fn shell_commands_module() -> String {
 /// `vcs.*` / `git.*` bus commands return, which no RPC names.
 pub fn specta_builder() -> Builder<tauri::Wry> {
     Builder::<tauri::Wry>::new()
+        // A command answers `{status: "ok", data} | {status: "error", error}`,
+        // the envelope the daemon's HTTP door answers too
+        // (`oxplow_rpc::ipc_envelope`), never a thrown rejection.
+        .error_handling(ErrorHandlingMode::Result)
+        // One TypeScript type per Rust type: serde reads and writes each of
+        // ours the same way, so no `_Serialize`/`_Deserialize` split.
+        .disable_serde_phases()
         .typ::<OxplowEvent>()
         .typ::<oxplow_domain::vcs::OpOutcome>()
         // `oxplow.collector.sync`'s result, read through `run_command`.
