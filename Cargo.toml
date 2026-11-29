@@ -111,11 +111,11 @@ schemars = { version = "1", features = ["derive"] }
 time = { version = "0.3", features = ["serde", "formatting", "parsing", "macros"] }
 
 # DB
-# rusqlite, r2d2_sqlite and refinery move together. Held at 0.39: refinery 0.10
-# takes rusqlite <= 0.41 and r2d2_sqlite 0.37 needs 0.42, and from 0.41 the
-# hooks (authorizer, preupdate/commit hooks, busy handler) take `&mut
-# Connection`, which a read guard installed inside a borrowed transaction
-# (`ReadSession`, `Database::read`) can't give.
+# rusqlite, r2d2_sqlite and refinery move together. Held at 0.39 (SQLite
+# 3.51): rusqlite 0.41's SQLite 3.54.1 refuses a valid query of ours (oxtask's
+# next-task loader over `v_oxtask_ready_queue`: "no such table: me"), and
+# refinery 0.10 takes rusqlite <= 0.41. The hooks' `&mut Connection` (0.41+)
+# is handled already: one authorizer per connection (`oxplow-db` authorizer).
 rusqlite = { version = "0.39", features = ["bundled", "time", "uuid", "serde_json", "hooks", "preupdate_hook", "backup", "functions", "limits"] }
 r2d2 = "0.8"
 r2d2_sqlite = "0.34"

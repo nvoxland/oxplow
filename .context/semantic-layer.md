@@ -1618,6 +1618,22 @@ see extensions.md.)
 - [collection.md](./collection.md): test-run and coverage ingest, which
   becomes the tests & coverage source.
 
+## How the authorizer is set
+
+Every connection has one SQLite authorizer, set as it opens
+(`oxplow-db/src/authorizer.rs`: the pools' setup, and `datasets::compile`
+for a connection opened by hand), because rusqlite (from 0.41) sets one only
+through `&mut Connection`, which code inside a transaction (a `Transaction`
+lends `&Connection`) can't give. A scope that authorizes what it prepares
+sets that connection's **policy** for as long as it lasts
+(`authorizer::Policy::set`, a guard): `ReadSession` (the read contract,
+lineage checks) and the extension store (its own SQL: no `ATTACH`, no
+transaction control; a read: reads only). The authorizer runs on the thread
+that prepares, so a policy is kept per thread and per connection (each knows
+its id, `oxplow_connection_id()`): another connection prepared on the same
+thread meanwhile is never governed by it. With no policy set, it allows
+everything.
+
 ## Authority on host SQL reads
 
 Host-only `SqlQuery.dataset_policy` checks the datasets SQLite reports during

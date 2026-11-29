@@ -58,7 +58,8 @@ impl ExtensionStore {
             // Nothing may attach another file to this connection, whatever
             // the statement check misses: the file is the boundary.
             c.set_limit(rusqlite::limits::Limit::SQLITE_LIMIT_ATTACHED, 0)?;
-            c.busy_timeout(std::time::Duration::from_secs(5))
+            c.busy_timeout(std::time::Duration::from_secs(5))?;
+            crate::authorizer::install(c)
         });
         let pool = Pool::builder().max_size(2).build(manager).map_err(fail)?;
         Ok(Self { pool })
@@ -117,8 +118,9 @@ impl ExtensionStore {
     pub fn read(&self, statement: &Statement) -> Result<Answer, StoreError> {
         use rusqlite::hooks::{AuthAction, Authorization};
         let conn = self.pool.get().map_err(fail)?;
-        conn.authorizer(Some(|ctx: rusqlite::hooks::AuthContext<'_>| {
-            match ctx.action {
+        let _policy = crate::authorizer::Policy::set(
+            &conn,
+            |ctx: rusqlite::hooks::AuthContext<'_>| match ctx.action {
                 AuthAction::Select
                 | AuthAction::Read { .. }
                 | AuthAction::Function { .. }
@@ -127,12 +129,10 @@ impl ExtensionStore {
                     pragma_value: None, ..
                 } => Authorization::Allow,
                 _ => Authorization::Deny,
-            }
-        }))
+            },
+        )
         .map_err(fail)?;
-        let answer = execute(&conn, std::slice::from_ref(statement));
-        let _ = conn.authorizer(None::<fn(rusqlite::hooks::AuthContext<'_>) -> Authorization>);
-        answer
+        execute(&conn, std::slice::from_ref(statement))
     }
 }
 
@@ -142,16 +142,16 @@ impl ExtensionStore {
 /// the boundary. The authorizer is removed again before the host's own SQL.
 fn guarded<T>(conn: &Connection, f: impl FnOnce(&Connection) -> T) -> Result<T, StoreError> {
     use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
-    conn.authorizer(Some(|ctx: AuthContext<'_>| match ctx.action {
+    let policy = crate::authorizer::Policy::set(conn, |ctx: AuthContext<'_>| match ctx.action {
         AuthAction::Attach { .. }
         | AuthAction::Detach { .. }
         | AuthAction::Transaction { .. }
         | AuthAction::Savepoint { .. } => Authorization::Deny,
         _ => Authorization::Allow,
-    }))
+    })
     .map_err(fail)?;
     let out = f(conn);
-    let _ = conn.authorizer(None::<fn(AuthContext<'_>) -> Authorization>);
+    drop(policy);
     Ok(out)
 }
 

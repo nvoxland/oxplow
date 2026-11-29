@@ -434,7 +434,7 @@ fn busy_handler(count: i32) -> bool {
 /// deliberately absent: it is a property of the *file*, set once in
 /// [`Database::open`], and doing it per connection means contending for
 /// an exclusive lock with whatever else is writing.
-fn init_connection(c: &Connection) -> rusqlite::Result<()> {
+fn init_connection(c: &mut Connection) -> rusqlite::Result<()> {
     c.pragma_update(None, "foreign_keys", "ON")?;
     c.pragma_update(None, "synchronous", "NORMAL")?;
     // Waiting for the write lock is ours, not SQLite's fixed timeout
@@ -544,6 +544,7 @@ impl Database {
                     init_connection(c)?;
                 }
                 c.busy_timeout(std::time::Duration::from_secs(5))?;
+                crate::authorizer::install(c)?;
                 hooks.install(c)
             });
         let pool = Pool::builder()
@@ -583,6 +584,7 @@ impl Database {
         let hooks = changes.clone();
         let manager = SqliteConnectionManager::file(path.as_ref()).with_init(move |c| {
             init_connection(c)?;
+            crate::authorizer::install(c)?;
             hooks.install(c)
         });
         let pool = Pool::builder()
@@ -652,6 +654,7 @@ impl Database {
         let manager = SqliteConnectionManager::memory().with_init(move |c| {
             c.pragma_update(None, "foreign_keys", "ON")?;
             crate::sql_functions::register(c)?;
+            crate::authorizer::install(c)?;
             hooks.install(c)
         });
         // The one connection is the database: closing it when idle or old
@@ -3176,8 +3179,8 @@ mod tests {
             .execute_batch("BEGIN IMMEDIATE; CREATE TABLE probe(x);")
             .unwrap();
 
-        let late = Connection::open(&path).unwrap();
-        init_connection(&late).expect("per-connection init must not need an exclusive lock");
+        let mut late = Connection::open(&path).unwrap();
+        init_connection(&mut late).expect("per-connection init must not need an exclusive lock");
     }
 
     /// `journal_mode` moved out of the per-connection init, so pin that

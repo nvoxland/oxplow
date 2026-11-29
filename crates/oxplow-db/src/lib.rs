@@ -12,6 +12,7 @@ pub mod agent_stores;
 pub mod ai_call_store;
 pub mod ai_result_store;
 pub mod analytics_stores;
+mod authorizer;
 pub mod bookmark_store;
 pub mod capability_store;
 pub mod catalog_listing_store;
