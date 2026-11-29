@@ -30,7 +30,7 @@
     "e2e:flakes": "sh scripts/e2e-flakes.sh"
   },
   "devDependencies": {
-    "@playwright/test": "1.63.0",
+    "@playwright/test": "1.65.1",
     "@types/node": "^22.20.7",
     "type-coverage": "^2.31.2",
     "typescript": "^6.0.3"

@@ -53,3 +53,13 @@ test("projects and holds carry the device's token", async () => {
     expect((call.init!.headers as Record<string, string>).Authorization).toBe("Bearer tok");
   }
 });
+
+// A hold reads its answer to the end before it returns: the page goes to
+// the project right after, and an answer still unread then is cut off
+// (the browser reports the request aborted).
+test("a hold reads its answer before it returns", async () => {
+  const answer = new Response(JSON.stringify({ held: true }), { status: 200 });
+  const doFetch = (async () => answer) as unknown as typeof fetch;
+  await setHold("h", "tok", "prj-1", true, doFetch);
+  expect(answer.bodyUsed).toBe(true);
+});

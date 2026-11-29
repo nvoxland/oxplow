@@ -92,6 +92,9 @@ export async function setHold(
     body: JSON.stringify({ project }),
   });
   if (!answer.ok) throw await refusal(answer);
+  // Read to the end: the page leaves for the project right after, and an
+  // answer still unread then is cut off (reported as an aborted request).
+  await answer.arrayBuffer();
 }
 
 /** This device forgets itself: its token stops working. */
