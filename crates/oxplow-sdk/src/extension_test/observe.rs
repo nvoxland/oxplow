@@ -28,6 +28,10 @@ use super::*;
 /// - `hint: { hint, evaluated?, thread? }`: a hint's query ran that many times.
 /// - `nudge: { kind, message, thread?, audience?, delivered? }`: a
 ///   nudge a hint raised.
+/// - `analysis: { turn, findings?: [{ path, line?, column?, severity, rule?, message }] }`:
+///   an analyzer run in the turn, recorded as a run with a parsed report is
+///   (`Collection::record_static_analysis`): the request's static-analysis
+///   observation is the latest run's.
 /// - `analyze: { kind: working | commit | …, sha?, streamId? }`: a change
 ///   analyzed now (`change_analysis::ensure_change`), so its files and
 ///   functions are there to read.
@@ -61,6 +65,7 @@ pub(super) async fn observe(host: &Host, ext: &Extension, observed: &Value) -> R
         "commit" => observe_commit(host, body).await,
         "change" => observe_change(host, body).await,
         "test_run" => observe_test_run(host, body).await,
+        "analysis" => observe_analysis(host, body).await,
         "snapshot" => observe_snapshot(host, body).await,
         "diagnostics" => observe_diagnostics(host, body).await,
         "symbols" => observe_symbols(host, body).await,
@@ -78,7 +83,7 @@ pub(super) async fn observe(host: &Host, ext: &Extension, observed: &Value) -> R
         "conversation" => observe_conversation(host, body).await,
         other => {
             return Err(format!(
-                "`{other}` isn't a kind — fix: `turn`, `event`, `commit`, `change`, `test_run`, `snapshot`, `diagnostics`, `symbols`, `retention`, `detail_compaction`, `facts`, `visit`, `refs`, `analyze`, `run`, `health`, `token_usage`, `hint`, `nudge` or `conversation`"
+                "`{other}` isn't a kind — fix: `turn`, `event`, `commit`, `change`, `test_run`, `analysis`, `snapshot`, `diagnostics`, `symbols`, `retention`, `detail_compaction`, `facts`, `visit`, `refs`, `analyze`, `run`, `health`, `token_usage`, `hint`, `nudge` or `conversation`"
             ))
         }
     }?;
@@ -236,6 +241,73 @@ pub(super) async fn observe_test_run(host: &Host, body: &Value) -> Result<(), St
         return Err(format!("no turn {turn}"));
     };
     record_test_run(host, body, *thread, Some(turn)).await
+}
+
+/// `analysis: { turn, findings?: [..] }`: an analyzer run in turn `turn`,
+/// through the recorder a real run reaches with its parsed report.
+pub(super) async fn observe_analysis(host: &Host, body: &Value) -> Result<(), String> {
+    use oxplow_coverage::{AnalysisFinding, AnalysisReport, Severity};
+    let turn = body
+        .get("turn")
+        .and_then(Value::as_i64)
+        .ok_or("`analysis.turn` is a turn's id, like `1`")?;
+    let rows = host
+        .svc
+        .sql
+        .query_sql(
+            &format!("SELECT thread_id FROM v_agent_turn WHERE id = {turn}"),
+            vec![],
+            None,
+        )
+        .await
+        .map_err(|e| e.to_string())?
+        .rows;
+    let Some([oxplow_db::SqlCell::Int(thread)]) = rows.first().map(Vec::as_slice) else {
+        return Err(format!("no turn {turn}"));
+    };
+    let mut findings = Vec::new();
+    for f in body
+        .get("findings")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        let text = |key: &str| f.get(key).and_then(Value::as_str).map(str::to_string);
+        let number = |key: &str| f.get(key).and_then(Value::as_u64).map(|n| n as u32);
+        let severity = match f.get("severity").and_then(Value::as_str) {
+            Some("error") => Severity::Error,
+            Some("warning") => Severity::Warning,
+            Some("info") => Severity::Info,
+            Some("note") => Severity::Note,
+            other => {
+                return Err(format!(
+                    "a finding's `severity` is `error`, `warning`, `info` or `note`, not {other:?}"
+                ))
+            }
+        };
+        findings.push(AnalysisFinding {
+            path: text("path").ok_or("a finding names its `path`")?,
+            line: number("line"),
+            column: number("column"),
+            severity,
+            rule: text("rule"),
+            message: text("message").ok_or("a finding has a `message`")?,
+        });
+    }
+    let report = AnalysisReport { findings };
+    host.svc
+        .collection
+        .record_static_analysis(
+            &oxplow_domain::ThreadId::new(*thread),
+            "cargo clippy",
+            Some(&report),
+            &["clippy".to_string()],
+            "hook",
+            Some(turn),
+        )
+        .await
+        .map(|_| ())
+        .map_err(|e| e.to_string())
 }
 
 /// One test run, as a run recorder writes it, owned by `thread` and the

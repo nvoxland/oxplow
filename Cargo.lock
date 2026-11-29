@@ -5540,6 +5540,7 @@ dependencies = [
  "oxplow-code-deps",
  "oxplow-code-metrics",
  "oxplow-config",
+ "oxplow-coverage",
  "oxplow-db",
  "oxplow-domain",
  "oxplow-harness-fake",

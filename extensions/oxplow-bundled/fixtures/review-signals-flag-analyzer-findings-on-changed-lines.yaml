@@ -1,0 +1,32 @@
+# The review's analyzer signals: a request's latest static-analysis run is
+# what it has, and its findings on lines the change touched are signals.
+# Here the request rewrote line 2. Its analyzer ran twice: the first run's
+# finding is replaced by the second's, and the second's finding on line 5,
+# which the change left alone, isn't a signal.
+given:
+  - observe: { snapshot: { trigger: manual, files: [{ path: src/a.rs, hash: h0, body: "fn a() {\n    let x = 1;\n}\nfn b() {\n    y.unwrap();\n}\n" }] } }
+  - observe:
+      turn:
+        prompt: unwrap it
+        tools:
+          - { name: Edit, kind: edit, paths: [src/a.rs], ok: true }
+  - observe:
+      analysis:
+        turn: 1
+        findings:
+          - { path: src/a.rs, line: 2, severity: warning, rule: old_rule, message: The first run's finding }
+  - observe:
+      analysis:
+        turn: 1
+        findings:
+          - { path: src/a.rs, line: 2, severity: error, rule: clippy::unwrap_used, message: An unwrap on a changed line }
+          - { path: src/a.rs, line: 5, severity: warning, rule: clippy::unwrap_used, message: An unwrap the change left alone }
+  - observe: { snapshot: { trigger: turn_end, files: [{ path: src/a.rs, hash: h1, body: "fn a() {\n    let x = z.unwrap();\n}\nfn b() {\n    y.unwrap();\n}\n" }] } }
+  - observe: { analyze: { kind: request, requestId: req1 } }
+when:
+  sql: |
+    SELECT signal, severity, path, line, title, why FROM v_oxplow_review_signal
+    WHERE source = 'oxplow/review_signal_findings' AND signal LIKE 'analyzer-%'
+expect:
+  rows:
+    - { signal: analyzer-clippy::unwrap_used, severity: high, path: src/a.rs, line: 2, title: clippy::unwrap_used on a changed line, why: An unwrap on a changed line }

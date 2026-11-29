@@ -221,9 +221,10 @@ dataset the SQL reads and the command it runs. Prefer `answers:` on pages.
      the turn's end with the agent's last message. Read the result with
      `when: { sql }` (`v_tool_call`, `v_agent_turn`, `v_request`, …).
      Other kinds: `{ observe: { event: { type, payload, … } } }` (an event
-     oxplow logs on its own, your effects reacting), `{ observe: { evidence:
-     { request, observations: [{ kind, metric_value?, payload? }] } } }` (a
-     request's `test-run` and `diff-coverage` evidence) and `{ observe: {
+     oxplow logs on its own, your effects reacting), `{ observe: { analysis:
+     { turn, findings?: [{ path, line?, column?, severity, rule?, message }] } } }`
+     (an analyzer run in the turn, recorded as a real run with a parsed report
+     is: its request's static-analysis observation is the latest run's) and `{ observe: {
      commit: { sha, at?, subject, files?: [{ path, status?, additions?,
      deletions?, blob? }] } } }` (a commit the git indexer read, `at` now
      when absent; a file's `blob` is the git blob id it holds, and links the

@@ -590,7 +590,9 @@ a `KINDS` entry and a `dispatch` arm. The forms:
   the calls and the end (the checkpoint counts the turn's writing tools
   from `v_tool_call`) and settled after it (the checkpoint, then what reacts
   to it). The other kinds: `event` (logged and delivered; effects react),
-  `evidence` (a request's stored analysis, `SqliteRequestAnalysisStore`), `commit`
+  `analysis` (an analyzer run in a turn, through
+  `Collection::record_static_analysis` as a real run with a parsed report;
+  the request's static-analysis observation is derived from it), `commit`
   (`SqliteGitStore::upsert_commit`), `change` (a change's files and
   functions, `SqliteChangeStore::store_results`; it never runs a deep
   analysis, and the materialized datasets over the commit index, like

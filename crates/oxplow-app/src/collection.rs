@@ -2486,7 +2486,7 @@ impl CollectionService {
     /// error+warning count (lower = better). Returns the run's capture, or
     /// `Ok(None)` when there's no stream, no report, or no enabled metric
     /// reads static analysis.
-    async fn record_static_analysis(
+    pub async fn record_static_analysis(
         &self,
         thread: &ThreadId,
         command: &str,
