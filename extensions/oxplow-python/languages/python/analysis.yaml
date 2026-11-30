@@ -11,6 +11,7 @@ doc:
   strategy: first_string_statement
 imports:
   strategy: python_import
+  resolve: dotted_path
 duplication:
   skip_kinds: [import_statement, import_from_statement, future_import_statement]
 merge:

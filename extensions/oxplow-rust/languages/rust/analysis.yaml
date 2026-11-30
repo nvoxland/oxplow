@@ -17,6 +17,7 @@ doc:
   prefixes: ["///", "//!", "/**"]
 imports:
   strategy: rust_use
+  resolve: rust_module
 duplication:
   skip_kinds: [use_declaration, extern_crate_declaration]
 merge:

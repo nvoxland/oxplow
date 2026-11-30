@@ -14,6 +14,7 @@ doc:
   prefixes: ["/**"]
 imports:
   strategy: es_import
+  resolve: relative_file
 duplication:
   skip_kinds: [import_statement]
 merge:

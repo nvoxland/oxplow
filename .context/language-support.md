@@ -129,7 +129,9 @@ languages:
   underscore_prefix | static_storage | form_meta | unknown`; doc
   `preceding_comment | first_string_statement | form_string | none`; imports
   `rust_use | es_import | python_import | go_import | java_import | c_include
-  | cpp_include | clojure_ns | csharp_using` (`oxplow-code-deps`); merge key
+  | cpp_include | clojure_ns | csharp_using` (`oxplow-code-deps`), with an
+  optional `resolve: relative_file | rust_module | dotted_path` (how an
+  import names a workspace file, `oxplow_code_deps::resolve`); merge key
   `named | c_declarator | form_head` (`oxplow-git`). A language needing a new
   one is a core change.
 
@@ -294,8 +296,18 @@ budget as their definitions (`symbol_collector::file_symbols`) and
 restated per file with them: a file's imports, from
 `oxplow_code_deps::extract_with_language` (the pack's `imports` strategy),
 each attributed to the innermost definition whose lines hold it
-(`from_symbol`, NULL at file level). Until an import is resolved to a
-workspace file its `certainty` is `unresolved` and its `target_path` NULL.
+(`from_symbol`, NULL at file level). A pack whose `imports` says `resolve:`
+gets each import's candidate files stored with it (`resolve::candidates`:
+`relative_file` for `./x` beside the importer with the script extensions
+and `index` files, `rust_module` for `crate::`/`self::`/`super::` module
+files under the crate's `src/` and another crate's `src/lib.rs` by a
+`%suffix` pattern, `dotted_path` for `a/b.py` or `a/b/__init__.py`); one
+with nothing to look for (`std::fs`, `react`) is `external`. The view
+resolves `target_path` when it is read — the first exact candidate the
+stream's symbol index has, else a file there whose path ends as the
+pattern says — so a target added later resolves with no restate, and a
+resolved import is `exact`; one with candidates and no match stays
+`unresolved`.
 Stored, not live: a page draws a graph from these rows in the reader's
 stream; the language servers' answers stay live for the agent. The index
 fingerprint (`symbol_index_state`) carries what a pass reads

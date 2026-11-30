@@ -21,6 +21,9 @@ use specta::Type;
 use tree_sitter::Node;
 
 mod extractors;
+pub mod resolve;
+#[cfg(test)]
+mod resolve_tests;
 
 #[cfg(test)]
 mod tests;

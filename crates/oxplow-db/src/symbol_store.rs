@@ -52,6 +52,11 @@ pub struct RelationRow {
     pub end_line: i64,
     pub certainty: String,
     pub raw: Option<String>,
+    /// The files it may name, most specific first (a JSON array when
+    /// stored), and a `%suffix` pattern for one anywhere: what the view
+    /// resolves `target_path` from.
+    pub candidates: Vec<String>,
+    pub candidate_like: Option<String>,
 }
 
 /// What one snapshot's collection covered.
@@ -115,8 +120,10 @@ impl SqliteSymbolStore {
                         tx.execute(
                             "INSERT INTO code_relation (stream_id, snapshot_id, path, language,
                                kind, from_symbol, target_name, target_path, target_symbol,
-                               line, end_line, certainty, raw)
-                             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+                               line, end_line, certainty, raw, candidates, candidate_like,
+                               candidate_name)
+                             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13,
+                                     ?14, ?15, ?16)",
                             rusqlite::params![
                                 stream_id,
                                 snapshot_id,
@@ -131,6 +138,13 @@ impl SqliteSymbolStore {
                                 r.end_line,
                                 r.certainty,
                                 r.raw,
+                                serde_json::to_string(&r.candidates).unwrap_or_default(),
+                                r.candidate_like,
+                                r.candidate_like.as_deref().map(|l| l
+                                    .rsplit('/')
+                                    .next()
+                                    .unwrap_or(l)
+                                    .to_string()),
                             ],
                         )
                         .map_err(map_sql_err)?;

@@ -122,7 +122,7 @@ pub async fn collect(svc: &Services, stream: StreamId, snapshot: i64) -> Result<
 /// What the index was filled with: the language set, and what one pass
 /// reads from a file (its version), so a pass that reads more — relations
 /// beside definitions — restates every file once.
-const INDEX_READS: &str = "definitions+imports";
+const INDEX_READS: &str = "definitions+imports+candidates";
 
 fn index_fingerprint(languages: &oxplow_code_metrics::Languages) -> String {
     format!("{:016x}:{INDEX_READS}", languages.fingerprint())
@@ -218,9 +218,16 @@ fn file_symbols(path: &str, text: &str, language: &oxplow_code_metrics::Language
             .max_by_key(|d| d.start_line)
             .map(|d| d.id.clone())
     };
+    let resolve = language.spec().import_resolve;
     let relations = oxplow_code_deps::extract_with_language(path, text, language)
         .into_iter()
-        .map(|e| RelationRow {
+        .map(|e| {
+            // What files it may name, when the pack says how its imports
+            // resolve; none: it stays `unresolved`.
+            let found = resolve.map(|r| oxplow_code_deps::resolve::candidates(r, path, &e.module));
+            (e, found)
+        })
+        .map(|(e, found)| RelationRow {
             kind: "import".into(),
             from_symbol: inside(e.start_line),
             target_name: e.module,
@@ -228,8 +235,13 @@ fn file_symbols(path: &str, text: &str, language: &oxplow_code_metrics::Language
             target_symbol: None,
             line: e.start_line.into(),
             end_line: e.end_line.into(),
-            certainty: "unresolved".into(),
+            certainty: match &found {
+                Some(c) if c.is_external() => "external".into(),
+                _ => "unresolved".into(),
+            },
             raw: Some(e.raw),
+            candidate_like: found.as_ref().and_then(|c| c.like.clone()),
+            candidates: found.map(|c| c.exact).unwrap_or_default(),
         })
         .collect();
     let rows = defs
