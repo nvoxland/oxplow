@@ -43,6 +43,7 @@ const base = {
   spans: null,
   hierarchy: null,
   walkthrough: null,
+  graph: null,
   steps: null,
   hunks: null,
   form: null,

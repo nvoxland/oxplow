@@ -1,0 +1,47 @@
+title: Crate map
+description: Which of this repository's crates import which, from the stream's own code. Click a crate to see its imports of the others.
+category: Code
+params:
+  - name: stream_id
+  - { name: crate, role: view }
+loaders:
+  # Each import from one crate's file that resolves to another crate's file,
+  # as `crates/<name>/…`, counted per pair.
+  edges:
+    sql: |
+      SELECT source, target, count(*) AS imports
+      FROM (
+        SELECT substr(path, 8, instr(substr(path, 8), '/') - 1) AS source,
+               substr(target_path, 8, instr(substr(target_path, 8), '/') - 1) AS target
+        FROM v_code_relation
+        WHERE stream_id = :stream_id AND kind = 'import'
+          AND path LIKE 'crates/%' AND target_path LIKE 'crates/%'
+      )
+      WHERE source <> target
+      GROUP BY source, target
+      ORDER BY imports DESC
+  crate_imports:
+    sql: |
+      SELECT path, line, target_name, target_path
+      FROM v_code_relation
+      WHERE stream_id = :stream_id AND kind = 'import'
+        AND :crate IS NOT NULL AND path LIKE 'crates/' || :crate || '/%'
+        AND target_path LIKE 'crates/%' AND target_path NOT LIKE 'crates/' || :crate || '/%'
+      ORDER BY path, line
+view:
+  stack:
+    - id: map
+      title: Crates
+      viz: graph
+      from: edges
+      graph: { source: source, target: target, weight: imports, label: imports, select: crate }
+      empty: No crate imports another yet, or the symbol index hasn't read this stream.
+    - id: imports
+      title: Its imports of other crates
+      viz: table
+      from: crate_imports
+      empty: Click a crate to list its imports.
+      columns:
+        - { key: path, label: File, link: { kind: file, line: line } }
+        - { key: target_name, label: Imports }
+        - { key: target_path, label: From, link: { kind: file } }

@@ -5625,11 +5625,18 @@ export type Viz =
  */
 "board" |
 /**
+ *  Rows as the edges of a graph (`graph.source` → `graph.target`),
+ *  laid out in layers: what depends on what, what caused what. A node
+ *  click focuses its neighbours and, with `graph.select`, sets that
+ *  param to the node; an edge that isn't `exact` draws dashed.
+ */
+"graph" |
+/**
  *  A guided walk through code: one step at a time (`walkthrough.title`,
  *  its `body` as Markdown), each beside the code its loader's `anchors`
  *  resolved in the reader's stream, marked when it changed since the
  *  step was written. Previous and Next, the arrow keys; `step` names
- *  the param that holds the step, so Back and links reach it.
+ *  the param that holds the step, so a link or a reload opens it.
  */
 "walkthrough" |
 /**
@@ -5785,6 +5792,7 @@ export type VizConfig = {
 	spans: VizSpans | null,
 	hierarchy: VizHierarchy | null,
 	walkthrough: VizWalkthrough | null,
+	graph: VizGraph | null,
 	steps: VizSteps | null,
 	sections: VizSections | null,
 	hunks: VizHunks | null,
@@ -5899,6 +5907,28 @@ export type VizEditor = {
 export type VizEmbed = {
 	/**  The column holding the page's URL (`http` or `https`). */
 	url: string | null,
+};
+
+/**  `graph` viz: which columns make each row an edge. */
+export type VizGraph = {
+	/**  The node the edge leaves (its id and label). */
+	source: string | null,
+	/**  The node it reaches. */
+	target: string | null,
+	/**  Its text, on the edge and in the agent's text. */
+	label?: string | null,
+	/**  How heavy it is (a count): a thicker line. */
+	weight?: string | null,
+	/**
+	 *  How sure it is: anything but `exact` (or none) draws dashed and reads
+	 *  as approximate.
+	 */
+	certainty?: string | null,
+	/**  The cluster the source and the target are drawn in. */
+	source_group?: string | null,
+	target_group?: string | null,
+	/**  A param of the viz a node click sets to the node's id. */
+	select?: string | null,
 };
 
 /**
@@ -6157,8 +6187,8 @@ export type VizWalkthrough = {
 	/**  What the step says, as Markdown. */
 	body?: string | null,
 	/**
-	 *  A param of the viz holding the step shown (0-based), so Back and a
-	 *  link reach a step; none: the first step, kept in the view.
+	 *  A param of the viz holding the step shown (0-based), so a link or a
+	 *  reload opens that step; none: the first step, kept in the view.
 	 */
 	step?: string | null,
 };

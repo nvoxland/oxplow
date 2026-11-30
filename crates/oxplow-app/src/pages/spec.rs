@@ -68,6 +68,11 @@ pub enum Viz {
     /// `values` first, in order, empty ones too); a card is drawn as a
     /// list row. A drag action moves a card between columns.
     Board,
+    /// Rows as the edges of a graph (`graph.source` → `graph.target`),
+    /// laid out in layers: what depends on what, what caused what. A node
+    /// click focuses its neighbours and, with `graph.select`, sets that
+    /// param to the node; an edge that isn't `exact` draws dashed.
+    Graph,
     /// A guided walk through code: one step at a time (`walkthrough.title`,
     /// its `body` as Markdown), each beside the code its loader's `anchors`
     /// resolved in the reader's stream, marked when it changed since the
@@ -433,6 +438,36 @@ pub struct VizHierarchy {
     /// leaves' size-weighted mean), any other value a series colour.
     #[serde(default)]
     pub color: Option<String>,
+}
+
+/// `graph` viz: which columns make each row an edge.
+#[derive(
+    Debug, Clone, Default, PartialEq, Serialize, Deserialize, specta::Type, schemars::JsonSchema,
+)]
+#[serde(deny_unknown_fields)]
+pub struct VizGraph {
+    /// The node the edge leaves (its id and label).
+    pub source: Option<String>,
+    /// The node it reaches.
+    pub target: Option<String>,
+    /// Its text, on the edge and in the agent's text.
+    #[serde(default)]
+    pub label: Option<String>,
+    /// How heavy it is (a count): a thicker line.
+    #[serde(default)]
+    pub weight: Option<String>,
+    /// How sure it is: anything but `exact` (or none) draws dashed and reads
+    /// as approximate.
+    #[serde(default)]
+    pub certainty: Option<String>,
+    /// The cluster the source and the target are drawn in.
+    #[serde(default)]
+    pub source_group: Option<String>,
+    #[serde(default)]
+    pub target_group: Option<String>,
+    /// A param of the viz a node click sets to the node's id.
+    #[serde(default)]
+    pub select: Option<String>,
 }
 
 /// `walkthrough` viz: what each step says. The code beside it is its
@@ -2479,6 +2514,7 @@ pub struct VizConfig {
     pub spans: Option<VizSpans>,
     pub hierarchy: Option<VizHierarchy>,
     pub walkthrough: Option<VizWalkthrough>,
+    pub graph: Option<VizGraph>,
     pub steps: Option<VizSteps>,
     pub sections: Option<VizSections>,
     pub hunks: Option<VizHunks>,
@@ -2620,6 +2656,22 @@ impl VizConfig {
                     .into_iter()
                     .flatten()
                     .map(|k| ("hierarchy", k)),
+            );
+        }
+        if let Some(g) = &self.graph {
+            out.extend(
+                [
+                    &g.source,
+                    &g.target,
+                    &g.label,
+                    &g.weight,
+                    &g.certainty,
+                    &g.source_group,
+                    &g.target_group,
+                ]
+                .into_iter()
+                .flatten()
+                .map(|k| ("graph", k)),
             );
         }
         if let Some(w) = &self.walkthrough {

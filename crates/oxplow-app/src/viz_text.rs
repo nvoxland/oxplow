@@ -315,6 +315,7 @@ pub fn render(run: &VizRun, resolved: &Resolved) -> String {
         Viz::Line => line(run),
         Viz::Treemap | Viz::Flame => hierarchy(run),
         Viz::Walkthrough => walkthrough(run),
+        Viz::Graph => graph(run),
         Viz::Tree => tree(run),
         Viz::Timeline => timeline(run),
         Viz::Spans => spans(run),
@@ -1451,6 +1452,57 @@ fn line(run: &VizRun) -> String {
     )
 }
 
+/// A graph: each node's edges out, the busiest node first (then by name),
+/// each target with its label, approximate when its certainty isn't
+/// `exact`; then how many nodes and edges.
+fn graph(run: &VizRun) -> String {
+    let g = run.config.graph.clone().unwrap_or_default();
+    let (Some(source), Some(target)) = (
+        column(run, g.source.as_ref()),
+        column(run, g.target.as_ref()),
+    ) else {
+        return table(run);
+    };
+    let [label, certainty] = [&g.label, &g.certainty].map(|c| column(run, c.as_ref()));
+    let text = |r: &[SqlCell], at: Option<usize>| {
+        at.and_then(|i| r.get(i))
+            .map(cell)
+            .filter(|v| !v.is_empty())
+    };
+    let mut out: Vec<(String, Vec<String>)> = Vec::new();
+    let mut nodes = std::collections::BTreeSet::new();
+    let mut edges = 0;
+    for r in &run.result.rows {
+        let (Some(s), Some(t)) = (text(r, Some(source)), text(r, Some(target))) else {
+            continue;
+        };
+        edges += 1;
+        nodes.insert(s.clone());
+        nodes.insert(t.clone());
+        let mut to = t;
+        if let Some(l) = text(r, label) {
+            to.push_str(&format!(" ({l})"));
+        }
+        if certainty.is_some() && text(r, certainty).as_deref() != Some("exact") {
+            to.push_str(" (approximate)");
+        }
+        match out.iter_mut().find(|(n, _)| *n == s) {
+            Some((_, list)) => list.push(to),
+            None => out.push((s, vec![to])),
+        }
+    }
+    out.sort_by(|a, b| b.1.len().cmp(&a.1.len()).then(a.0.cmp(&b.0)));
+    let lines: Vec<String> = out
+        .into_iter()
+        .map(|(n, to)| format!("- **{n}** → {}", to.join(", ")))
+        .collect();
+    format!(
+        "{}\n\n{} nodes, {edges} edges.",
+        capped_lines(lines),
+        nodes.len()
+    )
+}
+
 /// A walkthrough: each step in order, its title, where its anchor is now
 /// and whether that changed since the step was written, then its text.
 fn walkthrough(run: &VizRun) -> String {
@@ -1887,6 +1939,7 @@ mod tests {
                 spans: None,
                 hierarchy: None,
                 walkthrough: None,
+                graph: None,
                 steps: None,
                 sections: None,
                 hunks: None,
@@ -2011,6 +2064,33 @@ mod tests {
         assert_eq!(
             render(&r, &Resolved::default()),
             "- src — 40 (89%)\n  - a.rs — 30 (67%), churn 9\n  - b.rs — 10 (22%), churn 0\n- docs — 5 (11%)\n  - x.md — 5 (11%), churn 1"
+        );
+    }
+
+    /// A graph reads as each node's edges out, the busiest first, with an
+    /// approximate edge marked and the label beside it.
+    #[test]
+    fn a_graph_reads_as_each_nodes_edges_out() {
+        let mut r = run(
+            Viz::Graph,
+            None,
+            &["s", "t", "l", "c"],
+            vec![
+                vec![t("app"), t("db"), t("3 uses"), t("exact")],
+                vec![t("app"), t("domain"), SqlCell::Null(()), t("exact")],
+                vec![t("db"), t("domain"), SqlCell::Null(()), t("name")],
+            ],
+        );
+        r.config.graph = Some(crate::pages::spec::VizGraph {
+            source: Some("s".into()),
+            target: Some("t".into()),
+            label: Some("l".into()),
+            certainty: Some("c".into()),
+            ..Default::default()
+        });
+        assert_eq!(
+            render(&r, &Resolved::default()),
+            "- **app** → db (3 uses), domain\n- **db** → domain (approximate)\n\n3 nodes, 3 edges."
         );
     }
 

@@ -222,6 +222,8 @@ pub fn layout_warnings(page: &Page) -> Vec<String> {
                 );
                 // A walkthrough reads its step param itself.
                 read.extend(cfg.walkthrough.iter().filter_map(|w| w.step.clone()));
+                // A graph's node pick sets its param.
+                read.extend(cfg.graph.iter().filter_map(|g| g.select.clone()));
                 if cfg.form.is_some() {
                     // A form's defaults bind the params it is opened with.
                     read.extend(page.params.iter().map(|p| p.name.clone()));

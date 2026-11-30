@@ -239,6 +239,38 @@ the heading too (a commit: its subject heads, its body is the lead).
   and body.
 - `board`: groups as columns of cards: `group: { by: <column>, values:
   [<columns in order>] }`. `timeline`, `steps`: ordered events or stages.
+- `graph`: rows as edges, laid out in layers (what depends on what sits
+  above it): `graph: { source, target, label?, weight?, certainty?,
+  source_group?, target_group?, select? }`. Each distinct end is a node; a
+  repeated edge adds up its `weight`; an edge whose `certainty` isn't
+  `exact` is dashed and reads as approximate; a group draws its nodes in a
+  cluster. A node click focuses it (its neighbours stay, Show all or Escape
+  undoes it) and sets the `select` param to the node. Past 50 nodes the most
+  connected are drawn and the rest counted: aggregate first (files to
+  folders, crates) and filter. Build edges from data — `v_code_relation`
+  (imports, resolved to `target_path`), `v_event.cause`,
+  `v_contribution_run.parent_run_id`, task links — never from edges you
+  write by hand.
+
+  ```yaml page
+  title: Folder imports
+  params: [{ name: stream_id }]
+  loaders:
+    edges:
+      sql: |
+        SELECT rtrim(path, replace(path, '/', '')) AS source,
+               rtrim(target_path, replace(target_path, '/', '')) AS target,
+               count(*) AS n
+        FROM v_code_relation
+        WHERE stream_id = :stream_id AND kind = 'import' AND target_path IS NOT NULL
+        GROUP BY 1, 2 HAVING source <> target
+  view:
+    id: map
+    title: Folder imports
+    viz: graph
+    from: edges
+    graph: { source: source, target: target, weight: n }
+  ```
 - `walkthrough`: a guided walk through code, one step at a time, each beside
   the code it explains. `walkthrough: { title, body?, step? }` (`body` is
   Markdown; `step` a `role: view` param holding the step, so a link or a

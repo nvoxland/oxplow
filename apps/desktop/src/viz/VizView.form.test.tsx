@@ -134,6 +134,7 @@ const viz: VizConfig = {
   spans: null,
   hierarchy: null,
   walkthrough: null,
+  graph: null,
   steps: null,
   hunks: null,
   form: null,

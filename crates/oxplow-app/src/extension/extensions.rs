@@ -3727,6 +3727,15 @@ pub(crate) fn shape_problem(cfg: &VizConfig, components: &[String]) -> Option<St
                     "`spans.parent` names the parent's `id`: give `spans.id` too".to_string()
                 })
             }),
+        Viz::Graph => {
+            let g = cfg.graph.clone().unwrap_or_default();
+            need("graph", &[("source", &g.source), ("target", &g.target)]).or_else(|| {
+                g.select
+                    .as_deref()
+                    .filter(|s| !cfg.params.iter().any(|p| p.name == *s))
+                    .map(|s| format!("`graph.select: {s}` names a param the viz doesn't declare"))
+            })
+        }
         Viz::Walkthrough => {
             let w = cfg.walkthrough.clone().unwrap_or_default();
             need("walkthrough", &[("title", &w.title)]).or_else(|| {
@@ -4470,6 +4479,7 @@ fn check_components(
                 ("spans", l.spans.is_some()),
                 ("hierarchy", l.hierarchy.is_some()),
                 ("walkthrough", l.walkthrough.is_some()),
+                ("graph", l.graph.is_some()),
                 ("steps", l.steps.is_some()),
                 ("sections", l.sections.is_some()),
                 ("hunks", l.hunks.is_some()),
@@ -9011,6 +9021,55 @@ commands:
             (
                 "text",
                 "`select_range: q` names a param that isn't a `date_range`",
+            ),
+        ] {
+            assert!(page_of(&ext, slug).is_none(), "{slug} loaded");
+            assert!(
+                errs.lines()
+                    .any(|e| e.contains(&format!("{slug}.yaml")) && e.contains(says)),
+                "{slug}: {errs}"
+            );
+        }
+    }
+
+    /// A `graph` needs a source and a target column; its `select` names a
+    /// param of the viz.
+    #[test]
+    fn a_graph_needs_its_ends_and_its_select_names_a_param() {
+        let params = "params: [{ name: node }]\n";
+        let sql = "SELECT 'a' AS s, 'b' AS t, :node AS n";
+        let (_d, ext) = load_x(
+            &[
+                (
+                    "ok",
+                    &viz_page(
+                        params,
+                        sql,
+                        "viz: graph\ngraph: { source: s, target: t, select: node }\n",
+                    ),
+                ),
+                (
+                    "noend",
+                    &viz_page(params, sql, "viz: graph\ngraph: { source: s }\n"),
+                ),
+                (
+                    "nopick",
+                    &viz_page(
+                        params,
+                        sql,
+                        "viz: graph\ngraph: { source: s, target: t, select: where }\n",
+                    ),
+                ),
+            ],
+            "",
+        );
+        node(&ext, "ok").unwrap_or_else(|| panic!("ok didn't load: {:?}", ext.errors));
+        let errs = shown_errors(&ext);
+        for (slug, says) in [
+            ("noend", "viz `graph` needs `graph: { target: <column> }`"),
+            (
+                "nopick",
+                "`graph.select: where` names a param the viz doesn't declare",
             ),
         ] {
             assert!(page_of(&ext, slug).is_none(), "{slug} loaded");

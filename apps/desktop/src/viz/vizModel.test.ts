@@ -25,6 +25,7 @@ const viz = (over: Partial<VizConfig> = {}): VizConfig => ({
   spans: null,
   hierarchy: null,
   walkthrough: null,
+  graph: null,
   steps: null,
   hunks: null,
   form: null,

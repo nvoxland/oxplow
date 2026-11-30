@@ -554,7 +554,14 @@ helpers (`kit/rangePresets.ts` `resolveRange`, `rangeValue`), so a preset
 shades its window too, `tree` (`id`,
 `parent`, `label`, or `path` in their place, and `status`; lazy: `lazy`,
 `branch`), `timeline` (`at`, `label`,
-`uri`), `walkthrough` (`title`; optional `body` and `step`, a param the
+`uri`), `graph` (`source`, `target`; optional `label`, `weight`,
+`certainty`, `source_group`, `target_group`, and `select`, a param a node
+pick sets, counted as read: `VizGraph`; `viz/graph.ts` `graphLayout` lays
+the edges out with dagre in layers (`rankdir: TB`, groups as compound
+clusters), adds up a repeated edge's weight, keeps the `MAX_NODES` = 50
+most connected; `viz/GraphViz.tsx` draws it, a node pick focusing its
+neighbours; the text form lists each node's edges out, approximate ones
+marked), `walkthrough` (`title`; optional `body` and `step`, a param the
 check counts as read: `VizWalkthrough`; `viz/WalkthroughViz.tsx` draws the
 step list, the step's text and its code through `CodeViz` at the loader's
 `anchor_*` columns — the working tree of the reader's stream — with a note

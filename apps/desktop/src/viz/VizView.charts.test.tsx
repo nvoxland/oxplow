@@ -25,6 +25,7 @@ const base: VizConfig = {
   spans: null,
   hierarchy: null,
   walkthrough: null,
+  graph: null,
   steps: null,
   hunks: null,
   form: null,
@@ -655,4 +656,41 @@ test("the tab stop is a tile that does something, and Escape inside the view goe
   expect(container.querySelector('[data-testid="viz-hierarchy-crumbs"]')!.textContent).toContain("src");
   fireEvent.keyDown(container.querySelector('[data-testid="viz-treemap"]')!, { key: "Escape" });
   expect(container.querySelector('[data-testid="viz-hierarchy-crumbs"]')!.textContent).toBe("All");
+});
+
+const graphBlock = { source: "s", target: "t", label: null, weight: null, certainty: "c", source_group: null, target_group: null, select: null };
+const graphRows = [
+  ["app", "db", "exact"],
+  ["app", "domain", "exact"],
+  ["db", "domain", "name"],
+  ["cli", "app", "exact"],
+];
+
+test("a graph draws a node per end and an edge per row, an approximate one dashed", () => {
+  const { container } = render(<VizView run={run({ viz: "graph", graph: graphBlock } as never, ["s", "t", "c"], graphRows)} onOpenPage={() => {}} />);
+  expect(container.querySelectorAll('[data-testid="viz-graph-node"]').length).toBe(4);
+  const edges = [...container.querySelectorAll('[data-testid="viz-graph-edge"]')];
+  expect(edges.length).toBe(4);
+  expect(edges.filter((e) => e.getAttribute("stroke-dasharray")).length).toBe(1);
+  for (const el of container.querySelectorAll('[data-testid="viz-graph"] rect, [data-testid="viz-graph"] path, [data-testid="viz-graph"] text')) {
+    for (const attr of ["fill", "stroke"]) {
+      const v = el.getAttribute(attr);
+      if (v !== null && v !== "none" && v !== "transparent") expect(v).toMatch(/^var\(--[a-z0-9-]+\)$/);
+    }
+  }
+});
+
+test("a node click focuses its neighbours, sets the select param, and Show all undoes the focus", () => {
+  const picked: [string, unknown][] = [];
+  const r = run({ viz: "graph", graph: { ...graphBlock, select: "node" }, params: [{ name: "node" }] } as never, ["s", "t", "c"], graphRows);
+  const { container, getByRole } = render(<VizView run={r} onOpenPage={() => {}} onSetParam={(n, v) => picked.push([n, v])} />);
+  const node = (id: string) => container.querySelector(`[data-testid="viz-graph-node"][data-node="${id}"]`)!;
+  fireEvent.click(node("db"));
+  expect(picked).toEqual([["node", "db"]]);
+  // db's neighbours stay; cli, two hops away, is dimmed.
+  expect(node("app").getAttribute("data-dim")).toBeNull();
+  expect(node("domain").getAttribute("data-dim")).toBeNull();
+  expect(node("cli").getAttribute("data-dim")).toBe("true");
+  fireEvent.click(getByRole("button", { name: "Show all" }));
+  expect(node("cli").getAttribute("data-dim")).toBeNull();
 });
