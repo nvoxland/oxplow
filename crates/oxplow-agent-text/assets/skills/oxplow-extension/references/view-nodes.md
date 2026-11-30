@@ -141,6 +141,36 @@ the heading too (a commit: its subject heads, its body is the lead).
     - { id: trend, title: Trend, viz: line, from: days, chart: { x: at, y: n, select_range: span } }
     - { id: pages, title: Pages, viz: table, from: pages }
   ```
+- `spans`: rows as spans of time on one axis — a trace, a build's timings,
+  a request's turns and tool calls. `spans: { start, label, end?, lane?, id?,
+  parent?, tone?, uri?, select_range? }`: `end` empty draws a moment (a
+  diamond); `lane` is the row of the chart (a subject); `parent` names
+  another row's `id` and draws it under that span; `tone` is a tone
+  (`danger`, `success`, …) or any value, coloured per value with a legend;
+  `uri` is what a click opens (a column's `select` picks instead). A drag
+  across the times zooms in; `select_range` names a `date_range` param a
+  drag across the lanes sets. Rows with no start are counted, not drawn; past
+  1000 spans the deepest are left out first (a request keeps its turns and
+  loses calls), and zooming in lays out the window's spans again. One lane per subject with `tone` its
+  state is a state band.
+
+  ```yaml page
+  title: Test runs
+  loaders:
+    runs:
+      sql: |
+        SELECT id, command AS lane, captured_at AS finish,
+               strftime('%Y-%m-%dT%H:%M:%fZ', julianday(captured_at) - coalesce(duration_ms, 0) / 86400000.0) AS start,
+               coalesce(failed, 0) || ' failed' AS label,
+               CASE WHEN coalesce(failed, 0) > 0 THEN 'danger' ELSE 'success' END AS tone
+        FROM v_test_run ORDER BY captured_at DESC LIMIT 200
+  view:
+    id: runs
+    title: Test runs
+    viz: spans
+    from: runs
+    spans: { start: start, end: finish, lane: lane, label: label, tone: tone }
+  ```
 - `tree`: `tree: { id, parent, label, value?, count? }`. `value` and `count`
   name columns drawn beside the label (one line, the whole value on hover; `(n)`).
   A level at a time: `lazy: <param>`

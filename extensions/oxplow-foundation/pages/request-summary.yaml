@@ -109,6 +109,11 @@ view:
         kind: request
         from: id
     empty: No request by that id.
+  - id: timeline
+    title: Timeline
+    description: "Its turns with their tool calls under them, its subagents, the runs its turns set off and its test runs, on one time axis. Drag across the times to zoom in. A call reported only when it finished is a diamond at that time."
+    embed:
+      page: oxplow/request-timeline
   - slot: sections
   - id: files
     title: Files

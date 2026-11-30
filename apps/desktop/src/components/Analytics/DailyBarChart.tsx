@@ -5,7 +5,7 @@
  * Analytics (visits/day) and Token Analytics (tokens/day) share it.
  * With `marks`, each bar is a control that picks its row.
  */
-import { type ChartMarks, markProps, marksListProps } from "../charts/chartMarks.js";
+import { type ChartMarks, allMarks, markProps, marksListProps, tabStop } from "../charts/chartMarks.js";
 
 export interface DailyBarRow {
   label: string;
@@ -36,6 +36,7 @@ export function DailyBarChart({
     );
   }
   const max = Math.max(1, ...rows.map((r) => r.value));
+  const stop = marks ? tabStop(marks, allMarks(rows.length)) : -1;
   const total = rows.reduce((sum, r) => sum + r.value, 0);
   return (
     <div
@@ -58,7 +59,7 @@ export function DailyBarChart({
               data-testid="viz-bar-mark"
               title={`${r.label}: ${formatValue(r.value)}`}
               className={marks ? ["ox-clickable", selected ? "ox-selected" : ""].filter(Boolean).join(" ") : undefined}
-              {...(marks ? markProps(marks, i, rows.length) : {})}
+              {...(marks ? markProps(marks, i, stop) : {})}
               style={{
                 flex: 1,
                 minWidth: 4,

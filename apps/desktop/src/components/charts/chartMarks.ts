@@ -18,11 +18,14 @@ export function marksListProps(label: string) {
   return { role: "listbox", "aria-label": label };
 }
 
-/** The mark that takes the tab stop: the picked one, else the first. */
-function tabStop(marks: ChartMarks, count: number): number {
-  for (let i = 0; i < count; i++) if (marks.selected(i)) return i;
-  return 0;
+/** The mark of those drawn (`drawn`, indexes) that takes the tab stop:
+ *  the picked one, else the first drawn. */
+export function tabStop(marks: ChartMarks, drawn: readonly number[]): number {
+  return drawn.find((i) => marks.selected(i)) ?? drawn[0] ?? -1;
 }
+
+/** Indexes `0..count`: every mark drawn. */
+export const allMarks = (count: number) => Array.from({ length: count }, (_, i) => i);
 
 /** Move focus to the mark `delta` away (clamped) in the same list. */
 function focusMark(from: Element, delta: number | "first" | "last") {
@@ -34,12 +37,13 @@ function focusMark(from: Element, delta: number | "first" | "last") {
   all[next]?.focus();
 }
 
-/** The props of mark `index` of `count`: an option of the listbox that a
- *  click, Enter or Space picks, and the arrows, Home and End leave. */
-export function markProps(marks: ChartMarks, index: number, count: number) {
+/** The props of mark `index`: an option of the listbox that a click,
+ *  Enter or Space picks, and the arrows, Home and End leave; `stop` is the
+ *  mark that takes the tab stop (`tabStop`). */
+export function markProps(marks: ChartMarks, index: number, stop: number) {
   return {
     role: "option",
-    tabIndex: index === tabStop(marks, count) ? 0 : -1,
+    tabIndex: index === stop ? 0 : -1,
     "aria-selected": marks.selected(index),
     onClick: () => marks.pick(index),
     onKeyDown: (e: KeyboardEvent) => {

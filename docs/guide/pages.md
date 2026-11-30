@@ -61,7 +61,7 @@ loaders:
       SELECT uri, title, updated_at FROM v_oxplow_task
       WHERE state = 'blocked'
 view:
-  viz: table            # table | list | sections | tree | number | markdown | bar | line | treemap | board | custom | ...
+  viz: table            # table | list | sections | tree | number | markdown | bar | line | treemap | spans | board | custom | ...
   from: blocked
   columns:
     - { key: title, label: Item, link: { kind: page, from: uri } }

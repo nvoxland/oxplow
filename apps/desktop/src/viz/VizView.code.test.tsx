@@ -102,6 +102,7 @@ const base = {
   tree: null,
   tile: null,
   timeline: null,
+  spans: null,
   steps: null,
   hunks: null,
   code: null,

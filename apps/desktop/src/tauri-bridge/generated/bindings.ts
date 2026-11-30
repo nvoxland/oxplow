@@ -5586,6 +5586,14 @@ export type Viz =
  *  `timeline.label`, linked through `timeline.ref` when set.
  */
 "timeline" |
+/**
+ *  Rows as spans of time on a shared time axis: each from
+ *  `spans.start` to `spans.end` (none: a moment), in its `spans.lane`,
+ *  under its `spans.parent` span, coloured by `spans.tone`. A trace, a
+ *  build's timings, a request's turns and tool calls; with one lane per
+ *  subject and `tone` its state, a state band.
+ */
+"spans" |
 /**  The first row as label/value pairs (the displayed columns). */
 "detail" |
 /**
@@ -5755,6 +5763,7 @@ export type VizConfig = {
 	chart: VizChart | null,
 	tree: VizTree | null,
 	timeline: VizTimeline | null,
+	spans: VizSpans | null,
 	steps: VizSteps | null,
 	sections: VizSections | null,
 	hunks: VizHunks | null,
@@ -5989,6 +5998,40 @@ export type VizSections = {
  */
 export type VizSettings = {
 	level?: Level | null,
+};
+
+/**  `spans` viz: which columns place each row on the time axis. */
+export type VizSpans = {
+	/**
+	 *  When it began (a time, or a number of ms). A row with none isn't
+	 *  drawn, and the viz says how many.
+	 */
+	start: string | null,
+	/**  When it ended; none (a moment, or one still open) draws a marker. */
+	end?: string | null,
+	/**  Its text, on the bar and in its hover. */
+	label: string | null,
+	/**
+	 *  The row of the chart it is drawn in (a subject: the agent, the
+	 *  tests, a worker); none: one lane.
+	 */
+	lane?: string | null,
+	/**  Its id, which a child's `parent` names. */
+	id?: string | null,
+	/**  The span it is part of: drawn under it, in its lane. */
+	parent?: string | null,
+	/**
+	 *  What colours it: a tone (`accent`, `success`, `warning`, `danger`,
+	 *  `muted`) as is, any other value a chart series colour per value.
+	 */
+	tone?: string | null,
+	/**  A column holding the URI a span opens. */
+	uri?: string | null,
+	/**
+	 *  A `date_range` param of the viz that dragging across the time axis
+	 *  sets to the span dragged, drawn shaded while the param holds it.
+	 */
+	select_range?: string | null,
 };
 
 /**  `steps` viz: each step's text and status. */

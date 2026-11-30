@@ -22,6 +22,7 @@ const base: VizConfig = {
   tree: null,
   tile: null,
   timeline: null,
+  spans: null,
   steps: null,
   hunks: null,
   form: null,
@@ -441,4 +442,122 @@ test("a line chart shades the window a preset names, as the rail's range does", 
   );
   const { container } = render(<VizView run={{ ...r, params: { span: "7d" } }} onOpenPage={() => {}} onSetParam={() => {}} />);
   expect(container.querySelector('[data-testid="trend-range"]')).not.toBeNull();
+});
+
+const spanBlock = { start: "s", end: "e", label: "l", lane: "lane", id: null, parent: null, tone: null, uri: null, select_range: null };
+const spanRows = [
+  ["agent", "2026-11-01T10:00:00Z", "2026-11-01T10:05:00Z", "turn 1", "t1"],
+  ["tests", "2026-11-01T10:02:00Z", null, "cargo test", "x1"],
+];
+
+test("a spans viz draws a lane per subject, a bar per span and a marker for a moment", () => {
+  const { container } = render(
+    <VizView run={run({ viz: "spans", spans: spanBlock } as never, ["lane", "s", "e", "l", "id"], spanRows)} onOpenPage={() => {}} />,
+  );
+  expect([...container.querySelectorAll('[data-testid="viz-spans-lane"]')].map((l) => l.textContent)).toEqual(["agent", "tests"]);
+  const marks = container.querySelectorAll('[data-testid="viz-spans-mark"]');
+  expect(marks.length).toBe(2);
+  expect(marks[0]!.querySelector("rect")).not.toBeNull();
+  expect(marks[1]!.getAttribute("data-moment")).toBe("true");
+  expect(marks[0]!.querySelector("title")!.textContent).toContain("turn 1");
+  expect(marks[0]!.querySelector("title")!.textContent).toContain("5m");
+  for (const el of container.querySelectorAll('[data-testid="viz-spans"] rect, [data-testid="viz-spans"] path, [data-testid="viz-spans"] text')) {
+    for (const attr of ["fill", "stroke"]) {
+      const v = el.getAttribute(attr);
+      if (v !== null && v !== "none" && v !== "transparent") expect(v).toMatch(/^var\(--[a-z0-9-]+\)$/);
+    }
+  }
+});
+
+test("a span picks its row when a column selects", () => {
+  const picked: [string, unknown][] = [];
+  const r = run({ viz: "spans", spans: spanBlock, columns: [{ key: "id", select: "span_id" }] } as never, ["lane", "s", "e", "l", "id"], spanRows);
+  const { container } = render(<VizView run={{ ...r, params: { span_id: "x1" } }} onOpenPage={() => {}} onSetParam={(n, v) => picked.push([n, v])} />);
+  const marks = container.querySelectorAll('[data-testid="viz-spans-mark"]');
+  expect(marks[1]!.getAttribute("aria-selected")).toBe("true");
+  fireEvent.click(marks[0]!);
+  expect(picked).toEqual([["span_id", "t1"]]);
+});
+
+test("a span opens its `uri` when nothing selects", () => {
+  const opened: string[] = [];
+  const nav = { openRef: (ref: string) => opened.push(ref) } as unknown as PageNavigation;
+  const { container } = render(
+    <PageNavigationContext.Provider value={nav}>
+      <VizView
+        run={run({ viz: "spans", spans: { ...spanBlock, uri: "u" } } as never, ["lane", "s", "e", "l", "u"], [["a", "2026-11-01T10:00:00Z", "2026-11-01T10:01:00Z", "x", "oxplow:oxplow/turn?id=trn1"]])}
+        onOpenPage={() => {}}
+      />
+    </PageNavigationContext.Provider>,
+  );
+  fireEvent.click(container.querySelector('[data-testid="viz-spans-mark"]')!);
+  expect(opened).toEqual(["oxplow:oxplow/turn?id=trn1"]);
+});
+
+test("a spans viz says how many rows it couldn't place", () => {
+  const { container } = render(
+    <VizView run={run({ viz: "spans", spans: spanBlock } as never, ["lane", "s", "e", "l", "id"], [...spanRows, ["agent", null, null, "lost", "z"]])} onOpenPage={() => {}} />,
+  );
+  expect(container.querySelector('[data-testid="viz-spans-note"]')!.textContent).toContain("1 row has no start");
+});
+
+test("dragging across the time axis zooms in, and Reset shows the whole span again", () => {
+  const { container, getByText } = render(
+    <VizView run={run({ viz: "spans", spans: spanBlock } as never, ["lane", "s", "e", "l", "id"], spanRows)} onOpenPage={() => {}} />,
+  );
+  const axis = container.querySelector('[data-testid="viz-spans-axis"]')!;
+  const svg = container.querySelector('[data-testid="viz-spans"] svg')!;
+  sized(svg);
+  const before = container.querySelector('[data-testid="viz-spans-axis"] text')!.textContent;
+  fireEvent.pointerDown(axis, { clientX: 300, pointerId: 1 });
+  fireEvent.pointerMove(axis, { clientX: 500, pointerId: 1 });
+  fireEvent.pointerUp(axis, { clientX: 500, pointerId: 1 });
+  expect(container.querySelector('[data-testid="viz-spans-axis"] text')!.textContent).not.toBe(before);
+  fireEvent.click(getByText("Show all"));
+  expect(container.querySelector('[data-testid="viz-spans-axis"] text')!.textContent).toBe(before);
+});
+
+test("zoomed past the first span, a span that is drawn takes the tab stop", () => {
+  const r = run({ viz: "spans", spans: spanBlock, columns: [{ key: "id", select: "span_id" }] } as never, ["lane", "s", "e", "l", "id"], spanRows);
+  const { container } = render(<VizView run={r} onOpenPage={() => {}} onSetParam={() => {}} />);
+  const svg = container.querySelector('[data-testid="viz-spans"] svg')!;
+  sized(svg);
+  const axis = container.querySelector('[data-testid="viz-spans-axis"]')!;
+  // The axis runs 128..792 of 800: zoom to its last third, past turn 1's start.
+  fireEvent.pointerDown(axis, { clientX: 600, pointerId: 1 });
+  fireEvent.pointerMove(axis, { clientX: 790, pointerId: 1 });
+  fireEvent.pointerUp(axis, { clientX: 790, pointerId: 1 });
+  const stops = [...container.querySelectorAll<SVGElement>('[data-testid="viz-spans-mark"]')].filter((m) => m.getAttribute("tabindex") === "0");
+  expect(stops.length).toBe(1);
+});
+
+test("spans that open a `uri` are a list the keyboard walks, Enter opening one", () => {
+  const opened: string[] = [];
+  const nav = { openRef: (ref: string) => opened.push(ref) } as unknown as PageNavigation;
+  const { container } = render(
+    <PageNavigationContext.Provider value={nav}>
+      <VizView
+        run={run({ viz: "spans", spans: { ...spanBlock, uri: "u" } } as never, ["lane", "s", "e", "l", "u"], [["a", "2026-11-01T10:00:00Z", "2026-11-01T10:01:00Z", "x", "oxplow:oxplow/turn?id=trn1"]])}
+        onOpenPage={() => {}}
+      />
+    </PageNavigationContext.Provider>,
+  );
+  const mark = container.querySelector<SVGElement>('[data-testid="viz-spans-mark"]')!;
+  expect(mark.getAttribute("role")).toBe("option");
+  fireEvent.keyDown(mark, { key: "Enter" });
+  expect(opened).toEqual(["oxplow:oxplow/turn?id=trn1"]);
+});
+
+test("a first click on a span after a zoom picks it", () => {
+  const picked: [string, unknown][] = [];
+  const r = run({ viz: "spans", spans: spanBlock, columns: [{ key: "id", select: "span_id" }] } as never, ["lane", "s", "e", "l", "id"], spanRows);
+  const { container } = render(<VizView run={r} onOpenPage={() => {}} onSetParam={(n, v) => picked.push([n, v])} />);
+  const svg = container.querySelector('[data-testid="viz-spans"] svg')!;
+  sized(svg);
+  const axis = container.querySelector('[data-testid="viz-spans-axis"]')!;
+  fireEvent.pointerDown(axis, { clientX: 130, pointerId: 1 });
+  fireEvent.pointerMove(axis, { clientX: 700, pointerId: 1 });
+  fireEvent.pointerUp(axis, { clientX: 700, pointerId: 1 });
+  fireEvent.click(container.querySelector('[data-testid="viz-spans-mark"]')!);
+  expect(picked.length).toBe(1);
 });

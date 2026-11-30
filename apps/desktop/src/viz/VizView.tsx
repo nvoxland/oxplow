@@ -18,7 +18,8 @@ import type { FormStart } from "../tauri-bridge/generated/bindings.js";
 import type { Drop, PageAction as DeclaredPageAction } from "../tauri-bridge/generated/bindings.js";
 import { DailyBarChart } from "../components/Analytics/DailyBarChart.js";
 import { TrendChart } from "../components/charts/TrendChart.js";
-import { type ChartMarks, markProps, marksListProps } from "../components/charts/chartMarks.js";
+import { SpansViz } from "./SpansViz.js";
+import { type ChartMarks, allMarks, markProps, marksListProps, tabStop } from "../components/charts/chartMarks.js";
 import { rangeValue, resolveRange } from "../kit/rangePresets.js";
 import { Sparkline } from "../components/Sparkline.js";
 import { squarify } from "../components/charts/squarify.js";
@@ -1336,6 +1337,7 @@ function Viz({
 }) {
   // A page file's `custom` viz is fed its page's loaders.
   const fed = useVizPages()?.componentData ?? null;
+  const nav = useOptionalPageNavigation();
   switch (viz.viz) {
     case "bar": {
       const bars = barRows(viz, result);
@@ -1366,6 +1368,19 @@ function Viz({
           cell={cell}
           rowMenu={rowMenu}
           rowLook={rowsView.rowLook}
+        />
+      );
+    case "spans":
+      return (
+        <SpansViz
+          run={{ ...run, result }}
+          marks={(spans) => chartMarks(run, onSetParam, spans)}
+          onOpen={(uri) => (nav?.openRef ?? openRefInWindow)(uri, {})}
+          onSelectRange={
+            viz.spans?.select_range && onSetParam
+              ? (from, to) => onSetParam(viz.spans!.select_range!, rangeValue({ from, to }, Date.now()))
+              : undefined
+          }
         />
       );
     case "timeline":
@@ -2269,7 +2284,7 @@ function TreemapViz({ run, onOpenPage, onSetParam }: { run: VizRun; onOpenPage?(
             <g
               key={`${g.payload}-${i}`}
               data-testid="viz-treemap-tile"
-              {...(tileMarks ? markProps(tileMarks, items.indexOf(t.payload), items.length) : { onClick: () => open(t.payload.row) })}
+              {...(tileMarks ? markProps(tileMarks, items.indexOf(t.payload), tabStop(tileMarks, allMarks(items.length))) : { onClick: () => open(t.payload.row) })}
               style={{ cursor: picks || linkCol ? "pointer" : "default" }}
             >
               <title>{`${t.payload.label}: ${formatMetricValue(t.payload.size)}${t.payload.group ? ` (${t.payload.group})` : ""}`}</title>

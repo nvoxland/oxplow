@@ -316,6 +316,7 @@ pub fn render(run: &VizRun, resolved: &Resolved) -> String {
         Viz::Treemap => treemap(run),
         Viz::Tree => tree(run),
         Viz::Timeline => timeline(run),
+        Viz::Spans => spans(run),
         Viz::Detail => detail(run),
         Viz::Sections => sections(run),
         // A board reads as its columns, each a section of its cards.
@@ -828,6 +829,178 @@ fn timeline(run: &VizRun) -> String {
         .collect();
     entries.sort_by(|a, b| a.0.cmp(&b.0));
     capped_lines(entries.into_iter().map(|(_, l)| l).collect())
+}
+
+/// A time cell as epoch ms: a number of ms, RFC 3339 text, or SQLite's own
+/// `YYYY-MM-DD HH:MM:SS[.fff]` (no zone), read as UTC as the desktop reads it.
+fn time_ms(c: &SqlCell) -> Option<i64> {
+    let ms = |at: time::OffsetDateTime| (at.unix_timestamp_nanos() / 1_000_000) as i64;
+    match c {
+        SqlCell::Int(i) => Some(*i),
+        SqlCell::Real(r) => Some(*r as i64),
+        SqlCell::Text(t) => {
+            let t = t.trim();
+            if let Ok(at) =
+                time::OffsetDateTime::parse(t, &time::format_description::well_known::Rfc3339)
+            {
+                return Some(ms(at));
+            }
+            let plain = time::macros::format_description!(
+                version = 2,
+                "[year]-[month]-[day][first [ ][T]][hour]:[minute][optional [:[second][optional [.[subsecond]]]]]"
+            );
+            time::PrimitiveDateTime::parse(t, &plain)
+                .ok()
+                .map(|at| ms(at.assume_utc()))
+        }
+        _ => None,
+    }
+}
+
+/// How long `ms` is, as a person says it: `450ms`, `2s`, `2m 30s`, `1h 5m`.
+fn span_length(ms: i64) -> String {
+    let ms = ms.max(0);
+    let s = ms / 1000;
+    match s {
+        _ if ms < 1000 => format!("{ms}ms"),
+        0..=59 => format!("{s}s"),
+        60..=3599 if s % 60 == 0 => format!("{}m", s / 60),
+        60..=3599 => format!("{}m {}s", s / 60, s % 60),
+        _ if (s % 3600) / 60 == 0 => format!("{}h", s / 3600),
+        _ => format!("{}h {}m", s / 3600, (s % 3600) / 60),
+    }
+}
+
+/// Spans: each lane (in the order its first span starts), its spans under
+/// their parents in start order, each with its start and how long it took
+/// (a moment: its time alone). The rows with no start are counted.
+fn spans(run: &VizRun) -> String {
+    let s = run.config.spans.clone().unwrap_or_default();
+    let (Some(start), Some(label)) = (column(run, s.start.as_ref()), column(run, s.label.as_ref()))
+    else {
+        return table(run);
+    };
+    let [end, lane, id, parent] =
+        [&s.end, &s.lane, &s.id, &s.parent].map(|c| column(run, c.as_ref()));
+    struct Span {
+        id: Option<String>,
+        parent: Option<String>,
+        lane: String,
+        start: i64,
+        line: String,
+    }
+    let text = |r: &[SqlCell], at: Option<usize>| {
+        at.and_then(|i| r.get(i))
+            .map(cell)
+            .filter(|v| !v.is_empty())
+    };
+    let mut unplaced = 0;
+    let mut all: Vec<Span> = Vec::new();
+    for r in &run.result.rows {
+        let Some(begin) = r.get(start).and_then(time_ms) else {
+            unplaced += 1;
+            continue;
+        };
+        let at = r.get(start).map(cell).unwrap_or_default();
+        let name = r.get(label).map(cell).unwrap_or_default();
+        // An end before the start is a moment, as the desktop draws it.
+        let line = match end.and_then(|e| r.get(e)).and_then(time_ms) {
+            Some(finish) if finish >= begin => {
+                format!("{name} — {at}, {}", span_length(finish - begin))
+            }
+            _ => format!("{name} — at {at}"),
+        };
+        all.push(Span {
+            id: text(r, id),
+            parent: text(r, parent),
+            lane: text(r, lane).unwrap_or_default(),
+            start: begin,
+            line,
+        });
+    }
+    all.sort_by_key(|sp| sp.start);
+    let ids: std::collections::HashSet<&str> =
+        all.iter().filter_map(|sp| sp.id.as_deref()).collect();
+    let mut lanes: Vec<&str> = Vec::new();
+    for sp in &all {
+        if !lanes.contains(&sp.lane.as_str()) {
+            lanes.push(&sp.lane);
+        }
+    }
+    // A span and its children, in start order, under it (a parent that
+    // isn't in the result leaves the span a root; `seen` stops a cycle).
+    fn walk<'a>(
+        all: &'a [Span],
+        of: &'a Span,
+        depth: usize,
+        seen: &mut std::collections::HashSet<*const Span>,
+        out: &mut Vec<String>,
+    ) {
+        if !seen.insert(of as *const Span) {
+            return;
+        }
+        out.push(format!("{}- {}", "  ".repeat(depth), of.line));
+        let Some(me) = of.id.as_deref() else { return };
+        for child in all.iter().filter(|c| c.parent.as_deref() == Some(me)) {
+            walk(all, child, depth + 1, seen, out);
+        }
+    }
+    // Each lane gets its share of the line budget, so a late lane is never
+    // crowded out by a busy one; past its share a lane keeps its shallow
+    // spans (roots before calls) and says how many it left out.
+    let headed = lanes.len() > 1 || lanes.first().is_some_and(|l| !l.is_empty());
+    let share = (MAX_ROWS / lanes.len().max(1)).max(5);
+    let mut lines = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for lane in lanes {
+        if headed {
+            lines.push(format!("**{}**", if lane.is_empty() { "—" } else { lane }));
+        }
+        let mine: Vec<&Span> = all.iter().filter(|sp| sp.lane == lane).collect();
+        let mut walked = Vec::new();
+        for root in mine
+            .iter()
+            .filter(|sp| sp.parent.as_deref().is_none_or(|p| !ids.contains(p)))
+        {
+            walk(&all, root, 0, &mut seen, &mut walked);
+        }
+        // What a cycle kept from being reached, as roots.
+        for sp in &mine {
+            walk(&all, sp, 0, &mut seen, &mut walked);
+        }
+        if walked.len() <= share {
+            lines.extend(walked);
+            continue;
+        }
+        let roots = walked.iter().filter(|l| l.starts_with("- ")).count();
+        // Every root while they fit, then the first children with the room left.
+        let mut room = share.saturating_sub(roots);
+        let mut taken = 0;
+        let kept: Vec<String> = walked
+            .into_iter()
+            .filter(|l| {
+                let keep = if l.starts_with("- ") {
+                    taken < share
+                } else {
+                    let fits = room > 0;
+                    room = room.saturating_sub(1);
+                    fits
+                };
+                taken += usize::from(keep);
+                keep
+            })
+            .collect();
+        let left = mine.len() - kept.len();
+        lines.extend(kept);
+        lines.push(format!("({left} more in this lane)"));
+    }
+    let mut out = lines.join("\n");
+    match unplaced {
+        0 => {}
+        1 => out.push_str("\n\n1 row has no start and isn't drawn."),
+        n => out.push_str(&format!("\n\n{n} rows have no start and aren't drawn.")),
+    }
+    out
 }
 
 /// A detail: the first row's displayed columns as label/value lines. A
@@ -1346,6 +1519,165 @@ mod tests {
         assert!(out.contains("# Hello") && !out.contains("\na\n"), "{out}");
     }
 
+    /// Spans read as their lanes, each span under its parent with its
+    /// start and how long it took; one with no end is a moment, and rows
+    /// with no start are counted, not dropped silently.
+    #[test]
+    fn spans_read_as_lanes_of_nested_spans_with_durations() {
+        let mut r = run(
+            Viz::Spans,
+            None,
+            &["id", "up", "lane", "s", "e", "l"],
+            vec![
+                vec![
+                    t("t1"),
+                    SqlCell::Null(()),
+                    t("agent"),
+                    t("2026-11-01T10:00:00Z"),
+                    t("2026-11-01T10:02:30Z"),
+                    t("turn 1"),
+                ],
+                vec![
+                    t("c1"),
+                    t("t1"),
+                    t("agent"),
+                    t("2026-11-01T10:00:05Z"),
+                    t("2026-11-01T10:00:07Z"),
+                    t("Read"),
+                ],
+                vec![
+                    t("x1"),
+                    SqlCell::Null(()),
+                    t("tests"),
+                    t("2026-11-01T10:01:00Z"),
+                    SqlCell::Null(()),
+                    t("cargo test"),
+                ],
+                vec![
+                    t("z"),
+                    SqlCell::Null(()),
+                    t("agent"),
+                    SqlCell::Null(()),
+                    SqlCell::Null(()),
+                    t("lost"),
+                ],
+            ],
+        );
+        r.config.spans = Some(crate::pages::spec::VizSpans {
+            id: Some("id".into()),
+            parent: Some("up".into()),
+            lane: Some("lane".into()),
+            start: Some("s".into()),
+            end: Some("e".into()),
+            label: Some("l".into()),
+            ..Default::default()
+        });
+        let out = render(&r, &Resolved::default());
+        let expected = "**agent**\n- turn 1 — 2026-11-01T10:00:00Z, 2m 30s\n  - Read — 2026-11-01T10:00:05Z, 2s\n**tests**\n- cargo test — at 2026-11-01T10:01:00Z\n\n1 row has no start and isn't drawn.";
+        assert_eq!(out, expected);
+    }
+
+    fn spans_run(rows: Vec<Vec<SqlCell>>) -> VizRun {
+        let mut r = run(Viz::Spans, None, &["id", "up", "lane", "s", "e", "l"], rows);
+        r.config.spans = Some(crate::pages::spec::VizSpans {
+            id: Some("id".into()),
+            parent: Some("up".into()),
+            lane: Some("lane".into()),
+            start: Some("s".into()),
+            end: Some("e".into()),
+            label: Some("l".into()),
+            ..Default::default()
+        });
+        r
+    }
+
+    /// SQLite's own time (no zone) is UTC, as the desktop reads it; an end
+    /// before the start is a moment; spans in a parent cycle still show.
+    #[test]
+    fn spans_read_sqlite_times_moments_and_cycles() {
+        let null = || SqlCell::Null(());
+        let r = spans_run(vec![
+            vec![
+                t("a"),
+                null(),
+                t("x"),
+                t("2026-11-01 10:00:00"),
+                t("2026-11-01 10:00:03"),
+                t("plain"),
+            ],
+            vec![
+                t("b"),
+                null(),
+                t("x"),
+                t("2026-11-01T10:00:05Z"),
+                t("2026-11-01T10:00:01Z"),
+                t("backwards"),
+            ],
+            vec![
+                t("c"),
+                t("d"),
+                t("x"),
+                t("2026-11-01T10:00:06Z"),
+                null(),
+                t("loop one"),
+            ],
+            vec![
+                t("d"),
+                t("c"),
+                t("x"),
+                t("2026-11-01T10:00:07Z"),
+                null(),
+                t("loop two"),
+            ],
+        ]);
+        let out = render(&r, &Resolved::default());
+        assert!(out.contains("- plain — 2026-11-01 10:00:00, 3s"), "{out}");
+        assert!(
+            out.contains("- backwards — at 2026-11-01T10:00:05Z"),
+            "{out}"
+        );
+        assert!(
+            out.contains("loop one") && out.contains("loop two"),
+            "{out}"
+        );
+    }
+
+    /// Over the line budget each lane keeps a share: a late lane is never
+    /// crowded out, and a lane cut short says how many it left out.
+    #[test]
+    fn spans_text_gives_each_lane_a_share() {
+        let mut rows = vec![vec![
+            t("t"),
+            SqlCell::Null(()),
+            t("agent"),
+            t("2026-11-01T10:00:00Z"),
+            t("2026-11-01T11:00:00Z"),
+            t("turn"),
+        ]];
+        for i in 0..80 {
+            rows.push(vec![
+                t(&format!("c{i}")),
+                t("t"),
+                t("agent"),
+                t(&format!("2026-11-01T10:{:02}:00Z", i % 60)),
+                SqlCell::Null(()),
+                t(&format!("call {i}")),
+            ]);
+        }
+        rows.push(vec![
+            t("x"),
+            SqlCell::Null(()),
+            t("tests"),
+            t("2026-11-01T10:59:00Z"),
+            t("2026-11-01T10:59:30Z"),
+            t("cargo test"),
+        ]);
+        let out = render(&spans_run(rows), &Resolved::default());
+        assert!(out.contains("**tests**\n- cargo test"), "{out}");
+        assert!(out.contains("- turn"), "{out}");
+        assert!(out.contains("more in this lane"), "{out}");
+    }
+
     fn run(viz: Viz, chart: Option<VizChart>, columns: &[&str], rows: Vec<Vec<SqlCell>>) -> VizRun {
         VizRun {
             config: VizConfig {
@@ -1362,6 +1694,7 @@ mod tests {
                 chart,
                 tree: None,
                 timeline: None,
+                spans: None,
                 steps: None,
                 sections: None,
                 hunks: None,

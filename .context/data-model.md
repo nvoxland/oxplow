@@ -2074,6 +2074,8 @@ attempt so retries have their own timing, costs and outcome.
   `snapshot_id` are integer anchors. `cause_event_id` identifies the
   causing event (indexed with `contribution`: a change's review check reads
   the run its analysis event caused), and `mode` says how the run executes.
+  `turn_id` is indexed (V93): a request's timeline reads the runs its turns
+  set off.
 - **Parent.** `parent_run_id` is set only if the parent's row exists.
   Deleting the parent clears the link. A run without a contribution
   still writes no shared row.

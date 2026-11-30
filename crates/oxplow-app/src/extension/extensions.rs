@@ -3670,22 +3670,19 @@ pub(crate) fn shape_problem(cfg: &VizConfig, components: &[String]) -> Option<St
     if chart.targets.is_some() && cfg.viz != Viz::Line {
         return Some("chart: `targets` draws target lines on viz `line` only".to_string());
     }
-    if let Some(name) = chart.select_range.as_deref() {
-        if cfg.viz != Viz::Line {
-            return Some("chart: `select_range` is for viz `line` only".to_string());
-        }
-        match cfg.params.iter().find(|p| p.name == name) {
-            None => {
-                return Some(format!(
-                    "chart: `select_range: {name}` names a param the viz doesn't declare"
-                ));
-            }
-            Some(p) if p.kind != Some(crate::pages::spec::ParamType::DateRange) => {
-                return Some(format!(
-                    "chart: `select_range: {name}` names a param that isn't a `date_range`"
-                ));
-            }
-            Some(_) => {}
+    if chart.select_range.is_some() && cfg.viz != Viz::Line {
+        return Some("chart: `select_range` is for viz `line` only".to_string());
+    }
+    let spans = cfg.spans.clone().unwrap_or_default();
+    for (block, name) in [
+        ("chart", &chart.select_range),
+        ("spans", &spans.select_range),
+    ] {
+        if let Some(problem) = name
+            .as_deref()
+            .and_then(|n| select_range_problem(cfg, block, n))
+        {
+            return Some(problem);
         }
     }
     match cfg.viz {
@@ -3710,6 +3707,12 @@ pub(crate) fn shape_problem(cfg: &VizConfig, components: &[String]) -> Option<St
             let t = cfg.timeline.clone().unwrap_or_default();
             need("timeline", &[("at", &t.at), ("label", &t.label)])
         }
+        Viz::Spans => need("spans", &[("start", &spans.start), ("label", &spans.label)])
+            .or_else(|| {
+                (spans.parent.is_some() && spans.id.is_none()).then(|| {
+                    "`spans.parent` names the parent's `id`: give `spans.id` too".to_string()
+                })
+            }),
         Viz::Steps => {
             let s = cfg.steps.clone().unwrap_or_default();
             need("steps", &[("label", &s.label)])
@@ -3836,6 +3839,20 @@ fn markdown_problem(cfg: &VizConfig) -> Option<String> {
 }
 
 /// A column that highlights a param the viz doesn't declare.
+/// A `select_range: <name>` in `block` that names no `date_range` param
+/// of the viz: a drag across the chart sets that param to `<from>..<to>`.
+fn select_range_problem(cfg: &VizConfig, block: &str, name: &str) -> Option<String> {
+    match cfg.params.iter().find(|p| p.name == name) {
+        None => Some(format!(
+            "{block}: `select_range: {name}` names a param the viz doesn't declare"
+        )),
+        Some(p) if p.kind != Some(crate::pages::spec::ParamType::DateRange) => Some(format!(
+            "{block}: `select_range: {name}` names a param that isn't a `date_range`"
+        )),
+        Some(_) => None,
+    }
+}
+
 fn highlight_problem(cfg: &VizConfig) -> Option<String> {
     cfg.columns.iter().find_map(|c| {
         [("highlight", &c.highlight), ("select", &c.select)]
@@ -4425,6 +4442,7 @@ fn check_components(
                 ("chart", l.chart.is_some()),
                 ("tree", l.tree.is_some()),
                 ("timeline", l.timeline.is_some()),
+                ("spans", l.spans.is_some()),
                 ("steps", l.steps.is_some()),
                 ("sections", l.sections.is_some()),
                 ("hunks", l.hunks.is_some()),
@@ -8960,6 +8978,65 @@ commands:
             (
                 "text",
                 "`select_range: q` names a param that isn't a `date_range`",
+            ),
+        ] {
+            assert!(page_of(&ext, slug).is_none(), "{slug} loaded");
+            assert!(
+                errs.lines()
+                    .any(|e| e.contains(&format!("{slug}.yaml")) && e.contains(says)),
+                "{slug}: {errs}"
+            );
+        }
+    }
+
+    /// A `spans` viz needs a start and a label; a `parent` needs the `id`
+    /// it points at; `select_range` names a `date_range` param as on a line.
+    #[test]
+    fn spans_need_a_start_and_label_and_a_parent_needs_an_id() {
+        let params = "params: [{ name: span, type: date_range, role: filter }]\n";
+        let sql = "SELECT 1 AS id, NULL AS up, 'a' AS lane, '2026-11-01T00:00:00Z' AS s, '2026-11-01T00:01:00Z' AS e, 'x' AS l, :span AS w";
+        let (_d, ext) = load_x(
+            &[
+                (
+                    "ok",
+                    &viz_page(
+                        params,
+                        sql,
+                        "viz: spans\nspans: { id: id, parent: up, lane: lane, start: s, end: e, label: l, select_range: span }\n",
+                    ),
+                ),
+                ("nostart", &viz_page(params, sql, "viz: spans\nspans: { label: l }\n")),
+                (
+                    "orphan",
+                    &viz_page(params, sql, "viz: spans\nspans: { start: s, label: l, parent: up }\n"),
+                ),
+                (
+                    "range",
+                    &viz_page(params, sql, "viz: spans\nspans: { start: s, label: l, select_range: nope }\n"),
+                ),
+            ],
+            "",
+        );
+        let ok = node(&ext, "ok").unwrap_or_else(|| panic!("ok didn't load: {:?}", ext.errors));
+        let spans = ok.spans.as_ref().unwrap();
+        assert_eq!(
+            (
+                spans.start.as_deref(),
+                spans.parent.as_deref(),
+                spans.select_range.as_deref()
+            ),
+            (Some("s"), Some("up"), Some("span"))
+        );
+        let errs = shown_errors(&ext);
+        for (slug, says) in [
+            ("nostart", "viz `spans` needs `spans: { start: <column> }`"),
+            (
+                "orphan",
+                "`spans.parent` names the parent's `id`: give `spans.id` too",
+            ),
+            (
+                "range",
+                "`select_range: nope` names a param the viz doesn't declare",
             ),
         ] {
             assert!(page_of(&ext, slug).is_none(), "{slug} loaded");

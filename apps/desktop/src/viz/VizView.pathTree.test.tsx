@@ -40,6 +40,7 @@ const base = {
   tree: { path: "path", status: "status" },
   tile: null,
   timeline: null,
+  spans: null,
   steps: null,
   hunks: null,
   form: null,

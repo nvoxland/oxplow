@@ -46,6 +46,12 @@ pub enum Viz {
     /// Rows in time order (`timeline.at`), each shown as
     /// `timeline.label`, linked through `timeline.ref` when set.
     Timeline,
+    /// Rows as spans of time on a shared time axis: each from
+    /// `spans.start` to `spans.end` (none: a moment), in its `spans.lane`,
+    /// under its `spans.parent` span, coloured by `spans.tone`. A trace, a
+    /// build's timings, a request's turns and tool calls; with one lane per
+    /// subject and `tone` its state, a state band.
+    Spans,
     /// The first row as label/value pairs (the displayed columns).
     Detail,
     /// One subsection per row, in row order: a heading (`sections.title`,
@@ -357,6 +363,44 @@ pub struct VizTimeline {
     /// A column holding the URI each entry links to.
     #[serde(rename = "uri")]
     pub uri_column: Option<String>,
+}
+
+/// `spans` viz: which columns place each row on the time axis.
+#[derive(
+    Debug, Clone, Default, PartialEq, Serialize, Deserialize, specta::Type, schemars::JsonSchema,
+)]
+#[serde(deny_unknown_fields)]
+pub struct VizSpans {
+    /// When it began (a time, or a number of ms). A row with none isn't
+    /// drawn, and the viz says how many.
+    pub start: Option<String>,
+    /// When it ended; none (a moment, or one still open) draws a marker.
+    #[serde(default)]
+    pub end: Option<String>,
+    /// Its text, on the bar and in its hover.
+    pub label: Option<String>,
+    /// The row of the chart it is drawn in (a subject: the agent, the
+    /// tests, a worker); none: one lane.
+    #[serde(default)]
+    pub lane: Option<String>,
+    /// Its id, which a child's `parent` names.
+    #[serde(default)]
+    pub id: Option<String>,
+    /// The span it is part of: drawn under it, in its lane.
+    #[serde(default)]
+    pub parent: Option<String>,
+    /// What colours it: a tone (`accent`, `success`, `warning`, `danger`,
+    /// `muted`) as is, any other value a chart series colour per value.
+    #[serde(default)]
+    pub tone: Option<String>,
+    /// A column holding the URI a span opens.
+    #[serde(default, rename = "uri")]
+    pub uri_column: Option<String>,
+    /// A `date_range` param of the viz that dragging across the lanes sets
+    /// to the span dragged, drawn shaded while the param holds it (a drag
+    /// on the time axis zooms instead).
+    #[serde(default)]
+    pub select_range: Option<String>,
 }
 
 /// `steps` viz: each step's text and status.
@@ -2389,6 +2433,7 @@ pub struct VizConfig {
     pub chart: Option<VizChart>,
     pub tree: Option<VizTree>,
     pub timeline: Option<VizTimeline>,
+    pub spans: Option<VizSpans>,
     pub steps: Option<VizSteps>,
     pub sections: Option<VizSections>,
     pub hunks: Option<VizHunks>,
@@ -2505,6 +2550,23 @@ impl VizConfig {
                     .into_iter()
                     .flatten()
                     .map(|k| ("timeline", k)),
+            );
+        }
+        if let Some(s) = &self.spans {
+            out.extend(
+                [
+                    &s.start,
+                    &s.end,
+                    &s.label,
+                    &s.lane,
+                    &s.id,
+                    &s.parent,
+                    &s.tone,
+                    &s.uri_column,
+                ]
+                .into_iter()
+                .flatten()
+                .map(|k| ("spans", k)),
             );
         }
         if let Some(s) = &self.steps {

@@ -1,0 +1,32 @@
+# A request's timeline: its turns in the Agent lane with their tool calls
+# under them, and its test runs in the Tests lane, on one time axis.
+given:
+  - { command: oxplow.agent_session.open, input: { thread: thr1, harness: claude }, bind: ses }
+  - observe:
+      turn:
+        session: $ses.id
+        prompt: Fix the parser
+        tools: [{ name: Read, kind: read, paths: [src/a.rs], ok: true }, { name: Edit, kind: edit, paths: [src/a.rs], ok: true }]
+        runs: [{ at: "2026-01-01T00:00:01Z", cases: [{ name: a, status: failed }, { name: b, status: passed }] }]
+        answer: done
+when: { part: request-timeline, params: { request: req1 } }
+expect:
+  loaders:
+    spans:
+      rows:
+        contains:
+          - { lane: Agent, kind: turn, label: Fix the parser }
+          - { lane: Agent, kind: read, label: "Read src/a.rs" }
+          - { lane: Agent, kind: edit, label: "Edit src/a.rs" }
+          - { lane: Tests, tone: danger }
+  nodes:
+    - { id: spans, viz: spans }
+  text:
+    contains: ["**Agent**", "- Fix the parser", "  - Read src/a.rs", "**Tests**"]
+steps:
+  # A request that doesn't exist draws nothing, and says so.
+  - when: { part: request-timeline, params: { request: req99 } }
+    expect: { loaders: { spans: { rows: 0 } } }
+  # The request's summary draws it.
+  - when: { page: request-summary, params: { request: req1 } }
+    expect: { loaders: { timeline/spans: { rows: $any } } }

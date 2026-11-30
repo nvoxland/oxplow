@@ -4,7 +4,7 @@
  */
 import { useRef, useState } from "react";
 
-import { type ChartMarks, markProps } from "./chartMarks.js";
+import { type ChartMarks, allMarks, markProps, tabStop } from "./chartMarks.js";
 
 import { formatMetricValue } from "../format.js";
 import { type ChartPoint, type ChartScale, yDomain } from "../../pages/metricDetailData.js";
@@ -169,6 +169,8 @@ export function TrendChart({
           ? (e) => {
               (e.target as Element).setPointerCapture?.(e.pointerId);
               const sx = toSvgX(e.clientX);
+              // A press starts afresh: only a drag from this press is one.
+              dragged.current = false;
               setDrag({ x0: sx, x1: sx });
             }
           : undefined
@@ -259,7 +261,7 @@ export function TrendChart({
                 r={7}
                 fill="transparent"
                 aria-label={`${fmtTick(p.t)}: ${fmt(p.v, unit)}`}
-                {...markProps(marks, i, pts.length)}
+                {...markProps(marks, i, tabStop(marks, allMarks(pts.length)))}
                 onClick={() => {
                   // A drag across the chart that ended here picked a span.
                   if (dragged.current) dragged.current = false;

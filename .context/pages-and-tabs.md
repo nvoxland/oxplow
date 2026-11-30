@@ -976,7 +976,10 @@ margin; an embed or a slot takes its title from the page it shows):
   then the `sections` slot. `request-summary` (no `for:`; param
   `request`, `req3`; the agent's `oxplow_request_summary`) is a request at
   a glance: a `detail` over `v_request` (its Changes row a `request`
-  link), then tables of its tasks (`v_oxplow_request_link`, the strongest basis
+  link), its timeline (the part `request-timeline`: a `spans` viz of its
+  turns with their tool calls, its subagents with theirs, the top-level
+  `v_contribution_run`s its turns set off and its `v_test_run`s, a call
+  with no `started_at` a moment at `at`), then tables of its tasks (`v_oxplow_request_link`, the strongest basis
   per task), its files (`v_turn_file` claimed or sole, through
   `v_agent_turn.request_id`), its runs (`v_request_observation`), its
   metric changes (`v_request_metric_delta`, `changed = 1`) and its commits

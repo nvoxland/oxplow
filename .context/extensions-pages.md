@@ -533,7 +533,18 @@ helpers (`kit/rangePresets.ts` `resolveRange`, `rangeValue`), so a preset
 shades its window too, `tree` (`id`,
 `parent`, `label`, or `path` in their place, and `status`; lazy: `lazy`,
 `branch`), `timeline` (`at`, `label`,
-`uri`), `steps` (`label`, `status`), `sections` (`title`; optional `id`,
+`uri`), `spans` (`start`, `label`; optional `end`, `lane`, `id`, `parent`
+(needs `id`), `tone`, `uri`, and `select_range` as a line's: `VizSpans`;
+the layout is `viz/spans.ts` `spanLayout` — lanes in first-start order,
+each root then its subtree placed on the first track of its lane below its
+parent's where it overlaps nothing, at most `MAX_SPANS` = 1000 kept
+shallowest first, a zoom window laid out again with its own cap; SQLite's
+zoneless `YYYY-MM-DD HH:MM:SS` is UTC and an end before the start is a
+moment, in both forms — drawn by `viz/SpansViz.tsx`: a drag on the axis
+zooms, Show all undoes it, Escape lets go of a drag, the spans a list of
+options when they pick or open a `uri`; the text form is `viz_text.rs`
+`spans`, each lane's spans nested with their lengths, each lane a share of
+the line budget, rows with no start counted), `steps` (`label`, `status`), `sections` (`title`; optional `id`,
 `link`, `body`), `hunks` (`path`, `from`, `to` — two
 revisions, `working` / `snap:<id>` / `git:<rev>`), `code` (`path`,
 `revision`; optional `lines`, a column holding `12-40` or `12`, marked and
