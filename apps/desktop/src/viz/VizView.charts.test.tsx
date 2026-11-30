@@ -23,6 +23,7 @@ const base: VizConfig = {
   tile: null,
   timeline: null,
   spans: null,
+  hierarchy: null,
   steps: null,
   hunks: null,
   form: null,
@@ -33,7 +34,7 @@ const base: VizConfig = {
   alert: null,
   origin: { extension: "", source: null, running: "", deployment: null, bundled: false },
 };
-const chart = { x: null, y: null, series: null, label: null, size: null, group: null };
+const chart = { x: null, y: null, series: null };
 const run = (viz: Partial<VizConfig>, columns: string[], rows: (string | number)[][]): VizRun => ({
   config: { ...base, ...viz },
   params: {},
@@ -75,7 +76,7 @@ test("treemap viz nodes draw a tile per positive item and link through the viz's
       run={run(
         {
           viz: "treemap",
-          chart: { ...chart, label: "path", size: "churn", group: "area" },
+          hierarchy: { path: "path", size: "churn", color: "area" },
           columns: [{ key: "path", label: null, link: { kind: "file", from: null, line: null } }],
         },
         ["path", "churn", "area"],
@@ -302,7 +303,7 @@ test("a treemap tile picks its row when a column selects, before its link", () =
   const r = run(
     {
       viz: "treemap",
-      chart: { ...chart, label: "path", size: "churn" },
+      hierarchy: { id: "path", size: "churn" },
       columns: [{ key: "path", label: null, link: { kind: "file", from: null, line: null }, select: "file" }] as never,
     },
     ["path", "churn"],
@@ -560,4 +561,97 @@ test("a first click on a span after a zoom picks it", () => {
   fireEvent.pointerUp(axis, { clientX: 700, pointerId: 1 });
   fireEvent.click(container.querySelector('[data-testid="viz-spans-mark"]')!);
   expect(picked.length).toBe(1);
+});
+
+const files = [
+  ["src/viz/a.ts", 30, 9],
+  ["src/viz/b.ts", 10, 1],
+  ["src/app.ts", 20, 5],
+  ["docs/x.md", 5, 0],
+];
+
+test("a treemap over paths drills into a folder, and its breadcrumbs and Escape go back out", () => {
+  const { container, getByRole } = render(
+    <VizView run={run({ viz: "treemap", hierarchy: { path: "p", size: "n", color: "churn" } } as never, ["p", "n", "churn"], files)} onOpenPage={() => {}} />,
+  );
+  const labels = () => [...container.querySelectorAll('[data-testid="viz-treemap-tile"] text')].map((t) => t.textContent);
+  expect(labels()).toContain("src");
+  const src = [...container.querySelectorAll('[data-testid="viz-treemap-tile"]')].find((t) => t.querySelector("text")?.textContent === "src")!;
+  expect(src.getAttribute("data-drills")).toBe("true");
+  fireEvent.click(src);
+  expect(container.querySelector('[data-testid="viz-hierarchy-crumbs"]')!.textContent).toContain("src");
+  expect(labels()).toContain("viz");
+  expect(labels()).not.toContain("docs");
+  fireEvent.keyDown(container.querySelector('[data-testid="viz-treemap"]')!, { key: "Escape" });
+  expect(labels()).toContain("docs");
+  fireEvent.click(src);
+  fireEvent.click(getByRole("button", { name: "All" }));
+  expect(labels()).toContain("docs");
+});
+
+test("a numeric colour draws on the sequential scale, with a legend", () => {
+  const { container } = render(
+    <VizView run={run({ viz: "treemap", hierarchy: { path: "p", size: "n", color: "churn" } } as never, ["p", "n", "churn"], files)} onOpenPage={() => {}} />,
+  );
+  const fills = [...container.querySelectorAll('[data-testid="viz-treemap-tile"] rect')].map((r) => r.getAttribute("fill"));
+  expect(fills.some((f) => f?.startsWith("var(--chart-seq-"))).toBe(true);
+  expect(container.textContent).toContain("churn:");
+});
+
+test("a flame graph draws a bar per node a level below its parent, zooms into one, and dims what a search misses", () => {
+  const rows = [
+    ["t", null, "turn", 100],
+    ["a", "t", "Read", 30],
+    ["b", "t", "Edit", 20],
+  ];
+  const { container, getByRole } = render(
+    <VizView run={run({ viz: "flame", hierarchy: { id: "id", parent: "up", label: "l", size: "ms" } } as never, ["id", "up", "l", "ms"], rows)} onOpenPage={() => {}} />,
+  );
+  const bars = () => [...container.querySelectorAll('[data-testid="viz-flame-bar"]')];
+  expect(bars().length).toBe(3);
+  const y = (label: string) => Number(bars().find((b) => b.querySelector("text")?.textContent === label)!.querySelector("rect")!.getAttribute("y"));
+  expect(y("Read")).toBeGreaterThan(y("turn"));
+  fireEvent.change(getByRole("searchbox", { name: "Find" }), { target: { value: "edit" } });
+  expect(bars().filter((b) => b.getAttribute("data-match") === "true").length).toBe(1);
+  fireEvent.click(bars().find((b) => b.querySelector("text")?.textContent === "turn")!);
+  expect(container.querySelector('[data-testid="viz-hierarchy-crumbs"]')!.textContent).toContain("turn");
+});
+
+test("a flame graph's leaf picks its row when a column selects", () => {
+  const picked: [string, unknown][] = [];
+  const rows = [
+    ["t", null, "turn", 100],
+    ["a", "t", "Read", 30],
+  ];
+  const r = run({ viz: "flame", hierarchy: { id: "id", parent: "up", label: "l", size: "ms" }, columns: [{ key: "id", select: "call" }] } as never, ["id", "up", "l", "ms"], rows);
+  const { container } = render(<VizView run={{ ...r, params: { call: "a" } }} onOpenPage={() => {}} onSetParam={(n, v) => picked.push([n, v])} />);
+  const read = [...container.querySelectorAll('[data-testid="viz-flame-bar"]')].find((b) => b.querySelector("text")?.textContent === "Read")!;
+  expect(read.getAttribute("aria-selected")).toBe("true");
+  fireEvent.click(read);
+  expect(picked).toEqual([["call", "a"]]);
+});
+
+test("a drilled-in treemap stays on its folder when the rows come back in another order", () => {
+  const cfg = { viz: "treemap", hierarchy: { path: "p", size: "n" } } as never;
+  const view = render(<VizView run={run(cfg, ["p", "n"], files.map(([p, n]) => [p, n] as (string | number)[]))} onOpenPage={() => {}} />);
+  const src = [...view.container.querySelectorAll('[data-testid="viz-treemap-tile"]')].find((t) => t.querySelector("text")?.textContent === "src")!;
+  fireEvent.click(src);
+  view.rerender(<VizView run={run(cfg, ["p", "n"], [...files].reverse().map(([p, n]) => [p, n] as (string | number)[]))} onOpenPage={() => {}} />);
+  expect(view.container.querySelector('[data-testid="viz-hierarchy-crumbs"]')!.textContent).toBe("All › src");
+});
+
+test("the tab stop is a tile that does something, and Escape inside the view goes back out a level", () => {
+  // `README.md` is the largest and a leaf with nothing to do.
+  const rows = [["README.md", 50], ["src/a.rs", 10], ["src/b.rs", 5]];
+  const { container } = render(<VizView run={run({ viz: "treemap", hierarchy: { path: "p", size: "n" } } as never, ["p", "n"], rows)} onOpenPage={() => {}} />);
+  const stops = [...container.querySelectorAll<SVGElement>('[data-testid="viz-treemap-tile"]')].filter((t) => t.getAttribute("tabindex") === "0");
+  expect(stops.length).toBe(1);
+  expect(stops[0]!.getAttribute("data-drills")).toBe("true");
+  fireEvent.keyDown(stops[0]!, { key: "Enter" });
+  expect(container.querySelector('[data-testid="viz-hierarchy-crumbs"]')!.textContent).toContain("src");
+  // Escape elsewhere on the page leaves the view alone.
+  fireEvent.keyDown(document.body, { key: "Escape" });
+  expect(container.querySelector('[data-testid="viz-hierarchy-crumbs"]')!.textContent).toContain("src");
+  fireEvent.keyDown(container.querySelector('[data-testid="viz-treemap"]')!, { key: "Escape" });
+  expect(container.querySelector('[data-testid="viz-hierarchy-crumbs"]')!.textContent).toBe("All");
 });

@@ -19,10 +19,10 @@ import type { Drop, PageAction as DeclaredPageAction } from "../tauri-bridge/gen
 import { DailyBarChart } from "../components/Analytics/DailyBarChart.js";
 import { TrendChart } from "../components/charts/TrendChart.js";
 import { SpansViz } from "./SpansViz.js";
-import { type ChartMarks, allMarks, markProps, marksListProps, tabStop } from "../components/charts/chartMarks.js";
+import { HierarchyViz, type LeafAct } from "./HierarchyViz.js";
+import type { ChartMarks } from "../components/charts/chartMarks.js";
 import { rangeValue, resolveRange } from "../kit/rangePresets.js";
 import { Sparkline } from "../components/Sparkline.js";
-import { squarify } from "../components/charts/squarify.js";
 import { formatFullDateTime, formatMetricValue, formatMetricValueExact } from "../components/format.js";
 import { MarkdownViz } from "./MarkdownViz.js";
 import { Markdown } from "../components/Markdown/Markdown.js";
@@ -75,7 +75,6 @@ import {
   markList,
   lazyTreeProblem,
   drawnTreeRows,
-  treemapItems,
   codeRows,
   mediaRows,
   diffRow, editorRow, embedRow,
@@ -1350,7 +1349,8 @@ function Viz({
     case "line":
       return <LineViz run={{ ...run, result }} onSetParam={onSetParam} />;
     case "treemap":
-      return <TreemapViz run={{ ...run, result }} onOpenPage={onOpenPage} onSetParam={onSetParam} />;
+    case "flame":
+      return <HierarchyViz run={{ ...run, result }} kind={viz.viz} leaf={leafAct(run, onSetParam, onOpenPage, nav)} />;
     case "number":
       return <NumberViz value={first} compact={compact} />;
     case "markdown":
@@ -2236,89 +2236,27 @@ function LineViz({ run, onSetParam }: { run: VizRun; onSetParam: VizViewProps["o
   );
 }
 
-const TREEMAP_W = 800;
-const TREEMAP_H = 280;
-/** Group colours: the `--chart-*` series tokens (index.html). */
-const TREEMAP_PALETTE = Array.from({ length: 8 }, (_, i) => `var(--chart-${i + 1})`);
-
-/** Two-level squarified treemap: groups first (by total size), then
- *  items inside each group. A tile follows the viz's first column link. */
-function TreemapViz({ run, onOpenPage, onSetParam }: { run: VizRun; onOpenPage?(ref: TabRef): void; onSetParam: VizViewProps["onSetParam"] }) {
-  const nav = useOptionalPageNavigation();
-  const items = treemapItems(run.config, run.result);
-  // A tile picks its row when a column selects; else it follows the link.
+/** What a treemap's or flame graph's leaf does: pick its row when a column
+ *  selects, else follow the viz's first column link. */
+function leafAct(
+  run: VizRun,
+  onSetParam: VizViewProps["onSetParam"],
+  onOpenPage: ((ref: TabRef) => void) | undefined,
+  nav: ReturnType<typeof useOptionalPageNavigation>,
+): LeafAct {
   const picks = rowPicks(run, onSetParam);
-  const tileMarks = chartMarks(run, onSetParam, items);
-  const groups = new Map<string, typeof items>();
-  for (const it of items) {
-    const g = it.group ?? "";
-    groups.set(g, [...(groups.get(g) ?? []), it]);
-  }
-  const groupNames = [...groups.keys()];
-  const color = (g: string) => TREEMAP_PALETTE[groupNames.indexOf(g) % TREEMAP_PALETTE.length]!;
-  const groupRects = squarify(
-    groupNames.map((g) => ({ value: groups.get(g)!.reduce((n, i) => n + i.size, 0), payload: g })),
-    0,
-    0,
-    TREEMAP_W,
-    TREEMAP_H,
-  );
   const linkCol = run.config.columns.find((c) => c.link);
-  const open = (row: SqlCell[]) => {
-    if (!linkCol?.link) return;
-    const ref = cellLinkRef(linkCol.link, linkCol.key, row, run.result.columns);
-    if (typeof ref === "string") (nav?.openRef ?? openRefInWindow)(ref, {});
-    else if (ref) onOpenPage?.(ref);
+  if (picks) return { act: picks.pick, selected: picks.selected, live: true };
+  return {
+    act: (row) => {
+      if (!linkCol?.link) return;
+      const ref = cellLinkRef(linkCol.link, linkCol.key, row, run.result.columns);
+      if (typeof ref === "string") (nav?.openRef ?? openRefInWindow)(ref, {});
+      else if (ref) onOpenPage?.(ref);
+    },
+    selected: () => false,
+    live: !!linkCol?.link,
   };
-  return (
-    <div data-testid="viz-treemap">
-      <svg viewBox={`0 0 ${TREEMAP_W} ${TREEMAP_H}`} style={{ width: "100%", maxWidth: TREEMAP_W }} {...(tileMarks ? marksListProps("Tiles") : {})}>
-        {groupRects.flatMap((g) =>
-          squarify(
-            groups.get(g.payload)!.map((it) => ({ value: it.size, payload: it })),
-            g.x,
-            g.y,
-            g.w,
-            g.h,
-          ).map((t, i) => (
-            <g
-              key={`${g.payload}-${i}`}
-              data-testid="viz-treemap-tile"
-              {...(tileMarks ? markProps(tileMarks, items.indexOf(t.payload), tabStop(tileMarks, allMarks(items.length))) : { onClick: () => open(t.payload.row) })}
-              style={{ cursor: picks || linkCol ? "pointer" : "default" }}
-            >
-              <title>{`${t.payload.label}: ${formatMetricValue(t.payload.size)}${t.payload.group ? ` (${t.payload.group})` : ""}`}</title>
-              <rect
-                x={t.x}
-                y={t.y}
-                width={t.w}
-                height={t.h}
-                fill={color(g.payload)}
-                stroke={picks?.selected(t.payload.row) ? "var(--text-primary)" : "var(--surface-app)"}
-                strokeWidth={picks?.selected(t.payload.row) ? 2 : 1}
-                opacity={0.85}
-              />
-              {t.w > 60 && t.h > 16 ? (
-                <text x={t.x + 4} y={t.y + 13} fontSize={11} fill="var(--chart-label)" style={{ pointerEvents: "none" }}>
-                  {t.payload.label.length > t.w / 7 ? `${t.payload.label.slice(0, Math.floor(t.w / 7) - 1)}…` : t.payload.label}
-                </text>
-              ) : null}
-            </g>
-          )),
-        )}
-      </svg>
-      {groupNames.length > 1 || groupNames[0] ? (
-        <div style={{ display: "flex", gap: 12, flexWrap: "wrap", fontSize: "var(--text-xs)", color: "var(--text-secondary)" }}>
-          {groupNames.map((g) => (
-            <span key={g}>
-              <span style={{ display: "inline-block", width: 10, height: 10, background: color(g), marginRight: 4 }} />
-              {g || "—"}
-            </span>
-          ))}
-        </div>
-      ) : null}
-    </div>
-  );
 }
 
 function NumberViz({ value, compact }: { value: SqlCell; compact: boolean }) {

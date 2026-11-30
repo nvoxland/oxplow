@@ -67,6 +67,7 @@ const base = {
   tile: null,
   timeline: null,
   spans: null,
+  hierarchy: null,
   steps: null,
   hunks: null,
   code: null,

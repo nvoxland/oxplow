@@ -424,7 +424,7 @@ Markdown component, `.context/markdown.md`; `base: <column>` names the URI
 the text came from, a file whose folder its relative links and images
 resolve against; with an `edit` action it is
 that component's editor, saving through the action), `bar`, `line`,
-`treemap`, `tree`, `timeline`, `detail`, `sections` (a subsection per
+`treemap` and `flame` (over a `hierarchy`, below), `tree`, `timeline`, `detail`, `sections` (a subsection per
 row: **`settings`** is the native registry editor, fed full `v_config_value` rows
 (`from: settings`) including schema/UI metadata, default, effective origin,
 ordinary overrides and redacted per-level statuses. Settings' index links to
@@ -517,15 +517,27 @@ counts the result's rows it doesn't show (a folded branch shows all under
 it), not the folder rows made from paths, so a panel of files says how many
 files are left.
 
-Each component names the columns it draws from in its own block: `chart`
-(`x`, `y`, `series`, `label`, `size`, `group`, and a `line`'s `targets`: a
+Each component names the columns it draws from in its own block:
+`hierarchy` (`treemap` and `flame`: `size`, and `path` or `id` with an
+optional `parent` — never both — plus `label` and `color`; `VizHierarchy`.
+`viz/hierarchy.ts` `hierarchyTree` builds the tree (every folder of a path a
+node; a parent missing or in a cycle leaves a root; a node the larger of its
+own size and its children's sum; a folder's numeric colour its leaves'
+size-weighted mean) and `hierarchyColors` colours it (numbers on
+`--chart-seq-1..5`, the top step from the 95th percentile with 20 or more
+values; text a series colour each; none, a series colour per top-level
+node); `viz/HierarchyViz.tsx` draws a treemap a level and its children at a
+time, or an icicle, drilling into a node with children, a leaf acting as
+`leafAct` in `VizView.tsx` says; `viz_text.rs` `hierarchy` writes the same
+tree largest first with sizes and shares), `chart`
+(`x`, `y`, `series`, and a `line`'s `targets`: a
 target line from that column's last non-null value, and its `select_range`:
 a `date_range` param a drag across the chart sets to `<from>..<to>`, the span
 drawn shaded while the param holds one; `shape_problem` refuses it on another
 viz or naming a param that isn't a declared `date_range`). A chart mark is a
 row: a column's `select` makes a bar, a line's point or a treemap tile pick
 its row as a table row does (`rowPicks`, `chartMarks` in `VizView.tsx`;
-the marks keep their `row` from `barRows`, `lineSeries`, `treemapItems`),
+the marks keep their `row` from `barRows`, `lineSeries`, `hierarchyTree`),
 before a tile's link. The marks are a listbox of options, one tab stop with
 arrow keys between them (`components/charts/chartMarks.ts`); a drag that ends
 on a point picks no point; the range is read and written with the rail's own

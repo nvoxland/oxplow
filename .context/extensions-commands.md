@@ -789,8 +789,10 @@ tool: open_work              # offered as <namespace>_open_work
   `oxplow_navigate` and `#node=<id>`. A table or list is a markdown
   table of the displayed columns; a number or markdown node is its first
   cell; a bar chart is its labels and values with the total; a line chart
-  pivots to one column per series with each series' total; a treemap
-  lists labels by size, largest first; a tree is an indented list; a
+  pivots to one column per series with each series' total; a treemap or
+  flame graph is its tree, largest first, each node's size and share of the
+  whole, the line budget shared down the tree; spans are each lane's spans
+  nested under their parents with their lengths; a tree is an indented list; a
   timeline is `at — label (URI)` lines oldest first; a detail is
   `**label**: value` lines; sections are a `### title (URI)` heading per
   row, its `**label**: value` facts, then its body; steps are a numbered `[x]`/`[>]`/`[!]`/`[ ]`

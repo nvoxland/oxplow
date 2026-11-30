@@ -1166,25 +1166,6 @@ export function lineSeries(
   }));
 }
 
-/** `treemap` viz items: label, positive size, optional group, and the row
- *  (so a click can follow the viz's links). */
-export function treemapItems(
-  viz: VizConfig,
-  result: SqlQueryResult,
-): { label: string; size: number; group: string | null; row: SqlCell[] }[] {
-  const labels = columnValues(result, viz.chart?.label);
-  const sizes = columnValues(result, viz.chart?.size);
-  if (!labels || !sizes) return [];
-  const groups = columnValues(result, viz.chart?.group);
-  const out: { label: string; size: number; group: string | null; row: SqlCell[] }[] = [];
-  labels.forEach((l, i) => {
-    const size = Number(sizes[i]);
-    if (!(size > 0)) return;
-    out.push({ label: formatCell(l), size, group: groups ? formatCell(groups[i] ?? null) : null, row: result.rows[i]! });
-  });
-  return out;
-}
-
 /** Who caused an alert: an agent (its thread), the person, an extension,
  *  or a page acting for an agent. The same chip on every Alerts row, so
  *  "from an agent" looks one way wherever it shows. */

@@ -111,11 +111,38 @@ the heading too (a commit: its subject heads, its body is the lead).
   editor, its Save that action: bind one input to `{{row.<text column>}}`
   and fix the rest with `fixed: [slug]`).
 - `bar`: `chart: { x, y }`. `line`: `chart: { x, y, series?, targets?, select_range? }`
-  (`targets`: a target line from that column's last value). `treemap`:
-  `chart: { label, size, group? }`; a tile click follows the first column's link
-  (a column's `select` wins: the click picks the tile's row).
+  (`targets`: a target line from that column's last value).
+- `treemap` and `flame` (an icicle) draw a tree of sized nodes: `hierarchy: {
+  size, path? | id + parent?, label?, color? }`. Nest by `path` (`a/b/c.rs`:
+  every folder is a node) or by `id` and `parent`. A node is the larger of
+  its own `size` and its children's sum (a turn's time holds its calls').
+  `color` is a number on a five-step sequential scale with a legend (a
+  folder takes its files' size-weighted mean; with many values the top step
+  starts at the 95th percentile), or any other value a series colour each.
+  A node with children drills in (breadcrumbs and Escape go back out); a
+  leaf picks its row when a column selects, else follows the first column's
+  link. A flame graph has a Find box that dims what doesn't match. Use a
+  treemap for "where is the size" (lines, churn, coverage), a flame graph
+  for "where did the time go" (a request's turns and calls, a build).
+
+  ```yaml page
+  title: Hotspots
+  params: [{ name: stream_id }]
+  loaders:
+    files:
+      sql: |
+        SELECT path, max(end_line) AS lines FROM v_symbol
+        WHERE stream_id = :stream_id GROUP BY path
+  view:
+    id: map
+    title: Files by length
+    viz: treemap
+    from: files
+    hierarchy: { path: path, size: lines }
+    columns: [{ key: path, link: { kind: file } }]
+  ```
 - A chart's marks are its rows: give a column `select: <param>` and a click
-  on a bar, a line's point or a treemap tile picks that row, as a table row
+  on a bar, a line's point or a treemap's or flame graph's leaf picks that row, as a table row
   does, and other nodes that read the param follow (a chart that filters a
   table). The marks are one tab stop; the arrow keys move between them. `select_range: <param>` (a `line`, a `type: date_range` param):
   dragging across the chart sets the param to the span, drawn shaded; the

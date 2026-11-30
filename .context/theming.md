@@ -322,8 +322,13 @@ value. Naming convention:
 - `--status-<state>` / `--severity-<level>` / `--freshness-<state>` —
   semantic categories.
 - `--chart-<n>` (1–8) — categorical chart series, in order (Tableau 10;
-  the treemap viz's groups), and `--chart-label` for text drawn on a
-  series fill. Charts cycle through them rather than inlining hex.
+  a treemap's top-level nodes, a span's tone value), and `--chart-label` for
+  text drawn on a series fill. Charts cycle through them rather than
+  inlining hex.
+- `--chart-seq-<n>` (1–5) — a sequential scale, low to high (magma-like:
+  dim on the surface at the low end, hot at the high end): a number a
+  treemap or flame graph colours by, binned into five steps with a legend;
+  text on its two bright top steps is `--chart-label-on-light`.
 
 ## Related
 

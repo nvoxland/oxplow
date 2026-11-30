@@ -33,6 +33,7 @@ export function fakeViz(over: Partial<VizConfig> = {}): VizConfig {
     tree: null,
     timeline: null,
     spans: null,
+    hierarchy: null,
     steps: null,
     hunks: null,
     code: null,

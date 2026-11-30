@@ -3687,7 +3687,21 @@ pub(crate) fn shape_problem(cfg: &VizConfig, components: &[String]) -> Option<St
     }
     match cfg.viz {
         Viz::Bar | Viz::Line => need("chart", &[("x", &chart.x), ("y", &chart.y)]),
-        Viz::Treemap => need("chart", &[("label", &chart.label), ("size", &chart.size)]),
+        Viz::Treemap | Viz::Flame => {
+            let h = cfg.hierarchy.clone().unwrap_or_default();
+            need("hierarchy", &[("size", &h.size)]).or_else(|| match (&h.path, &h.id, &h.parent) {
+                (Some(_), Some(_), _) | (Some(_), _, Some(_)) => {
+                    Some("`hierarchy` nests by `path` or by `id`, not both".to_string())
+                }
+                (None, None, Some(_)) => Some(
+                    "`hierarchy.parent` names the parent's `id`: give `hierarchy.id` too".to_string(),
+                ),
+                (None, None, None) => Some(
+                    "`hierarchy` nests by `path`, or by `id` and `parent`: give one".to_string(),
+                ),
+                _ => None,
+            })
+        }
         Viz::Tree => {
             let t = cfg.tree.clone().unwrap_or_default();
             // Over paths, the path is the id, the parent and the label.
@@ -4443,6 +4457,7 @@ fn check_components(
                 ("tree", l.tree.is_some()),
                 ("timeline", l.timeline.is_some()),
                 ("spans", l.spans.is_some()),
+                ("hierarchy", l.hierarchy.is_some()),
                 ("steps", l.steps.is_some()),
                 ("sections", l.sections.is_some()),
                 ("hunks", l.hunks.is_some()),
@@ -8093,7 +8108,7 @@ commands:
                     &viz_page(
                         "",
                         "SELECT 'p' AS path, 3 AS churn, 'core' AS area",
-                        "viz: treemap\nchart: { label: path, size: churn, group: area }\n",
+                        "viz: treemap\nhierarchy: { path: path, size: churn, color: area }\n",
                     ),
                 ),
                 ("nobar", &viz_page("", "SELECT 1", "viz: bar\n")),
@@ -8117,7 +8132,13 @@ commands:
             Some("s")
         );
         assert_eq!(
-            viz("map").unwrap().chart.as_ref().unwrap().group.as_deref(),
+            viz("map")
+                .unwrap()
+                .hierarchy
+                .as_ref()
+                .unwrap()
+                .color
+                .as_deref(),
             Some("area")
         );
         assert!(viz("nobar").is_none());
@@ -8979,6 +9000,89 @@ commands:
                 "text",
                 "`select_range: q` names a param that isn't a `date_range`",
             ),
+        ] {
+            assert!(page_of(&ext, slug).is_none(), "{slug} loaded");
+            assert!(
+                errs.lines()
+                    .any(|e| e.contains(&format!("{slug}.yaml")) && e.contains(says)),
+                "{slug}: {errs}"
+            );
+        }
+    }
+
+    /// A `treemap` or `flame` reads a `hierarchy`: a size, and either a
+    /// path or an id (a `parent` needs the `id`, a path needs neither).
+    #[test]
+    fn a_hierarchy_needs_a_size_and_a_path_or_an_id() {
+        let sql = "SELECT 'a/b' AS p, 'b' AS id, 'a' AS up, 3 AS n, 1 AS c";
+        let (_d, ext) = load_x(
+            &[
+                (
+                    "paths",
+                    &viz_page(
+                        "",
+                        sql,
+                        "viz: treemap\nhierarchy: { path: p, size: n, color: c }\n",
+                    ),
+                ),
+                (
+                    "ids",
+                    &viz_page(
+                        "",
+                        sql,
+                        "viz: flame\nhierarchy: { id: id, parent: up, size: n }\n",
+                    ),
+                ),
+                (
+                    "nosize",
+                    &viz_page("", sql, "viz: flame\nhierarchy: { path: p }\n"),
+                ),
+                (
+                    "noroot",
+                    &viz_page("", sql, "viz: treemap\nhierarchy: { size: n }\n"),
+                ),
+                (
+                    "both",
+                    &viz_page(
+                        "",
+                        sql,
+                        "viz: treemap\nhierarchy: { path: p, id: id, size: n }\n",
+                    ),
+                ),
+                (
+                    "orphan",
+                    &viz_page(
+                        "",
+                        sql,
+                        "viz: treemap\nhierarchy: { parent: up, size: n }\n",
+                    ),
+                ),
+                (
+                    "oldchart",
+                    &viz_page("", sql, "viz: treemap\nchart: { label: p, size: n }\n"),
+                ),
+            ],
+            "",
+        );
+        for slug in ["paths", "ids"] {
+            node(&ext, slug).unwrap_or_else(|| panic!("{slug} didn't load: {:?}", ext.errors));
+        }
+        let errs = shown_errors(&ext);
+        for (slug, says) in [
+            (
+                "nosize",
+                "viz `flame` needs `hierarchy: { size: <column> }`",
+            ),
+            (
+                "noroot",
+                "`hierarchy` nests by `path`, or by `id` and `parent`: give one",
+            ),
+            ("both", "`hierarchy` nests by `path` or by `id`, not both"),
+            (
+                "orphan",
+                "`hierarchy.parent` names the parent's `id`: give `hierarchy.id` too",
+            ),
+            ("oldchart", "unknown field `label`"),
         ] {
             assert!(page_of(&ext, slug).is_none(), "{slug} loaded");
             assert!(

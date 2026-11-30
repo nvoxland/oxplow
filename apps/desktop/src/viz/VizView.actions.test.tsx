@@ -86,6 +86,7 @@ const viz: VizConfig = {
   tile: null,
   timeline: null,
   spans: null,
+  hierarchy: null,
   steps: null,
   hunks: null,
   form: null,

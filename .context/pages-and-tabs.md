@@ -979,7 +979,9 @@ margin; an embed or a slot takes its title from the page it shows):
   link), its timeline (the part `request-timeline`: a `spans` viz of its
   turns with their tool calls, its subagents with theirs, the top-level
   `v_contribution_run`s its turns set off and its `v_test_run`s, a call
-  with no `started_at` a moment at `at`), then tables of its tasks (`v_oxplow_request_link`, the strongest basis
+  with no `started_at` a moment at `at`), where its time went (the part
+  `request-time`: a `flame` of its turns by how long each took, its calls
+  and subagents under them), then tables of its tasks (`v_oxplow_request_link`, the strongest basis
   per task), its files (`v_turn_file` claimed or sole, through
   `v_agent_turn.request_id`), its runs (`v_request_observation`), its
   metric changes (`v_request_metric_delta`, `changed = 1`) and its commits

@@ -24,8 +24,8 @@ use crate::extension::extensions::{shape_problem, Renders, TileSize};
 use crate::pages::spec::{
     holds_one_row, parse_actions, typed, AlertFile, FormSpec, LauncherCategory, PageAction,
     PageAlert, PageColumn, PageParam, PageProvenance, ParamRole, ViewContext, Viz, VizChart,
-    VizCode, VizConfig, VizCustom, VizDiff, VizEditor, VizEmbed, VizGroup, VizHunks, VizMarkdown,
-    VizMedia, VizSections, VizSpans, VizSteps, VizTerminal, VizTimeline, VizTree,
+    VizCode, VizConfig, VizCustom, VizDiff, VizEditor, VizEmbed, VizGroup, VizHierarchy, VizHunks,
+    VizMarkdown, VizMedia, VizSections, VizSpans, VizSteps, VizTerminal, VizTimeline, VizTree,
 };
 
 /// What a page file is, by the folder it is in. The three kinds share one
@@ -793,6 +793,8 @@ struct VizFile {
     timeline: Option<VizTimeline>,
     #[serde(default)]
     spans: Option<VizSpans>,
+    #[serde(default)]
+    hierarchy: Option<VizHierarchy>,
     #[serde(default)]
     steps: Option<VizSteps>,
     #[serde(default)]
@@ -1925,6 +1927,7 @@ fn leaf_viz(
         tree: f.tree,
         timeline: f.timeline,
         spans: f.spans,
+        hierarchy: f.hierarchy,
         steps: f.steps,
         sections: f.sections,
         hunks: f.hunks,

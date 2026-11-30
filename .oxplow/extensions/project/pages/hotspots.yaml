@@ -1,0 +1,27 @@
+title: Hotspots
+description: Each source file sized by its length and coloured by how many commits touched it in the last 90 days. Large, hot files are where change is costly.
+category: Code
+params:
+  - name: stream_id
+loaders:
+  # A file's length is how far its last definition reaches (the symbol
+  # index, per stream); its heat, the commits that touched it lately.
+  files:
+    sql: |
+      SELECT s.path, s.lines, coalesce(c.commits, 0) AS commits
+      FROM (SELECT path, max(end_line) AS lines FROM v_symbol
+            WHERE stream_id = :stream_id GROUP BY path) s
+      LEFT JOIN (SELECT f.path, count(DISTINCT f.sha) AS commits FROM v_commit_file f
+                 WHERE f.sha IN (SELECT sha FROM v_commit
+                                 WHERE committed_at >= strftime('%Y-%m-%dT%H:%M:%SZ', 'now', '-90 days'))
+                 GROUP BY f.path) c ON c.path = s.path
+      ORDER BY s.lines DESC
+view:
+  id: map
+  title: Files by length, coloured by recent commits
+  viz: treemap
+  from: files
+  hierarchy: { path: path, size: lines, color: commits }
+  columns:
+    - { key: path, link: { kind: file } }
+  empty: The symbol index has no files for this stream yet.

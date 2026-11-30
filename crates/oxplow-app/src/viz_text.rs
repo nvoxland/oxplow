@@ -313,7 +313,7 @@ pub fn render(run: &VizRun, resolved: &Resolved) -> String {
             .unwrap_or_default(),
         Viz::Bar => bar(run),
         Viz::Line => line(run),
-        Viz::Treemap => treemap(run),
+        Viz::Treemap | Viz::Flame => hierarchy(run),
         Viz::Tree => tree(run),
         Viz::Timeline => timeline(run),
         Viz::Spans => spans(run),
@@ -1450,50 +1450,190 @@ fn line(run: &VizRun) -> String {
     )
 }
 
-/// A treemap: each label's size (and group), largest first.
-fn treemap(run: &VizRun) -> String {
-    let chart = run.config.chart.clone().unwrap_or_default();
-    let (Some(label), Some(size)) = (
-        column(run, chart.label.as_ref()),
-        column(run, chart.size.as_ref()),
-    ) else {
+/// A node of a `hierarchy` as the text reads it.
+struct HNode {
+    label: String,
+    own: f64,
+    color: Option<SqlCell>,
+    children: Vec<usize>,
+}
+
+/// The rows of a `treemap` or `flame` as a tree: nodes, their roots. Over
+/// paths every folder is a node; over ids a parent missing from the
+/// result (or in a cycle) leaves its child a root.
+fn hierarchy_nodes(run: &VizRun) -> Option<(Vec<HNode>, Vec<usize>)> {
+    let h = run.config.hierarchy.clone().unwrap_or_default();
+    let size = column(run, h.size.as_ref())?;
+    let [path, id, parent, label, color] =
+        [&h.path, &h.id, &h.parent, &h.label, &h.color].map(|c| column(run, c.as_ref()));
+    let mut nodes: Vec<HNode> = Vec::new();
+    let mut roots = Vec::new();
+    let text = |r: &[SqlCell], at: Option<usize>| {
+        at.and_then(|i| r.get(i))
+            .map(cell)
+            .filter(|v| !v.is_empty())
+    };
+    if let Some(path) = path {
+        let mut by_path: std::collections::HashMap<String, usize> = Default::default();
+        for r in &run.result.rows {
+            let Some(p) = text(r, Some(path)) else {
+                continue;
+            };
+            let parts: Vec<&str> = p.split('/').filter(|s| !s.is_empty()).collect();
+            let mut up: Option<usize> = None;
+            for depth in 0..parts.len() {
+                let key = parts[..=depth].join("/");
+                let at = match by_path.get(&key) {
+                    Some(at) => *at,
+                    None => {
+                        nodes.push(HNode {
+                            label: parts[depth].to_string(),
+                            own: 0.0,
+                            color: None,
+                            children: Vec::new(),
+                        });
+                        let at = nodes.len() - 1;
+                        by_path.insert(key, at);
+                        match up {
+                            Some(u) => nodes[u].children.push(at),
+                            None => roots.push(at),
+                        }
+                        at
+                    }
+                };
+                up = Some(at);
+            }
+            if let Some(leaf) = up {
+                nodes[leaf].own += r.get(size).and_then(number).unwrap_or(0.0).max(0.0);
+                if let Some(l) = text(r, label) {
+                    nodes[leaf].label = l;
+                }
+                nodes[leaf].color = color.and_then(|c| r.get(c)).cloned();
+            }
+        }
+    } else {
+        let id = id?;
+        let mut by_id: std::collections::HashMap<String, usize> = Default::default();
+        let mut ups = Vec::new();
+        for r in &run.result.rows {
+            let Some(key) = text(r, Some(id)) else {
+                continue;
+            };
+            nodes.push(HNode {
+                label: text(r, label).unwrap_or_else(|| key.clone()),
+                own: r.get(size).and_then(number).unwrap_or(0.0).max(0.0),
+                color: color.and_then(|c| r.get(c)).cloned(),
+                children: Vec::new(),
+            });
+            by_id.insert(key, nodes.len() - 1);
+            ups.push(text(r, parent));
+        }
+        for (at, up) in ups.into_iter().enumerate() {
+            match up.and_then(|u| by_id.get(&u).copied()).filter(|u| *u != at) {
+                Some(u) if !reaches(&nodes, at, u) => nodes[u].children.push(at),
+                _ => roots.push(at),
+            }
+        }
+    }
+    Some((nodes, roots))
+}
+
+/// Whether `to` is `from` or under it: adding `from` under `to` would loop.
+fn reaches(nodes: &[HNode], from: usize, to: usize) -> bool {
+    from == to || nodes[from].children.iter().any(|c| reaches(nodes, *c, to))
+}
+
+/// A node's size: the larger of its own and its children's sum.
+fn hnode_size(nodes: &[HNode], at: usize) -> f64 {
+    let kids: f64 = nodes[at]
+        .children
+        .iter()
+        .map(|c| hnode_size(nodes, *c))
+        .sum();
+    nodes[at].own.max(kids)
+}
+
+/// A treemap or flame graph: each node, largest first under its parent,
+/// with its size and share of the whole and a leaf's colour value; at most
+/// `MAX_ROWS` lines, ten children a node.
+fn hierarchy(run: &VizRun) -> String {
+    let Some((nodes, roots)) = hierarchy_nodes(run) else {
         return table(run);
     };
-    let group = column(run, chart.group.as_ref());
-    let mut items: Vec<(String, f64, Option<String>)> = run
-        .result
-        .rows
-        .iter()
-        .filter_map(|r| {
-            let v = r.get(size).and_then(number)?;
-            (v > 0.0).then(|| {
-                (
-                    r.get(label).map(cell).unwrap_or_default(),
-                    v,
-                    group.and_then(|g| r.get(g)).map(cell),
-                )
-            })
-        })
-        .collect();
-    items.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
-    let mut header = vec![
-        chart.label.clone().unwrap_or_default(),
-        chart.size.clone().unwrap_or_default(),
-    ];
-    if let Some(g) = &chart.group {
-        header.push(g.clone());
-    }
-    let rows: Vec<Vec<String>> = items
-        .into_iter()
-        .map(|(l, v, g)| {
-            let mut row = vec![l, fmt_number(v)];
-            if group.is_some() {
-                row.push(g.unwrap_or_default());
+    let color = run.config.hierarchy.as_ref().and_then(|h| h.color.clone());
+    let total: f64 = roots.iter().map(|r| hnode_size(&nodes, *r)).sum();
+    let mut lines = Vec::new();
+    // Up to `budget` lines for the nodes `at` and what is under them:
+    // each node shown takes a line, the rest is shared among their
+    // subtrees (the larger first), and what doesn't fit is counted.
+    #[allow(clippy::too_many_arguments)]
+    fn walk(
+        nodes: &[HNode],
+        mut at: Vec<usize>,
+        depth: usize,
+        budget: usize,
+        total: f64,
+        color: &Option<String>,
+        lines: &mut Vec<String>,
+    ) {
+        at.retain(|n| hnode_size(nodes, *n) > 0.0);
+        at.sort_by(|a, b| {
+            hnode_size(nodes, *b)
+                .partial_cmp(&hnode_size(nodes, *a))
+                .unwrap_or(std::cmp::Ordering::Equal)
+        });
+        if budget == 0 || at.is_empty() {
+            return;
+        }
+        let fits = at.len().min(10).min(budget);
+        // A "more" line takes one of the shown lines when some don't fit.
+        let shown = if at.len() > fits {
+            fits.saturating_sub(1).max(1)
+        } else {
+            fits
+        };
+        let more = at.len() - shown;
+        let mut rest = budget - shown - usize::from(more > 0 && budget > shown);
+        for (i, n) in at.iter().take(shown).enumerate() {
+            let node = &nodes[*n];
+            let size = hnode_size(nodes, *n);
+            let share = if total > 0.0 {
+                size / total * 100.0
+            } else {
+                0.0
+            };
+            let mut line = format!(
+                "{}- {} — {} ({:.0}%)",
+                "  ".repeat(depth),
+                node.label,
+                fmt_number(size),
+                share
+            );
+            if let (Some(name), Some(v), true) = (color, &node.color, node.children.is_empty()) {
+                line.push_str(&format!(", {name} {}", cell(v)));
             }
-            row
-        })
-        .collect();
-    markdown_table(&header, &rows)
+            lines.push(line);
+            // This node's share of what is left, rounded up for the larger.
+            let left = shown - i;
+            let mine = rest.div_ceil(left);
+            let before = lines.len();
+            walk(
+                nodes,
+                node.children.clone(),
+                depth + 1,
+                mine,
+                total,
+                color,
+                lines,
+            );
+            rest -= lines.len() - before;
+        }
+        if more > 0 && budget > shown {
+            lines.push(format!("{}- ({more} more)", "  ".repeat(depth)));
+        }
+    }
+    walk(&nodes, roots, 0, MAX_ROWS, total, &color, &mut lines);
+    lines.join("\n")
 }
 
 #[cfg(test)]
@@ -1695,6 +1835,7 @@ mod tests {
                 tree: None,
                 timeline: None,
                 spans: None,
+                hierarchy: None,
                 steps: None,
                 sections: None,
                 hunks: None,
@@ -1785,26 +1926,96 @@ mod tests {
         );
     }
 
-    /// A treemap lists its labels largest first.
+    fn hierarchy_run(
+        viz: Viz,
+        h: crate::pages::spec::VizHierarchy,
+        columns: &[&str],
+        rows: Vec<Vec<SqlCell>>,
+    ) -> VizRun {
+        let mut r = run(viz, None, columns, rows);
+        r.config.hierarchy = Some(h);
+        r
+    }
+
+    /// A treemap over paths reads as its folders, largest first, each
+    /// with its size and share of the whole, its colour value beside it.
     #[test]
-    fn a_treemap_is_its_labels_by_size() {
-        let r = run(
+    fn a_treemap_over_paths_is_a_tree_of_sizes_and_shares() {
+        let r = hierarchy_run(
             Viz::Treemap,
-            Some(VizChart {
-                label: Some("path".into()),
+            crate::pages::spec::VizHierarchy {
+                path: Some("path".into()),
                 size: Some("lines".into()),
-                ..VizChart::default()
-            }),
-            &["path", "lines"],
+                color: Some("churn".into()),
+                ..Default::default()
+            },
+            &["path", "lines", "churn"],
             vec![
-                vec![t("a.rs"), SqlCell::Int(10)],
-                vec![t("b.rs"), SqlCell::Int(30)],
-                vec![t("c.rs"), SqlCell::Int(0)],
+                vec![t("docs/x.md"), SqlCell::Int(5), SqlCell::Int(1)],
+                vec![t("src/a.rs"), SqlCell::Int(30), SqlCell::Int(9)],
+                vec![t("src/b.rs"), SqlCell::Int(10), SqlCell::Int(0)],
+                vec![t("src/c.rs"), SqlCell::Int(0), SqlCell::Int(0)],
             ],
         );
         assert_eq!(
             render(&r, &Resolved::default()),
-            "| path | lines |\n| --- | --- |\n| b.rs | 30 |\n| a.rs | 10 |\n"
+            "- src — 40 (89%)\n  - a.rs — 30 (67%), churn 9\n  - b.rs — 10 (22%), churn 0\n- docs — 5 (11%)\n  - x.md — 5 (11%), churn 1"
+        );
+    }
+
+    /// Over the line budget every top-level node still shows: the budget
+    /// is shared down the tree, and what doesn't fit is counted.
+    #[test]
+    fn a_big_hierarchy_shares_its_lines_and_counts_what_it_left_out() {
+        let mut rows = Vec::new();
+        for i in 0..200 {
+            rows.push(vec![
+                t(&format!("crates/c{}/src/f{i}.rs", i % 4)),
+                SqlCell::Int(100 + i),
+            ]);
+        }
+        rows.push(vec![t("apps/a.ts"), SqlCell::Int(5)]);
+        let r = hierarchy_run(
+            Viz::Treemap,
+            crate::pages::spec::VizHierarchy {
+                path: Some("p".into()),
+                size: Some("n".into()),
+                ..Default::default()
+            },
+            &["p", "n"],
+            rows,
+        );
+        let out = render(&r, &Resolved::default());
+        assert!(out.contains("- apps — 5"), "{out}");
+        assert!(out.contains("more)"), "{out}");
+        assert!(out.lines().count() <= MAX_ROWS, "{}", out.lines().count());
+    }
+
+    /// A flame graph over ids reads the same way; a parent is the larger of
+    /// its own size and its children's sum.
+    #[test]
+    fn a_flame_over_ids_takes_the_larger_of_own_and_children() {
+        let r = hierarchy_run(
+            Viz::Flame,
+            crate::pages::spec::VizHierarchy {
+                id: Some("id".into()),
+                parent: Some("up".into()),
+                label: Some("l".into()),
+                size: Some("ms".into()),
+                ..Default::default()
+            },
+            &["id", "up", "l", "ms"],
+            vec![
+                vec![t("t"), SqlCell::Null(()), t("turn"), SqlCell::Int(100)],
+                vec![t("a"), t("t"), t("Read"), SqlCell::Int(30)],
+                vec![t("b"), t("t"), t("Edit"), SqlCell::Int(20)],
+                vec![t("u"), SqlCell::Null(()), t("turn 2"), SqlCell::Null(())],
+                vec![t("c"), t("u"), t("Bash"), SqlCell::Int(50)],
+            ],
+        );
+        assert_eq!(
+            render(&r, &Resolved::default()),
+            "- turn — 100 (67%)\n  - Read — 30 (20%)\n  - Edit — 20 (13%)\n- turn 2 — 50 (33%)\n  - Bash — 50 (33%)"
         );
     }
 

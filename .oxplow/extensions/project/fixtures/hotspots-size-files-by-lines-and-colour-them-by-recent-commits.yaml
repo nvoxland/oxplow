@@ -1,0 +1,18 @@
+# Hotspots: each file of the stream's symbol index, sized by how far its
+# definitions reach and coloured by how many commits touched it lately.
+given:
+  - observe: { symbols: { path: src/big.rs, language: rust, items: [{ name: a, kind: function, line: 1 }, { name: b, kind: function, line: 90 }] } }
+  - observe: { symbols: { path: src/small.rs, language: rust, items: [{ name: c, kind: function, line: 10 }] } }
+  - observe: { commit: { sha: "1111111111111111111111111111111111111111", subject: One, files: [{ path: src/big.rs, additions: 3, deletions: 1 }] } }
+  - observe: { commit: { sha: "2222222222222222222222222222222222222222", subject: Two, files: [{ path: src/big.rs, additions: 1, deletions: 0 }, { path: src/small.rs, additions: 1, deletions: 0 }] } }
+when: { page: hotspots }
+expect:
+  loaders:
+    files:
+      rows:
+        - { path: src/big.rs, lines: 90, commits: 2 }
+        - { path: src/small.rs, lines: 10, commits: 1 }
+  nodes:
+    - { id: map, viz: treemap }
+  text:
+    contains: ["- src — 100 (100%)", "  - big.rs — 90 (90%), commits 2"]

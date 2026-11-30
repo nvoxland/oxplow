@@ -36,9 +36,13 @@ pub enum Viz {
     /// A line over `chart.x` (a time or number), `chart.y` values, one
     /// line per `chart.series` value when set.
     Line,
-    /// Nested rectangles sized by `chart.size`, labelled by `chart.label`,
-    /// grouped (and coloured) by `chart.group`.
+    /// Nested rectangles, each node of the `hierarchy` sized by its size
+    /// and coloured by its `color`; a node with children drills in.
     Treemap,
+    /// An icicle (flame) graph of the `hierarchy`: each level a row, each
+    /// node as wide as its share of its parent; a node with children zooms
+    /// in. Where a request's time went, which code holds the lines.
+    Flame,
     /// Rows nested by `tree.parent` (a row's parent is the row whose
     /// `tree.id` it names; none, or one not in the result, is a root),
     /// each shown as `tree.label`.
@@ -294,12 +298,6 @@ pub struct VizChart {
     pub y: Option<String>,
     #[serde(default)]
     pub series: Option<String>,
-    #[serde(default)]
-    pub label: Option<String>,
-    #[serde(default)]
-    pub size: Option<String>,
-    #[serde(default)]
-    pub group: Option<String>,
     /// `line` only: a column whose values each draw a horizontal target
     /// line across the chart (a metric's target, a budget).
     #[serde(default)]
@@ -401,6 +399,34 @@ pub struct VizSpans {
     /// on the time axis zooms instead).
     #[serde(default)]
     pub select_range: Option<String>,
+}
+
+/// `treemap` and `flame` vizes: how the rows nest and what sizes them.
+#[derive(
+    Debug, Clone, Default, PartialEq, Serialize, Deserialize, specta::Type, schemars::JsonSchema,
+)]
+#[serde(deny_unknown_fields)]
+pub struct VizHierarchy {
+    /// A `/`-separated path: its folders are the nodes above it (a file
+    /// tree, a module path). Exclusive with `id` and `parent`.
+    #[serde(default)]
+    pub path: Option<String>,
+    /// The node's id, which a child's `parent` names.
+    #[serde(default)]
+    pub id: Option<String>,
+    /// Its parent's `id`; none, or one not in the result: a root.
+    #[serde(default)]
+    pub parent: Option<String>,
+    /// Its text; else the path's last part, else the id.
+    #[serde(default)]
+    pub label: Option<String>,
+    /// Its size: a node is the larger of its own size and its children's
+    /// sum (a turn's time holds its calls'; a folder has none of its own).
+    pub size: Option<String>,
+    /// What colours it: a number on a sequential scale (a folder takes its
+    /// leaves' size-weighted mean), any other value a series colour.
+    #[serde(default)]
+    pub color: Option<String>,
 }
 
 /// `steps` viz: each step's text and status.
@@ -874,18 +900,10 @@ pub struct VizHunks {
 impl VizChart {
     /// Every column this chart names.
     fn columns(&self) -> Vec<&String> {
-        [
-            &self.x,
-            &self.y,
-            &self.series,
-            &self.label,
-            &self.size,
-            &self.group,
-            &self.targets,
-        ]
-        .into_iter()
-        .flatten()
-        .collect()
+        [&self.x, &self.y, &self.series, &self.targets]
+            .into_iter()
+            .flatten()
+            .collect()
     }
 }
 
@@ -2434,6 +2452,7 @@ pub struct VizConfig {
     pub tree: Option<VizTree>,
     pub timeline: Option<VizTimeline>,
     pub spans: Option<VizSpans>,
+    pub hierarchy: Option<VizHierarchy>,
     pub steps: Option<VizSteps>,
     pub sections: Option<VizSections>,
     pub hunks: Option<VizHunks>,
@@ -2567,6 +2586,14 @@ impl VizConfig {
                 .into_iter()
                 .flatten()
                 .map(|k| ("spans", k)),
+            );
+        }
+        if let Some(h) = &self.hierarchy {
+            out.extend(
+                [&h.path, &h.id, &h.parent, &h.label, &h.size, &h.color]
+                    .into_iter()
+                    .flatten()
+                    .map(|k| ("hierarchy", k)),
             );
         }
         if let Some(s) = &self.steps {

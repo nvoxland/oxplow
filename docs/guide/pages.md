@@ -61,7 +61,7 @@ loaders:
       SELECT uri, title, updated_at FROM v_oxplow_task
       WHERE state = 'blocked'
 view:
-  viz: table            # table | list | sections | tree | number | markdown | bar | line | treemap | spans | board | custom | ...
+  viz: table            # table | list | sections | tree | number | markdown | bar | line | treemap | flame | spans | board | custom | ...
   from: blocked
   columns:
     - { key: title, label: Item, link: { kind: page, from: uri } }
@@ -150,7 +150,7 @@ section above their subsections; Contents nests both levels.
 ### Grouping and styling rows
 
 `group: { by: <column> }` puts rows under a heading per value;
-`emphasis: <column>` highlights rows whose value is truthy; `reveal: <column>` marks the row whose value is truthy the same way and scrolls it into view when first drawn; `lead: <column>` puts a row's text under a section's heading, as Markdown (`lead: { column: <column>, format: text }` shows it as written); `single_line: true` (a table) keeps each row on one line and cuts a long cell with "…"; `chartable: true` (a table) offers **Show as** and **Save as Page** on it, for rows worth charting; a column's `select: <param>` works on a chart too: a click on a bar, a line's point or a treemap tile picks its row, and `chart: { select_range: <param> }` on a `line` sets a `date_range` param to the span you drag across; `depth:
+`emphasis: <column>` highlights rows whose value is truthy; `reveal: <column>` marks the row whose value is truthy the same way and scrolls it into view when first drawn; `lead: <column>` puts a row's text under a section's heading, as Markdown (`lead: { column: <column>, format: text }` shows it as written); `single_line: true` (a table) keeps each row on one line and cuts a long cell with "…"; `chartable: true` (a table) offers **Show as** and **Save as Page** on it, for rows worth charting; a column's `select: <param>` works on a chart too: a click on a bar, a line's point or a treemap's or flame graph's leaf picks its row, and `chart: { select_range: <param> }` on a `line` sets a `date_range` param to the span you drag across; `depth:
 <column>` indents. A column's `icon: <column>` draws an icon named by that
 column's value, and `tone: <column>` colours the cell (`accent`, `success`,
 `warning`, `danger`, `muted`). A column's `badges: <column>` draws that column's labels (a JSON array, such as a commit's branches and tags) as pills at the right end of the cell, each in its `tone`.

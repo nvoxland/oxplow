@@ -57,3 +57,15 @@ test("a saved table keeps its columns' labels, formats and links, only the param
     },
   });
 });
+
+test("a table shown as a treemap is a flat hierarchy: each label a node, sized and coloured by the columns chosen", () => {
+  const result = { ...EMPTY_RESULT, columns: ["path", "lines", "area"], rows: [["a.rs", 8, "core"]] };
+  const display = resolveTableDisplay({ viz: "treemap", fields: { color: "area" } }, result);
+  expect(display).toEqual({ viz: "treemap", fields: { label: "path", size: "lines", color: "area" } });
+  const shown = displayTable({ config: fakeViz(), params: {}, result }, display);
+  expect(shown.config.hierarchy).toEqual({ id: "path", label: "path", size: "lines", color: "area" });
+  expect(shown.config.chart).toBeNull();
+  const saved = parse(tablePageYaml({ run: tablePage(), loader: "items", display, title: "Lines", given: {}, columns: [] }));
+  expect(saved.view.hierarchy).toEqual({ id: "path", label: "path", size: "lines", color: "area" });
+  expect(saved.view.chart).toBeUndefined();
+});

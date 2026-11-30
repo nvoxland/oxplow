@@ -5571,10 +5571,16 @@ export type Viz =
  */
 "line" |
 /**
- *  Nested rectangles sized by `chart.size`, labelled by `chart.label`,
- *  grouped (and coloured) by `chart.group`.
+ *  Nested rectangles, each node of the `hierarchy` sized by its size
+ *  and coloured by its `color`; a node with children drills in.
  */
 "treemap" |
+/**
+ *  An icicle (flame) graph of the `hierarchy`: each level a row, each
+ *  node as wide as its share of its parent; a node with children zooms
+ *  in. Where a request's time went, which code holds the lines.
+ */
+"flame" |
 /**
  *  Rows nested by `tree.parent` (a row's parent is the row whose
  *  `tree.id` it names; none, or one not in the result, is a root),
@@ -5689,9 +5695,6 @@ export type VizChart = {
 	x?: string | null,
 	y?: string | null,
 	series?: string | null,
-	label?: string | null,
-	size?: string | null,
-	group?: string | null,
 	/**
 	 *  `line` only: a column whose values each draw a horizontal target
 	 *  line across the chart (a metric's target, a budget).
@@ -5764,6 +5767,7 @@ export type VizConfig = {
 	tree: VizTree | null,
 	timeline: VizTimeline | null,
 	spans: VizSpans | null,
+	hierarchy: VizHierarchy | null,
 	steps: VizSteps | null,
 	sections: VizSections | null,
 	hunks: VizHunks | null,
@@ -5916,6 +5920,31 @@ export type VizGroup = {
 	grown?: { [key in string]: number },
 };
 
+/**  `treemap` and `flame` vizes: how the rows nest and what sizes them. */
+export type VizHierarchy = {
+	/**
+	 *  A `/`-separated path: its folders are the nodes above it (a file
+	 *  tree, a module path). Exclusive with `id` and `parent`.
+	 */
+	path?: string | null,
+	/**  The node's id, which a child's `parent` names. */
+	id?: string | null,
+	/**  Its parent's `id`; none, or one not in the result: a root. */
+	parent?: string | null,
+	/**  Its text; else the path's last part, else the id. */
+	label?: string | null,
+	/**
+	 *  Its size: a node is the larger of its own size and its children's
+	 *  sum (a turn's time holds its calls'; a folder has none of its own).
+	 */
+	size: string | null,
+	/**
+	 *  What colours it: a number on a sequential scale (a folder takes its
+	 *  leaves' size-weighted mean), any other value a series colour.
+	 */
+	color?: string | null,
+};
+
 /**  `hunks` viz: the file and the two revisions each row diffs. */
 export type VizHunks = {
 	path: string | null,
@@ -6028,8 +6057,9 @@ export type VizSpans = {
 	/**  A column holding the URI a span opens. */
 	uri?: string | null,
 	/**
-	 *  A `date_range` param of the viz that dragging across the time axis
-	 *  sets to the span dragged, drawn shaded while the param holds it.
+	 *  A `date_range` param of the viz that dragging across the lanes sets
+	 *  to the span dragged, drawn shaded while the param holds it (a drag
+	 *  on the time axis zooms instead).
 	 */
 	select_range?: string | null,
 };
