@@ -1,18 +1,18 @@
 //! Where an import's module is in the workspace: the files it may name,
 //! by the strategy the language's pack says (`imports.resolve` in its
-//! `analysis.yaml`). Pure: what exists is the reader's to check
-//! (`v_code_relation` picks the first candidate the stream's index knows),
-//! so a target added later resolves with no restate.
+//! `analysis.yaml`). Pure: what exists is the caller's to check (the symbol
+//! collector resolves a stream's relations against its current files after
+//! each snapshot, so a target added later resolves then).
 
 use oxplow_code_metrics::ImportResolve;
 
-/// The files an import may name, most specific first, and a `LIKE`
-/// pattern for one that is anywhere (another crate's root, a package on
-/// any path). Neither: it is outside the workspace.
+/// The files an import may name, most specific first, and a path suffix
+/// for one that may be in any folder (another crate's `/<name>/src/lib.rs`:
+/// a whole folder name). Neither: it is outside the workspace.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Candidates {
     pub exact: Vec<String>,
-    pub like: Option<String>,
+    pub suffix: Option<String>,
 }
 
 impl Candidates {
@@ -22,7 +22,15 @@ impl Candidates {
     }
 
     pub fn is_external(&self) -> bool {
-        self.exact.is_empty() && self.like.is_none()
+        self.exact.is_empty() && self.suffix.is_none()
+    }
+
+    /// Whether `path` is the file the suffix names: it ends with it, or is
+    /// it at the workspace root.
+    pub fn matches_suffix(&self, path: &str) -> bool {
+        self.suffix
+            .as_deref()
+            .is_some_and(|s| path.ends_with(s) || s.strip_prefix('/') == Some(path))
     }
 }
 
@@ -75,7 +83,10 @@ fn relative_file(importer: &str, module: &str) -> Candidates {
             exact.extend([".ts", ".tsx"].iter().map(|e| format!("{stem}{e}")));
         }
     }
-    Candidates { exact, like: None }
+    Candidates {
+        exact,
+        suffix: None,
+    }
 }
 
 /// The crates whose modules are never the workspace's.
@@ -112,11 +123,23 @@ fn rust_module(importer: &str, module: &str) -> Candidates {
         "self" => (own, rest),
         "super" => (folder(&own).to_string(), rest),
         name if RUST_OUTSIDE.contains(&name) => return Candidates::external(),
+        // A module of the importer's own crate by that name first (`use
+        // time::X` with `mod time;` at the root), then another crate: a
+        // folder of that name holding `src/lib.rs`.
         name => {
-            return Candidates {
-                exact: Vec::new(),
-                like: Some(format!("%{}/src/lib.rs", name.replace('_', "-"))),
+            let mut exact = Vec::new();
+            for base in [own.as_str(), root.trim_end_matches('/')] {
+                let module = join(base, name).unwrap_or_default();
+                for c in [format!("{module}.rs"), format!("{module}/mod.rs")] {
+                    if !exact.contains(&c) {
+                        exact.push(c);
+                    }
+                }
             }
+            return Candidates {
+                exact,
+                suffix: Some(format!("/{}/src/lib.rs", name.replace('_', "-"))),
+            };
         }
     };
     // The longest module path first: `a::b::C` may be the file `a/b/C.rs`
@@ -127,7 +150,10 @@ fn rust_module(importer: &str, module: &str) -> Candidates {
         exact.push(format!("{module}.rs"));
         exact.push(format!("{module}/mod.rs"));
     }
-    Candidates { exact, like: None }
+    Candidates {
+        exact,
+        suffix: None,
+    }
 }
 
 fn dotted_path(importer: &str, module: &str) -> Candidates {
@@ -144,7 +170,7 @@ fn dotted_path(importer: &str, module: &str) -> Candidates {
         };
         return Candidates {
             exact: vec![format!("{at}.py"), format!("{at}/__init__.py")],
-            like: None,
+            suffix: None,
         };
     }
     if rest.is_empty() {
@@ -152,6 +178,6 @@ fn dotted_path(importer: &str, module: &str) -> Candidates {
     }
     Candidates {
         exact: vec![format!("{rest}.py"), format!("{rest}/__init__.py")],
-        like: Some(format!("%/{rest}.py")),
+        suffix: None,
     }
 }

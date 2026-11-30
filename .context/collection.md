@@ -82,7 +82,7 @@ section for the column.
   `project`, the project's own extension, as `v_collector_state` lists every
   extension's): each with its trigger ("after a test run"), last run in
   `v_collector`, why failures turned it off with **Enable Again**, and **Sync
-  Now** (`oxplow.collector.sync { collector: "project/<id>" }`). A report collector with a
+  Now** (`oxplow.collector.sync { collector: "oxplow_custom/<id>" }`). A report collector with a
   bundled parser needs no permission (the loader doesn't look for an
   `oxplow:` entry file). An own extension's `exec` program needs
   `process.run` (the loader refuses it otherwise) and runs from
@@ -290,13 +290,13 @@ hook + MCP wiring):
   the analyzer-ran record: when an analyzer is detected but regenerated no
   parseable report, it's stored command-only (no findings, no metric), the
   same way a `test-run` records command-only when no JUnit report is fresh.
-- **Active (commands)** — `oxplow.collector.sync { collector: "project/<id>",
+- **Active (commands)** — `oxplow.collector.sync { collector: "oxplow_custom/<id>",
   thread? }` runs a report collector by hand
   (`CollectionService::sync_report_collector`): it reads the
   report as it is now, whenever it was written, records what it parsed in
   the thread (an agent's own; a person names one) like a detected run's —
   a test run, a coverage capture or a static-analysis capture, with
-  `oxplow.collector.sync project/<id>` as the run's command — and answers
+  `oxplow.collector.sync oxplow_custom/<id>` as the run's command — and answers
   `{ recorded: { status, records, run } }` (`run:<capture>`, the real
   capture for every kind).
   `status` is `stored`, or why nothing landed: `no_stream`, `no_cases`

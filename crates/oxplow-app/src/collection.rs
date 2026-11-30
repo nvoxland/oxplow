@@ -984,7 +984,7 @@ impl CollectionService {
 
     /// The report collectors that read after a `run`, of `records` when given,
     /// with one reader per path: when several resolve to the same path, the
-    /// project's own extension (`project`) wins, then the checkout's other
+    /// project's own extension (`oxplow-custom`) wins, then the checkout's other
     /// extensions, then the rest, the first by extension name (then
     /// collector id) within each; the others are skipped and logged, not errors.
     /// A disabled collector is kept (its read says it is disabled) but claims
@@ -1500,7 +1500,7 @@ impl CollectionService {
     /// Run report collector `id` by hand (`oxplow.collector.sync`): read
     /// its report now, whenever it was written, and record what it parsed
     /// in `thread` — a test run, a coverage capture or a static-analysis
-    /// capture — like a detected run's, with `oxplow.collector.sync project/<id>`
+    /// capture — like a detected run's, with `oxplow.collector.sync oxplow_custom/<id>`
     /// as the run's command. The run is recorded as the collector's.
     pub async fn sync_report_collector(
         &self,

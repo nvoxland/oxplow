@@ -1463,32 +1463,63 @@ fn graph(run: &VizRun) -> String {
     ) else {
         return table(run);
     };
-    let [label, certainty] = [&g.label, &g.certainty].map(|c| column(run, c.as_ref()));
+    let [label, certainty, weight] =
+        [&g.label, &g.certainty, &g.weight].map(|c| column(run, c.as_ref()));
     let text = |r: &[SqlCell], at: Option<usize>| {
         at.and_then(|i| r.get(i))
             .map(cell)
             .filter(|v| !v.is_empty())
     };
-    let mut out: Vec<(String, Vec<String>)> = Vec::new();
+    // One edge per (source, target), as the picture draws it: the rows'
+    // weights added up, approximate only when every row is.
+    struct Edge {
+        source: String,
+        target: String,
+        label: Option<String>,
+        weight: f64,
+        approximate: bool,
+    }
+    let mut edges: Vec<Edge> = Vec::new();
     let mut nodes = std::collections::BTreeSet::new();
-    let mut edges = 0;
     for r in &run.result.rows {
         let (Some(s), Some(t)) = (text(r, Some(source)), text(r, Some(target))) else {
             continue;
         };
-        edges += 1;
         nodes.insert(s.clone());
         nodes.insert(t.clone());
-        let mut to = t;
-        if let Some(l) = text(r, label) {
-            to.push_str(&format!(" ({l})"));
+        let w = weight
+            .and_then(|i| r.get(i))
+            .and_then(number)
+            .unwrap_or(1.0);
+        let approximate = certainty.is_some() && text(r, certainty).as_deref() != Some("exact");
+        match edges.iter_mut().find(|e| e.source == s && e.target == t) {
+            Some(e) => {
+                e.weight += w;
+                e.approximate &= approximate;
+            }
+            None => edges.push(Edge {
+                source: s,
+                target: t,
+                label: text(r, label),
+                weight: w,
+                approximate,
+            }),
         }
-        if certainty.is_some() && text(r, certainty).as_deref() != Some("exact") {
+    }
+    let mut out: Vec<(String, Vec<String>)> = Vec::new();
+    for e in &edges {
+        let mut to = e.target.clone();
+        if let Some(l) = &e.label {
+            to.push_str(&format!(" ({l})"));
+        } else if weight.is_some() {
+            to.push_str(&format!(" (×{})", fmt_number(e.weight)));
+        }
+        if e.approximate {
             to.push_str(" (approximate)");
         }
-        match out.iter_mut().find(|(n, _)| *n == s) {
+        match out.iter_mut().find(|(n, _)| *n == e.source) {
             Some((_, list)) => list.push(to),
-            None => out.push((s, vec![to])),
+            None => out.push((e.source.clone(), vec![to])),
         }
     }
     out.sort_by(|a, b| b.1.len().cmp(&a.1.len()).then(a.0.cmp(&b.0)));
@@ -1497,9 +1528,10 @@ fn graph(run: &VizRun) -> String {
         .map(|(n, to)| format!("- **{n}** → {}", to.join(", ")))
         .collect();
     format!(
-        "{}\n\n{} nodes, {edges} edges.",
+        "{}\n\n{} nodes, {} edges.",
         capped_lines(lines),
-        nodes.len()
+        nodes.len(),
+        edges.len()
     )
 }
 

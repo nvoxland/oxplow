@@ -53,10 +53,27 @@ pub struct RelationRow {
     pub certainty: String,
     pub raw: Option<String>,
     /// The files it may name, most specific first (a JSON array when
-    /// stored), and a `%suffix` pattern for one anywhere: what the view
-    /// resolves `target_path` from.
+    /// stored), and a path ending for one in any folder: what the
+    /// resolution pass resolves an import's `target_path` from.
     pub candidates: Vec<String>,
-    pub candidate_like: Option<String>,
+    pub candidate_suffix: Option<String>,
+    /// The bare name an implements or extends relation's target is found
+    /// by (its trait, base or interface).
+    pub candidate_name: Option<String>,
+}
+
+/// A stored relation as the resolution pass reads it: what it may name and
+/// what it is resolved to now.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RelationTarget {
+    pub id: i64,
+    pub kind: String,
+    pub candidates: Vec<String>,
+    pub candidate_suffix: Option<String>,
+    pub candidate_name: Option<String>,
+    pub target_path: Option<String>,
+    pub target_symbol: Option<String>,
+    pub certainty: String,
 }
 
 /// What one snapshot's collection covered.
@@ -120,7 +137,7 @@ impl SqliteSymbolStore {
                         tx.execute(
                             "INSERT INTO code_relation (stream_id, snapshot_id, path, language,
                                kind, from_symbol, target_name, target_path, target_symbol,
-                               line, end_line, certainty, raw, candidates, candidate_like,
+                               line, end_line, certainty, raw, candidates, candidate_suffix,
                                candidate_name)
                              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13,
                                      ?14, ?15, ?16)",
@@ -139,12 +156,8 @@ impl SqliteSymbolStore {
                                 r.certainty,
                                 r.raw,
                                 serde_json::to_string(&r.candidates).unwrap_or_default(),
-                                r.candidate_like,
-                                r.candidate_like.as_deref().map(|l| l
-                                    .rsplit('/')
-                                    .next()
-                                    .unwrap_or(l)
-                                    .to_string()),
+                                r.candidate_suffix,
+                                r.candidate_name,
                             ],
                         )
                         .map_err(map_sql_err)?;
@@ -195,6 +208,92 @@ impl SqliteSymbolStore {
             .await
     }
 
+    /// `stream_id`'s relations, as the resolution pass reads them.
+    pub async fn relation_targets(
+        &self,
+        stream_id: i64,
+    ) -> Result<Vec<RelationTarget>, DomainError> {
+        self.db
+            .read(move |tx| {
+                let mut st = tx
+                    .prepare(
+                        "SELECT id, kind, candidates, candidate_suffix, candidate_name,
+                                target_path, target_symbol, certainty
+                         FROM code_relation WHERE stream_id = ?1",
+                    )
+                    .map_err(map_sql_err)?;
+                let rows = st
+                    .query_map([stream_id], |r| {
+                        let candidates: Option<String> = r.get(2)?;
+                        Ok(RelationTarget {
+                            id: r.get(0)?,
+                            kind: r.get(1)?,
+                            candidates: candidates
+                                .and_then(|c| serde_json::from_str(&c).ok())
+                                .unwrap_or_default(),
+                            candidate_suffix: r.get(3)?,
+                            candidate_name: r.get(4)?,
+                            target_path: r.get(5)?,
+                            target_symbol: r.get(6)?,
+                            certainty: r.get(7)?,
+                        })
+                    })
+                    .map_err(map_sql_err)?;
+                rows.collect::<Result<Vec<_>, _>>().map_err(map_sql_err)
+            })
+            .await
+    }
+
+    /// Write what the resolution pass found for each relation it changed:
+    /// `(id, target_path, target_symbol, certainty)`.
+    pub async fn set_relation_targets(
+        &self,
+        changed: Vec<(i64, Option<String>, Option<String>, String)>,
+    ) -> Result<(), DomainError> {
+        if changed.is_empty() {
+            return Ok(());
+        }
+        self.db
+            .transaction(move |tx| {
+                let mut st = tx
+                    .prepare(
+                        "UPDATE code_relation SET target_path = ?2, target_symbol = ?3,
+                           certainty = ?4 WHERE id = ?1",
+                    )
+                    .map_err(map_sql_err)?;
+                for (id, path, symbol, certainty) in &changed {
+                    st.execute(rusqlite::params![id, path, symbol, certainty])
+                        .map_err(map_sql_err)?;
+                }
+                Ok(())
+            })
+            .await
+    }
+
+    /// `stream_id`'s type-like definitions (traits, interfaces, classes,
+    /// structs, types) by name: what an implements or extends relation's
+    /// target is found by. `(name, path, uri)`.
+    pub async fn type_names(
+        &self,
+        stream_id: i64,
+    ) -> Result<Vec<(String, String, String)>, DomainError> {
+        self.db
+            .read(move |tx| {
+                let mut st = tx
+                    .prepare(
+                        "SELECT name, path, uri FROM symbol WHERE stream_id = ?1
+                           AND kind IN ('trait', 'interface', 'class', 'struct', 'type')
+                         ORDER BY path",
+                    )
+                    .map_err(map_sql_err)?;
+                let rows = st
+                    .query_map([stream_id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+                    .map_err(map_sql_err)?;
+                rows.collect::<Result<Vec<_>, _>>().map_err(map_sql_err)
+            })
+            .await
+    }
+
     /// Whether the index holds nothing (the boot backfill fills it).
     pub async fn is_empty(&self) -> Result<bool, DomainError> {
         self.db
@@ -228,7 +327,12 @@ impl SqliteSymbolStore {
                     .map_err(|e| DomainError::Invalid(format!("languages: {e}")))?;
                 tx.execute(
                     "DELETE FROM symbol WHERE language NOT IN (SELECT value FROM json_each(?1))",
-                    [keep],
+                    [&keep],
+                )
+                .map_err(map_sql_err)?;
+                tx.execute(
+                    "DELETE FROM code_relation WHERE language NOT IN (SELECT value FROM json_each(?1))",
+                    [&keep],
                 )
                 .map_err(map_sql_err)?;
                 Ok(())

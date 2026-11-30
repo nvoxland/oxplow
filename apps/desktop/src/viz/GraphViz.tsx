@@ -5,34 +5,40 @@
  * isn't `exact` is dashed. The nodes are one listbox and tab stop. Past
  * its cap the most connected nodes are drawn and the rest are counted.
  */
-import { useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 
 import { type ChartMarks, markProps, marksListProps, tabStop } from "../components/charts/chartMarks.js";
 import type { SqlCell, VizRun } from "../tauri-bridge/generated/bindings.js";
+import type { PickedRow } from "../pages/railGroups.js";
 import { graphLayout, neighbours } from "./graph.js";
 
 /** A group's cluster colour: a series colour per group, faint. */
 const groupColor = (i: number) => `var(--chart-${(i % 8) + 1})`;
 
-export function GraphViz({ run, onSetParam }: { run: VizRun; onSetParam?(name: string, value: SqlCell): void }) {
-  const layout = graphLayout(run.config, run.result);
-  const [focus, setFocus] = useState<string | null>(null);
+export function GraphViz({ run, onSetParam }: { run: VizRun; onSetParam?(name: string, value: SqlCell, row?: PickedRow): void }) {
+  // Laying out is the cost: once per result, not per render.
+  const layout = useMemo(() => graphLayout(run.config, run.result), [run.config, run.result]);
   const select = run.config.graph?.select ?? null;
-  const picked = select ? run.params[select] : null;
-  // The focus dims what isn't next to it; the picked node is outlined.
-  const centre = focus;
-  const near = centre ? neighbours(layout, centre) : null;
-  const chosen = focus ?? (typeof picked === "string" ? picked : null);
+  const held = select ? run.params[select] : null;
+  const picked = typeof held === "string" && held !== "" ? held : null;
+  // The focus dims what isn't next to it. It follows the param: a pick, Back
+  // or a link that names a node focuses it; Show all and Escape let go of
+  // the dimming and leave the pick.
+  const [focus, setFocus] = useState<string | null>(picked);
+  useEffect(() => setFocus(picked), [picked]);
+  const near = focus ? neighbours(layout, focus) : null;
+  // Top to bottom, left to right: the order the arrow keys walk.
+  const order = useMemo(() => layout.nodes.map((n, i) => ({ n, i })).sort((a, b) => a.n.y - b.n.y || a.n.x - b.n.x).map(({ i }) => i), [layout]);
 
   const marks: ChartMarks = {
     pick: (i) => {
       const id = layout.nodes[i]!.id;
       setFocus(id);
-      if (select && onSetParam) onSetParam(select, id);
+      if (select && onSetParam) onSetParam(select, id, { value: id, facts: [{ label: "Node", text: id }] });
     },
-    selected: (i) => layout.nodes[i]!.id === chosen,
+    selected: (i) => layout.nodes[i]!.id === (select ? picked : focus),
   };
-  const stop = tabStop(marks, layout.nodes.map((_, i) => i));
+  const stop = tabStop(marks, order);
   const maxWeight = Math.max(1, ...layout.edges.map((e) => e.weight));
   const groupIndex = new Map(layout.groups.map((g, i) => [g.id, i]));
 
@@ -41,7 +47,7 @@ export function GraphViz({ run, onSetParam }: { run: VizRun; onSetParam?(name: s
     <div
       data-testid="viz-graph"
       onKeyDown={(e) => {
-        if (e.key === "Escape" && focus !== null && !e.defaultPrevented) {
+        if (e.key === "Escape" && focus !== null && !e.defaultPrevented && !(e.target instanceof HTMLInputElement)) {
           e.preventDefault();
           setFocus(null);
         }
@@ -52,9 +58,13 @@ export function GraphViz({ run, onSetParam }: { run: VizRun; onSetParam?(name: s
           Show all
         </button>
       ) : null}
+      {/* At its natural size, so every label reads; a big graph scrolls. */}
+      <div style={{ overflow: "auto", maxHeight: 640, maxWidth: "100%" }}>
       <svg
+        width={layout.width}
+        height={layout.height}
         viewBox={`0 0 ${layout.width} ${layout.height}`}
-        style={{ display: "block", width: "100%", maxWidth: Math.max(layout.width, 320), maxHeight: 640 }}
+        style={{ display: "block" }}
         {...marksListProps("Nodes")}
       >
         <defs>
@@ -81,8 +91,9 @@ export function GraphViz({ run, onSetParam }: { run: VizRun; onSetParam?(name: s
         ))}
         {layout.edges.map((e, i) => {
           const d = e.points.map((p, j) => `${j === 0 ? "M" : "L"}${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(" ");
-          const dim = near !== null && !(near.has(e.source) && near.has(e.target) && (e.source === centre || e.target === centre));
-          return (
+          const dim = near !== null && !(e.source === focus || e.target === focus);
+          const mid = e.points[Math.floor(e.points.length / 2)];
+          return [
             <path
               key={i}
               data-testid="viz-graph-edge"
@@ -95,12 +106,18 @@ export function GraphViz({ run, onSetParam }: { run: VizRun; onSetParam?(name: s
               markerEnd="url(#viz-graph-arrow)"
             >
               <title>{`${e.source} → ${e.target}${e.label ? ` (${e.label})` : ""}${e.approximate ? " — approximate" : ""}`}</title>
-            </path>
-          );
+            </path>,
+            e.label && mid ? (
+              <text key={`l${i}`} x={mid.x + 4} y={mid.y - 2} fontSize={10} fill="var(--text-muted)" opacity={dim ? 0.2 : 1} pointerEvents="none">
+                {e.label}
+              </text>
+            ) : null,
+          ];
         })}
-        {layout.nodes.map((n, i) => {
+        {order.map((i) => {
+          const n = layout.nodes[i]!;
           const dim = near !== null && !near.has(n.id);
-          const selected = n.id === chosen;
+          const selected = marks.selected(i);
           return (
             <g
               key={n.id}
@@ -129,6 +146,7 @@ export function GraphViz({ run, onSetParam }: { run: VizRun; onSetParam?(name: s
           );
         })}
       </svg>
+      </div>
       {layout.left > 0 ? (
         <div data-testid="viz-graph-note" style={{ fontSize: "var(--text-xs)", color: "var(--text-muted)", marginTop: 4 }}>
           {layout.left} less connected nodes are left out; filter the rows to see them.

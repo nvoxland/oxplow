@@ -14,7 +14,7 @@ JS/TS frontend, or a backend + a separate e2e suite. Find them all
 (look for `Cargo.toml`, `package.json`, `pyproject.toml`/`pytest.ini`,
 `go.mod`, `pom.xml`/`build.gradle`, etc.). You will wire **each** one
 to emit reports and declare **each** report as a report collector in
-the project's own extension (`.oxplow/extensions/oxplow-custom/extension.yaml`, shared and committed; deploy it with `oxplow.extension.deploy { name: "project" }` when it is right) —
+the project's own extension (`.oxplow/extensions/oxplow-custom/extension.yaml`, shared and committed; deploy it with `oxplow.extension.deploy { name: "oxplow-custom" }` when it is right) —
 oxplow reads every collector a run's kind
 triggers and keeps what that run wrote, so every stack lights up.
 
@@ -94,7 +94,7 @@ collectors:
 parser: `junit`, `lcov`, `cobertura`, `jacoco`, `clippy`, `eslint`.
 `on: { run: test }` reads the report after each test run oxplow
 sees, when that run wrote it (an analyzer's report: `on_run: analysis`);
-without a trigger it runs only by hand (`oxplow.collector.sync { collector: "project/<id>" }`). So a frontend
+without a trigger it runs only by hand (`oxplow.collector.sync { collector: "oxplow_custom/<id>" }`). So a frontend
 run uses the frontend reports, a Python run the Python reports, JUnit
 merging into the per-test tree and coverage into diff coverage. You
 never parse or report any of these numbers yourself — oxplow does, so

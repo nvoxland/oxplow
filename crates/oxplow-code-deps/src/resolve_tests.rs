@@ -39,7 +39,8 @@ fn a_relative_import_is_a_file_beside_its_importer() {
 
 /// `crate::a::b::C` is the longest module path that is a file under the
 /// crate's `src/`; `self::` and `super::` start from the importer's module;
-/// another crate is its `src/lib.rs` wherever its folder is; `std` is
+/// another name is first a module of the importer's own crate, then
+/// another crate's `src/lib.rs` in a folder of exactly that name; `std` is
 /// outside.
 #[test]
 fn a_rust_use_is_a_module_file_of_its_crate() {
@@ -57,12 +58,12 @@ fn a_rust_use_is_a_module_file_of_its_crate() {
             "crates/app/src/store/mod.rs",
         ])
     );
+    // `pages/runner.rs` is `pages::runner`: its `super` is `pages`.
     let sup = candidates(
         ImportResolve::RustModule,
         "crates/app/src/pages/runner.rs",
         "super::spec",
     );
-    // `pages/runner.rs` is `pages::runner`: its `super` is `pages`.
     assert_eq!(
         sup.exact[..2],
         exact(&[
@@ -84,7 +85,22 @@ fn a_rust_use_is_a_module_file_of_its_crate() {
         "crates/app/src/lib.rs",
         "oxplow_db::Store",
     );
-    assert_eq!(other.like.as_deref(), Some("%oxplow-db/src/lib.rs"));
+    assert_eq!(other.suffix.as_deref(), Some("/oxplow-db/src/lib.rs"));
+    assert_eq!(
+        other.exact[..2],
+        exact(&[
+            "crates/app/src/oxplow_db.rs",
+            "crates/app/src/oxplow_db/mod.rs"
+        ])[..]
+    );
+    assert!(other.matches_suffix("crates/oxplow-db/src/lib.rs"));
+    assert!(other.matches_suffix("oxplow-db/src/lib.rs"));
+    let time = candidates(
+        ImportResolve::RustModule,
+        "crates/domain/src/lib.rs",
+        "time::Timestamp",
+    );
+    assert!(!time.matches_suffix("crates/oxplow-runtime/src/lib.rs"));
     assert_eq!(
         candidates(ImportResolve::RustModule, "src/lib.rs", "std::fs"),
         Candidates::external()
@@ -92,12 +108,13 @@ fn a_rust_use_is_a_module_file_of_its_crate() {
 }
 
 /// A dotted module is a file or a package's `__init__.py`, from the
-/// importer's folder when it starts with a dot, else anywhere it ends.
+/// importer's folder when it starts with a dot, else from the root: never
+/// any `…/logging.py`.
 #[test]
 fn a_dotted_import_is_a_module_file_or_package() {
     let rel = candidates(ImportResolve::DottedPath, "pkg/a/b.py", ".c");
     assert_eq!(rel.exact, exact(&["pkg/a/c.py", "pkg/a/c/__init__.py"]));
     let abs = candidates(ImportResolve::DottedPath, "pkg/a/b.py", "pkg.store");
     assert_eq!(abs.exact, exact(&["pkg/store.py", "pkg/store/__init__.py"]));
-    assert_eq!(abs.like.as_deref(), Some("%/pkg/store.py"));
+    assert_eq!(abs.suffix, None);
 }

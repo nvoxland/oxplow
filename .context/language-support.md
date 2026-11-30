@@ -290,28 +290,48 @@ The first activation at boot and each one that changes the set run it
 
 ### Relations
 
-`v_code_relation` (`code_relation`, V94) is what each stream's files relate
-to, read by the symbol collector in the same pass and the same parse
-budget as their definitions (`symbol_collector::file_symbols`) and
-restated per file with them: a file's imports, from
-`oxplow_code_deps::extract_with_language` (the pack's `imports` strategy),
-each attributed to the innermost definition whose lines hold it
-(`from_symbol`, NULL at file level). A pack whose `imports` says `resolve:`
-gets each import's candidate files stored with it (`resolve::candidates`:
-`relative_file` for `./x` beside the importer with the script extensions
-and `index` files, `rust_module` for `crate::`/`self::`/`super::` module
-files under the crate's `src/` and another crate's `src/lib.rs` by a
-`%suffix` pattern, `dotted_path` for `a/b.py` or `a/b/__init__.py`); one
-with nothing to look for (`std::fs`, `react`) is `external`. The view
-resolves `target_path` when it is read — the first exact candidate the
-stream's symbol index has, else a file there whose path ends as the
-pattern says — so a target added later resolves with no restate, and a
-resolved import is `exact`; one with candidates and no match stays
-`unresolved`.
-Stored, not live: a page draws a graph from these rows in the reader's
-stream; the language servers' answers stay live for the agent. The index
-fingerprint (`symbol_index_state`) carries what a pass reads
-(`INDEX_READS`), so a pass that reads more restates every file once.
+`v_code_relation` (`code_relation`, V94–V96) is what each stream's files
+relate to, read by the symbol collector in the same pass and parse as their
+definitions (`symbol_collector::file_symbols`) and restated per file with
+them, in one transaction:
+
+- **Imports**, from `oxplow_code_deps::extract_with_language` (the pack's
+  `imports` strategy), each attributed to the innermost definition whose
+  lines hold it (`from_symbol`, NULL at file level). A pack whose `imports`
+  says `resolve:` gets each import's candidate files stored with it
+  (`resolve::candidates`): `relative_file` for `./x` beside the importer
+  with the script extensions and `index` files; `rust_module` for
+  `crate::`/`self::`/`super::` module files under the crate's `src/`, and
+  for another name first a module of the importer's own crate, then a crate
+  folder of exactly that name (`candidate_suffix` `/<name>/src/lib.rs`, a
+  whole folder name: `time` is never `oxplow-runtime`); `dotted_path` for
+  `a/b.py` or `a/b/__init__.py`, relative dots from the importer's folder,
+  else from the root. One with nothing to look for (`std::fs`, `react`) is
+  `external`.
+- **Implements and extends**, captured by the pack's `symbols.scm` as
+  `@relation.implements` / `@relation.extends` with `@relation.source` and
+  `@relation.target` (`extract_relations`; Rust's `impl Trait for Type`,
+  TypeScript's `extends` and `implements`): from the type (its name, no
+  generics) to the target found by its bare name (`candidate_name`).
+
+A relation's target is resolved **when it is collected**, not when it is
+read: after each snapshot's collection and after a backfill,
+`symbol_collector::resolve_relations` reads the stream's current files (the
+snapshot log's latest row per path, deleted ones left out — any file, not
+only one with definitions) and its type-like definitions, resolves every
+relation of the stream and writes only the ones whose result changed. An
+import is `exact` (its first candidate the stream has, else the crate root
+its suffix names), `unresolved` (candidates, none there) or `external`; an
+implements or extends target is `name` (one trait, interface, class, struct
+or type of that name), `ambiguous` (several; the first by path) or
+`external` (none) — both approximate, since a name isn't a resolved path.
+So a target added or removed later is right after the next snapshot, and
+the view is a plain read. Turning a pack off drops its relations with its
+symbols (`restate_languages`). Stored, not live: a page draws a graph from
+these rows in the reader's stream; the language servers' answers stay live
+for the agent. The index fingerprint (`symbol_index_state`) carries what a
+pass reads (`INDEX_READS`), so a pass that reads more restates every file
+once; a change to `resolve.rs`'s rules must bump it too.
 
 ### Resolving a ref
 

@@ -40861,6 +40861,76 @@
         }
       ],
       "key": []
+    },
+    "2": {
+      "columns": [
+        {
+          "name": "stream_id",
+          "type": "INTEGER",
+          "doc": "The stream (v_stream.id)."
+        },
+        {
+          "name": "snapshot_id",
+          "type": "INTEGER",
+          "doc": "The snapshot the file's relations were read at."
+        },
+        {
+          "name": "path",
+          "type": "TEXT",
+          "doc": "Workspace-relative file the relation is written in."
+        },
+        {
+          "name": "language",
+          "type": "TEXT",
+          "doc": "The file's language (`rust`, `typescript`, …)."
+        },
+        {
+          "name": "kind",
+          "type": "TEXT",
+          "doc": "`import` (the file names another module or file it uses), `implements` (a type implements a trait or interface) or `extends` (a class or interface extends another)."
+        },
+        {
+          "name": "from_symbol",
+          "type": "TEXT",
+          "doc": "For an import, the id of the definition it is written inside (`v_symbol.uri`'s `symbol`), NULL at file level (most imports); for implements and extends, the type that implements or extends (its name, no generics)."
+        },
+        {
+          "name": "target_name",
+          "type": "TEXT",
+          "doc": "What it names, as written: an import's module (`std::fs`, `./store`, `foo.bar`)."
+        },
+        {
+          "name": "target_path",
+          "type": "TEXT",
+          "doc": "The workspace file the target resolves to in this stream (resolved after each snapshot); NULL when it isn't found or is outside the workspace."
+        },
+        {
+          "name": "target_symbol",
+          "type": "TEXT",
+          "doc": "For implements and extends, the `v_symbol.uri` of the type the target was found by name as; NULL for an import."
+        },
+        {
+          "name": "line",
+          "type": "INTEGER",
+          "doc": "Where the relation is written, 1-based."
+        },
+        {
+          "name": "end_line",
+          "type": "INTEGER",
+          "doc": "Where it ends, 1-based."
+        },
+        {
+          "name": "certainty",
+          "type": "TEXT",
+          "doc": "How sure the target is: an import is `exact` (resolved to `target_path`), `unresolved` (it may name workspace files, none are there) or `external` (nothing in the workspace to look for); an implements or extends target is `name` (one type of that name), `ambiguous` (several; `target_path` is the first by path) or `external` (none). A reader shows all but `exact` as approximate."
+        },
+        {
+          "name": "raw",
+          "type": "TEXT",
+          "doc": "The declaration as written."
+        }
+      ],
+      "key": []
     }
   }
 }

@@ -116,13 +116,100 @@ pub async fn collect(svc: &Services, stream: StreamId, snapshot: i64) -> Result<
     }
     svc.symbol_store
         .record(stream.value(), snapshot, files, capture)
-        .await
+        .await?;
+    resolve_relations(svc, stream).await
+}
+
+/// Resolve `stream`'s relations against what it holds now: an import to the
+/// first of its candidate files the stream has (any file, not only one with
+/// definitions), else a file ending as its suffix says (another crate's
+/// `/<name>/src/lib.rs`); an implements or extends relation to the stream's
+/// trait, interface, class, struct or type of its name (`name` for one,
+/// `ambiguous` for several, `external` for none). Run after each snapshot's
+/// collection and after a backfill, so a target added or removed since a
+/// file was read is right; only the relations whose result changed are
+/// written.
+pub async fn resolve_relations(svc: &Services, stream: StreamId) -> Result<(), DomainError> {
+    let rows = svc.symbol_store.relation_targets(stream.value()).await?;
+    if rows.is_empty() {
+        return Ok(());
+    }
+    let files: std::collections::HashSet<String> = svc
+        .snapshot_store
+        .latest_stat_per_path(stream)
+        .await?
+        .into_iter()
+        .filter(|(_, s)| s.storage != SnapshotStorage::Deleted)
+        .map(|(p, _)| p)
+        .collect();
+    // Each crate root by the path ending a suffix names (`/name/src/lib.rs`).
+    let roots: std::collections::HashMap<String, String> = files
+        .iter()
+        .filter_map(|p| {
+            let dir = p
+                .strip_suffix("/src/lib.rs")
+                .or_else(|| (p == "src/lib.rs").then_some(""))?;
+            let name = dir.rsplit('/').next().unwrap_or(dir);
+            Some((format!("/{name}/src/lib.rs"), p.clone()))
+        })
+        .collect();
+    let mut types: std::collections::HashMap<String, Vec<(String, String)>> = Default::default();
+    for (name, path, uri) in svc.symbol_store.type_names(stream.value()).await? {
+        types.entry(name).or_default().push((path, uri));
+    }
+    let mut changed = Vec::new();
+    for r in rows {
+        let found: (Option<String>, Option<String>, &str) = if r.kind == "import" {
+            match r
+                .candidates
+                .iter()
+                .find(|c| files.contains(*c))
+                .cloned()
+                .or_else(|| {
+                    r.candidate_suffix
+                        .as_ref()
+                        .and_then(|s| roots.get(s).cloned())
+                }) {
+                Some(path) => (Some(path), None, "exact"),
+                None if r.candidates.is_empty() && r.candidate_suffix.is_none() => {
+                    (None, None, "external")
+                }
+                None => (None, None, "unresolved"),
+            }
+        } else {
+            match r.candidate_name.as_ref().and_then(|n| types.get(n)) {
+                None => (None, None, "external"),
+                Some(found) => {
+                    let (path, uri) = found[0].clone();
+                    (
+                        Some(path),
+                        Some(uri),
+                        if found.len() == 1 {
+                            "name"
+                        } else {
+                            "ambiguous"
+                        },
+                    )
+                }
+            }
+        };
+        if (found.0.as_ref(), found.1.as_ref(), found.2)
+            != (
+                r.target_path.as_ref(),
+                r.target_symbol.as_ref(),
+                r.certainty.as_str(),
+            )
+        {
+            changed.push((r.id, found.0, found.1, found.2.to_string()));
+        }
+    }
+    svc.symbol_store.set_relation_targets(changed).await
 }
 
 /// What the index was filled with: the language set, and what one pass
 /// reads from a file (its version), so a pass that reads more — relations
 /// beside definitions — restates every file once.
-const INDEX_READS: &str = "definitions+imports+candidates";
+const INDEX_READS: &str = "definitions+imports+implements+resolved-when-collected";
 
 fn index_fingerprint(languages: &oxplow_code_metrics::Languages) -> String {
     format!("{:016x}:{INDEX_READS}", languages.fingerprint())
@@ -202,6 +289,7 @@ pub async fn backfill(svc: &Services) -> Result<usize, DomainError> {
         svc.symbol_store
             .record(stream.id.value(), snapshot, files, capture)
             .await?;
+        resolve_relations(svc, stream.id).await?;
     }
     // Every stream is restated: now the index is current for this set.
     svc.symbol_store.mark_languages_indexed(fingerprint).await?;
@@ -240,10 +328,42 @@ fn file_symbols(path: &str, text: &str, language: &oxplow_code_metrics::Language
                 _ => "unresolved".into(),
             },
             raw: Some(e.raw),
-            candidate_like: found.as_ref().and_then(|c| c.like.clone()),
+            candidate_name: None,
+            candidate_suffix: found.as_ref().and_then(|c| c.suffix.clone()),
             candidates: found.map(|c| c.exact).unwrap_or_default(),
         })
         .collect();
+    // Implements and extends, as the pack's query captures them: from the
+    // type (its name without generics), to the target found by name when
+    // the relations are resolved (`candidate_name`, its last path segment).
+    let bare = |t: &str| t.split('<').next().unwrap_or(t).trim().to_string();
+    let mut relations: Vec<RelationRow> = relations;
+    relations.extend(
+        oxplow_code_metrics::extract_relations_with_language(text, language)
+            .into_iter()
+            .map(|r| {
+                let target = bare(&r.target);
+                let name = target
+                    .rsplit(['.', ':'])
+                    .next()
+                    .unwrap_or(&target)
+                    .to_string();
+                RelationRow {
+                    kind: r.kind,
+                    from_symbol: Some(bare(&r.source)),
+                    target_name: r.target,
+                    target_path: None,
+                    target_symbol: None,
+                    line: r.line.into(),
+                    end_line: r.end_line.into(),
+                    certainty: "unresolved".into(),
+                    raw: None,
+                    candidates: Vec::new(),
+                    candidate_suffix: None,
+                    candidate_name: Some(name),
+                }
+            }),
+    );
     let rows = defs
         .into_iter()
         .map(|d| SymbolRow {

@@ -6,7 +6,7 @@
    errors, no warnings; it dry-runs the page) and `$OXPLOW_BIN extension test
    <name>` (the collector over the fixture returns the expected facts).
 2. **Run the collector now:** the `oxplow.collector.sync` command,
-   `{ "collector": "<extension name>/<ns>.scan" }` (`project/<id>`
+   `{ "collector": "<extension name>/<ns>.scan" }` (`oxplow_custom/<id>`
    for a project collector) — runs it against the tree as it is now (it takes a snapshot first, so a file you
    just wrote is read) and records its facts; returns the `facts` count. `oxplow.metric.rebuild`
    (`{ "force": true }` to redo everything) runs every snapshot collector's

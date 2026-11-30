@@ -90,3 +90,9 @@
      (assignment_expression) (sequence_expression) (meta_property) (this) (as_expression) (satisfies_expression) (non_null_expression)]) @definition.variable))
 (export_statement
   (variable_declaration (variable_declarator name: (identifier) @name !value) @definition.variable))
+
+; Relations: a class extends its base and implements its interfaces; an
+; interface extends the interfaces it names.
+(class_declaration name: (_) @relation.source (class_heritage (extends_clause value: (_) @relation.target))) @relation.extends
+(class_declaration name: (_) @relation.source (class_heritage (implements_clause (_) @relation.target))) @relation.implements
+(interface_declaration name: (_) @relation.source (extends_type_clause type: (_) @relation.target)) @relation.extends

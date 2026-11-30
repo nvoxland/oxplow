@@ -20,3 +20,6 @@
 
 (impl_item trait: (_) @container.trait type: (_) @container.name) @container
 (impl_item !trait type: (_) @container.name) @container
+
+; Relations: a trait impl is the type implementing the trait.
+(impl_item trait: (_) @relation.target type: (_) @relation.source) @relation.implements
