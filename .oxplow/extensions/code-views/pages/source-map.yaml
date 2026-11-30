@@ -6,15 +6,15 @@ params:
   - name: stream_id
   - name: trait_name
     role: filter
-    label: Rust trait as written (clear for file mode)
+    label: Rust trait
     default: FileSystem
   - name: file
     role: filter
-    label: File path (required in file mode)
+    label: File path
     default: ''
   - name: member
     role: filter
-    label: Member name
+    label: Member contains
     default: ''
 loaders:
   rust_index:
@@ -25,7 +25,8 @@ loaders:
   members:
     sql: |
       SELECT uri, path, name, kind, line, signature,
-             coalesce(nullif(container, ''), path) AS group_name
+             coalesce(nullif(container, ''), path) AS group_name,
+             uri('oxplow/file', 'path', path) || '#lines=' || line || '-' || line AS source
       FROM v_symbol
       WHERE stream_id = :stream_id
         AND (
@@ -38,23 +39,13 @@ loaders:
         AND (:member = '' OR instr(lower(name), lower(:member)) > 0)
       ORDER BY group_name, path, line, col, uri
 view:
-  stack:
-    - title: Reading the source map
-      hide_title: true
-      markdown: |
-        Rust mode groups indexed methods by the trait name as written in the implementation. File mode groups indexed definitions by their container. Both reflect the latest symbol collection for this stream. Select a file link to inspect the declaration.
-    - title: Rust symbol index
-      when: { not_empty: [trait_name] }
-      from: rust_index
-      viz: detail
-      columns:
-        - { key: status, label: Language support }
-    - title: Definitions
-      from: members
-      viz: sections
-      sections: { title: name, id: uri, group: group_name }
-      columns:
-        - { key: kind, label: Kind }
-        - { key: signature, label: Indexed signature }
-        - { key: path, label: Source, link: { kind: file, line: line } }
-      empty: No indexed definitions match. In file mode, enter a repository-relative path.
+  id: members
+  from: members
+  viz: custom
+  custom: { component: source-map }
+  columns:
+    - { key: group_name, label: Container }
+    - { key: name, label: Definition }
+    - { key: kind, label: Kind }
+    - { key: path, label: Source, link: { kind: file, line: line } }
+  empty: No definitions match. Enter a Rust trait, or clear it and enter a file path.

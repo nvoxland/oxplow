@@ -8,3 +8,5 @@ intent:
 custom_components:
   - id: command-walkthrough
     title: Command walkthrough
+  - id: source-map
+    title: Source Map

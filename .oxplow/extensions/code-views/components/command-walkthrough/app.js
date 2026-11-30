@@ -2,7 +2,25 @@
   'use strict';
   const el = id => document.getElementById(id);
   const say = error => { el('status').textContent = error.message || String(error); };
-  oxplow.connect().then(component => {
+
+  function connect() {
+    if (window.oxplow) return window.oxplow.connect();
+    // A paired host serves the entire bundle under the project prefix.
+    const library = new URL('../../../component-lib/', window.location.href);
+    const kit = document.createElement('link');
+    kit.rel = 'stylesheet';
+    kit.href = new URL('oxplow-kit.css', library).href;
+    document.head.append(kit);
+    return new Promise((resolve, reject) => {
+      const script = document.createElement('script');
+      script.src = new URL('oxplow-component.js', library).href;
+      script.onload = () => resolve(window.oxplow.connect());
+      script.onerror = () => reject(new Error('Could not load the Oxplow component library.'));
+      document.head.append(script);
+    });
+  }
+
+  connect().then(component => {
     component.applyTheme();
     let steps = [], options = [], selected = '', step = 0, local = {};
     let view = component.viewParams;
