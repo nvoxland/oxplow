@@ -298,6 +298,12 @@ pub struct VizChart {
     /// line across the chart (a metric's target, a budget).
     #[serde(default)]
     pub targets: Option<String>,
+    /// `line` only: a `date_range` param of the viz that dragging across
+    /// the chart sets to the span dragged (`<from>..<to>`, RFC 3339), the
+    /// span drawn shaded while the param holds it: a brush that narrows
+    /// what the page's other nodes read.
+    #[serde(default)]
+    pub select_range: Option<String>,
 }
 
 /// `tree` viz: which columns nest the rows.

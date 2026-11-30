@@ -519,7 +519,18 @@ files are left.
 
 Each component names the columns it draws from in its own block: `chart`
 (`x`, `y`, `series`, `label`, `size`, `group`, and a `line`'s `targets`: a
-target line from that column's last non-null value), `tree` (`id`,
+target line from that column's last non-null value, and its `select_range`:
+a `date_range` param a drag across the chart sets to `<from>..<to>`, the span
+drawn shaded while the param holds one; `shape_problem` refuses it on another
+viz or naming a param that isn't a declared `date_range`). A chart mark is a
+row: a column's `select` makes a bar, a line's point or a treemap tile pick
+its row as a table row does (`rowPicks`, `chartMarks` in `VizView.tsx`;
+the marks keep their `row` from `barRows`, `lineSeries`, `treemapItems`),
+before a tile's link. The marks are a listbox of options, one tab stop with
+arrow keys between them (`components/charts/chartMarks.ts`); a drag that ends
+on a point picks no point; the range is read and written with the rail's own
+helpers (`kit/rangePresets.ts` `resolveRange`, `rangeValue`), so a preset
+shades its window too, `tree` (`id`,
 `parent`, `label`, or `path` in their place, and `status`; lazy: `lazy`,
 `branch`), `timeline` (`at`, `label`,
 `uri`), `steps` (`label`, `status`), `sections` (`title`; optional `id`,

@@ -3670,6 +3670,24 @@ pub(crate) fn shape_problem(cfg: &VizConfig, components: &[String]) -> Option<St
     if chart.targets.is_some() && cfg.viz != Viz::Line {
         return Some("chart: `targets` draws target lines on viz `line` only".to_string());
     }
+    if let Some(name) = chart.select_range.as_deref() {
+        if cfg.viz != Viz::Line {
+            return Some("chart: `select_range` is for viz `line` only".to_string());
+        }
+        match cfg.params.iter().find(|p| p.name == name) {
+            None => {
+                return Some(format!(
+                    "chart: `select_range: {name}` names a param the viz doesn't declare"
+                ));
+            }
+            Some(p) if p.kind != Some(crate::pages::spec::ParamType::DateRange) => {
+                return Some(format!(
+                    "chart: `select_range: {name}` names a param that isn't a `date_range`"
+                ));
+            }
+            Some(_) => {}
+        }
+    }
     match cfg.viz {
         Viz::Bar | Viz::Line => need("chart", &[("x", &chart.x), ("y", &chart.y)]),
         Viz::Treemap => need("chart", &[("label", &chart.label), ("size", &chart.size)]),
@@ -8880,6 +8898,77 @@ commands:
             errs.contains("bars.yaml") && errs.contains("`targets`"),
             "{errs}"
         );
+    }
+
+    /// `select_range` names the `date_range` param a drag across a `line`
+    /// chart sets; on another viz, or naming a param the viz doesn't
+    /// declare or one that isn't a `date_range`, it is refused.
+    #[test]
+    fn chart_select_range_names_a_date_range_param_of_a_line() {
+        let range =
+            "params: [{ name: span, type: date_range, role: filter }, { name: q, role: filter }]\n";
+        let (_d, ext) = load_x(
+            &[
+                (
+                    "trend",
+                    &viz_page(
+                        range,
+                        "SELECT 1 AS at, 2 AS v, :span AS s, :q AS q",
+                        "viz: line\nchart: { x: at, y: v, select_range: span }\n",
+                    ),
+                ),
+                (
+                    "bars",
+                    &viz_page(
+                        range,
+                        "SELECT 1 AS at, 2 AS v, :span AS s, :q AS q",
+                        "viz: bar\nchart: { x: at, y: v, select_range: span }\n",
+                    ),
+                ),
+                (
+                    "undeclared",
+                    &viz_page(
+                        range,
+                        "SELECT 1 AS at, 2 AS v, :span AS s, :q AS q",
+                        "viz: line\nchart: { x: at, y: v, select_range: when }\n",
+                    ),
+                ),
+                (
+                    "text",
+                    &viz_page(
+                        range,
+                        "SELECT 1 AS at, 2 AS v, :span AS s, :q AS q",
+                        "viz: line\nchart: { x: at, y: v, select_range: q }\n",
+                    ),
+                ),
+            ],
+            "",
+        );
+        let trend =
+            node(&ext, "trend").unwrap_or_else(|| panic!("trend didn't load: {:?}", ext.errors));
+        assert_eq!(
+            trend.chart.as_ref().unwrap().select_range.as_deref(),
+            Some("span")
+        );
+        let errs = shown_errors(&ext);
+        for (slug, says) in [
+            ("bars", "`select_range` is for viz `line` only"),
+            (
+                "undeclared",
+                "`select_range: when` names a param the viz doesn't declare",
+            ),
+            (
+                "text",
+                "`select_range: q` names a param that isn't a `date_range`",
+            ),
+        ] {
+            assert!(page_of(&ext, slug).is_none(), "{slug} loaded");
+            assert!(
+                errs.lines()
+                    .any(|e| e.contains(&format!("{slug}.yaml")) && e.contains(says)),
+                "{slug}: {errs}"
+            );
+        }
     }
 
     /// A param a column selects is a selection, on the page and on the

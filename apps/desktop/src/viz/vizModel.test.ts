@@ -244,8 +244,8 @@ describe("chart data", () => {
   test("bar rows read chart.x / chart.y", () => {
     const l = viz({ viz: "bar", chart: { x: "day", y: "n", series: null, label: null, size: null, group: null } });
     expect(barRows(l, result(["day", "n"], [["mon", 3], ["tue", null]]))).toEqual([
-      { label: "mon", value: 3 },
-      { label: "tue", value: 0 },
+      { label: "mon", value: 3, row: ["mon", 3] },
+      { label: "tue", value: 0, row: ["tue", null] },
     ]);
   });
   test("line series split by chart.series and parse times", () => {
@@ -255,11 +255,12 @@ describe("chart data", () => {
       result(["at", "v", "s"], [["2026-01-01T00:00:00Z", 1, "a"], ["2026-01-02T00:00:00Z", 2, "a"], [5, 9, "b"]]),
     );
     expect(out.map((s) => s.name)).toEqual(["a", "b"]);
+    // Each point keeps its row, so a click on it can pick that row.
     expect(out[0]!.points).toEqual([
-      { t: Date.parse("2026-01-01T00:00:00Z"), v: 1 },
-      { t: Date.parse("2026-01-02T00:00:00Z"), v: 2 },
+      { t: Date.parse("2026-01-01T00:00:00Z"), v: 1, row: ["2026-01-01T00:00:00Z", 1, "a"] },
+      { t: Date.parse("2026-01-02T00:00:00Z"), v: 2, row: ["2026-01-02T00:00:00Z", 2, "a"] },
     ]);
-    expect(out[1]!.points).toEqual([{ t: 5, v: 9 }]);
+    expect(out[1]!.points).toEqual([{ t: 5, v: 9, row: [5, 9, "b"] }]);
   });
   test("a line's targets column gives each series its target: the last one it states", () => {
     const l = viz({ viz: "line", chart: { x: "at", y: "v", series: "s", label: null, size: null, group: null, targets: "goal" } });

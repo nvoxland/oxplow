@@ -1114,12 +1114,13 @@ export function embedRow(viz: VizConfig, result: SqlQueryResult): { url: string 
   return typeof url === "string" && url ? { url } : null;
 }
 
-/** `bar` viz rows: `chart.x` labels and `chart.y` values (NULL → 0). */
-export function barRows(viz: VizConfig, result: SqlQueryResult): { label: string; value: number }[] {
+/** `bar` viz rows: `chart.x` labels and `chart.y` values (NULL → 0), and
+ *  the row each bar draws (so a click can pick it). */
+export function barRows(viz: VizConfig, result: SqlQueryResult): { label: string; value: number; row: SqlCell[] }[] {
   const xs = columnValues(result, viz.chart?.x);
   const ys = columnValues(result, viz.chart?.y);
   if (!xs || !ys) return [];
-  return xs.map((x, i) => ({ label: formatCell(x), value: Number(ys[i] ?? 0) || 0 }));
+  return xs.map((x, i) => ({ label: formatCell(x), value: Number(ys[i] ?? 0) || 0, row: result.rows[i]! }));
 }
 
 /** A time or number as epoch-ms (numbers pass through). */
@@ -1133,25 +1134,26 @@ function toTime(v: SqlCell): number | null {
 }
 
 /** `line` viz: one series per `chart.series` value (a single unnamed
- *  series without it), points sorted by time. */
+ *  series without it), points sorted by time, each with the row it draws
+ *  (so a click can pick it). */
 export function lineSeries(
   viz: VizConfig,
   result: SqlQueryResult,
-): { name: string; points: { t: number; v: number }[]; target: number | null }[] {
+): { name: string; points: { t: number; v: number; row: SqlCell[] }[]; target: number | null }[] {
   const xs = columnValues(result, viz.chart?.x);
   const ys = columnValues(result, viz.chart?.y);
   if (!xs || !ys) return [];
   const names = columnValues(result, viz.chart?.series);
   const goals = columnValues(result, viz.chart?.targets);
   const targets = new Map<string, number>();
-  const bySeries = new Map<string, { t: number; v: number }[]>();
+  const bySeries = new Map<string, { t: number; v: number; row: SqlCell[] }[]>();
   xs.forEach((x, i) => {
     const t = toTime(x);
     const v = Number(ys[i]);
     if (t === null || ys[i] === null || Number.isNaN(v)) return;
     const name = names ? formatCell(names[i] ?? null) : "";
     const pts = bySeries.get(name) ?? [];
-    pts.push({ t, v });
+    pts.push({ t, v, row: result.rows[i]! });
     bySeries.set(name, pts);
     // A series' target is the last one its rows state.
     const goal = goals?.[i];

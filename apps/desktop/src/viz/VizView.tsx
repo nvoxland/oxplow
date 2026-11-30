@@ -18,6 +18,8 @@ import type { FormStart } from "../tauri-bridge/generated/bindings.js";
 import type { Drop, PageAction as DeclaredPageAction } from "../tauri-bridge/generated/bindings.js";
 import { DailyBarChart } from "../components/Analytics/DailyBarChart.js";
 import { TrendChart } from "../components/charts/TrendChart.js";
+import { type ChartMarks, markProps, marksListProps } from "../components/charts/chartMarks.js";
+import { rangeValue, resolveRange } from "../kit/rangePresets.js";
 import { Sparkline } from "../components/Sparkline.js";
 import { squarify } from "../components/charts/squarify.js";
 import { formatFullDateTime, formatMetricValue, formatMetricValueExact } from "../components/format.js";
@@ -1335,16 +1337,18 @@ function Viz({
   // A page file's `custom` viz is fed its page's loaders.
   const fed = useVizPages()?.componentData ?? null;
   switch (viz.viz) {
-    case "bar":
+    case "bar": {
+      const bars = barRows(viz, result);
       return (
         <div data-testid="viz-bar">
-          <DailyBarChart rows={barRows(viz, result)} formatValue={(v) => formatMetricValue(v)} />
+          <DailyBarChart rows={bars} formatValue={(v) => formatMetricValue(v)} marks={chartMarks(run, onSetParam, bars)} />
         </div>
       );
+    }
     case "line":
-      return <LineViz run={{ ...run, result }} />;
+      return <LineViz run={{ ...run, result }} onSetParam={onSetParam} />;
     case "treemap":
-      return <TreemapViz run={{ ...run, result }} onOpenPage={onOpenPage} />;
+      return <TreemapViz run={{ ...run, result }} onOpenPage={onOpenPage} onSetParam={onSetParam} />;
     case "number":
       return <NumberViz value={first} compact={compact} />;
     case "markdown":
@@ -2180,14 +2184,37 @@ function HunksViz({ rows, streamId, rowMenu }: { rows: ReturnType<typeof hunkRow
 }
 
 
-function LineViz({ run }: { run: VizRun }) {
+/** A chart's marks as row picks: each mark (of `marks`, each holding its
+ *  row) picks its row the way a table row does (its column's `select`);
+ *  none when nothing on the viz selects. */
+function chartMarks(run: VizRun, onSetParam: VizViewProps["onSetParam"], marks: readonly { row: SqlCell[] }[]): ChartMarks | undefined {
+  const picks = rowPicks(run, onSetParam);
+  if (!picks) return undefined;
+  return { pick: (i) => picks.pick(marks[i]!.row), selected: (i) => picks.selected(marks[i]!.row) };
+}
+
+function LineViz({ run, onSetParam }: { run: VizRun; onSetParam: VizViewProps["onSetParam"] }) {
   const series = lineSeries(run.config, run.result);
+  // A drag across the chart sets its `select_range` param to the span.
+  const rangeParam = run.config.chart?.select_range ?? null;
+  const onSelectRange = rangeParam && onSetParam ? (from: number, to: number) => onSetParam(rangeParam, rangeValue({ from, to }, Date.now())) : undefined;
+  // The window the param holds, read as the rail's range control reads it.
+  const held = rangeParam ? run.params[rangeParam] : null;
+  const shade = typeof held === "string" && held !== "" ? resolveRange(held, Date.now()) : null;
   return (
     <div data-testid="viz-line">
       {series.map((s) => (
         <div key={s.name} data-testid="viz-line-series" style={{ marginBottom: 12 }}>
           {s.name ? <div style={{ fontSize: "var(--text-xs)", color: "var(--text-secondary)" }}>{s.name}</div> : null}
-          <TrendChart points={s.points} target={s.target} width={640} height={180} />
+          <TrendChart
+            points={s.points}
+            target={s.target}
+            width={640}
+            height={180}
+            onSelectRange={onSelectRange}
+            shade={shade}
+            marks={chartMarks(run, onSetParam, s.points)}
+          />
         </div>
       ))}
     </div>
@@ -2201,9 +2228,12 @@ const TREEMAP_PALETTE = Array.from({ length: 8 }, (_, i) => `var(--chart-${i + 1
 
 /** Two-level squarified treemap: groups first (by total size), then
  *  items inside each group. A tile follows the viz's first column link. */
-function TreemapViz({ run, onOpenPage }: { run: VizRun; onOpenPage?(ref: TabRef): void }) {
+function TreemapViz({ run, onOpenPage, onSetParam }: { run: VizRun; onOpenPage?(ref: TabRef): void; onSetParam: VizViewProps["onSetParam"] }) {
   const nav = useOptionalPageNavigation();
   const items = treemapItems(run.config, run.result);
+  // A tile picks its row when a column selects; else it follows the link.
+  const picks = rowPicks(run, onSetParam);
+  const tileMarks = chartMarks(run, onSetParam, items);
   const groups = new Map<string, typeof items>();
   for (const it of items) {
     const g = it.group ?? "";
@@ -2227,7 +2257,7 @@ function TreemapViz({ run, onOpenPage }: { run: VizRun; onOpenPage?(ref: TabRef)
   };
   return (
     <div data-testid="viz-treemap">
-      <svg viewBox={`0 0 ${TREEMAP_W} ${TREEMAP_H}`} style={{ width: "100%", maxWidth: TREEMAP_W }}>
+      <svg viewBox={`0 0 ${TREEMAP_W} ${TREEMAP_H}`} style={{ width: "100%", maxWidth: TREEMAP_W }} {...(tileMarks ? marksListProps("Tiles") : {})}>
         {groupRects.flatMap((g) =>
           squarify(
             groups.get(g.payload)!.map((it) => ({ value: it.size, payload: it })),
@@ -2239,8 +2269,8 @@ function TreemapViz({ run, onOpenPage }: { run: VizRun; onOpenPage?(ref: TabRef)
             <g
               key={`${g.payload}-${i}`}
               data-testid="viz-treemap-tile"
-              onClick={() => open(t.payload.row)}
-              style={{ cursor: linkCol ? "pointer" : "default" }}
+              {...(tileMarks ? markProps(tileMarks, items.indexOf(t.payload), items.length) : { onClick: () => open(t.payload.row) })}
+              style={{ cursor: picks || linkCol ? "pointer" : "default" }}
             >
               <title>{`${t.payload.label}: ${formatMetricValue(t.payload.size)}${t.payload.group ? ` (${t.payload.group})` : ""}`}</title>
               <rect
@@ -2249,8 +2279,8 @@ function TreemapViz({ run, onOpenPage }: { run: VizRun; onOpenPage?(ref: TabRef)
                 width={t.w}
                 height={t.h}
                 fill={color(g.payload)}
-                stroke="var(--surface-app)"
-                strokeWidth={1}
+                stroke={picks?.selected(t.payload.row) ? "var(--text-primary)" : "var(--surface-app)"}
+                strokeWidth={picks?.selected(t.payload.row) ? 2 : 1}
                 opacity={0.85}
               />
               {t.w > 60 && t.h > 16 ? (

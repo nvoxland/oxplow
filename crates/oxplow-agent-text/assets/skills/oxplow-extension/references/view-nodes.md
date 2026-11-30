@@ -110,9 +110,37 @@ the heading too (a commit: its subject heads, its body is the lead).
   file's folder's; an action with `edit: true` makes it an
   editor, its Save that action: bind one input to `{{row.<text column>}}`
   and fix the rest with `fixed: [slug]`).
-- `bar`: `chart: { x, y }`. `line`: `chart: { x, y, series?, targets? }`
+- `bar`: `chart: { x, y }`. `line`: `chart: { x, y, series?, targets?, select_range? }`
   (`targets`: a target line from that column's last value). `treemap`:
-  `chart: { label, size, group? }`; a tile click follows the first column's link.
+  `chart: { label, size, group? }`; a tile click follows the first column's link
+  (a column's `select` wins: the click picks the tile's row).
+- A chart's marks are its rows: give a column `select: <param>` and a click
+  on a bar, a line's point or a treemap tile picks that row, as a table row
+  does, and other nodes that read the param follow (a chart that filters a
+  table). The marks are one tab stop; the arrow keys move between them. `select_range: <param>` (a `line`, a `type: date_range` param):
+  dragging across the chart sets the param to the span, drawn shaded; the
+  query reads `:<param>_from` and `:<param>_to`.
+
+  ```yaml page
+  title: Visits by day
+  params:
+  - name: day
+  - { name: span, type: date_range, role: filter }
+  loaders:
+    days: { sql: "SELECT date(visited_at) AS day, min(visited_at) AS at, count(*) AS n FROM v_page_visit GROUP BY 1 ORDER BY 1" }
+    pages:
+      sql: |
+        SELECT label, count(*) AS n FROM v_page_visit
+        WHERE (:day IS NULL OR date(visited_at) = :day)
+          AND (:span_from IS NULL OR visited_at >= :span_from)
+          AND (:span_to IS NULL OR visited_at < :span_to)
+        GROUP BY 1 ORDER BY 2 DESC
+  view:
+    stack:
+    - { id: by_day, title: By day, viz: bar, from: days, chart: { x: day, y: n }, columns: [{ key: day, select: day }] }
+    - { id: trend, title: Trend, viz: line, from: days, chart: { x: at, y: n, select_range: span } }
+    - { id: pages, title: Pages, viz: table, from: pages }
+  ```
 - `tree`: `tree: { id, parent, label, value?, count? }`. `value` and `count`
   name columns drawn beside the label (one line, the whole value on hover; `(n)`).
   A level at a time: `lazy: <param>`

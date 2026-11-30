@@ -1,0 +1,50 @@
+title: Agent work
+description: Requests per day as bars and a trend; click a day or drag across the trend to list its requests.
+category: Activity
+params:
+  - name: day
+  - { name: span, label: Span, type: date_range, role: filter }
+loaders:
+  days:
+    # The latest 60 days, drawn oldest first like the trend below.
+    sql: |
+      SELECT * FROM (
+        SELECT date(started_at) AS day, min(started_at) AS at,
+               count(*) AS requests, sum(tool_calls) AS tool_calls
+        FROM v_request
+        WHERE started_at IS NOT NULL
+        GROUP BY 1 ORDER BY 1 DESC LIMIT 60
+      ) ORDER BY day
+  listed:
+    sql: |
+      SELECT uri, started_at, prompt, state, turns, tool_calls
+      FROM v_request
+      WHERE started_at IS NOT NULL
+        AND (:day IS NULL OR date(started_at) = :day)
+        AND (:span_from IS NULL OR started_at >= :span_from)
+        AND (:span_to IS NULL OR started_at < :span_to)
+      ORDER BY started_at DESC LIMIT 200
+view:
+  stack:
+    - id: by_day
+      title: Requests by day
+      viz: bar
+      from: days
+      chart: { x: day, y: requests }
+      columns: [{ key: day, select: day }]
+    - id: trend
+      title: Tool calls over time
+      viz: line
+      from: days
+      chart: { x: at, y: tool_calls, select_range: span }
+    - id: requests
+      title: Requests
+      viz: table
+      from: listed
+      empty: No requests on that day or in that span.
+      columns:
+        - { key: started_at, label: Started }
+        - { key: prompt, label: Prompt, link: { kind: page, from: uri } }
+        - { key: state, label: State }
+        - { key: turns, label: Turns }
+        - { key: tool_calls, label: Tool calls }

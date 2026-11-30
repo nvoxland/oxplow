@@ -268,3 +268,177 @@ test("a tree's closed branches are the step's history state", () => {
   fireEvent.click(getByLabelText("Expand"));
   expect(states).toEqual([{ "viz-tree.closed": [] }]);
 });
+
+// A chart mark is a row: a column's `select` makes a click on a mark pick
+// its row, as a click on a table row does, and the picked mark is drawn
+// selected.
+const picking = { key: "day", select: "day_pick" } as never;
+
+test("a bar picks its row when a column selects, and the picked bar is drawn selected", () => {
+  const picked: [string, unknown][] = [];
+  const r = run({ viz: "bar", chart: { ...chart, x: "day", y: "n" }, columns: [picking] }, ["day", "n"], [["mon", 3], ["tue", 5]]);
+  const { container } = render(
+    <VizView run={{ ...r, params: { day_pick: "tue" } }} onOpenPage={() => {}} onSetParam={(n, v) => picked.push([n, v])} />,
+  );
+  const bars = container.querySelectorAll('[data-testid="viz-bar-mark"]');
+  expect(bars.length).toBe(2);
+  expect(bars[0]!.getAttribute("aria-selected")).toBe("false");
+  expect(bars[1]!.getAttribute("aria-selected")).toBe("true");
+  fireEvent.click(bars[0]!);
+  expect(picked).toEqual([["day_pick", "mon"]]);
+});
+
+test("a bar with nothing to pick is not a control", () => {
+  const { container } = render(
+    <VizView run={run({ viz: "bar", chart: { ...chart, x: "day", y: "n" } }, ["day", "n"], [["mon", 3]])} onOpenPage={() => {}} />,
+  );
+  expect(container.querySelector('[data-testid="viz-bar-mark"]')!.getAttribute("role")).toBeNull();
+});
+
+test("a treemap tile picks its row when a column selects, before its link", () => {
+  const picked: [string, unknown][] = [];
+  const opened: string[] = [];
+  const r = run(
+    {
+      viz: "treemap",
+      chart: { ...chart, label: "path", size: "churn" },
+      columns: [{ key: "path", label: null, link: { kind: "file", from: null, line: null }, select: "file" }] as never,
+    },
+    ["path", "churn"],
+    [
+      ["a.rs", 5],
+      ["b.rs", 2],
+    ],
+  );
+  const { container } = render(
+    <VizView run={{ ...r, params: { file: "b.rs" } }} onOpenPage={(ref) => opened.push(ref.id)} onSetParam={(n, v) => picked.push([n, v])} />,
+  );
+  const tiles = container.querySelectorAll('[data-testid="viz-treemap-tile"]');
+  expect(tiles[0]!.getAttribute("aria-selected")).toBe("false");
+  expect(tiles[1]!.getAttribute("aria-selected")).toBe("true");
+  fireEvent.click(tiles[0]!);
+  expect(picked).toEqual([["file", "a.rs"]]);
+  expect(opened).toEqual([]);
+});
+
+const lineRows = [
+  ["2026-11-01T00:00:00Z", 1, "a"],
+  ["2026-11-02T00:00:00Z", 4, "b"],
+  ["2026-11-03T00:00:00Z", 2, "c"],
+];
+
+test("a line point picks its row when a column selects, and the picked point is drawn", () => {
+  const picked: [string, unknown][] = [];
+  const r = run(
+    { viz: "line", chart: { ...chart, x: "t", y: "v" }, columns: [{ key: "id", select: "point" }] as never },
+    ["t", "v", "id"],
+    lineRows,
+  );
+  const { container } = render(
+    <VizView run={{ ...r, params: { point: "b" } }} onOpenPage={() => {}} onSetParam={(n, v) => picked.push([n, v])} />,
+  );
+  const points = container.querySelectorAll('[data-testid="trend-point"]');
+  expect(points.length).toBe(3);
+  expect(points[1]!.getAttribute("aria-selected")).toBe("true");
+  fireEvent.click(points[2]!);
+  expect(picked).toEqual([["point", "c"]]);
+});
+
+/** The chart's svg as if drawn 760 px wide at the page's left edge. */
+function sized(svg: Element) {
+  (svg as SVGElement).getBoundingClientRect = () => ({ left: 0, top: 0, width: 760, height: 220, right: 760, bottom: 220, x: 0, y: 0, toJSON() {} }) as DOMRect;
+}
+
+test("dragging across a line chart with `select_range` sets its date_range param to the span", () => {
+  const picked: [string, unknown][] = [];
+  const r = run(
+    {
+      viz: "line",
+      chart: { ...chart, x: "t", y: "v", select_range: "span" },
+      params: [{ name: "span", type: "date_range", role: "filter" }] as never,
+    },
+    ["t", "v", "id"],
+    lineRows,
+  );
+  const { container } = render(<VizView run={r} onOpenPage={() => {}} onSetParam={(n, v) => picked.push([n, v])} />);
+  const svg = container.querySelector('[data-testid="viz-line"] svg')!;
+  sized(svg);
+  fireEvent.pointerDown(svg, { clientX: 100, pointerId: 1 });
+  fireEvent.pointerMove(svg, { clientX: 400, pointerId: 1 });
+  fireEvent.pointerUp(svg, { clientX: 400, pointerId: 1 });
+  expect(picked.length).toBe(1);
+  const [name, value] = picked[0]!;
+  expect(name).toBe("span");
+  const [from, to] = String(value).split("..");
+  expect(Date.parse(from!)).toBeGreaterThan(Date.parse("2026-11-01T00:00:00Z"));
+  expect(Date.parse(to!)).toBeLessThan(Date.parse("2026-11-03T00:00:00Z"));
+  expect(Date.parse(from!)).toBeLessThan(Date.parse(to!));
+});
+
+test("a line chart shades the span its `select_range` param holds", () => {
+  const r = run(
+    {
+      viz: "line",
+      chart: { ...chart, x: "t", y: "v", select_range: "span" },
+      params: [{ name: "span", type: "date_range", role: "filter" }] as never,
+    },
+    ["t", "v", "id"],
+    lineRows,
+  );
+  const shaded = render(
+    <VizView run={{ ...r, params: { span: "2026-11-01T12:00:00Z..2026-11-02T12:00:00Z" } }} onOpenPage={() => {}} onSetParam={() => {}} />,
+  );
+  expect(shaded.container.querySelector('[data-testid="trend-range"]')).not.toBeNull();
+});
+
+test("a chart's marks are one tab stop: the picked mark (else the first) takes focus, the arrows move it", () => {
+  const r = run({ viz: "bar", chart: { ...chart, x: "day", y: "n" }, columns: [picking] }, ["day", "n"], [["mon", 3], ["tue", 5], ["wed", 1]]);
+  const { container } = render(<VizView run={{ ...r, params: { day_pick: "tue" } }} onOpenPage={() => {}} onSetParam={() => {}} />);
+  expect(container.querySelector('[data-testid="viz-bar"] [role="listbox"]')).not.toBeNull();
+  const bars = [...container.querySelectorAll<HTMLElement>('[data-testid="viz-bar-mark"]')];
+  expect(bars.map((b) => b.getAttribute("role"))).toEqual(["option", "option", "option"]);
+  expect(bars.map((b) => b.tabIndex)).toEqual([-1, 0, -1]);
+  bars[1]!.focus();
+  fireEvent.keyDown(bars[1]!, { key: "ArrowRight" });
+  expect(document.activeElement).toBe(bars[2]!);
+  fireEvent.keyDown(bars[2]!, { key: "ArrowLeft" });
+  expect(document.activeElement).toBe(bars[1]!);
+});
+
+test("a drag that starts on a line's point sets the range and picks nothing", () => {
+  const picked: [string, unknown][] = [];
+  const r = run(
+    {
+      viz: "line",
+      chart: { ...chart, x: "t", y: "v", select_range: "span" },
+      params: [{ name: "span", type: "date_range", role: "filter" }] as never,
+      columns: [{ key: "id", select: "point" }] as never,
+    },
+    ["t", "v", "id"],
+    lineRows,
+  );
+  const { container } = render(<VizView run={r} onOpenPage={() => {}} onSetParam={(n, v) => picked.push([n, v])} />);
+  const svg = container.querySelector('[data-testid="viz-line"] svg')!;
+  sized(svg);
+  const point = container.querySelectorAll('[data-testid="trend-point"]')[0]!;
+  fireEvent.pointerDown(point, { clientX: 100, pointerId: 1 });
+  fireEvent.pointerMove(svg, { clientX: 400, pointerId: 1 });
+  fireEvent.pointerUp(svg, { clientX: 400, pointerId: 1 });
+  fireEvent.click(point);
+  expect(picked.map(([n]) => n)).toEqual(["span"]);
+});
+
+test("a line chart shades the window a preset names, as the rail's range does", () => {
+  const now = Date.now();
+  const rows = [
+    [new Date(now - 20 * 86_400_000).toISOString(), 1, "a"],
+    [new Date(now - 1 * 86_400_000).toISOString(), 2, "b"],
+  ];
+  const r = run(
+    { viz: "line", chart: { ...chart, x: "t", y: "v", select_range: "span" }, params: [{ name: "span", type: "date_range", role: "filter" }] as never },
+    ["t", "v", "id"],
+    rows,
+  );
+  const { container } = render(<VizView run={{ ...r, params: { span: "7d" } }} onOpenPage={() => {}} onSetParam={() => {}} />);
+  expect(container.querySelector('[data-testid="trend-range"]')).not.toBeNull();
+});
