@@ -23,6 +23,23 @@ use tokio_tungstenite::tungstenite::Message;
 #[cfg(unix)]
 const MAX_MESSAGE: usize = 256 << 20;
 
+#[cfg(unix)]
+pub fn websocket_config() -> tokio_tungstenite::tungstenite::protocol::WebSocketConfig {
+    tokio_tungstenite::tungstenite::protocol::WebSocketConfig::default()
+        .max_message_size(Some(MAX_MESSAGE))
+        .max_frame_size(Some(MAX_MESSAGE))
+}
+
+#[cfg(unix)]
+pub async fn connect_wire(
+    stream: tokio::net::UnixStream,
+) -> Result<tokio_tungstenite::WebSocketStream<tokio::net::UnixStream>, String> {
+    tokio_tungstenite::client_async_with_config("ws://localhost/", stream, Some(websocket_config()))
+        .await
+        .map(|(ws, _)| ws)
+        .map_err(|e| format!("Codex's app server refused the connection: {e}"))
+}
+
 /// How long `codex app-server daemon start` may take.
 #[cfg(unix)]
 const DAEMON_START: Duration = Duration::from_secs(30);
@@ -302,13 +319,7 @@ impl AppServer {
         record: Option<&Path>,
         purpose: &'static str,
     ) -> Result<(Self, mpsc::UnboundedReceiver<ServerMessage>), String> {
-        let config = tokio_tungstenite::tungstenite::protocol::WebSocketConfig::default()
-            .max_message_size(Some(MAX_MESSAGE))
-            .max_frame_size(Some(MAX_MESSAGE));
-        let (ws, _) =
-            tokio_tungstenite::client_async_with_config("ws://localhost/", stream, Some(config))
-                .await
-                .map_err(|e| format!("Codex's app server refused the connection: {e}"))?;
+        let ws = connect_wire(stream).await?;
         let (mut sink, mut source) = ws.split();
         let (out, mut outgoing) = mpsc::unbounded_channel::<Message>();
         let (messages, received) = mpsc::unbounded_channel();
@@ -321,9 +332,10 @@ impl AppServer {
         tokio::spawn(async move {
             while let Some(m) = outgoing.recv().await {
                 if sink.send(m).await.is_err() {
-                    break;
+                    return;
                 }
             }
+            let _ = sink.close().await;
         });
         let pending = answers.clone();
         let heard = recording.clone();

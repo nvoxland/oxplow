@@ -530,7 +530,8 @@ one no longer offered is removed, a person's own stay.
 - **Codex** keeps nothing under `.oxplow/runtime/`: its launch is the
   request that opens the session's thread on Codex's shared daemon, its
   MCP server and system prompt in the thread's own config, and the TUI
-  that attaches to it ("Codex: its TUI on a thread oxplow observes").
+  that attaches through a session-scoped relay ("Codex: its TUI on a
+  thread oxplow observes").
   `oxplow.agents.codex.model` is the open request's `model` param and
   `.effort` its `config.model_reasoning_effort` (never the person's
   `~/.codex/config.toml`). Its skills (and
@@ -791,8 +792,37 @@ and oxplow's MCP server in `config`; and `attach`, the TUI's argv
 embedded). No `codex` where oxplow looks is a launch error.
 `open_terminal_session` opens the observer (`ObserverManager::open_codex`,
 which keeps one already running and answers its thread's id), then
-spawns the session's PTY as any agent pane, running `attach` with the
-thread id appended. The thread's id is the session's resume id.
+spawns the session's PTY with `attach --remote <loopback websocket>
+--remote-auth-token-env OXPLOW_CODEX_TUI_TOKEN <thread id>`. The listener
+belongs to the observer, and its random bearer is passed to the TUI in its
+environment. The relay forwards the TUI's JSON-RPC connection to the same
+Codex daemon over its Unix socket, including the person's input and replies
+to Codex. It supplies oxplow's launch config on new root `thread/start`,
+`thread/resume` and `thread/fork` requests, merging the MCP server into the
+request's other configuration. This keeps the MCP identity, developer
+instructions, project model and effort, and worktree sandbox on the thread
+opened by `/clear`, `/new` or `/resume` as well as on the initial one.
+
+**Conversation switches.** A successful response to a root open from that
+TUI identifies the new conversation. Before returning it to the TUI,
+`agent_observer/codex/tui.rs` saves a new rollout, subscribes the observer,
+and waits for `SessionStart` ingest to bind the conversation to the same
+oxplow agent session. Its runtime bookkeeping starts with that
+conversation, and terminal or application restarts resume the saved id.
+A rejected request leaves the binding alone. Subagent and side-chat
+attachments do not change it. Resuming another root is scoped to this
+worktree. A conversation already loaded by another client can hold settings
+from that client, so the relay refuses to take it over. The observer holds
+the conversations it configured until it closes, so the TUI can switch
+back to one it already used.
+
+**Integration boundary.** The shared App Server supplies native history,
+turn events, approvals and the TUI. Worktree skills carry reusable agent
+guidance. The launch and relay carry the short-lived MCP credentials and
+the worktree-specific instructions. A Codex plugin can distribute reusable
+guidance too, but the conversation binding belongs to oxplow. App Server
+support for per-client thread defaults and primary-conversation changes
+would let the TUI attach directly again.
 
 **The observer.** The chat session's actor (`agent_observer/session.rs`) over
 Codex's `conn::Connection`, with no view. It:
@@ -913,9 +943,8 @@ Codex edit, so the cross-stream rule ("Isolation") is Codex's sandbox:
 the open request always carries `workspace-write` with the thread's
 worktree as its root, so Codex may change that tree and nothing outside
 it — another stream's included. oxplow never changes the sandbox after.
-A thread the TUI starts itself (`/new`, or a switch of its own) runs on
-the TUI's own config and is outside oxplow: it is the person's Codex
-session, and oxplow leaves it alone.
+Root opens sent by the pane's TUI use the same worktree sandbox.
+Independent Codex clients connect to the shared daemon directly.
 
 **Context between turns.** The TUI owns the prompt, so oxplow cannot
 put context on one. Codex declares `prompt_context` all the same, and

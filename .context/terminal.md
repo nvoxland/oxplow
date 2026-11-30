@@ -496,9 +496,10 @@ PTY is registered for the session: no pane would follow the replacement,
 so it would start an agent nobody sees
 (`restart_refuses_a_session_with_nothing_running`). It stops the
 old PTY process and launches the selected harness again with the same
-session URI, conversation binding, worktree and terminal size. The
-normal launch resolves the currently installed executable. Codex's TUI
-rejoins the observed thread on the shared app-server, which keeps running.
+session URI, current conversation binding, worktree and terminal size.
+The normal launch resolves the currently installed executable. Codex's TUI
+rejoins the last conversation opened in the pane through its
+[observer](./agent-model.md#codex-its-tui-on-a-thread-oxplow-observes).
 Attached views follow a `restart` event on the old PTY and replay the
 replacement; a launch failure leaves them with the Retry banner.
 

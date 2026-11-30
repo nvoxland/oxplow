@@ -4,11 +4,13 @@
 //! (`plugin_runtime`); both the Tauri shell and the daemon populate
 //! them from their own control plane.
 
+#[cfg(unix)]
 use std::sync::Arc;
 
-use oxplow_app::agent_observer::codex::CodexOpen;
-use oxplow_app::agent_observer::host::ServicesObserverHost;
-use oxplow_app::agent_observer::session::SessionSpec;
+#[cfg(unix)]
+use oxplow_app::agent_observer::{
+    codex::CodexOpen, host::ServicesObserverHost, session::SessionSpec,
+};
 use oxplow_app::agent_prompt::assemble_system_prompt;
 use oxplow_app::config_service::read_config;
 use oxplow_app::terminal_sessions::{agent_pane_key, terminal_key, AttachResult, SpawnRequest};
@@ -314,15 +316,13 @@ async fn open_agent_terminal(
     let cwd = std::path::PathBuf::from(&stream.worktree_path);
     let (program, args, launch_env) = match launch.spec {
         LaunchSpec::Pty { command, env } => ("sh".to_string(), vec!["-lc".into(), command], env),
-        // Codex's TUI on the thread oxplow opens and observes first, so the
-        // thread has oxplow's MCP server and system prompt before the TUI
-        // attaches (one already observed is kept).
+        #[cfg(unix)]
         LaunchSpec::CodexAppServer {
             socket,
             program,
             method,
             params,
-            attach,
+            mut attach,
         } => {
             let thread_id = ctx
                 .observer
@@ -346,8 +346,26 @@ async fn open_agent_terminal(
                 )
                 .await
                 .map_err(|e| IpcError::invalid(e.to_string()))?;
+            let tui = ctx
+                .observer
+                .codex_tui(&session_id)
+                .await
+                .map_err(|e| IpcError::invalid(e.to_string()))?;
+            let token_env = oxplow_app::agent_observer::codex::TOKEN_ENV;
+            attach.extend([
+                "--remote".into(),
+                tui.url,
+                "--remote-auth-token-env".into(),
+                token_env.into(),
+            ]);
             let (program, args) = tui_argv(attach, thread_id)?;
-            (program, args, Vec::new())
+            (program, args, vec![(token_env.into(), tui.token)])
+        }
+        #[cfg(not(unix))]
+        LaunchSpec::CodexAppServer { .. } => {
+            return Err(IpcError::invalid(
+                "Codex sessions aren't available on this platform",
+            ));
         }
     };
     let env_remove = oxplow_app::agent_path::not_inherited(&ctx.harnesses);
@@ -385,6 +403,7 @@ async fn open_agent_terminal(
 
 /// The TUI's program and arguments: its argv with the thread it attaches
 /// to appended.
+#[cfg(any(unix, test))]
 fn tui_argv(attach: Vec<String>, thread: String) -> Result<(String, Vec<String>), IpcError> {
     let mut argv = attach.into_iter();
     let program = argv

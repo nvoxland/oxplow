@@ -61,8 +61,9 @@ impl ObserverHost for Host {
             _ => PolicyDecision::Allow,
         }
     }
-    async fn session_started(&self, _t: &ThreadId, s: &str) {
+    async fn session_started(&self, _t: &ThreadId, s: &str) -> Result<(), String> {
         self.log.lock().push(format!("started {s}"));
+        Ok(())
     }
     async fn prompt_context(
         &self,
@@ -660,6 +661,186 @@ mod codex {
         assert!(!methods(&fake).iter().any(|m| m.starts_with("thread/goal")));
         // Named once the session it names is recorded.
         assert_eq!(rig.host.log(), ["started thr-x", "named Earlier work"]);
+    }
+
+    #[tokio::test]
+    async fn codex_terminal_clear_and_resume_keep_config_and_move_the_observer() {
+        use futures::{SinkExt, StreamExt};
+        use tokio_tungstenite::tungstenite::{client::IntoClientRequest, Message};
+
+        let dir = tempfile::Builder::new().tempdir_in("/tmp").unwrap();
+        let cwd = dir.path().to_path_buf();
+        let fake = FakeAppServer::start(&cwd, {
+            let cwd = cwd.clone();
+            move |method, params| match method {
+                "thread/start" => {
+                    let id = if params["sessionStartSource"] == "clear" {
+                        "fresh"
+                    } else {
+                        THREAD
+                    };
+                    Ok(json!({"thread": {"id": id}}))
+                }
+                "thread/read" => Ok(json!({"thread": {
+                    "cwd": cwd, "status": {"type": if params["threadId"] == "other-live" {"idle"} else {"notLoaded"}}
+                }})),
+                "thread/resume" if params["threadId"] == "missing" => Err("missing rollout".into()),
+                "thread/resume" => {
+                    Ok(json!({"thread": {"id": params["threadId"], "name": "Saved work"}}))
+                }
+                "thread/goal/set" | "thread/goal/clear" => Ok(json!({})),
+                other => Err(format!("no {other}")),
+            }
+        });
+        let mgr = ObserverManager::new();
+        let host = Arc::new(Host::default());
+        let launch = CodexOpen {
+            socket: fake.socket.clone(),
+            program: None,
+            method: "thread/start".into(),
+            params: json!({
+                "cwd": cwd,
+                "developerInstructions": "Oxplow instructions",
+                "model": "project-model",
+                "config": {"model_reasoning_effort": "high", "mcp_servers": {
+                    "oxplow": {"url": "http://example.test/mcp", "http_headers": {"Authorization": "Bearer test"}}
+                }}
+            }),
+        };
+        assert_eq!(
+            mgr.open_codex(host.clone(), spec(&cwd), launch.clone())
+                .await
+                .unwrap(),
+            THREAD
+        );
+        let endpoint = mgr.codex_tui(&session()).await.unwrap();
+        assert!(tokio_tungstenite::connect_async(&endpoint.url)
+            .await
+            .is_err());
+        let mut request = endpoint.url.into_client_request().unwrap();
+        request.headers_mut().insert(
+            "Authorization",
+            format!("Bearer {}", endpoint.token).parse().unwrap(),
+        );
+        let (mut wire, _) = tokio_tungstenite::connect_async(request).await.unwrap();
+
+        for (id, method, params, expected) in [
+            (
+                1,
+                "initialize",
+                json!({"clientInfo": {"name": "test", "version": "1"}}),
+                None,
+            ),
+            (
+                2,
+                "thread/resume",
+                json!({"threadId": THREAD}),
+                Some(THREAD),
+            ),
+            (
+                3,
+                "thread/start",
+                json!({
+                    "sessionStartSource": "clear", "cwd": "/elsewhere",
+                    "permissions": "other", "developerInstructions": "Codex instructions",
+                    "config": {"mcp_servers": {"personal": {"url": "http://example.test/personal"}}}
+                }),
+                Some("fresh"),
+            ),
+            (4, "thread/resume", json!({"threadId": "missing"}), None),
+            (5, "thread/resume", json!({"threadId": "other-live"}), None),
+            (
+                6,
+                "thread/resume",
+                json!({"threadId": "saved"}),
+                Some("saved"),
+            ),
+            (
+                7,
+                "thread/resume",
+                json!({"threadId": "fresh"}),
+                Some("fresh"),
+            ),
+        ] {
+            wire.send(Message::text(
+                json!({"id": id, "method": method, "params": params}).to_string(),
+            ))
+            .await
+            .unwrap();
+            let reply = tokio::time::timeout(Duration::from_secs(5), wire.next())
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap();
+            let reply: serde_json::Value = serde_json::from_str(reply.to_text().unwrap()).unwrap();
+            assert_eq!(reply["id"], id, "{reply}");
+            assert_eq!(
+                reply.pointer("/result/thread/id").and_then(|v| v.as_str()),
+                expected,
+                "{reply}"
+            );
+            assert_eq!(reply.get("error").is_some(), matches!(id, 4 | 5));
+            if matches!(id, 3 | 6 | 7) {
+                let sent = fake
+                    .received()
+                    .into_iter()
+                    .find(|v| {
+                        v["id"] == id && v["method"] == method && v["params"]["config"].is_object()
+                    })
+                    .unwrap();
+                let params = &sent["params"];
+                assert_eq!(params["cwd"], json!(cwd));
+                assert_eq!(params["sandbox"], "workspace-write");
+                assert!(params.get("permissions").is_none());
+                assert_eq!(params["model"], "project-model");
+                assert_eq!(params["config"]["model_reasoning_effort"], "high");
+                assert_eq!(
+                    params["config"]["mcp_servers"]["oxplow"],
+                    launch.params["config"]["mcp_servers"]["oxplow"]
+                );
+                if id == 3 {
+                    assert_eq!(
+                        params["developerInstructions"],
+                        "Oxplow instructions\n\nCodex instructions"
+                    );
+                    assert!(params["config"]["mcp_servers"]["personal"].is_object());
+                    assert!(fake
+                        .received()
+                        .iter()
+                        .any(|v| v["method"] == "thread/goal/clear"
+                            && v["params"]["threadId"] == "fresh"));
+                }
+            }
+        }
+
+        fake.push(note(
+            "thread/name/updated",
+            json!({"threadName": "Old thread"}),
+        ));
+        fake.push(json!({"method": "thread/name/updated", "params": {"threadId": "fresh", "threadName": "Visible thread"}}));
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while !host.log().iter().any(|line| line == "named Visible thread") {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(
+            host.log(),
+            [
+                "started thr-x",
+                "started fresh",
+                "started saved",
+                "named Saved work",
+                "started fresh",
+                "named Saved work",
+                "named Visible thread",
+            ]
+        );
+        assert_eq!(
+            mgr.open_codex(host, spec(&cwd), launch).await.unwrap(),
+            "fresh"
+        );
     }
 
     /// A turn Codex starts by itself (no `userMessage`) is nobody's prompt:

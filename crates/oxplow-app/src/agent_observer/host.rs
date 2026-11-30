@@ -33,7 +33,11 @@ pub trait ObserverHost: Send + Sync + 'static {
         content: &serde_json::Value,
     ) -> PolicyDecision;
     /// A session is up (new or loaded): remember it for the next resume.
-    async fn session_started(&self, thread: &ThreadId, session_id: &str);
+    async fn session_started(&self, thread: &ThreadId, session_id: &str) -> Result<(), String>;
+    #[cfg(unix)]
+    async fn check_resume(&self, _session_id: &str) -> Result<(), String> {
+        Ok(())
+    }
     /// Context to attach to the person's next prompt, built and not yet
     /// taken: the host commits it ([`Self::context_delivered`]) once the
     /// agent has it.
@@ -211,9 +215,9 @@ impl ObserverHost for ServicesObserverHost {
         decision
     }
 
-    async fn session_started(&self, thread: &ThreadId, session_id: &str) {
+    async fn session_started(&self, thread: &ThreadId, session_id: &str) -> Result<(), String> {
         let Some(svc) = self.svc.upgrade() else {
-            return;
+            return Err("the project is closing".into());
         };
         let env = self.envelope(
             HookKind::SessionStart,
@@ -223,7 +227,27 @@ impl ObserverHost for ServicesObserverHost {
             None,
         );
         // The ingest tracks the session (resume id, `agent.session.started`).
-        self.ingest(&svc, env).await;
+        svc.hook_ingest
+            .ingest(env)
+            .await
+            .map_err(|err| err.to_string())?;
+        *self.before_card.lock() = None;
+        svc.agent_context.reset_session(Some(session_id));
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    async fn check_resume(&self, session_id: &str) -> Result<(), String> {
+        use oxplow_db::agent_session_store::{check_binding_tx, get_tx};
+        let svc = self.svc.upgrade().ok_or("the project is closing")?;
+        let (slot, native) = (self.session, session_id.to_string());
+        svc.db
+            .read(move |tx| {
+                let session = get_tx(tx, slot)?.ok_or(oxplow_domain::DomainError::NotFound)?;
+                check_binding_tx(tx, &session, &native)
+            })
+            .await
+            .map_err(|err| err.message())
     }
 
     async fn prompt_context(&self, thread: &ThreadId, session_id: &str) -> Option<PendingContext> {

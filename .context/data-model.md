@@ -580,12 +580,15 @@ One agent slot a person opened on a thread (V32; `ses<n>`, ref
   ends the open binding, opens the next, clears `native_title` and
   `fork_next`. The hook ingest binds the id a prompt or `SessionStart`
   names when it differs: `started` (the slot had none), `forked` (a fork
-  launch's new id) or `switched` (a native `/resume`, `/branch`).
-  `chosen` is bound by `agent_session.open { resume }` and by `fork_conversation` (the conversation the person picked); there is no move of an existing session onto another conversation. Rows an earlier `resume_conversation` wrote keep `chosen`. A `/clear` of
-  exactly the bound session and `start_fresh` unbind (`unbind_tx`,
-  conditional on the expected id, so a newer one stays); a launch never
-  does. `bound_elsewhere_tx` keeps one conversation in one open slot per
-  host. V78 backfilled a `started` binding for every bound slot.
+  launch's new id) or `switched` (a native session change such as Codex
+  `/clear` or `/resume`). `chosen` is bound by
+  `agent_session.open { resume }` and by `fork_conversation` (the
+  conversation the person picked). Rows an earlier `resume_conversation`
+  wrote keep `chosen`. A harness's clear signal for exactly the bound
+  session and `start_fresh` unbind (`unbind_tx`, conditional on the expected
+  id, so a newer one stays). `bind_tx` checks ownership with
+  `bound_elsewhere_tx` in the binding transaction, keeping one conversation
+  in one open slot per host. V78 backfilled a `started` binding for every bound slot.
 - **Turns and events carry it.** `agent_turn.agent_session_id` (nullable:
   a hook from an agent oxplow didn't start claims none) and the
   `event_log.agent_session_id` anchor (`Anchors.agent_session_id`, named
