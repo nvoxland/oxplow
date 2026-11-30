@@ -1,0 +1,78 @@
+# Visualization: views and explainers filled from data
+
+Pages can show more than tables: timelines, flame graphs, treemaps, graphs
+and guided walkthroughs of code. The rule they share is the reason they
+exist: **the page says what to show; core fills the content from data,
+live, in the reader's stream**. An agent writing an explainer chooses the
+question, the order and the prose; the code, the runs, the edges and the
+sizes come from datasets and from code anchors. So the content can't be
+invented, it stays current as the code changes, and it is right in each
+worktree.
+
+The page format itself is `extensions-pages.md`; this is the map of the
+visual pieces, why they are shaped this way, and where each lives.
+
+## The rules every view follows
+
+- **Its input is rows** of one loader. Nothing is drawn from text an agent
+  wrote, except the prose it says outright.
+- **A mark is a row.** A column's `select: <param>` makes a click on a bar,
+  a line's point, a treemap or flame leaf, a span pick its row, as a table
+  row does (`rowPicks`, `components/charts/chartMarks.ts`). The marks are
+  one listbox and one tab stop, the arrow keys between them. A graph's node
+  is not a row: `graph.select` sets a param to the node's id.
+- **The agent's text carries the same facts** (`viz_text.rs`): a person and
+  an agent asking about the same page read the same answer.
+- **It says what it left out.** Each view has a cap (spans 1000, graph 50
+  nodes, the text form's line budget) and counts what is past it, the
+  deepest or least connected first.
+- **Theme tokens only**: `--chart-1..8` for categories, `--chart-seq-1..5`
+  for a number (`theming.md`).
+
+## The views
+
+| View | Answers | Code |
+|---|---|---|
+| `bar`, `line` (+ `select_range`) | how a number moved; drag a range to filter | `DailyBarChart`, `TrendChart` |
+| `spans` | what happened when, in lanes, nested | `viz/spans.ts`, `SpansViz.tsx` |
+| `treemap`, `flame` over `hierarchy` | where the size or the time went | `viz/hierarchy.ts`, `HierarchyViz.tsx` |
+| `graph` | what depends on what | `viz/graph.ts` (dagre), `GraphViz.tsx` |
+| `walkthrough` | how a flow runs, step by step, beside its code | `WalkthroughViz.tsx` |
+
+Each is described where its block is (`extensions-pages.md` "View
+nodes"), with a parsed example in the skill's `view-nodes.md`.
+
+## Data the views read
+
+- **Recorded work**: requests, turns, tool calls, subagents, runs, test
+  runs (`data-model.md`, `work-tracking.md`) — the request summary's
+  Timeline (`spans`) and Where its time went (`flame`).
+- **Code relations**: `v_code_relation`, what each stream's files import,
+  read with the symbol index and resolved to a workspace file when read
+  (`language-support.md` "Relations"). The Crate map is a `graph` of it.
+- **Anchors**: a loader's `anchors: <column>` resolves symbol and file-range
+  URIs in the reader's worktree and says whether the code changed since its
+  pin (`language-support.md` "Resolving a ref", `pages/anchors.rs`).
+
+## Where an explainer lives
+
+An agent answering now opens a temporary page (`oxplow_show_page { spec }`);
+the person saves what is worth keeping. A page the team should have goes in
+the project's own extension — in this repository
+`.oxplow/extensions/oxplow-custom/` (Agent work, Hotspots, How a command
+runs, Crate map). The skill's `explainers.md` is what agents are taught.
+
+A project extension is held whole when one of its declarations fails to
+load (`extensions-activation.md`): a broken page there also stops that
+extension's collectors until it is fixed. Validate (`oxplow_validate_extension`)
+and run its fixtures before deploying; a page that uses a view the running
+core doesn't know yet fails to load, so deploy it only after the core that
+has the view runs.
+
+## Not yet built
+
+- A walkthrough step that highlights the matching mark in another node.
+- Relations beyond imports: implements and extends, then calls by name
+  (approximate).
+- A `matrix` view (tests against runs).
+- Read-only pages that send the reader's choice back to the agent.

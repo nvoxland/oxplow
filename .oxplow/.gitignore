@@ -5,5 +5,3 @@
 extensions/*
 !extensions/oxplow-custom/
 !extensions/oxplow-custom/**
-!extensions/code-views/
-!extensions/code-views/**

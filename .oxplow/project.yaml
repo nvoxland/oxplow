@@ -37,7 +37,6 @@ oxplow.metrics:
 - use: oxplow.analysis.errors
   target: 10.0
 oxplow.extensions.oxplow-custom.enabled: true
-oxplow.extensions.code-views.enabled: true
 # This project is Rust and TypeScript: their language packs.
 oxplow.extensions.oxplow-rust.enabled: true
 oxplow.extensions.oxplow-typescript.enabled: true

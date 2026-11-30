@@ -1,4 +1,0 @@
-when: { page: command-walkthrough, params: { run_id: not-a-recorded-run } }
-expect:
-  loaders:
-    evidence: { rows: [] }
