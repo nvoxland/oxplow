@@ -1,0 +1,17 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="stylesheet" href="/component-lib/oxplow-kit.css"><link rel="stylesheet" href="app.css">
+<body>
+<main>
+<h2>Follow a recorded SQL query</h2>
+<p class="ox-muted">Follow the recorded run, then read the code walkthrough.</p>
+<label class="ox-label" for="runs">Recorded run</label><select id="runs" class="ox-select"></select>
+<button type="button" id="other-run" class="ox-button">Choose another run</button>
+<p id="empty" hidden>No matching run. Choose a recent run to continue.</p>
+<div class="walk"><ol id="steps" tabindex="0" aria-label="Walkthrough steps"></ol>
+<section id="inspector" class="ox-card" aria-live="polite"><h3 id="heading"></h3><p id="detail"></p><p id="scope" class="ox-muted"></p><button type="button" id="open" class="ox-button">Open evidence</button></section></div>
+<nav aria-label="Walkthrough navigation"><button type="button" id="previous" class="ox-button">Previous</button><span id="position"></span><button type="button" id="next" class="ox-button">Next</button></nav>
+<p class="ox-muted">Use the arrow keys in the step list to move between steps.</p>
+<details><summary>Same evidence as text</summary><table class="ox-table"><thead><tr><th>Evidence</th><th>Explanation</th></tr></thead><tbody id="text-evidence"></tbody></table></details>
+<p id="status" role="status"></p>
+</main><script src="/component-lib/oxplow-component.js"></script><script src="app.js"></script></body></html>

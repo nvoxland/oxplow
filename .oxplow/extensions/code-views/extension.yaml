@@ -1,0 +1,10 @@
+manifest: 2
+name: code-views
+version: 0.1.0
+description: Source and change views for contributors to this repository.
+intent:
+  purpose: Explore the repository's code and changes through source-backed project views.
+  origin: null
+custom_components:
+  - id: command-walkthrough
+    title: Command walkthrough

@@ -1,0 +1,39 @@
+steps:
+  - given:
+      - observe:
+          symbols:
+            path: src/local.rs
+            items:
+              - { name: read, kind: method, container: '<LocalFs as FileSystem>', line: 7 }
+              - { name: write, kind: function, container: '<LocalFs as FileSystem>', line: 14 }
+              - { id: '<LocalFs as OtherFileSystem>::read', name: read, kind: method, container: '<LocalFs as OtherFileSystem>', line: 21 }
+      - observe:
+          symbols:
+            path: src/client.ts
+            items:
+              - { name: read, kind: method, container: Client, line: 3 }
+  - when: { page: source-map, params: { member: read } }
+    expect:
+      loaders:
+        rust_index: { rows: [{ status: 'Enable the Rust language pack to index trait methods.' }] }
+        members:
+          rows: [{ name: read, path: src/local.rs, line: 7, group_name: '<LocalFs as FileSystem>' }]
+  - when: { page: source-map, params: { trait_name: '', file: src/client.ts } }
+    expect:
+      loaders:
+        members:
+          rows: [{ name: read, path: src/client.ts, group_name: Client }]
+  - given:
+      - observe:
+          symbols:
+            path: src/remote.rs
+            items:
+              - { name: read, kind: method, container: '<RemoteFs as FileSystem>', line: 4 }
+  - when: { page: source-map, params: { member: read } }
+    expect:
+      loaders: { members: { rows: 2 } }
+  - given:
+      - observe: { symbols: { path: src/remote.rs, items: [] } }
+  - when: { page: source-map, params: { member: read } }
+    expect:
+      loaders: { members: { rows: 1 } }

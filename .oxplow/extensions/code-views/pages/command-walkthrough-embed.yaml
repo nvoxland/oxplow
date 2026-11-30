@@ -1,0 +1,7 @@
+title: Command walkthrough embed
+description: The command walkthrough hosted in a reading column, using local selection when the embed has no committed view.
+category: Code
+view:
+  stack:
+    - id: walkthrough
+      embed: { page: code_views/command-walkthrough }

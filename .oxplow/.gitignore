@@ -5,3 +5,5 @@
 extensions/*
 !extensions/project/
 !extensions/project/**
+!extensions/code-views/
+!extensions/code-views/**

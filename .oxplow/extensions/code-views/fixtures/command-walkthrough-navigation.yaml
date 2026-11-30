@@ -1,0 +1,26 @@
+given:
+  - command: oxplow.sql.query
+    input: { sql: "SELECT 'first walkthrough run' AS note" }
+  - command: oxplow.sql.query
+    input: { sql: "SELECT 'second walkthrough run' AS note" }
+when: { page: command-walkthrough }
+expect:
+  loaders:
+    evidence: { rows: $any }
+steps:
+  - ui:
+      - expect: { count: { '#steps li': 5 }, text: { '#inspector': { contains: Recorded command run } } }
+      - click: '#next'
+      - expect: { text: { '#inspector': { contains: No causing event was recorded } }, view_params: { step: '1' } }
+      - click: '#next'
+      - expect: { text: { '#inspector': { contains: Authored code walkthrough } } }
+      - click: '#open'
+      - expect: { navigated: $any }
+      - click: '#previous'
+      - expect: { text: { '#inspector': { contains: No causing event was recorded } } }
+      - view_params: { step: '0' }
+      - expect: { text: { '#inspector': { contains: Recorded command run } } }
+      - click: '#other-run'
+      - expect: { view_params: { run_id: $any, step: '0' } }
+      - key: { on: '#steps', key: ArrowRight }
+      - expect: { view_params: { step: '1' } }

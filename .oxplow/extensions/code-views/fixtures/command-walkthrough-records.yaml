@@ -1,0 +1,22 @@
+given:
+  - observe:
+      symbols:
+        path: crates/oxplow-app/src/commands/mod.rs
+        items:
+          - { name: run, kind: method, container: CommandBus, line: 24 }
+  - command: oxplow.sql.query
+    input: { sql: "SELECT 'walkthrough evidence' AS note" }
+  - command: oxplow.sql.query
+    input: { sql: "SELECT run_id, uri FROM v_command_run WHERE command = 'oxplow.sql.query' ORDER BY started_at DESC, id DESC LIMIT 1" }
+    bind: recorded
+when: { page: command-walkthrough, params: { run_id: '$recorded.rows[0][0]' } }
+expect:
+  loaders:
+    evidence:
+      rows:
+        contains:
+          - { kind: recorded, position: 0, run_id: '$recorded.rows[0][0]', title: Recorded command run, uri: '$recorded.rows[0][1]' }
+          - { kind: recorded, position: 1, run_id: '$recorded.rows[0][0]', detail: 'No causing event was recorded. This does not prove that no events were emitted.', uri: null }
+          - { kind: authored, position: 2, run_id: '$recorded.rows[0][0]', title: Enter the command bus, uri: 'oxplow:oxplow/file?path=crates/oxplow-app/src/commands/mod.rs#lines=24-24' }
+          - { kind: authored, position: 3, run_id: '$recorded.rows[0][0]', title: Validate and apply policy }
+          - { kind: authored, position: 4, run_id: '$recorded.rows[0][0]', title: Read command handler }

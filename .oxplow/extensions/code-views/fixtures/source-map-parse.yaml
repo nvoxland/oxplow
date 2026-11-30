@@ -1,0 +1,11 @@
+requires: [oxplow-rust]
+when:
+  language: rust
+  path: src/local.rs
+  body: |
+    impl FileSystem for LocalFs {
+        fn read(&self) {}
+    }
+expect:
+  symbols:
+    - { kind: method, name: read, container: '<LocalFs as FileSystem>' }

@@ -1,0 +1,11 @@
+body { margin: 0; color: var(--text-primary); background: var(--surface-app); }
+main { padding: 16px; max-width: 960px; }
+h2 { margin-top: 0; } p { line-height: 1.5; }
+.walk { display: grid; grid-template-columns: minmax(170px, 1fr) minmax(200px, 2fr); gap: 16px; margin: 16px 0; }
+#steps { margin: 0; padding-left: 24px; } #steps li { padding: 5px 0; }
+#steps button { text-align: left; width: 100%; white-space: normal; }
+#steps button[aria-current="step"] { border-color: var(--accent); color: var(--accent); }
+#inspector { min-height: 230px; padding: 12px; } #inspector h3 { margin-top: 0; }
+nav { display: flex; align-items: center; gap: 12px; } #runs { max-width: 100%; margin: 4px 8px 4px 0; }
+td { vertical-align: top; overflow-wrap: anywhere; }
+@media (max-width: 540px) { .walk { grid-template-columns: 1fr; } #inspector { min-height: 220px; } }
