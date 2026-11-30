@@ -294,10 +294,10 @@ the heading too (a commit: its subject heads, its body is the lead).
       rows:
       - title: A turn opens
         body: The harness's prompt hook opens a turn and its request.
-        anchor: "oxplow:oxplow/symbol?path=crates/oxplow-app/src/hook_ingest.rs&rev=git:0123456789abcdef0123456789abcdef01234567&symbol=ingest"
+        anchor: "oxplow:oxplow/symbol?path=src/hooks/ingest.rs&rev=git:0123456789abcdef0123456789abcdef01234567&symbol=ingest"
       - title: Its tool calls are logged
         body: Each call is recorded as it starts and ends.
-        anchor: "oxplow:oxplow/file?path=crates/oxplow-app/src/hook_ingest.rs&rev=git:0123456789abcdef0123456789abcdef01234567#lines=40-60"
+        anchor: "oxplow:oxplow/file?path=src/hooks/ingest.rs&rev=git:0123456789abcdef0123456789abcdef01234567#lines=40-60"
   view:
     id: walk
     title: How a request is recorded
