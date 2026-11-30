@@ -541,6 +541,11 @@ impl<'a> PageRunner<'a> {
         if let (Some((name, _)), Some(identity)) = (params.get_key_value("uri"), &identity) {
             bound.insert(name, identity);
         }
+        // What it does to its rows after (`live:`, `anchors:`) is part of
+        // it: two loaders that differ only there don't share a result.
+        let after = format!("{:?}|{:?}", decl.live, decl.anchors);
+        let mut inputs = inputs;
+        inputs.push(&after);
         let key = key_of(&decl.loader, &bound, stream, &inputs);
         if let Some(hit) = memo.get(&key) {
             return hit.clone();
@@ -688,6 +693,14 @@ impl<'a> PageRunner<'a> {
         let outcome = match (outcome, decl.live.as_deref()) {
             (Ok(mut result), Some(column)) => {
                 super::live::keep_live(self.svc, stream, &mut result, column)
+                    .await
+                    .map(|()| result)
+            }
+            (outcome, _) => outcome,
+        };
+        let outcome = match (outcome, decl.anchors.as_deref()) {
+            (Ok(mut result), Some(column)) => {
+                super::anchors::resolve_anchors(self.svc, stream, &mut result, column)
                     .await
                     .map(|()| result)
             }

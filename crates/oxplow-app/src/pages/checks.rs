@@ -50,7 +50,17 @@ pub async fn dry_run(layer: &crate::sql_gateway::SqlGateway, page: &Page) -> Loa
         let mut query = oxplow_db::SqlQuery::new(sql).named(named).limit(Some(200));
         query.temp = temp;
         match layer.run(query).await {
-            Ok(result) => {
+            Ok(mut result) => {
+                // The columns `anchors:` adds, so a node or a later loader
+                // that reads them checks (their values are the run's).
+                if decl.anchors.is_some() {
+                    result
+                        .columns
+                        .extend(super::anchors::ANCHOR_COLUMNS.iter().map(|c| c.to_string()));
+                    for row in result.rows.iter_mut() {
+                        row.extend([const { SqlCell::Null(()) }; 4]);
+                    }
+                }
                 earlier.insert(
                     decl.name.clone(),
                     LoaderRun {
@@ -210,6 +220,8 @@ pub fn layout_warnings(page: &Page) -> Vec<String> {
                         .flat_map(|c| [c.select.clone(), c.highlight.clone()])
                         .flatten(),
                 );
+                // A walkthrough reads its step param itself.
+                read.extend(cfg.walkthrough.iter().filter_map(|w| w.step.clone()));
                 if cfg.form.is_some() {
                     // A form's defaults bind the params it is opened with.
                     read.extend(page.params.iter().map(|p| p.name.clone()));

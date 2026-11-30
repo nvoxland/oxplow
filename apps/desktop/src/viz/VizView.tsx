@@ -20,6 +20,7 @@ import { DailyBarChart } from "../components/Analytics/DailyBarChart.js";
 import { TrendChart } from "../components/charts/TrendChart.js";
 import { SpansViz } from "./SpansViz.js";
 import { HierarchyViz, type LeafAct } from "./HierarchyViz.js";
+import { WalkthroughViz } from "./WalkthroughViz.js";
 import type { ChartMarks } from "../components/charts/chartMarks.js";
 import { rangeValue, resolveRange } from "../kit/rangePresets.js";
 import { Sparkline } from "../components/Sparkline.js";
@@ -1415,6 +1416,8 @@ function Viz({
       return <Approvals thread={paramText(run.params.thread)} setting={paramText(run.params.setting)} />;
     case "hunks":
       return <HunksViz rows={hunkRows(viz, result)} streamId={streamId} rowMenu={rowMenu} />;
+    case "walkthrough":
+      return <WalkthroughViz run={{ ...run, result }} streamId={streamId} onSetParam={onSetParam} onOpenPage={onOpenPage} isPage={isPage} />;
     case "code":
       return <CodeViz rows={codeRows(viz, result)} streamId={streamId} sync={viz.code?.sync ?? false} onOpenPage={onOpenPage} isPage={isPage} />;
     case "media":

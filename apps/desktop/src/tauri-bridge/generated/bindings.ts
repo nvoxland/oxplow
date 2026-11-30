@@ -3213,6 +3213,14 @@ export type LoaderDecl = {
 	 */
 	live: string | null,
 	/**
+	 *  A column of anchors (a symbol URI, or a file URI with `#lines=`,
+	 *  either pinned with `rev=`) that core resolves in the reader's stream
+	 *  (`anchors: anchor`): each row gains `anchor_path`, `anchor_from`,
+	 *  `anchor_to` and `anchor_state` (`current`, `changed`, `missing`,
+	 *  `unpinned`, `pin_gone`). A walkthrough's steps say it.
+	 */
+	anchors: string | null,
+	/**
 	 *  The earlier loaders it reads: as tables (`sql`) or through an
 	 *  arg's `from` (`command`, `page`).
 	 */
@@ -5617,6 +5625,14 @@ export type Viz =
  */
 "board" |
 /**
+ *  A guided walk through code: one step at a time (`walkthrough.title`,
+ *  its `body` as Markdown), each beside the code its loader's `anchors`
+ *  resolved in the reader's stream, marked when it changed since the
+ *  step was written. Previous and Next, the arrow keys; `step` names
+ *  the param that holds the step, so Back and links reach it.
+ */
+"walkthrough" |
+/**
  *  An ordered checklist: `steps.label`, with `steps.status` (`done`,
  *  `active`, `failed`, anything else pending).
  */
@@ -5768,6 +5784,7 @@ export type VizConfig = {
 	timeline: VizTimeline | null,
 	spans: VizSpans | null,
 	hierarchy: VizHierarchy | null,
+	walkthrough: VizWalkthrough | null,
 	steps: VizSteps | null,
 	sections: VizSections | null,
 	hunks: VizHunks | null,
@@ -6127,6 +6144,23 @@ export type VizTree = {
 	 *  row with children in the result nests them as an eager tree does.
 	 */
 	branch?: string | null,
+};
+
+/**
+ *  `walkthrough` viz: what each step says. The code beside it is its
+ *  row's `anchor_path`, `anchor_from`, `anchor_to` and `anchor_state`, which
+ *  a loader's `anchors: <column>` adds.
+ */
+export type VizWalkthrough = {
+	/**  The step's title. */
+	title: string | null,
+	/**  What the step says, as Markdown. */
+	body?: string | null,
+	/**
+	 *  A param of the viz holding the step shown (0-based), so Back and a
+	 *  link reach a step; none: the first step, kept in the view.
+	 */
+	step?: string | null,
 };
 
 /**

@@ -279,6 +279,15 @@ resolves, and a web URL, stay. `pages/live.rs`; foundation's `thread-go-to`
 uses it, so Go To and the Go menu never offer a place that is gone). Its name is lowercase letters,
 digits and `_`, never a dataset's (`v_*`, `m_*`).
 
+A loader's `anchors: <column>` (`pages/anchors.rs`, run after `live:`)
+resolves each row's anchor in the run's stream (`symbol_resolve::anchor`)
+and adds `anchor_path`, `anchor_from`, `anchor_to` and `anchor_state`
+(`ANCHOR_COLUMNS`), `invalid` for a row whose anchor isn't one; a loader
+that already returns one of those is refused. Its result reads `v_snapshot`
+and `v_symbol`, so an open page runs again when the worktree is next
+captured; the dry run adds the four columns, and the loader's cache key
+includes its `live:` and `anchors:`.
+
 - `sql`: one read-only statement over the `v_*` datasets and the extension's
   own. `:param` binds a page param or a loader `params:` entry (`{ param
   }`, `{ from: <loader>.<column> }` (an earlier loader's first row) or a
@@ -545,7 +554,12 @@ helpers (`kit/rangePresets.ts` `resolveRange`, `rangeValue`), so a preset
 shades its window too, `tree` (`id`,
 `parent`, `label`, or `path` in their place, and `status`; lazy: `lazy`,
 `branch`), `timeline` (`at`, `label`,
-`uri`), `spans` (`start`, `label`; optional `end`, `lane`, `id`, `parent`
+`uri`), `walkthrough` (`title`; optional `body` and `step`, a param the
+check counts as read: `VizWalkthrough`; `viz/WalkthroughViz.tsx` draws the
+step list, the step's text and its code through `CodeViz` at the loader's
+`anchor_*` columns — the working tree of the reader's stream — with a note
+when `anchor_state` is `changed`, `missing` or `pin_gone`; the text form
+lists every step with its anchor), `spans` (`start`, `label`; optional `end`, `lane`, `id`, `parent`
 (needs `id`), `tone`, `uri`, and `select_range` as a line's: `VizSpans`;
 the layout is `viz/spans.ts` `spanLayout` — lanes in first-start order,
 each root then its subtree placed on the first track of its lane below its

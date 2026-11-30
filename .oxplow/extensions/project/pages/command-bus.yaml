@@ -1,0 +1,57 @@
+title: How a command runs
+description: A walk through Oxplow's command bus, from the call to the recorded run, beside the command runs this project recorded.
+category: Code
+params:
+  - { name: step, role: view, default: '0' }
+loaders:
+  # Each step points at the code it explains. Pinned to the commit it was
+  # written against: a step whose code has changed since says so.
+  steps:
+    anchors: anchor
+    rows:
+      - title: An actor calls the bus
+        body: |
+          Everything that changes Oxplow's state is a **command**, and every
+          caller — a person in the app, an agent through MCP, an extension's
+          effect or job — goes through `CommandBus::run` with an `Actor`. The
+          actor decides what the call may do later on.
+        anchor: "oxplow:oxplow/symbol?path=crates/oxplow-app/src/commands/mod.rs&rev=git:89026c01701c43d10de4896da987c92883d99bb9&symbol=CommandBus::run"
+      - title: The pipeline checks it, in order
+        body: |
+          `run_pipeline` is the gate. In order: the command must be **offered**
+          (what it needs is active); its **input** must match its schema; a
+          **job** may run only what its extension declared; an **agent** must
+          pass the agent policy (its own stream, an open thread). Then a
+          person **confirms** what asks for it — an agent never can.
+        anchor: "oxplow:oxplow/symbol?path=crates/oxplow-app/src/commands/mod.rs&rev=git:89026c01701c43d10de4896da987c92883d99bb9&symbol=CommandBus::run_pipeline"
+      - title: A read runs without a record
+        body: |
+          A command that only reads runs its handler on a plain connection.
+          Nothing is written, so nothing is recorded as an event.
+        anchor: "oxplow:oxplow/symbol?path=crates/oxplow-app/src/commands/mod.rs&rev=git:89026c01701c43d10de4896da987c92883d99bb9&symbol=CommandBus::run_read"
+      - title: What the bus holds
+        body: |
+          A write runs and is recorded in **one transaction**: the command
+          run (`command_runs`), its `command.executed` event (`log`), and any
+          proposal it leaves (`proposals`). The timeline below is those
+          recorded runs.
+        anchor: "oxplow:oxplow/symbol?path=crates/oxplow-app/src/commands/mod.rs&rev=git:89026c01701c43d10de4896da987c92883d99bb9&symbol=CommandBus"
+  runs:
+    sql: |
+      SELECT run_id, actor_kind, command, started_at, finished_at, outcome,
+             CASE WHEN outcome IN ('failed', 'error', 'refused') THEN 'danger'
+                  WHEN outcome = 'ok' THEN 'success' ELSE 'muted' END AS tone
+      FROM v_command_run ORDER BY started_at DESC LIMIT 200
+view:
+  stack:
+    - id: walk
+      title: How a command runs
+      viz: walkthrough
+      from: steps
+      walkthrough: { title: title, body: body, step: step }
+    - id: runs
+      title: Recent command runs
+      viz: spans
+      from: runs
+      spans: { start: started_at, end: finished_at, lane: actor_kind, label: command, tone: tone }
+      empty: No command has run yet.

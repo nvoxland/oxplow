@@ -314,6 +314,7 @@ pub fn render(run: &VizRun, resolved: &Resolved) -> String {
         Viz::Bar => bar(run),
         Viz::Line => line(run),
         Viz::Treemap | Viz::Flame => hierarchy(run),
+        Viz::Walkthrough => walkthrough(run),
         Viz::Tree => tree(run),
         Viz::Timeline => timeline(run),
         Viz::Spans => spans(run),
@@ -1450,6 +1451,55 @@ fn line(run: &VizRun) -> String {
     )
 }
 
+/// A walkthrough: each step in order, its title, where its anchor is now
+/// and whether that changed since the step was written, then its text.
+fn walkthrough(run: &VizRun) -> String {
+    let w = run.config.walkthrough.clone().unwrap_or_default();
+    let Some(title) = column(run, w.title.as_ref()) else {
+        return table(run);
+    };
+    let body = column(run, w.body.as_ref());
+    let named = |name: &str| run.result.columns.iter().position(|c| c == name);
+    let [path, from, to, state] =
+        ["anchor_path", "anchor_from", "anchor_to", "anchor_state"].map(named);
+    let text = |r: &[SqlCell], at: Option<usize>| {
+        at.and_then(|i| r.get(i))
+            .map(cell)
+            .filter(|v| !v.is_empty())
+    };
+    let mut out = Vec::new();
+    for (i, r) in run.result.rows.iter().enumerate() {
+        let mut line = format!(
+            "{}. **{}**",
+            i + 1,
+            text(r, Some(title)).unwrap_or_default()
+        );
+        match (text(r, state).as_deref(), text(r, path)) {
+            (Some("missing"), _) => line.push_str(" — (its code isn't in this stream)"),
+            (Some("invalid"), _) => line.push_str(" — (its anchor isn't a symbol or a file range)"),
+            (state, Some(p)) => {
+                line.push_str(&format!(" — {p}"));
+                if let (Some(a), Some(b)) = (text(r, from), text(r, to)) {
+                    line.push_str(&format!(":{a}-{b}"));
+                }
+                match state {
+                    Some("changed") => line.push_str(" (changed since it was written)"),
+                    Some("pin_gone") => {
+                        line.push_str(" (the version it was written against is gone)")
+                    }
+                    _ => {}
+                }
+            }
+            _ => {}
+        }
+        out.push(line);
+        if let Some(b) = text(r, body) {
+            out.extend(b.lines().map(|l| format!("   {l}")));
+        }
+    }
+    out.join("\n")
+}
+
 /// A node of a `hierarchy` as the text reads it.
 struct HNode {
     label: String,
@@ -1836,6 +1886,7 @@ mod tests {
                 timeline: None,
                 spans: None,
                 hierarchy: None,
+                walkthrough: None,
                 steps: None,
                 sections: None,
                 hunks: None,
@@ -1960,6 +2011,55 @@ mod tests {
         assert_eq!(
             render(&r, &Resolved::default()),
             "- src — 40 (89%)\n  - a.rs — 30 (67%), churn 9\n  - b.rs — 10 (22%), churn 0\n- docs — 5 (11%)\n  - x.md — 5 (11%), churn 1"
+        );
+    }
+
+    /// A walkthrough reads as its steps in order: each one's title, where
+    /// it points now and whether that changed since it was written, and its
+    /// text.
+    #[test]
+    fn a_walkthrough_reads_as_its_steps_with_their_anchors() {
+        let null = || SqlCell::Null(());
+        let mut r = run(
+            Viz::Walkthrough,
+            None,
+            &[
+                "t",
+                "b",
+                "anchor_path",
+                "anchor_from",
+                "anchor_to",
+                "anchor_state",
+            ],
+            vec![
+                vec![
+                    t("Enter the bus"),
+                    t("It starts here."),
+                    t("src/bus.rs"),
+                    SqlCell::Int(10),
+                    SqlCell::Int(20),
+                    t("current"),
+                ],
+                vec![
+                    t("Validate"),
+                    t("Then it checks."),
+                    t("src/bus.rs"),
+                    SqlCell::Int(30),
+                    SqlCell::Int(42),
+                    t("changed"),
+                ],
+                vec![t("Gone"), null(), null(), null(), null(), t("missing")],
+                vec![t("Plain"), t("No anchor."), null(), null(), null(), null()],
+            ],
+        );
+        r.config.walkthrough = Some(crate::pages::spec::VizWalkthrough {
+            title: Some("t".into()),
+            body: Some("b".into()),
+            ..Default::default()
+        });
+        assert_eq!(
+            render(&r, &Resolved::default()),
+            "1. **Enter the bus** — src/bus.rs:10-20\n   It starts here.\n2. **Validate** — src/bus.rs:30-42 (changed since it was written)\n   Then it checks.\n3. **Gone** — (its code isn't in this stream)\n4. **Plain**\n   No anchor."
         );
     }
 

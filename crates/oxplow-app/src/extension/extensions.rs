@@ -3727,6 +3727,17 @@ pub(crate) fn shape_problem(cfg: &VizConfig, components: &[String]) -> Option<St
                     "`spans.parent` names the parent's `id`: give `spans.id` too".to_string()
                 })
             }),
+        Viz::Walkthrough => {
+            let w = cfg.walkthrough.clone().unwrap_or_default();
+            need("walkthrough", &[("title", &w.title)]).or_else(|| {
+                w.step
+                    .as_deref()
+                    .filter(|s| !cfg.params.iter().any(|p| p.name == *s))
+                    .map(|s| {
+                        format!("`walkthrough.step: {s}` names a param the viz doesn't declare")
+                    })
+            })
+        }
         Viz::Steps => {
             let s = cfg.steps.clone().unwrap_or_default();
             need("steps", &[("label", &s.label)])
@@ -4458,6 +4469,7 @@ fn check_components(
                 ("timeline", l.timeline.is_some()),
                 ("spans", l.spans.is_some()),
                 ("hierarchy", l.hierarchy.is_some()),
+                ("walkthrough", l.walkthrough.is_some()),
                 ("steps", l.steps.is_some()),
                 ("sections", l.sections.is_some()),
                 ("hunks", l.hunks.is_some()),
@@ -8999,6 +9011,68 @@ commands:
             (
                 "text",
                 "`select_range: q` names a param that isn't a `date_range`",
+            ),
+        ] {
+            assert!(page_of(&ext, slug).is_none(), "{slug} loaded");
+            assert!(
+                errs.lines()
+                    .any(|e| e.contains(&format!("{slug}.yaml")) && e.contains(says)),
+                "{slug}: {errs}"
+            );
+        }
+    }
+
+    /// A `walkthrough` needs a step `title`; its `step` names a param of
+    /// the page; a loader's `anchors` loads.
+    #[test]
+    fn a_walkthrough_needs_a_title_and_its_step_names_a_param() {
+        let params = "params: [{ name: at, role: view, default: '0' }]\n";
+        let sql = "SELECT 'Enter' AS t, 'It starts here.' AS b, :at AS s";
+        let (_d, ext) = load_x(
+            &[
+                (
+                    "ok",
+                    &viz_page(
+                        params,
+                        sql,
+                        "viz: walkthrough\nwalkthrough: { title: t, body: b, step: at }\n",
+                    ),
+                ),
+                (
+                    "notitle",
+                    &viz_page(params, sql, "viz: walkthrough\nwalkthrough: { body: b }\n"),
+                ),
+                (
+                    "nostep",
+                    &viz_page(
+                        params,
+                        sql,
+                        "viz: walkthrough\nwalkthrough: { title: t, step: where }\n",
+                    ),
+                ),
+                (
+                    "anchored",
+                    "title: Anchored\nloaders:\n  notes:\n    anchors: a\n    sql: \"SELECT 'oxplow:oxplow/symbol?path=x.rs&symbol=run' AS a, 'n' AS note\"\nview:\n  id: notes\n  title: Notes\n  viz: table\n  from: notes\n  columns: [{ key: note }, { key: anchor_state }]\n",
+                ),
+            ],
+            "",
+        );
+        node(&ext, "ok").unwrap_or_else(|| panic!("ok didn't load: {:?}", ext.errors));
+        // A column the loader's `anchors:` adds checks like its own.
+        assert!(
+            page_of(&ext, "anchored").is_some(),
+            "{}",
+            shown_errors(&ext)
+        );
+        let errs = shown_errors(&ext);
+        for (slug, says) in [
+            (
+                "notitle",
+                "viz `walkthrough` needs `walkthrough: { title: <column> }`",
+            ),
+            (
+                "nostep",
+                "`walkthrough.step: where` names a param the viz doesn't declare",
             ),
         ] {
             assert!(page_of(&ext, slug).is_none(), "{slug} loaded");

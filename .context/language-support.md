@@ -297,6 +297,19 @@ symbol } -> Option<SymbolLocation { path, line, col, revision, versionGone }>`:
 - A pin whose version is gone, or no longer holds the symbol, falls back to
   the current symbol with `versionGone`.
 
+`symbol_resolve::anchor` is the read for a page that explains code (a
+loader's `anchors:`): where a symbol URI's definition is now in the
+stream's worktree, or a file URI's `#lines=`, and an `AnchorState`. Both
+sides are read the same way — the file as the worktree has it now, and as
+it was at the pin, each parsed and the definition found by its id — never
+the index, which lags the worktree until a snapshot. The text is compared
+line by line without trailing spaces: `current` or `changed`; `pin_gone`
+when the pinned version or the symbol in it is gone, `missing` when the
+symbol or file isn't there, `unpinned` with no `rev=`. A path that leaves
+the worktree, or a URI that isn't a symbol or a file range, is refused (the
+loader marks that row `invalid`). `AnchorReads` keeps each file's text and
+parse for one page run, and parses in `spawn_blocking`.
+
 The desktop's `openSymbol` (`window/useWindowOpeners.ts`) opens a current symbol in the editor at
 its line, a pinned one in the file viewer at that revision (no line jump
 there), and on `versionGone` shows an error notice and then the current one.

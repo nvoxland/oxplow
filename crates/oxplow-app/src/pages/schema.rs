@@ -26,6 +26,7 @@ use crate::pages::spec::{
     PageAlert, PageColumn, PageParam, PageProvenance, ParamRole, ViewContext, Viz, VizChart,
     VizCode, VizConfig, VizCustom, VizDiff, VizEditor, VizEmbed, VizGroup, VizHierarchy, VizHunks,
     VizMarkdown, VizMedia, VizSections, VizSpans, VizSteps, VizTerminal, VizTimeline, VizTree,
+    VizWalkthrough,
 };
 
 /// What a page file is, by the folder it is in. The three kinds share one
@@ -376,6 +377,12 @@ pub struct LoaderDecl {
     /// exists (`live: uri`): a deleted file, a removed page or a gone record
     /// is left out. The pages that list places a person went to say it.
     pub live: Option<String>,
+    /// A column of anchors (a symbol URI, or a file URI with `#lines=`,
+    /// either pinned with `rev=`) that core resolves in the reader's stream
+    /// (`anchors: anchor`): each row gains `anchor_path`, `anchor_from`,
+    /// `anchor_to` and `anchor_state` (`current`, `changed`, `missing`,
+    /// `unpinned`, `pin_gone`). A walkthrough's steps say it.
+    pub anchors: Option<String>,
     /// The earlier loaders it reads: as tables (`sql`) or through an
     /// arg's `from` (`command`, `page`).
     pub reads_loaders: Vec<String>,
@@ -763,6 +770,8 @@ struct LoaderFile {
     empty: Option<String>,
     #[serde(default)]
     live: Option<String>,
+    #[serde(default)]
+    anchors: Option<String>,
 }
 
 /// A viz node's own keys, beside `id`, `title`, `replaceable`, `size`
@@ -795,6 +804,8 @@ struct VizFile {
     spans: Option<VizSpans>,
     #[serde(default)]
     hierarchy: Option<VizHierarchy>,
+    #[serde(default)]
+    walkthrough: Option<VizWalkthrough>,
     #[serde(default)]
     steps: Option<VizSteps>,
     #[serde(default)]
@@ -1430,6 +1441,7 @@ fn content_decl(loader: Loader) -> LoaderDecl {
         refresh: None,
         empty: None,
         live: None,
+        anchors: None,
         reads_loaders: Vec::new(),
         reads_params: vec!["uri".to_string()],
     }
@@ -1655,6 +1667,7 @@ fn parse_loaders(
             refresh: file.refresh,
             empty: file.empty,
             live: file.live,
+            anchors: file.anchors,
             reads_loaders,
             reads_params,
         });
@@ -1928,6 +1941,7 @@ fn leaf_viz(
         timeline: f.timeline,
         spans: f.spans,
         hierarchy: f.hierarchy,
+        walkthrough: f.walkthrough,
         steps: f.steps,
         sections: f.sections,
         hunks: f.hunks,

@@ -42,6 +42,7 @@ const base = {
   timeline: null,
   spans: null,
   hierarchy: null,
+  walkthrough: null,
   steps: null,
   hunks: null,
   form: null,

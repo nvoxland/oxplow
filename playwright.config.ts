@@ -58,8 +58,9 @@ export default defineConfig({
   projects: [
     { name: "chromium", use: { ...devices["Desktop Chrome"] } },
     // A custom component's frame is the one place the two engines are
-    // checked apart (macOS's window is WebKit): its sandbox and frame bound.
-    { name: "webkit", use: { ...devices["Desktop Safari"] }, testMatch: /specs\/(components\/|shell\/rail-groups)/ },
+    // checked apart (macOS's window is WebKit): its sandbox and frame bound;
+    // and a walkthrough's arrow keys after a click (WebKit focuses no button).
+    { name: "webkit", use: { ...devices["Desktop Safari"] }, testMatch: /specs\/(components\/|shell\/rail-groups|pages\/walkthrough)/ },
     ...formFactors,
   ],
   webServer: {

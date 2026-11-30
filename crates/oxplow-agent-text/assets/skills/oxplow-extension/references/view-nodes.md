@@ -239,6 +239,40 @@ the heading too (a commit: its subject heads, its body is the lead).
   and body.
 - `board`: groups as columns of cards: `group: { by: <column>, values:
   [<columns in order>] }`. `timeline`, `steps`: ordered events or stages.
+- `walkthrough`: a guided walk through code, one step at a time, each beside
+  the code it explains. `walkthrough: { title, body?, step? }` (`body` is
+  Markdown; `step` a `role: view` param holding the step, so a link or a
+  reload opens it). The code comes from the loader's `anchors: <column>`:
+  each row's anchor — a symbol URI (`oxplow:oxplow/symbol?path=…&symbol=…`,
+  from `v_symbol.uri`) or a file URI with `#lines=a-b` — is resolved by
+  core in the reader's stream, so the code shown is that worktree's, never
+  text you copied. Pin each anchor to the version you read it at
+  (`&rev=git:<HEAD sha>` for committed code, `&rev=snap:<id>` for a
+  snapshot): a step whose code changed since says so, one whose code isn't
+  in the stream says that. Write the steps in the order a reader should
+  meet them; say what the code does and why, not what it says line by line.
+
+  ```yaml page
+  title: How a request is recorded
+  params:
+  - { name: step, role: view, default: '0' }
+  loaders:
+    steps:
+      anchors: anchor
+      rows:
+      - title: A turn opens
+        body: The harness's prompt hook opens a turn and its request.
+        anchor: "oxplow:oxplow/symbol?path=crates/oxplow-app/src/hook_ingest.rs&rev=git:0123456789abcdef0123456789abcdef01234567&symbol=ingest"
+      - title: Its tool calls are logged
+        body: Each call is recorded as it starts and ends.
+        anchor: "oxplow:oxplow/file?path=crates/oxplow-app/src/hook_ingest.rs&rev=git:0123456789abcdef0123456789abcdef01234567#lines=40-60"
+  view:
+    id: walk
+    title: How a request is recorded
+    viz: walkthrough
+    from: steps
+    walkthrough: { title: title, body: body, step: step }
+  ```
 - `code`: each row's file read-only, on a filesystem at a revision (a
   column each; none: the working tree): `code: { path, filesystem?,
   revision?, lines?, sync? }`. `diff`: the first row's file between two

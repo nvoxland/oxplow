@@ -68,6 +68,12 @@ pub enum Viz {
     /// `values` first, in order, empty ones too); a card is drawn as a
     /// list row. A drag action moves a card between columns.
     Board,
+    /// A guided walk through code: one step at a time (`walkthrough.title`,
+    /// its `body` as Markdown), each beside the code its loader's `anchors`
+    /// resolved in the reader's stream, marked when it changed since the
+    /// step was written. Previous and Next, the arrow keys; `step` names
+    /// the param that holds the step, so a link or a reload opens it.
+    Walkthrough,
     /// An ordered checklist: `steps.label`, with `steps.status` (`done`,
     /// `active`, `failed`, anything else pending).
     Steps,
@@ -427,6 +433,25 @@ pub struct VizHierarchy {
     /// leaves' size-weighted mean), any other value a series colour.
     #[serde(default)]
     pub color: Option<String>,
+}
+
+/// `walkthrough` viz: what each step says. The code beside it is its
+/// row's `anchor_path`, `anchor_from`, `anchor_to` and `anchor_state`, which
+/// a loader's `anchors: <column>` adds.
+#[derive(
+    Debug, Clone, Default, PartialEq, Serialize, Deserialize, specta::Type, schemars::JsonSchema,
+)]
+#[serde(deny_unknown_fields)]
+pub struct VizWalkthrough {
+    /// The step's title.
+    pub title: Option<String>,
+    /// What the step says, as Markdown.
+    #[serde(default)]
+    pub body: Option<String>,
+    /// A param of the viz holding the step shown (0-based), so a link or a
+    /// reload opens that step; none: the first step, kept in the view.
+    #[serde(default)]
+    pub step: Option<String>,
 }
 
 /// `steps` viz: each step's text and status.
@@ -2453,6 +2478,7 @@ pub struct VizConfig {
     pub timeline: Option<VizTimeline>,
     pub spans: Option<VizSpans>,
     pub hierarchy: Option<VizHierarchy>,
+    pub walkthrough: Option<VizWalkthrough>,
     pub steps: Option<VizSteps>,
     pub sections: Option<VizSections>,
     pub hunks: Option<VizHunks>,
@@ -2594,6 +2620,14 @@ impl VizConfig {
                     .into_iter()
                     .flatten()
                     .map(|k| ("hierarchy", k)),
+            );
+        }
+        if let Some(w) = &self.walkthrough {
+            out.extend(
+                [&w.title, &w.body]
+                    .into_iter()
+                    .flatten()
+                    .map(|k| ("walkthrough", k)),
             );
         }
         if let Some(s) = &self.steps {

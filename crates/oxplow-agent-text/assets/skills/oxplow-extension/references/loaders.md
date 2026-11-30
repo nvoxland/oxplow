@@ -130,6 +130,18 @@ arg (a resource page's `content.text`, a param, or the text itself).
 - A text that isn't the format is the loader's error, shown where the rows
   would be; an empty text is no rows.
 
+## Anchors (`anchors: <column>`)
+
+A loader that says `anchors: <column>` has each row's anchor resolved by
+core in the reader's stream: a symbol URI, or a file URI with `#lines=a-b`,
+either pinned with `rev=git:<sha>` or `rev=snap:<id>`. Each row gains
+`anchor_path`, `anchor_from`, `anchor_to` (the lines now; NULL when gone)
+and `anchor_state`: `current` (its text is what it was at the pin),
+`changed`, `missing` (not in this stream), `unpinned` (no `rev=`) or
+`pin_gone` (that version is gone), or `invalid` for a row whose anchor
+isn't a symbol or a file range with `#lines=`. A `walkthrough` reads them; any viz can
+show `anchor_state` to say a note is out of date.
+
 ## Budgets
 
 Do filtering, grouping and `LIMIT` in SQL. `oxplow_run_page` shows up to
