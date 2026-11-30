@@ -3,7 +3,7 @@
 # and classes: one match is `name` (approximate: a name, not a resolved
 # path), two are `ambiguous`, none `external`.
 given:
-  - observe: { snapshot: { files: [{ path: src/fs.rs, body: "pub trait FileSystem {}\n" }] } }
+  - observe: { snapshot: { files: [{ path: src/fs.rs, body: "pub trait FileSystem {}\n\npub struct Display;\n" }] } }
   - observe: { snapshot: { files: [{ path: src/local.rs, body: "pub struct LocalFs;\n\nimpl FileSystem for LocalFs {}\n\nimpl Display for LocalFs {}\n" }] } }
 when: { sql: "SELECT kind, from_symbol, target_name, target_path, line, certainty FROM v_code_relation WHERE path = 'src/local.rs' AND kind = 'implements' ORDER BY line" }
 expect:

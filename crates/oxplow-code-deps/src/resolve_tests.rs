@@ -39,9 +39,10 @@ fn a_relative_import_is_a_file_beside_its_importer() {
 
 /// `crate::a::b::C` is the longest module path that is a file under the
 /// crate's `src/`; `self::` and `super::` start from the importer's module;
-/// another name is first a module of the importer's own crate, then
-/// another crate's `src/lib.rs` in a folder of exactly that name; `std` is
-/// outside.
+/// another name is first a module of the importer's own module (the only
+/// one in scope), then another crate's `src/lib.rs` in a folder of exactly
+/// that name; `::name` is always another crate; `std` is outside; a file
+/// never names itself.
 #[test]
 fn a_rust_use_is_a_module_file_of_its_crate() {
     let c = candidates(
@@ -87,20 +88,51 @@ fn a_rust_use_is_a_module_file_of_its_crate() {
     );
     assert_eq!(other.suffix.as_deref(), Some("/oxplow-db/src/lib.rs"));
     assert_eq!(
-        other.exact[..2],
+        other.exact,
         exact(&[
             "crates/app/src/oxplow_db.rs",
             "crates/app/src/oxplow_db/mod.rs"
-        ])[..]
+        ])
     );
-    assert!(other.matches_suffix("crates/oxplow-db/src/lib.rs"));
-    assert!(other.matches_suffix("oxplow-db/src/lib.rs"));
+    // A whole folder name: `time` is never `oxplow-runtime`.
     let time = candidates(
         ImportResolve::RustModule,
         "crates/domain/src/lib.rs",
         "time::Timestamp",
     );
-    assert!(!time.matches_suffix("crates/oxplow-runtime/src/lib.rs"));
+    assert!(!"crates/oxplow-runtime/src/lib.rs".ends_with(time.suffix.as_deref().unwrap()));
+    // A submodule sees its own children, not the crate root's.
+    let sub = candidates(
+        ImportResolve::RustModule,
+        "crates/app/src/server/handler.rs",
+        "http::StatusCode",
+    );
+    assert_eq!(
+        sub.exact,
+        exact(&[
+            "crates/app/src/server/handler/http.rs",
+            "crates/app/src/server/handler/http/mod.rs"
+        ])
+    );
+    let rooted = candidates(
+        ImportResolve::RustModule,
+        "crates/domain/src/time.rs",
+        "::time::OffsetDateTime",
+    );
+    assert!(rooted.exact.is_empty(), "{:?}", rooted.exact);
+    assert_eq!(rooted.suffix.as_deref(), Some("/time/src/lib.rs"));
+    let looped = candidates(
+        ImportResolve::RustModule,
+        "crates/domain/src/time/mod.rs",
+        "self::time::X",
+    );
+    assert!(
+        !looped
+            .exact
+            .contains(&"crates/domain/src/time/mod.rs".to_string()),
+        "{:?}",
+        looped.exact
+    );
     assert_eq!(
         candidates(ImportResolve::RustModule, "src/lib.rs", "std::fs"),
         Candidates::external()

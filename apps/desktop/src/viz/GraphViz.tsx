@@ -20,7 +20,9 @@ export function GraphViz({ run, onSetParam }: { run: VizRun; onSetParam?(name: s
   const layout = useMemo(() => graphLayout(run.config, run.result), [run.config, run.result]);
   const select = run.config.graph?.select ?? null;
   const held = select ? run.params[select] : null;
-  const picked = typeof held === "string" && held !== "" ? held : null;
+  // A pick that names no drawn node (past the cap, a stale link) focuses
+  // nothing.
+  const picked = typeof held === "string" && layout.nodes.some((n) => n.id === held) ? held : null;
   // The focus dims what isn't next to it. It follows the param: a pick, Back
   // or a link that names a node focuses it; Show all and Escape let go of
   // the dimming and leave the pick.

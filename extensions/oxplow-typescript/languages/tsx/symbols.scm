@@ -96,3 +96,5 @@
 (class_declaration name: (_) @relation.source (class_heritage (extends_clause value: (_) @relation.target))) @relation.extends
 (class_declaration name: (_) @relation.source (class_heritage (implements_clause (_) @relation.target))) @relation.implements
 (interface_declaration name: (_) @relation.source (extends_type_clause type: (_) @relation.target)) @relation.extends
+(abstract_class_declaration name: (_) @relation.source (class_heritage (extends_clause value: (_) @relation.target))) @relation.extends
+(abstract_class_declaration name: (_) @relation.source (class_heritage (implements_clause (_) @relation.target))) @relation.implements

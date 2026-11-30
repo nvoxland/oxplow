@@ -80,7 +80,7 @@ fn a_rust_trait_impl_is_an_implements_relation() {
 /// interface extends the interfaces it names.
 #[test]
 fn typescript_extends_and_implements_are_relations() {
-    let src = "class Cache extends Store implements Reader, Writer {}\ninterface Reader extends Base {}\n";
+    let src = "class Cache extends Store implements Reader, Writer {}\ninterface Reader extends Base {}\nabstract class Shape extends Base {}\n";
     let rels = extract_relations(&crate::for_tests::shipped(), "a.ts", src);
     let mut got: Vec<_> = rels
         .iter()
@@ -92,6 +92,7 @@ fn typescript_extends_and_implements_are_relations() {
         vec![
             ("extends", "Cache", "Store"),
             ("extends", "Reader", "Base"),
+            ("extends", "Shape", "Base"),
             ("implements", "Cache", "Reader"),
             ("implements", "Cache", "Writer"),
         ]

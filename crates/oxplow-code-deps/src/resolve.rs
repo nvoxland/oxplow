@@ -24,14 +24,6 @@ impl Candidates {
     pub fn is_external(&self) -> bool {
         self.exact.is_empty() && self.suffix.is_none()
     }
-
-    /// Whether `path` is the file the suffix names: it ends with it, or is
-    /// it at the workspace root.
-    pub fn matches_suffix(&self, path: &str) -> bool {
-        self.suffix
-            .as_deref()
-            .is_some_and(|s| path.ends_with(s) || s.strip_prefix('/') == Some(path))
-    }
 }
 
 /// The files `module`, imported by the file at `importer`, may be.
@@ -99,6 +91,8 @@ fn rust_module(importer: &str, module: &str) -> Candidates {
         .next()
         .unwrap_or("")
         .trim_end_matches("::");
+    // `::name` is always another crate, never a module in scope.
+    let rooted = path.starts_with("::");
     let segs: Vec<&str> = path.split("::").filter(|s| !s.is_empty()).collect();
     let Some((&head, rest)) = segs.split_first() else {
         return Candidates::external();
@@ -123,19 +117,19 @@ fn rust_module(importer: &str, module: &str) -> Candidates {
         "self" => (own, rest),
         "super" => (folder(&own).to_string(), rest),
         name if RUST_OUTSIDE.contains(&name) => return Candidates::external(),
-        // A module of the importer's own crate by that name first (`use
-        // time::X` with `mod time;` at the root), then another crate: a
-        // folder of that name holding `src/lib.rs`.
+        // A child module of the importer's own module by that name first
+        // (the only one in scope since the 2018 edition), then another
+        // crate: a folder of that name holding `src/lib.rs`.
         name => {
-            let mut exact = Vec::new();
-            for base in [own.as_str(), root.trim_end_matches('/')] {
-                let module = join(base, name).unwrap_or_default();
-                for c in [format!("{module}.rs"), format!("{module}/mod.rs")] {
-                    if !exact.contains(&c) {
-                        exact.push(c);
-                    }
-                }
-            }
+            let module = join(&own, name).unwrap_or_default();
+            let exact = if rooted {
+                Vec::new()
+            } else {
+                [format!("{module}.rs"), format!("{module}/mod.rs")]
+                    .into_iter()
+                    .filter(|c| c != importer)
+                    .collect()
+            };
             return Candidates {
                 exact,
                 suffix: Some(format!("/{}/src/lib.rs", name.replace('_', "-"))),
@@ -150,6 +144,8 @@ fn rust_module(importer: &str, module: &str) -> Candidates {
         exact.push(format!("{module}.rs"));
         exact.push(format!("{module}/mod.rs"));
     }
+    // A file never names itself.
+    exact.retain(|c| c != importer);
     Candidates {
         exact,
         suffix: None,

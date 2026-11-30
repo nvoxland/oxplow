@@ -304,15 +304,21 @@ them, in one transaction:
   `crate::`/`self::`/`super::` module files under the crate's `src/`, and
   for another name first a module of the importer's own crate, then a crate
   folder of exactly that name (`candidate_suffix` `/<name>/src/lib.rs`, a
-  whole folder name: `time` is never `oxplow-runtime`); `dotted_path` for
+  whole folder name: `time` is never `oxplow-runtime`; the first by path
+  when two folders share a name). Only the importer's own module is in
+  scope (never the crate root's from a submodule), `::name` is always
+  another crate, and a file is never its own candidate; `dotted_path` for
   `a/b.py` or `a/b/__init__.py`, relative dots from the importer's folder,
   else from the root. One with nothing to look for (`std::fs`, `react`) is
-  `external`.
+  `external`; a pack with no `resolve:` leaves its imports `unresolved`.
 - **Implements and extends**, captured by the pack's `symbols.scm` as
   `@relation.implements` / `@relation.extends` with `@relation.source` and
   `@relation.target` (`extract_relations`; Rust's `impl Trait for Type`,
-  TypeScript's `extends` and `implements`): from the type (its name, no
-  generics) to the target found by its bare name (`candidate_name`).
+  TypeScript's and TSX's `extends` and `implements` on classes, abstract
+  classes and interfaces; JavaScript and the other packs capture none yet):
+  from the type (its bare name, no generics — not a symbol id) to the
+  target found by its bare name (`candidate_name`) among the stream's
+  traits and interfaces (extends: also classes) of the same language.
 
 A relation's target is resolved **when it is collected**, not when it is
 read: after each snapshot's collection and after a backfill,
@@ -322,9 +328,10 @@ only one with definitions) and its type-like definitions, resolves every
 relation of the stream and writes only the ones whose result changed. An
 import is `exact` (its first candidate the stream has, else the crate root
 its suffix names), `unresolved` (candidates, none there) or `external`; an
-implements or extends target is `name` (one trait, interface, class, struct
-or type of that name), `ambiguous` (several; the first by path) or
-`external` (none) — both approximate, since a name isn't a resolved path.
+implements or extends target is `name` (one of that name), `ambiguous`
+(several; the first by path) or `external` (none) — both approximate,
+since a name isn't a resolved path. An import with nothing to look for
+keeps what collection decided.
 So a target added or removed later is right after the next snapshot, and
 the view is a plain read. Turning a pack off drops its relations with its
 symbols (`restate_languages`). Stored, not live: a page draws a graph from

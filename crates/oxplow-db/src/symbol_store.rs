@@ -68,6 +68,7 @@ pub struct RelationRow {
 pub struct RelationTarget {
     pub id: i64,
     pub kind: String,
+    pub language: String,
     pub candidates: Vec<String>,
     pub candidate_suffix: Option<String>,
     pub candidate_name: Option<String>,
@@ -218,7 +219,7 @@ impl SqliteSymbolStore {
                 let mut st = tx
                     .prepare(
                         "SELECT id, kind, candidates, candidate_suffix, candidate_name,
-                                target_path, target_symbol, certainty
+                                target_path, target_symbol, certainty, language
                          FROM code_relation WHERE stream_id = ?1",
                     )
                     .map_err(map_sql_err)?;
@@ -236,6 +237,7 @@ impl SqliteSymbolStore {
                             target_path: r.get(5)?,
                             target_symbol: r.get(6)?,
                             certainty: r.get(7)?,
+                            language: r.get(8)?,
                         })
                     })
                     .map_err(map_sql_err)?;
@@ -270,24 +272,26 @@ impl SqliteSymbolStore {
             .await
     }
 
-    /// `stream_id`'s type-like definitions (traits, interfaces, classes,
-    /// structs, types) by name: what an implements or extends relation's
-    /// target is found by. `(name, path, uri)`.
+    /// `stream_id`'s traits, interfaces and classes: what an implements or
+    /// extends relation's target is found by. `(name, kind, language, path,
+    /// uri)`, by path.
     pub async fn type_names(
         &self,
         stream_id: i64,
-    ) -> Result<Vec<(String, String, String)>, DomainError> {
+    ) -> Result<Vec<(String, String, String, String, String)>, DomainError> {
         self.db
             .read(move |tx| {
                 let mut st = tx
                     .prepare(
-                        "SELECT name, path, uri FROM symbol WHERE stream_id = ?1
-                           AND kind IN ('trait', 'interface', 'class', 'struct', 'type')
+                        "SELECT name, kind, language, path, uri FROM symbol WHERE stream_id = ?1
+                           AND kind IN ('trait', 'interface', 'class')
                          ORDER BY path",
                     )
                     .map_err(map_sql_err)?;
                 let rows = st
-                    .query_map([stream_id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+                    .query_map([stream_id], |r| {
+                        Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+                    })
                     .map_err(map_sql_err)?;
                 rows.collect::<Result<Vec<_>, _>>().map_err(map_sql_err)
             })

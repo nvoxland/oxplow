@@ -124,8 +124,9 @@ pub async fn collect(svc: &Services, stream: StreamId, snapshot: i64) -> Result<
 /// first of its candidate files the stream has (any file, not only one with
 /// definitions), else a file ending as its suffix says (another crate's
 /// `/<name>/src/lib.rs`); an implements or extends relation to the stream's
-/// trait, interface, class, struct or type of its name (`name` for one,
-/// `ambiguous` for several, `external` for none). Run after each snapshot's
+/// trait or interface (extends: class, interface or trait) of its name in
+/// the same language (`name` for one, `ambiguous` for several, `external`
+/// for none). Run after each snapshot's
 /// collection and after a backfill, so a target added or removed since a
 /// file was read is right; only the relations whose result changed are
 /// written.
@@ -142,20 +143,27 @@ pub async fn resolve_relations(svc: &Services, stream: StreamId) -> Result<(), D
         .filter(|(_, s)| s.storage != SnapshotStorage::Deleted)
         .map(|(p, _)| p)
         .collect();
-    // Each crate root by the path ending a suffix names (`/name/src/lib.rs`).
-    let roots: std::collections::HashMap<String, String> = files
-        .iter()
-        .filter_map(|p| {
-            let dir = p
-                .strip_suffix("/src/lib.rs")
-                .or_else(|| (p == "src/lib.rs").then_some(""))?;
+    // Each crate root by the path ending a suffix names (`/name/src/lib.rs`),
+    // the first by path when two folders share a name.
+    let mut sorted: Vec<&String> = files.iter().collect();
+    sorted.sort();
+    let mut roots: std::collections::HashMap<String, String> = Default::default();
+    for p in sorted {
+        if let Some(dir) = p.strip_suffix("/src/lib.rs") {
             let name = dir.rsplit('/').next().unwrap_or(dir);
-            Some((format!("/{name}/src/lib.rs"), p.clone()))
-        })
-        .collect();
-    let mut types: std::collections::HashMap<String, Vec<(String, String)>> = Default::default();
-    for (name, path, uri) in svc.symbol_store.type_names(stream.value()).await? {
-        types.entry(name).or_default().push((path, uri));
+            roots
+                .entry(format!("/{name}/src/lib.rs"))
+                .or_insert_with(|| p.clone());
+        }
+    }
+    // Traits, interfaces and classes by (language, name), by path.
+    type Named = std::collections::HashMap<(String, String), Vec<(String, String, String)>>;
+    let mut types: Named = Default::default();
+    for (name, kind, language, path, uri) in svc.symbol_store.type_names(stream.value()).await? {
+        types
+            .entry((language, name))
+            .or_default()
+            .push((kind, path, uri));
     }
     let mut changed = Vec::new();
     for r in rows {
@@ -171,26 +179,42 @@ pub async fn resolve_relations(svc: &Services, stream: StreamId) -> Result<(), D
                         .and_then(|s| roots.get(s).cloned())
                 }) {
                 Some(path) => (Some(path), None, "exact"),
+                // Nothing to look for: what collection decided stands
+                // (`external` by the pack's rule, `unresolved` with no rule).
                 None if r.candidates.is_empty() && r.candidate_suffix.is_none() => {
-                    (None, None, "external")
+                    (None, None, r.certainty.as_str())
                 }
                 None => (None, None, "unresolved"),
             }
         } else {
-            match r.candidate_name.as_ref().and_then(|n| types.get(n)) {
+            // A trait or an interface is implemented; a class, an interface
+            // or a trait is extended; in the relation's own language.
+            let kinds: &[&str] = if r.kind == "implements" {
+                &["trait", "interface"]
+            } else {
+                &["class", "interface", "trait"]
+            };
+            let found: Vec<&(String, String, String)> = r
+                .candidate_name
+                .as_ref()
+                .and_then(|n| types.get(&(r.language.clone(), n.clone())))
+                .map(|all| {
+                    all.iter()
+                        .filter(|(k, _, _)| kinds.contains(&k.as_str()))
+                        .collect()
+                })
+                .unwrap_or_default();
+            match found.first() {
                 None => (None, None, "external"),
-                Some(found) => {
-                    let (path, uri) = found[0].clone();
-                    (
-                        Some(path),
-                        Some(uri),
-                        if found.len() == 1 {
-                            "name"
-                        } else {
-                            "ambiguous"
-                        },
-                    )
-                }
+                Some((_, path, uri)) => (
+                    Some(path.clone()),
+                    Some(uri.clone()),
+                    if found.len() == 1 {
+                        "name"
+                    } else {
+                        "ambiguous"
+                    },
+                ),
             }
         };
         if (found.0.as_ref(), found.1.as_ref(), found.2)

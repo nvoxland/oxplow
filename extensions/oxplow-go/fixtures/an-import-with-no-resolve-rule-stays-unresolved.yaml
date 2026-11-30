@@ -1,0 +1,8 @@
+# Go's pack says how its imports are read but not how they resolve: an
+# import is stored, `unresolved` (never claimed `external`), with no target.
+given:
+  - observe: { snapshot: { files: [{ path: cmd/main.go, body: "package main\n\nimport \"example.com/app/store\"\n\nfunc main() {}\n" }] } }
+when: { sql: "SELECT kind, target_name, target_path, certainty FROM v_code_relation WHERE path = 'cmd/main.go'" }
+expect:
+  rows:
+    - { kind: import, target_name: example.com/app/store, target_path: null, certainty: unresolved }
