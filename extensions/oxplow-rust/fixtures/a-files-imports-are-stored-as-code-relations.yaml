@@ -1,0 +1,15 @@
+# A snapshot's file is read once for its definitions and its relations:
+# each `use` is an import relation from the file, its target the module as
+# written until it is resolved. A later snapshot restates them.
+given:
+  - observe: { snapshot: { files: [{ path: src/lib.rs, body: "use std::fs;\nuse crate::store::Store;\n\npub fn run() {}\n" }] } }
+when: { sql: "SELECT kind, from_symbol, target_name, line, certainty FROM v_code_relation WHERE path = 'src/lib.rs' ORDER BY line" }
+expect:
+  rows:
+    - { kind: import, from_symbol: null, target_name: "std::fs", line: 1, certainty: unresolved }
+    - { kind: import, from_symbol: null, target_name: "crate::store::Store", line: 2, certainty: unresolved }
+steps:
+  - given:
+      - observe: { snapshot: { files: [{ path: src/lib.rs, body: "use std::io;\n" }] } }
+  - when: { sql: "SELECT target_name FROM v_code_relation WHERE path = 'src/lib.rs'" }
+    expect: { rows: [{ target_name: "std::io" }] }

@@ -35,6 +35,23 @@ pub struct FileSymbols {
     pub path: String,
     pub language: String,
     pub rows: Option<Vec<SymbolRow>>,
+    /// Its relations to other code (`code_relation`), restated with its
+    /// symbols; empty for a deleted file.
+    pub relations: Vec<RelationRow>,
+}
+
+/// A relation written in a file (`code_relation`): an import, for now.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RelationRow {
+    pub kind: String,
+    pub from_symbol: Option<String>,
+    pub target_name: String,
+    pub target_path: Option<String>,
+    pub target_symbol: Option<String>,
+    pub line: i64,
+    pub end_line: i64,
+    pub certainty: String,
+    pub raw: Option<String>,
 }
 
 /// What one snapshot's collection covered.
@@ -74,6 +91,8 @@ impl SqliteSymbolStore {
                     let newer: bool = tx
                         .query_row(
                             "SELECT EXISTS (SELECT 1 FROM symbol
+                              WHERE stream_id = ?1 AND path = ?2 AND snapshot_id > ?3)
+                             OR EXISTS (SELECT 1 FROM code_relation
                               WHERE stream_id = ?1 AND path = ?2 AND snapshot_id > ?3)",
                             rusqlite::params![stream_id, file.path, snapshot_id],
                             |r| r.get(0),
@@ -87,6 +106,35 @@ impl SqliteSymbolStore {
                         rusqlite::params![stream_id, file.path],
                     )
                     .map_err(map_sql_err)?;
+                    tx.execute(
+                        "DELETE FROM code_relation WHERE stream_id = ?1 AND path = ?2",
+                        rusqlite::params![stream_id, file.path],
+                    )
+                    .map_err(map_sql_err)?;
+                    for r in &file.relations {
+                        tx.execute(
+                            "INSERT INTO code_relation (stream_id, snapshot_id, path, language,
+                               kind, from_symbol, target_name, target_path, target_symbol,
+                               line, end_line, certainty, raw)
+                             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+                            rusqlite::params![
+                                stream_id,
+                                snapshot_id,
+                                file.path,
+                                file.language,
+                                r.kind,
+                                r.from_symbol,
+                                r.target_name,
+                                r.target_path,
+                                r.target_symbol,
+                                r.line,
+                                r.end_line,
+                                r.certainty,
+                                r.raw,
+                            ],
+                        )
+                        .map_err(map_sql_err)?;
+                    }
                     for r in file.rows.iter().flatten() {
                         tx.execute(
                             "INSERT INTO symbol (uri, snapshot_id, stream_id, path, name, kind,
@@ -236,6 +284,7 @@ mod tests {
             path: path.into(),
             language: language.into(),
             rows: Some(vec![row("Widget::value", 10)]),
+            relations: Vec::new(),
         };
         store
             .record(
@@ -288,6 +337,7 @@ mod tests {
             path: "README.md/w.py".into(),
             language: "python".into(),
             rows,
+            relations: Vec::new(),
         };
         for (stream, snap) in [(1, 7), (2, 8)] {
             store

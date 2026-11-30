@@ -528,6 +528,7 @@ pub(super) async fn observe_symbols(host: &Host, body: &Value) -> Result<(), Str
                 path: path.into(),
                 language: language.into(),
                 rows: Some(rows),
+                relations: Vec::new(),
             }],
             SymbolCapture {
                 files_collected: 1,

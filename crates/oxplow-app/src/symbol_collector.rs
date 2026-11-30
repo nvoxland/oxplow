@@ -13,7 +13,7 @@
 use std::path::PathBuf;
 use std::sync::{Arc, Weak};
 
-use oxplow_db::{FileSymbols, SnapshotStorage, SymbolCapture, SymbolRow};
+use oxplow_db::{FileSymbols, RelationRow, SnapshotStorage, SymbolCapture, SymbolRow};
 use oxplow_domain::stores::StreamStore;
 use oxplow_domain::vcs::Revision;
 use oxplow_domain::{DomainError, StoredEvent, StreamId};
@@ -83,6 +83,7 @@ pub async fn collect(svc: &Services, stream: StreamId, snapshot: i64) -> Result<
                     .unwrap_or_default(),
                 path: file.path,
                 rows: None,
+                relations: Vec::new(),
             });
             continue;
         }
@@ -118,6 +119,15 @@ pub async fn collect(svc: &Services, stream: StreamId, snapshot: i64) -> Result<
         .await
 }
 
+/// What the index was filled with: the language set, and what one pass
+/// reads from a file (its version), so a pass that reads more — relations
+/// beside definitions — restates every file once.
+const INDEX_READS: &str = "definitions+imports";
+
+fn index_fingerprint(languages: &oxplow_code_metrics::Languages) -> String {
+    format!("{:016x}:{INDEX_READS}", languages.fingerprint())
+}
+
 /// Bring the index in line with the language set: when the index is empty
 /// (a new database, one a migration cleared) or was filled with another set
 /// (a pack turned on or off, a language edited, possibly while oxplow was
@@ -129,7 +139,7 @@ pub async fn backfill(svc: &Services) -> Result<usize, DomainError> {
     // behind another starts from the set as it stands then.
     let _one_at_a_time = svc.symbol_backfill.lock().await;
     let languages = svc.languages.current();
-    let fingerprint = format!("{:016x}", languages.fingerprint());
+    let fingerprint = index_fingerprint(&languages);
     let empty = svc.symbol_store.is_empty().await?;
     let indexed = svc.symbol_store.indexed_languages().await?;
     if !empty && indexed.as_deref() == Some(fingerprint.as_str()) {
@@ -199,7 +209,30 @@ pub async fn backfill(svc: &Services) -> Result<usize, DomainError> {
 }
 
 fn file_symbols(path: &str, text: &str, language: &oxplow_code_metrics::Language) -> FileSymbols {
-    let rows = oxplow_code_metrics::extract_with_language(text, language)
+    let defs = oxplow_code_metrics::extract_with_language(text, language);
+    // The definition a line is inside: the innermost (latest-starting) one
+    // whose lines hold it.
+    let inside = |line: u32| {
+        defs.iter()
+            .filter(|d| d.start_line <= line && line <= d.end_line)
+            .max_by_key(|d| d.start_line)
+            .map(|d| d.id.clone())
+    };
+    let relations = oxplow_code_deps::extract_with_language(path, text, language)
+        .into_iter()
+        .map(|e| RelationRow {
+            kind: "import".into(),
+            from_symbol: inside(e.start_line),
+            target_name: e.module,
+            target_path: None,
+            target_symbol: None,
+            line: e.start_line.into(),
+            end_line: e.end_line.into(),
+            certainty: "unresolved".into(),
+            raw: Some(e.raw),
+        })
+        .collect();
+    let rows = defs
         .into_iter()
         .map(|d| SymbolRow {
             container: (!d.container.is_empty()).then(|| d.container.join("::")),
@@ -219,6 +252,7 @@ fn file_symbols(path: &str, text: &str, language: &oxplow_code_metrics::Language
         path: path.into(),
         language: language.name().into(),
         rows: Some(rows),
+        relations,
     }
 }
 
@@ -427,6 +461,38 @@ mod tests {
         assert_eq!(backfill(&svc).await.unwrap(), 0);
     }
 
+    /// An index filled before relations were read (another fingerprint) is
+    /// restated once: its files' imports are stored, and the next backfill
+    /// has nothing to do.
+    #[tokio::test]
+    async fn an_index_without_relations_is_restated_once() {
+        let (svc, _dir, stream) = fixture().await;
+        snapshot(
+            &svc,
+            stream,
+            &[(
+                "a.py",
+                Some("import os\nfrom pkg import mod\n\nclass Widget:\n    pass\n"),
+            )],
+        )
+        .await;
+        let db = svc.db.clone();
+        db.transaction(|tx| {
+            tx.execute_batch(
+                "DELETE FROM code_relation; UPDATE symbol_index_state SET languages = 'before-relations';",
+            )
+            .map_err(oxplow_db::map_sql_err)
+        })
+        .await
+        .unwrap();
+        assert!(backfill(&svc).await.unwrap() > 0);
+        assert_eq!(
+            rows(&svc, "SELECT target_name, certainty FROM v_code_relation WHERE path = 'a.py' ORDER BY line").await,
+            serde_json::json!([["os", "unresolved"], ["pkg", "unresolved"]])
+        );
+        assert_eq!(backfill(&svc).await.unwrap(), 0);
+    }
+
     /// The set is written as the index's only once every stream is restated:
     /// a restate that fails (or is cut short by a quit) leaves the index not
     /// current, and the next run restates again.
@@ -446,7 +512,7 @@ mod tests {
         sql("CREATE TRIGGER refuse_symbols BEFORE INSERT ON symbol BEGIN SELECT RAISE(ABORT, 'refused'); END;")
             .await;
         assert!(backfill(&svc).await.is_err());
-        let fingerprint = format!("{:016x}", svc.languages.current().fingerprint());
+        let fingerprint = index_fingerprint(&svc.languages.current());
         assert_ne!(
             svc.symbol_store
                 .indexed_languages()

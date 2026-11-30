@@ -388,6 +388,7 @@ mod tests {
                     path: "lib/m.py".into(),
                     language: "python".into(),
                     rows: Some(rows),
+                    relations: Vec::new(),
                 }],
                 oxplow_db::SymbolCapture::default(),
             )
@@ -518,6 +519,7 @@ mod tests {
                     path: "Lib/w.py".into(),
                     language: "python".into(),
                     rows: Some(rows),
+                    relations: Vec::new(),
                 }],
                 oxplow_db::SymbolCapture::default(),
             )

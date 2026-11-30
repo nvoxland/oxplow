@@ -1188,6 +1188,15 @@ boot backfill (`symbol_collector::backfill`) refills an empty index from each
 live stream's latest snapshot. Read as `v_symbol` / `v_symbol_capture`; see
 [language-support.md](./language-support.md) "Symbols".
 
+`code_relation` (V94) holds the relations read in the same pass and
+restated with the file's symbols in one transaction (the newer-snapshot
+guard covers both tables): `stream_id`, `snapshot_id`, `path`, `language`,
+`kind` (`import`), `from_symbol` (the enclosing definition's id, NULL at
+file level), `target_name` (as written), `target_path` / `target_symbol`
+(once resolved), `line`, `end_line`, `certainty` (`unresolved`, `exact`,
+`name`, `ambiguous`, `external`) and `raw`; indexed by `(stream_id, path)`
+and `(stream_id, target_path)`. Read as `v_code_relation`.
+
 ### Knowledge pages: no table
 
 Core keeps no table of knowledge pages, their reads or their touches (V35

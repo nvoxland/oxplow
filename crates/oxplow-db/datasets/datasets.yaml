@@ -1386,6 +1386,27 @@ datasets:
     - { not_null: uri }
     - { not_null: name }
     - { sql: "SELECT 1 FROM v_symbol GROUP BY stream_id, uri HAVING count(*) > 1" }
+- name: code_relation
+  version: 1
+  description: "Relations between code elements in each stream's files, read by oxplow's own tree-sitter extraction in the same pass as `v_symbol` and restated per changed file at each snapshot: what each file imports. A page draws a graph or a walkthrough from these rows, never from edges an agent wrote."
+  fields:
+    - { name: "stream_id", type: "INTEGER", doc: "The stream (v_stream.id)." }
+    - { name: "snapshot_id", type: "INTEGER", doc: "The snapshot the file's relations were read at." }
+    - { name: "path", type: "TEXT", doc: "Workspace-relative file the relation is written in." }
+    - { name: "language", type: "TEXT", doc: "The file's language (`rust`, `typescript`, …)." }
+    - { name: "kind", type: "TEXT", doc: "`import`: the file names another module or file it uses." }
+    - { name: "from_symbol", type: "TEXT", doc: "The id of the definition the relation is written inside (`v_symbol.uri`'s `symbol`), NULL at file level (most imports)." }
+    - { name: "target_name", type: "TEXT", doc: "What it names, as written: an import's module (`std::fs`, `./store`, `foo.bar`)." }
+    - { name: "target_path", type: "TEXT", doc: "The workspace file the target resolves to; NULL until resolved, or when it is outside the workspace." }
+    - { name: "target_symbol", type: "TEXT", doc: "The definition the target resolves to, when it names one; NULL otherwise." }
+    - { name: "line", type: "INTEGER", doc: "Where the relation is written, 1-based." }
+    - { name: "end_line", type: "INTEGER", doc: "Where it ends, 1-based." }
+    - { name: "certainty", type: "TEXT", doc: "How sure the target is: `unresolved` (read, not yet resolved), `exact` (resolved to `target_path`), `name` (matched by name alone), `ambiguous` (more than one match) or `external` (outside the workspace). A reader shows all but `exact` as approximate." }
+    - { name: "raw", type: "TEXT", doc: "The declaration as written." }
+  tests:
+    - { not_null: path }
+    - { not_null: kind }
+    - { not_null: target_name }
 - name: symbol_capture
   version: 2
   description: "One row per snapshot the symbol collector handled: how many changed files it read definitions from, and how many it couldn't read."

@@ -4927,6 +4927,7 @@ mod tests {
             path: path.into(),
             language: "rust".into(),
             rows: Some(rows),
+            relations: Vec::new(),
         };
         crate::SqliteSymbolStore::new(store.db.clone())
             .record(

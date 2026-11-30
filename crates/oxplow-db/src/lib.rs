@@ -121,7 +121,7 @@ pub use semantic_layer::{
 };
 pub use snapshot_tree::{ContentHasher, SnapshotTree, TreeEntry};
 pub use stream_store::SqliteStreamStore;
-pub use symbol_store::{FileSymbols, SqliteSymbolStore, SymbolCapture, SymbolRow};
+pub use symbol_store::{FileSymbols, RelationRow, SqliteSymbolStore, SymbolCapture, SymbolRow};
 pub use terminal_store::{SqliteTerminalStore, Terminal};
 pub use thread_store::SqliteThreadStore;
 pub use token_usage_store::{

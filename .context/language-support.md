@@ -286,6 +286,21 @@ the files it changed, and `record` keeps a newer snapshot's rows for a file.
 The first activation at boot and each one that changes the set run it
 (`extension_activation`). Columns: `.context/data-model.md`.
 
+### Relations
+
+`v_code_relation` (`code_relation`, V94) is what each stream's files relate
+to, read by the symbol collector in the same pass and the same parse
+budget as their definitions (`symbol_collector::file_symbols`) and
+restated per file with them: a file's imports, from
+`oxplow_code_deps::extract_with_language` (the pack's `imports` strategy),
+each attributed to the innermost definition whose lines hold it
+(`from_symbol`, NULL at file level). Until an import is resolved to a
+workspace file its `certainty` is `unresolved` and its `target_path` NULL.
+Stored, not live: a page draws a graph from these rows in the reader's
+stream; the language servers' answers stay live for the agent. The index
+fingerprint (`symbol_index_state`) carries what a pass reads
+(`INDEX_READS`), so a pass that reads more restates every file once.
+
 ### Resolving a ref
 
 `crates/oxplow-app/src/symbol_resolve.rs`, RPC `resolve_symbol { stream_id,
