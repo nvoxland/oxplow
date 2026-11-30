@@ -469,11 +469,14 @@ mod tests {
         let f = crate::test_fixtures::services_with_thread().await;
         let svc = &f.svc;
         // The project's own extension defines the metric, off by default.
-        let ext = svc.layout.project_dir.join(".oxplow/extensions/project");
+        let ext = svc
+            .layout
+            .project_dir
+            .join(".oxplow/extensions/oxplow-custom");
         std::fs::create_dir_all(&ext).unwrap();
         std::fs::write(
             ext.join("extension.yaml"),
-            "manifest: 2\nname: project\nintent:\n  purpose: test\nmetrics:\n  - { key: work.ready_now, entity: v_thread, where: \"closed_at IS NULL\", default: off }\n",
+            "manifest: 2\nname: oxplow-custom\nintent:\n  purpose: test\nmetrics:\n  - { key: work.ready_now, entity: v_thread, where: \"closed_at IS NULL\", default: off }\n",
         )
         .unwrap();
         crate::test_fixtures::activate(&f.svc).await;

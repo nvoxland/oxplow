@@ -1153,7 +1153,7 @@ extension's own declared event types, logged with the run (P9.D2;
   queue, `scan_kind`, fingerprint, dominated-capture prune).
 - A **report collector** (`records: tests | coverage | analysis`,) is any enabled extension's when it reads with a bundled parser or a sandboxed script, and the
   own extension's (`Extension::is_own`; the project's, in
-  `.oxplow/extensions/project/`) when it runs a program (`exec`): it parses one `report:` file with a bundled
+  `.oxplow/extensions/oxplow-custom/`) when it runs a program (`exec`): it parses one `report:` file with a bundled
   parser (`entry: "oxplow:<junit|lcov|cobertura|jacoco|clippy|eslint>"`)
   or its own jaq / Starlark / exec script (paths relative to the extension
   folder; `report.path` relative to the project root), on `on: { run: test |
@@ -1167,7 +1167,7 @@ extension's own declared event types, logged with the run (P9.D2;
 **Owners.** Each collector is named by `<namespace>/<id>`. In collector
 history and checkpoints, `owner` is that namespace. The shared run's
 `extension` names the declaring package. The project's own extension in
-`.oxplow/extensions/project/` uses `project` by convention.
+`.oxplow/extensions/oxplow-custom/` uses `project` by convention.
 
 - **The project's own extension** declares its collectors in its
   `extension.yaml`, scripts under `collectors/` (relative to the extension

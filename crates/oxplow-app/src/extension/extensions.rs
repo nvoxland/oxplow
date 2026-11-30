@@ -9822,7 +9822,7 @@ commands:
         let repo = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         let ext = project_extensions(&repo)
             .into_iter()
-            .find(|e| e.name == "project")
+            .find(|e| e.name == oxplow_config::collectors::PROJECT_EXTENSION)
             .expect("the repo's own extension");
         assert_eq!(ext.errors, Vec::<Diagnostic>::new());
         assert!(ext.is_own());

@@ -347,7 +347,7 @@ so an opt-in metric costs nothing until someone wants it. Keys starting
 `oxplow.` are oxplow's own.
 
 The project's own measures, collectors and metrics are an extension too:
-`.oxplow/extensions/project/extension.yaml`. Every extension that does not
+`.oxplow/extensions/oxplow-custom/extension.yaml`. Every extension that does not
 ship with oxplow is the project's own. Only a non-bundled extension may
 declare an `exec` fact collector, an `exec` report collector or `promote:`,
 and it declares the permissions those need, like any extension. `.oxplow/project.yaml` takes only `use:` entries and

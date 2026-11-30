@@ -3694,7 +3694,7 @@ struct ReportCollector {
     own: bool,
     /// Its extension's `configuration:`, which `report.setting` points into.
     configuration: Option<crate::extension::extensions::config_schema::ConfigurationFile>,
-    /// Its extension's folder, project-relative (`.oxplow/extensions/project`).
+    /// Its extension's folder, project-relative (`.oxplow/extensions/oxplow-custom`).
     dir: String,
     spec: CollectorSpec,
 }
@@ -3915,7 +3915,7 @@ pub(crate) mod test_support {
         );
         let value: serde_yaml::Value = serde_yaml::from_str(&yaml).unwrap();
         let (specs, errors) = oxplow_config::collectors::parse_collectors(
-            &oxplow_config::collectors::Declarer::own("project"),
+            &oxplow_config::collectors::Declarer::own(oxplow_config::collectors::PROJECT_EXTENSION),
             &value,
             &|_| true,
         );
@@ -3925,13 +3925,14 @@ pub(crate) mod test_support {
     }
 
     /// Declare `entries` (from [`report_collector`]) as the collectors of the
-    /// project extension under `root` (`.oxplow/extensions/project/`),
+    /// project extension under `root` (`.oxplow/extensions/oxplow-custom/`),
     /// replacing what it declared.
     pub(crate) fn write_project_extension(root: &std::path::Path, entries: &[String]) {
-        let dir = root.join(".oxplow/extensions/project");
+        let dir = root.join(".oxplow/extensions/oxplow-custom");
         std::fs::create_dir_all(&dir).unwrap();
-        let mut manifest =
-            String::from("manifest: 2\nname: project\nintent:\n  purpose: test\ncollectors:\n");
+        let mut manifest = String::from(
+            "manifest: 2\nname: oxplow-custom\nintent:\n  purpose: test\ncollectors:\n",
+        );
         for entry in entries {
             manifest.push_str("  ");
             manifest.push_str(entry);
@@ -4498,7 +4499,7 @@ mod tests {
                 .service
                 .sync_report_collector(
                     &h.thread,
-                    "project",
+                    oxplow_config::collectors::PROJECT_EXTENSION,
                     "tests.coverage",
                     &RunContext::core(oxplow_domain::Actor::Human, Mode::External),
                     Some(TURN),
@@ -4863,7 +4864,7 @@ mod tests {
                 .service
                 .sync_report_collector(
                     &thread.id,
-                    "project",
+                    oxplow_config::collectors::PROJECT_EXTENSION,
                     "tests.coverage",
                     &RunContext::core(oxplow_domain::Actor::Human, Mode::External),
                     Some(TURN),
@@ -7024,7 +7025,7 @@ mod tests {
             h.db.read(move |c| {
                 use rusqlite::OptionalExtension;
                 c.query_row(
-                    "SELECT r.outcome, r.error FROM collector_checkpoint p JOIN contribution_run r ON r.run_id = p.last_run_id WHERE p.owner = 'project' AND p.id = ?1",
+                    "SELECT r.outcome, r.error FROM collector_checkpoint p JOIN contribution_run r ON r.run_id = p.last_run_id WHERE p.owner = 'oxplow_custom' AND p.id = ?1",
                     [&id],
                     |r| Ok((r.get(0)?, r.get(1)?)),
                 )
@@ -7140,7 +7141,11 @@ mod tests {
                 )],
             );
             run_reads(&h, RunKind::Analysis).await;
-            assert_eq!(runs_of(&h, "project", "lint.clippy").await, 1, "own wins");
+            assert_eq!(
+                runs_of(&h, "oxplow_custom", "lint.clippy").await,
+                1,
+                "own wins"
+            );
             assert_eq!(runs_of(&h, "alpha", "lint").await, 0, "the other sits out");
         }
 
@@ -7258,7 +7263,7 @@ mod tests {
                     "SELECT r.extension, r.contribution, r.cause_event_id,
                             r.wall_ms IS NOT NULL, r.cpu_ms IS NULL AND r.peak_bytes IS NULL AND r.ai_calls IS NULL
                      FROM collector_checkpoint p JOIN contribution_run r ON r.run_id = p.last_run_id
-                     WHERE p.owner = 'project' AND p.id = 'tests.junit'",
+                     WHERE p.owner = 'oxplow_custom' AND p.id = 'tests.junit'",
                     [],
                     |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?,
                             r.get::<_, String>(2)?, r.get::<_, bool>(3)?, r.get::<_, bool>(4)?)),
@@ -7267,8 +7272,8 @@ mod tests {
             assert_eq!(
                 recorded,
                 (
-                    "project".into(),
-                    "oxplow:oxplow/collector?collector=project/tests.junit".into(),
+                    "oxplow-custom".into(),
+                    "oxplow:oxplow/collector?collector=oxplow_custom/tests.junit".into(),
                     cause.event_id,
                     true,
                     true,
@@ -7289,7 +7294,7 @@ mod tests {
                 .await
                 .unwrap();
             assert_eq!(synced.len(), 1, "a redelivered run records nothing more");
-            assert_eq!(synced[0]["collector"], "project/tests.junit");
+            assert_eq!(synced[0]["collector"], "oxplow_custom/tests.junit");
             assert_eq!(synced[0]["trigger"], "on");
             assert_eq!(synced[0]["status"], "ok");
         }
@@ -7302,7 +7307,7 @@ mod tests {
             use std::os::unix::fs::PermissionsExt;
             let h = build(None).await;
             let dir = h.tmp.path();
-            let ext_dir = dir.join(".oxplow/extensions/project");
+            let ext_dir = dir.join(".oxplow/extensions/oxplow-custom");
             std::fs::create_dir_all(ext_dir.join("tools")).unwrap();
             let program = ext_dir.join("tools/parse.sh");
             std::fs::write(
@@ -7315,7 +7320,9 @@ mod tests {
             let entry = "- { id: tests.parse, records: tests, runtime: exec, entry: tools/parse.sh, report: { path: out.txt }, on: { run: test } }";
             let value: serde_yaml::Value = serde_yaml::from_str(entry).unwrap();
             let (_, errors) = oxplow_config::collectors::parse_collectors(
-                &oxplow_config::collectors::Declarer::own("project"),
+                &oxplow_config::collectors::Declarer::own(
+                    oxplow_config::collectors::PROJECT_EXTENSION,
+                ),
                 &value,
                 &|_| true,
             );
@@ -7368,7 +7375,12 @@ mod tests {
                 h.db.clone(),
                 oxplow_domain::vocabulary::VocabularyHandle::core(),
             );
-            let key = crate::collector_runner::contribution_key("project", "tests.junit");
+            let key = crate::collector_runner::contribution_key(
+                &oxplow_domain::contribution::extension_namespace(
+                    oxplow_config::collectors::PROJECT_EXTENSION,
+                ),
+                "tests.junit",
+            );
             for n in 1..=3 {
                 assert_eq!(
                     health.disabled_reason(&key).await.unwrap(),
@@ -7386,7 +7398,7 @@ mod tests {
                 h.service
                     .sync_report_collector(
                         &h.thread,
-                        "project",
+                        oxplow_config::collectors::PROJECT_EXTENSION,
                         "tests.junit",
                         &RunContext::core(oxplow_domain::Actor::Human, Mode::External),
                         Some(TURN)
@@ -7404,7 +7416,7 @@ mod tests {
                 h.service
                     .sync_report_collector(
                         &h.thread,
-                        "project",
+                        oxplow_config::collectors::PROJECT_EXTENSION,
                         "tests.coverage",
                         &RunContext::core(oxplow_domain::Actor::Human, Mode::External),
                         Some(TURN)
@@ -8170,7 +8182,7 @@ mod tests {
                 .service
                 .sync_report_collector(
                     &h.thread,
-                    "project",
+                    oxplow_config::collectors::PROJECT_EXTENSION,
                     "lint.eslint",
                     &RunContext::core(oxplow_domain::Actor::Human, Mode::External),
                     Some(TURN),
@@ -8251,7 +8263,7 @@ mod tests {
                 .service
                 .sync_report_collector(
                     &h.thread,
-                    "project",
+                    oxplow_config::collectors::PROJECT_EXTENSION,
                     "lint.eslint",
                     &RunContext::core(oxplow_domain::Actor::Human, Mode::External),
                     Some(TURN),
@@ -8347,7 +8359,7 @@ mod tests {
             .unwrap();
             std::fs::write(h.tmp.path().join("reports/ok.json"), ESLINT_JSON).unwrap();
             // The parser's entry is the project extension's own file.
-            let ext_dir = h.tmp.path().join(".oxplow/extensions/project");
+            let ext_dir = h.tmp.path().join(".oxplow/extensions/oxplow-custom");
             std::fs::create_dir_all(&ext_dir).unwrap();
             std::os::unix::fs::symlink(outside.path().join("p.jq"), ext_dir.join("p.jq")).unwrap();
             declare(
@@ -8370,7 +8382,7 @@ mod tests {
                 .service
                 .sync_report_collector(
                     &h.thread,
-                    "project",
+                    oxplow_config::collectors::PROJECT_EXTENSION,
                     "lint.report",
                     &RunContext::core(oxplow_domain::Actor::Human, Mode::External),
                     Some(TURN),
@@ -8387,7 +8399,7 @@ mod tests {
                 .service
                 .sync_report_collector(
                     &h.thread,
-                    "project",
+                    oxplow_config::collectors::PROJECT_EXTENSION,
                     "lint.entry",
                     &RunContext::core(oxplow_domain::Actor::Human, Mode::External),
                     Some(TURN),
@@ -8419,7 +8431,7 @@ mod tests {
                 .service
                 .sync_report_collector(
                     &h.thread,
-                    "project",
+                    oxplow_config::collectors::PROJECT_EXTENSION,
                     "lint.eslint",
                     &RunContext::core(oxplow_domain::Actor::Human, Mode::External),
                     Some(TURN),

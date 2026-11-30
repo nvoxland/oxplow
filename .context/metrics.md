@@ -1416,7 +1416,7 @@ absent). A `use:` entry cannot override it.
 
 Custom fact types and slice axes are **pluggable**, namespaced exactly like
 metrics (`oxplow.*` reserved to oxplow-foundation). They are declared in an
-extension's `extension.yaml` (the project's own: `.oxplow/extensions/project/`)
+extension's `extension.yaml` (the project's own: `.oxplow/extensions/oxplow-custom/`)
 or the person's global files; `.oxplow/project.yaml` refuses `measures:` and
 `dimensions:`. `crates/oxplow-config/src/lib.rs`:
 
@@ -2055,7 +2055,7 @@ metrics in YAML — no Rust per metric. The project's `.oxplow/project.yaml` onl
 turns them on (`use:`, with optional `target` / `warnAt` / `failAt`) or off
 (`enabled: false`); its `collectors:`, `measures:`, `dimensions:` and `key:`
 metrics are refused with an error naming
-`.oxplow/extensions/project/extension.yaml`. The substrate is dimensional, so authoring splits into **four orthogonal
+`.oxplow/extensions/oxplow-custom/extension.yaml`. The substrate is dimensional, so authoring splits into **four orthogonal
 blocks** (matching the real cardinality): `measures:` (fact TYPEs) ← `collectors:`
 (fact PRODUCERs — a collector with `facts:`) → facts → `metrics:` (read SPECs),
 sliced by `dimensions:`. Metrics/measures/dimensions are parsed, validated and
@@ -2069,7 +2069,7 @@ resolved in `crates/oxplow-config/src/lib.rs` (`MetricEntry`→`ResolvedSpec` +
 `gauges:`; it is now an unknown key.)
 
 ```yaml
-# .oxplow/extensions/project/extension.yaml
+# .oxplow/extensions/oxplow-custom/extension.yaml
 measures:                             # the fact TYPE the collector records
   - key: repo.todo_count
     subjectKind: file
@@ -2206,7 +2206,7 @@ metrics:                              # the read SPEC (the chartable metric)
   - **extension** — an enabled extension's `extension.yaml` `measures:` /
     `metrics:` / `collectors:` (its fact collectors sandboxed: starlark or jaq;
     `exec` only for the project's own extension,
-    `.oxplow/extensions/project/` by convention, with collector scripts under
+    `.oxplow/extensions/oxplow-custom/` by convention, with collector scripts under
     its `collectors/`).
 
   `use:` references a catalog metric key and layers threshold overrides; `key:`
@@ -2231,7 +2231,7 @@ The skill's fast path is the **`oxplow.metric.scaffold` command** (P4.8) →
 as a template the agent writes and adapts; `oxplow extension check` and
 `extension test` verify it before `oxplow.collector.sync` runs it. A metric
 that is the project's own (a report-derived or `exec` collector) is
-hand-authored in the four blocks of `.oxplow/extensions/project/extension.yaml`.
+hand-authored in the four blocks of `.oxplow/extensions/oxplow-custom/extension.yaml`.
 
 ## Targets & feedback (advise-only, P5/)
 

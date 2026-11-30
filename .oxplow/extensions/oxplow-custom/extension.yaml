@@ -1,6 +1,6 @@
 manifest: 2
-name: project
-description: This repository's own collectors, measures and metrics.
+name: oxplow-custom
+description: This repository's own collectors, measures, metrics and pages.
 intent:
   purpose: >-
     Measure what this repository cares about beyond oxplow's built-in code

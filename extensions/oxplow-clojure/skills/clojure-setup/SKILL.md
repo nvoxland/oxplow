@@ -19,7 +19,7 @@ With Kaocha, add the JUnit plugin in `tests.edn`:
 
 With `lein test`, use a JUnit reporter plugin that writes the same path.
 
-Declare it in `.oxplow/extensions/project/extension.yaml`:
+Declare it in `.oxplow/extensions/oxplow-custom/extension.yaml`:
 
 ```yaml
 - { id: tests.clj_junit, records: tests, entry: "oxplow:junit", report: { path: target/test-report.xml }, on: { run: test } }

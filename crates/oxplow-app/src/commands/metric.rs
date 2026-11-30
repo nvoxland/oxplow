@@ -641,7 +641,7 @@ mod tests {
     #[tokio::test]
     async fn collector_sync_runs_a_project_fact_collector() {
         let (svc, dir) = services().await;
-        let ext = dir.path().join(".oxplow/extensions/project");
+        let ext = dir.path().join(".oxplow/extensions/oxplow-custom");
         std::fs::create_dir_all(&ext).unwrap();
         std::fs::write(
             ext.join("count.star"),
@@ -650,14 +650,14 @@ mod tests {
         .unwrap();
         std::fs::write(
             ext.join("extension.yaml"),
-            "manifest: 2\nname: project\nintent:\n  purpose: test\npermissions: [files.read]\ncollectors:\n  - { id: repo.answer, doc: answer, runtime: starlark, entry: count.star, facts: [oxplow.ast_hit] }\n",
+            "manifest: 2\nname: oxplow-custom\nintent:\n  purpose: test\npermissions: [files.read]\ncollectors:\n  - { id: repo.answer, doc: answer, runtime: starlark, entry: count.star, facts: [oxplow.ast_hit] }\n",
         )
         .unwrap();
         crate::test_fixtures::activate_with_problems(&svc).await;
         let out = run(
             &svc,
             crate::collector_runner::SYNC,
-            json!({ "collector": "project/repo.answer" }),
+            json!({ "collector": "oxplow_custom/repo.answer" }),
         )
         .await
         .unwrap();
@@ -692,7 +692,7 @@ mod tests {
     #[tokio::test]
     async fn a_failing_fact_collector_is_disabled() {
         let (svc, dir) = services().await;
-        let ext = dir.path().join(".oxplow/extensions/project");
+        let ext = dir.path().join(".oxplow/extensions/oxplow-custom");
         std::fs::create_dir_all(&ext).unwrap();
         std::fs::write(
             ext.join("bad.star"),
@@ -701,7 +701,7 @@ mod tests {
         .unwrap();
         std::fs::write(
             ext.join("extension.yaml"),
-            "manifest: 2\nname: project\nintent:\n  purpose: test\npermissions: [files.read]\ncollectors:\n  - { id: repo.bad, runtime: starlark, entry: bad.star, facts: [oxplow.ast_hit] }\n",
+            "manifest: 2\nname: oxplow-custom\nintent:\n  purpose: test\npermissions: [files.read]\ncollectors:\n  - { id: repo.bad, runtime: starlark, entry: bad.star, facts: [oxplow.ast_hit] }\n",
         )
         .unwrap();
         crate::test_fixtures::activate_with_problems(&svc).await;
@@ -709,7 +709,7 @@ mod tests {
             run(
                 &svc,
                 crate::collector_runner::SYNC,
-                json!({ "collector": "project/repo.bad" }),
+                json!({ "collector": "oxplow_custom/repo.bad" }),
             )
         };
         for _ in 0..3 {

@@ -25,7 +25,7 @@ gcov2lcov -infile=target/coverage.out -outfile=target/coverage/lcov.info
 3. Put both steps in one script or Make target. Record it as
    `oxplow.testing.command`.
 4. Declare both files as report collectors in the project's extension
-   (`.oxplow/extensions/project/extension.yaml`). The test parser is
+   (`.oxplow/extensions/oxplow-custom/extension.yaml`). The test parser is
    `oxplow:junit`. The coverage parser is `oxplow:lcov`.
 5. Make the smallest change that works. Leave the diff for the person
    to review.

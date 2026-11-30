@@ -1,7 +1,7 @@
 //! `collectors:` (P7.B3, `.context/semantic-layer.md` "Collectors"): the
 //! one declaration for bringing data in, in an extension's
 //! `extension.yaml` (the project's own collectors are its own extension's,
-//! `.oxplow/extensions/project/` by convention).
+//! `.oxplow/extensions/oxplow-custom/` by convention).
 //!
 //! A collector is a program (`exec`, approved by a person), a sandboxed
 //! script (`starlark` / `jaq`, no I/O, no approval) or a provider's read
@@ -514,9 +514,9 @@ pub fn entity_view_name(namespace: &str, entity: &str) -> String {
 
 /// The extension the project's own collectors, measures and metrics go in
 /// when a tool writes one (`/oxplow:configure`, `oxplow.metric.scaffold`):
-/// `.oxplow/extensions/project/`. Any of the project's own extensions may
+/// `.oxplow/extensions/oxplow-custom/`. Any of the project's own extensions may
 /// hold them; this is only where tools put new ones.
-pub const PROJECT_EXTENSION: &str = "project";
+pub const PROJECT_EXTENSION: &str = "oxplow-custom";
 
 /// Who declares a `collectors:` list.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1747,7 +1747,7 @@ fn validate_report_collector(
         if runtime == CollectorRuntime::Exec && !declarer.own {
             return Err(ctx(
                 "a report collector that runs a program (`runtime: exec`) is the project's own: \
-                 declare it in an extension of the project's (`.oxplow/extensions/project/`); \
+                 declare it in an extension of the project's (`.oxplow/extensions/oxplow-custom/`); \
                  another extension's reads its report with a bundled parser (`oxplow:<name>`), \
                  `jaq` or `starlark`"
                     .into(),

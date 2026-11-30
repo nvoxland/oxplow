@@ -2218,7 +2218,7 @@ The `configure` command (`crates/oxplow-agent-text/assets/configure.md`;
 project's test tooling to write standard-format reports at stable paths,
 then records the `testing:` block in `.oxplow/project.yaml` and one report
 collector per report in the project's extension
-(`.oxplow/extensions/project/extension.yaml`). The `oxplow-collection`
+(`.oxplow/extensions/oxplow-custom/extension.yaml`). The `oxplow-collection`
 skill describes how report collection works when the project wants it.
 A missing report can leave a one-shot notice for the person in Alerts.
 The integration makes the project's test commands available through

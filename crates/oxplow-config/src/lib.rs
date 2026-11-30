@@ -1649,7 +1649,7 @@ pub fn validate_metrics(
         if is_define && layer == CatalogLayer::Project {
             return Err(ConfigError::Invalid(format!(
                 "metrics[{i}] defines `{the_key}`: the project's metrics are defined in its own \
-                 extension (`.oxplow/extensions/project/extension.yaml`); `.oxplow/project.yaml` \
+                 extension (`.oxplow/extensions/oxplow-custom/extension.yaml`); `.oxplow/project.yaml` \
                  turns metrics on (`use:`) and off"
             )));
         }

@@ -83,7 +83,7 @@ A cloned or pulled repo is **untrusted** (decided 2026-09-27). Its
 committed config can name programs:
 
 - `exec` collectors and report parsers in `.oxplow/extensions/*/extension.yaml`
-  (the project's own are in `.oxplow/extensions/project/`, admitted like any
+  (the project's own are in `.oxplow/extensions/oxplow-custom/`, admitted like any
   extension's);
 - providers (`entry` or an MCP `command`) in a non-bundled extension;
 - advisories in a non-bundled extension: SQL whose results go into the
