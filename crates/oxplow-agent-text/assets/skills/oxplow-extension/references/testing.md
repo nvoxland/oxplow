@@ -241,7 +241,9 @@ dataset the SQL reads and the command it runs. Prefer `answers:` on pages.
      status }], asserted_failed? } } }` (a test run: a
      capture with a fact per case) and `{ observe: { snapshot: { trigger?,
      elapsed_ms?, budget_ms?, files?: [{ path, hash, blob?, body? }] } } }` (one take in
-     the stream's snapshot log; its parent is the take before it,
+     the stream's snapshot log; a file with a `body` is read by the symbol
+     index as at boot, so `v_symbol` and a loader's `anchors:` see its
+     definitions, and a later snapshot of the file restates them; its parent is the take before it,
      `{ observe: { diagnostics: { path, items: [{ severity, message, line?,
      col? }] } } }` (what a language server reported for a file),
      `{ observe: { symbols: { path, items: [{ name, kind, container?, line? }] } } }`

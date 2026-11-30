@@ -1,0 +1,19 @@
+# A snapshot of a Rust file is collected into the symbol index as at boot,
+# so a fixture reads `v_symbol` as a page would. A rename in a later
+# snapshot replaces the method; a snapshot that empties the file drops it.
+given:
+  - observe: { snapshot: { files: [{ path: src/local.rs, body: "pub struct LocalFs;\n\nimpl LocalFs {\n    pub fn read(&self) {}\n}\n" }] } }
+when: { sql: "SELECT name, kind FROM v_symbol WHERE path = 'src/local.rs' ORDER BY start_line, name" }
+expect:
+  rows:
+    - { name: LocalFs, kind: struct }
+    - { name: read, kind: method }
+steps:
+  - given:
+      - observe: { snapshot: { files: [{ path: src/local.rs, body: "pub struct LocalFs;\n\nimpl LocalFs {\n    pub fn read_all(&self) {}\n}\n" }] } }
+  - when: { sql: "SELECT name FROM v_symbol WHERE path = 'src/local.rs' AND kind = 'method'" }
+    expect: { rows: [{ name: read_all }] }
+  - given:
+      - observe: { snapshot: { files: [{ path: src/local.rs, body: "" }] } }
+  - when: { sql: "SELECT count(*) AS n FROM v_symbol WHERE path = 'src/local.rs'" }
+    expect: { rows: [{ n: 0 }] }

@@ -408,11 +408,15 @@ impl Host {
     }
 
     /// What running an extension's examples needs beyond activation, as
-    /// boot starts it: effects and collectors hear the log (each example
-    /// delivers its event with `settle`), and the job scheduler runs.
+    /// boot starts it: effects, collectors and the symbol index hear the log
+    /// (each example delivers its event with `settle`), and the job
+    /// scheduler runs.
     pub(crate) fn start_runtime(&self) -> Result<(), String> {
         oxplow_app::effect_triggers::register(&self.svc);
         oxplow_app::collector_triggers::register(&self.svc);
+        // The symbol index follows each snapshot, as at boot: a fixture that
+        // writes a file reads its definitions in `v_symbol`.
+        oxplow_app::symbol_collector::register(&self.svc);
         // A config change reaches what runs, as at boot; what it asks to
         // activate, [`Host::settle`] activates.
         oxplow_app::config_reactors::register(&self.svc);

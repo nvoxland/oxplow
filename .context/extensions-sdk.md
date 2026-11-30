@@ -600,7 +600,9 @@ a `KINDS` entry and a `dispatch` arm. The forms:
   `test_run` (a `tests` capture and its `oxplow.test_case` facts through
   `SqliteFactStore::record_facts`) and `snapshot` (one take in the
   snapshot log, `SqliteSnapshotStore::record_take`; `trigger: turn_end` makes
-  it the latest turn's end take, so its files are that turn's), `diagnostics`
+  it the latest turn's end take, so its files are that turn's; the runtime
+  registers `symbols.collect` as boot does, so a file with a `body` reaches
+  `v_symbol`), `diagnostics`
   (`SqliteDiagnosticStore::replace_file`), `symbols` (`SqliteSymbolStore::record`
   at a snapshot taken with the file), `collect` (`run_event_collectors`),
   `run` (`contribution_run_store`, read through `v_contribution_run`).
