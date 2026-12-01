@@ -1,6 +1,7 @@
 # The rail's Assigned to you panel run whole: the body groups the person's
 # open tasks, the collapsed line is the one in progress (else the next),
-# and the count is the open ones.
+# and the count is the open ones. The group says the stage, so a line is
+# only the task: no stage beside it.
 requires: [oxtask]
 given:
   - { command: oxtask.task.create, input: { title: Next, stage: ready } }
@@ -18,6 +19,7 @@ expect:
         rows:
           - { grp: In progress, title: Going }
           - { grp: Up next, title: Next }
+    text: "# Assigned to you (panel) [node lines]\n### In progress\n\n| Task |\n| --- |\n| Going |\n\n### Up next\n\n| Task |\n| --- |\n| Next |\n\n"
   collapsed:
     loaders:
       line:

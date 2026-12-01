@@ -1,5 +1,5 @@
 title: Assigned to you (panel)
-description: The open tasks assigned to you - in progress, then up next in your queue's order, each with its stage.
+description: The open tasks assigned to you - in progress, then up next in your queue's order. The group says the stage, so a line has none.
 loaders:
   lines:
     page: oxplow/assigned-to-you
@@ -19,6 +19,4 @@ view:
     link:
       kind: page
       from: uri
-  - key: stage
-    label: Stage
   empty: Nothing is assigned to you
