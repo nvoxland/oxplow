@@ -144,9 +144,9 @@ fn result(stream: &Stream) -> HandlerOutput {
 }
 
 /// A new stream's watch starts, and its capture with it, so its edits land in
-/// snapshots and reach the UI; its first take records its tree.
+/// snapshots and reach the UI.
 fn start_capture(deps: &StreamDeps, stream: &Stream) {
-    deps.stream_watches.start_new(stream);
+    deps.stream_watches.register(stream);
 }
 
 /// A folder name for a stream titled `title`: lowercase words joined by

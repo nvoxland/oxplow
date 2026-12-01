@@ -823,8 +823,8 @@ draft of this doc described a single `snapshot_entry` table with a
   `(stream_id, name)`), `content_hash` falls back to an `oxplow` row's
   address, and `(path, content_hash)` is indexed: a fact about current
   code stored once per file version joins to it there. `v_tree_file` is
-  its live rows. A worktree's files it never changed are its base, in
-  its first snapshot (below), so its tree is whole too.
+  its live rows. A sparse worktree's rows hold only the files it touched
+  (below), so its tree is incomplete there too.
 - **`snapshot.tree_hash`** (V96) — whole-tree identity: the xxh3-128 of
   the sorted manifest `path \0 identity \n` of the reconstructed tree
   (`oxplow_db::snapshot_tree::manifest_hash`), set by every capture. Equal
@@ -1153,32 +1153,13 @@ Cleanup runs at runtime startup and again once every 24 hours via
 `runtime.runSnapshotCleanup` (wired in `initialize()`, cleared in
 `dispose()`).
 
-**A worktree stream's base goes into its first snapshot.** A worktree's takes
-record what changed in it, but its tree must still be whole: what follows a
-stream's current files (`file_snapshot_latest`, the symbol index) reads it.
-So (`with_sparse_history`, set from the stream's kind):
-
-- **Its first take sweeps first**, whoever asks (`request_take`): the first
-  snapshot holds the whole tree, as the primary's does, and no request can
-  start before it and see every file "added". A stream made while oxplow
-  runs takes it at once (`StreamWatches::start_new`); one found at boot in
-  the boot sweep.
-- **After that, a clean file with no row** (a rescan, a pull that brought a
-  file) is not a change of this take: a row here would be the whole tree
-  "added" to an open request. It goes into the stream's **first** snapshot
-  as base (`SqliteSnapshotStore::record_base`, a git row by its HEAD object;
-  a path with a row by then is left alone), and `snapshot.base_recorded@1
-  { stream, snapshot, file_count }` says so (the symbol collector parses
-  what it names). The current snapshot's `tree_hash` is recomputed so the
-  next take compares right; an older snapshot's isn't (a comparison with it
-  can say "changed" for the same files: an extra snapshot, never a missed
-  change).
-
-When git's stat can't vouch for a file (every file of a fresh worktree was
-written in the same second as its index), the bytes are compared with HEAD
-first. A file with a row, an offline edit and a new file record as
-anywhere else. Worktrees from before this got their base in their first
-sweep after it.
+**A worktree stream's history is sparse.** The primary's history holds its whole
+tree, but a worktree stream holds only the files it touched. So in its sweeps and
+rescans (`with_sparse_history`, set from the stream's kind), a file with no row that
+is clean against HEAD records nothing. It has no history here, and nothing changed.
+A row for each would be its whole tree "added" to a request's change. When git's stat can't vouch for it (every file of a fresh worktree was written in the
+same second as its index), the bytes are compared with HEAD first. A file with a
+row, an offline edit and a new file record as anywhere else.
 
 **A take costs what changed.** It reads the latest row of only the paths it
 looks at (`latest_stat_for_paths`), and a rescan of a directory only those under

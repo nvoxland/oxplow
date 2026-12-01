@@ -1185,161 +1185,157 @@ impl SnapshotCaptureService {
         // `mark_dirty_with_staging`, so `request_snapshot` can build
         // each `file_snapshot` row without touching disk or hashing
         // again.
-        // `(path, staging, base)`: a base row is a file a sparse stream
-        // has no history for, still as HEAD has it — recorded into the
-        // stream's first snapshot, not this take (`record_base`).
-        let queued =
-            tokio::task::spawn_blocking(move || -> Vec<(PathBuf, CaptureStaging, bool)> {
-                use rayon::prelude::*;
+        let queued = tokio::task::spawn_blocking(move || -> Vec<(PathBuf, CaptureStaging)> {
+            use rayon::prelude::*;
 
-                // Git baseline: HEAD tree OIDs + the git index's cached stat,
-                // so phase 1 can decide "is this committed file still
-                // byte-clean?" from the stat it already takes — no extra
-                // status/stat pass. Clean files are backed by the git odb
-                // (`storage = 'git'`) instead of being read + hashed + copied,
-                // so a clean checkout of a large repo writes almost no blobs.
-                // Built once (in-memory tree walk + one index read); empty
-                // when not a git repo.
-                let baseline_started = Instant::now();
-                let clean_baseline = vcs.clean_baseline(&project_dir);
-                info!(
-                    clean_candidates = clean_baseline.candidates(),
-                    baseline_ms = baseline_started.elapsed().as_millis() as u64,
-                    "snapshot startup sweep: git baseline ready",
-                );
+            // Git baseline: HEAD tree OIDs + the git index's cached stat,
+            // so phase 1 can decide "is this committed file still
+            // byte-clean?" from the stat it already takes — no extra
+            // status/stat pass. Clean files are backed by the git odb
+            // (`storage = 'git'`) instead of being read + hashed + copied,
+            // so a clean checkout of a large repo writes almost no blobs.
+            // Built once (in-memory tree walk + one index read); empty
+            // when not a git repo.
+            let baseline_started = Instant::now();
+            let clean_baseline = vcs.clean_baseline(&project_dir);
+            info!(
+                clean_candidates = clean_baseline.candidates(),
+                baseline_ms = baseline_started.elapsed().as_millis() as u64,
+                "snapshot startup sweep: git baseline ready",
+            );
 
-                // Phase 1 (sequential): walk, stat each file, decide
-                // which paths fall through to read+hash. Outputs:
-                //   - `staged`: oversize-new (already known) +
-                //     reverse-deletions (path missing on disk). No
-                //     read needed — staging built from stat only.
-                //   - `needs_hash`: paths whose (size, mtime) didn't
-                //     match the stored stat — fall through to phase 2.
-                // One file handed to phase 2, which decides per item (in
-                // parallel) between a git-back (clean vs HEAD) and a
-                // read+hash+blob. `mtime` is full-precision for the git
-                // stat-shortcut; `mtime_ms` feeds the stored row.
-                struct Pending {
-                    path: PathBuf,
-                    size: i64,
-                    mtime_ms: Option<i64>,
-                    mtime: Option<(i64, u32)>,
-                    prior_hash: Option<String>,
-                    /// The prior row's content identity, when known.
-                    prior_content: Option<String>,
-                    prior_storage: Option<SnapshotStorage>,
+            // Phase 1 (sequential): walk, stat each file, decide
+            // which paths fall through to read+hash. Outputs:
+            //   - `staged`: oversize-new (already known) +
+            //     reverse-deletions (path missing on disk). No
+            //     read needed — staging built from stat only.
+            //   - `needs_hash`: paths whose (size, mtime) didn't
+            //     match the stored stat — fall through to phase 2.
+            // One file handed to phase 2, which decides per item (in
+            // parallel) between a git-back (clean vs HEAD) and a
+            // read+hash+blob. `mtime` is full-precision for the git
+            // stat-shortcut; `mtime_ms` feeds the stored row.
+            struct Pending {
+                path: PathBuf,
+                size: i64,
+                mtime_ms: Option<i64>,
+                mtime: Option<(i64, u32)>,
+                prior_hash: Option<String>,
+                /// The prior row's content identity, when known.
+                prior_content: Option<String>,
+                prior_storage: Option<SnapshotStorage>,
+            }
+            let mut staged: Vec<(PathBuf, CaptureStaging)> = Vec::new();
+            let mut needs_hash: Vec<Pending> = Vec::new();
+            let mut files_seen: u64 = 0;
+            let mut shortcircuit_hits: u64 = 0;
+            let mut oversize_new: u64 = 0;
+            let phase1_started = Instant::now();
+            for entry in walkdir::WalkDir::new(&walk_from)
+                .into_iter()
+                .filter_entry(|e| {
+                    if e.depth() == 0 {
+                        return true;
+                    }
+                    let rel = e.path().strip_prefix(&project_dir).unwrap_or(e.path());
+                    !filter.ignore(rel, e.file_type().is_dir())
+                })
+                .filter_map(Result::ok)
+            {
+                if !entry.file_type().is_file() {
+                    continue;
                 }
-                let mut staged: Vec<(PathBuf, CaptureStaging)> = Vec::new();
-                let mut needs_hash: Vec<Pending> = Vec::new();
-                let mut files_seen: u64 = 0;
-                let mut shortcircuit_hits: u64 = 0;
-                let mut oversize_new: u64 = 0;
-                let phase1_started = Instant::now();
-                for entry in walkdir::WalkDir::new(&walk_from)
-                    .into_iter()
-                    .filter_entry(|e| {
-                        if e.depth() == 0 {
-                            return true;
-                        }
-                        let rel = e.path().strip_prefix(&project_dir).unwrap_or(e.path());
-                        !filter.ignore(rel, e.file_type().is_dir())
-                    })
-                    .filter_map(Result::ok)
-                {
-                    if !entry.file_type().is_file() {
-                        continue;
-                    }
-                    files_seen += 1;
-                    let rel = entry
-                        .path()
-                        .strip_prefix(&project_dir)
-                        .unwrap_or(entry.path())
-                        .to_string_lossy()
-                        .into_owned();
-                    let prior = latest.remove(&rel);
-                    let metadata = match entry.metadata() {
-                        Ok(m) => m,
-                        Err(_) => continue,
-                    };
-                    let size = metadata.len() as i64;
-                    let mtime_ms = mtime_to_unix_ms(&metadata);
-                    // Full-precision mtime for the git stat-shortcut (the ms
-                    // form above loses the nanoseconds git compares against).
-                    let mtime_secnsec = metadata.modified().ok().and_then(|t| {
-                        t.duration_since(std::time::UNIX_EPOCH)
-                            .ok()
-                            .map(|d| (d.as_secs() as i64, d.subsec_nanos()))
-                    });
-                    // Fast equality check: when both size and mtime
-                    // match (and we have an mtime to compare against —
-                    // pre-V15 rows have None), the file hasn't been
-                    // touched since the last capture. Skip read+hash.
-                    if let Some(p) = prior.as_ref() {
-                        if let (Some(prior_mtime), Some(cur_mtime)) = (p.mtime_ms, mtime_ms) {
-                            if p.size_bytes == size && prior_mtime == cur_mtime {
-                                shortcircuit_hits += 1;
-                                continue;
-                            }
+                files_seen += 1;
+                let rel = entry
+                    .path()
+                    .strip_prefix(&project_dir)
+                    .unwrap_or(entry.path())
+                    .to_string_lossy()
+                    .into_owned();
+                let prior = latest.remove(&rel);
+                let metadata = match entry.metadata() {
+                    Ok(m) => m,
+                    Err(_) => continue,
+                };
+                let size = metadata.len() as i64;
+                let mtime_ms = mtime_to_unix_ms(&metadata);
+                // Full-precision mtime for the git stat-shortcut (the ms
+                // form above loses the nanoseconds git compares against).
+                let mtime_secnsec = metadata.modified().ok().and_then(|t| {
+                    t.duration_since(std::time::UNIX_EPOCH)
+                        .ok()
+                        .map(|d| (d.as_secs() as i64, d.subsec_nanos()))
+                });
+                // Fast equality check: when both size and mtime
+                // match (and we have an mtime to compare against —
+                // pre-V15 rows have None), the file hasn't been
+                // touched since the last capture. Skip read+hash.
+                if let Some(p) = prior.as_ref() {
+                    if let (Some(prior_mtime), Some(cur_mtime)) = (p.mtime_ms, mtime_ms) {
+                        if p.size_bytes == size && prior_mtime == cur_mtime {
+                            shortcircuit_hits += 1;
+                            continue;
                         }
                     }
-                    // Oversize files are tracked by metadata-only rows, so we
-                    // can't hash-compare. A prior with the same size+mtime was
-                    // short-circuited above, so any file reaching here changed:
-                    // new, grown past the cap from a normal row, recreated over
-                    // a tombstone, or an oversize file touched.
-                    if size as u64 > max_bytes {
-                        {
-                            oversize_new += 1;
-                            staged.push((
-                                entry.path().to_path_buf(),
-                                CaptureStaging {
-                                    size_bytes: size,
-                                    mtime_ms,
-                                    blob_hash: None,
-                                    storage: SnapshotStorage::Oversize,
-                                    content_hash: None,
-                                },
-                            ));
-                        }
-                        continue;
-                    }
-                    // Defer the git-back-vs-read decision to phase 2 so the
-                    // 19k-file fan-out stays parallel (doing it here, in the
-                    // sequential walk, regressed phase 1 badly).
-                    needs_hash.push(Pending {
-                        path: entry.path().to_path_buf(),
-                        size,
-                        mtime_ms,
-                        mtime: mtime_secnsec,
-                        prior_content: prior.as_ref().and_then(|s| s.content_hash.clone()),
-                        prior_storage: prior.as_ref().map(|s| s.storage),
-                        prior_hash: prior.and_then(|s| s.blob_hash),
-                    });
                 }
-                let phase1_ms = phase1_started.elapsed().as_millis() as u64;
-                let needs_hash_count = needs_hash.len() as u64;
-                info!(
-                    files_seen,
-                    shortcircuit_hits,
-                    oversize_new,
-                    needs_hash = needs_hash_count,
-                    phase1_ms,
-                    "snapshot startup sweep: phase 1 (walk + stat) done",
-                );
+                // Oversize files are tracked by metadata-only rows, so we
+                // can't hash-compare. A prior with the same size+mtime was
+                // short-circuited above, so any file reaching here changed:
+                // new, grown past the cap from a normal row, recreated over
+                // a tombstone, or an oversize file touched.
+                if size as u64 > max_bytes {
+                    {
+                        oversize_new += 1;
+                        staged.push((
+                            entry.path().to_path_buf(),
+                            CaptureStaging {
+                                size_bytes: size,
+                                mtime_ms,
+                                blob_hash: None,
+                                storage: SnapshotStorage::Oversize,
+                                content_hash: None,
+                            },
+                        ));
+                    }
+                    continue;
+                }
+                // Defer the git-back-vs-read decision to phase 2 so the
+                // 19k-file fan-out stays parallel (doing it here, in the
+                // sequential walk, regressed phase 1 badly).
+                needs_hash.push(Pending {
+                    path: entry.path().to_path_buf(),
+                    size,
+                    mtime_ms,
+                    mtime: mtime_secnsec,
+                    prior_content: prior.as_ref().and_then(|s| s.content_hash.clone()),
+                    prior_storage: prior.as_ref().map(|s| s.storage),
+                    prior_hash: prior.and_then(|s| s.blob_hash),
+                });
+            }
+            let phase1_ms = phase1_started.elapsed().as_millis() as u64;
+            let needs_hash_count = needs_hash.len() as u64;
+            info!(
+                files_seen,
+                shortcircuit_hits,
+                oversize_new,
+                needs_hash = needs_hash_count,
+                phase1_ms,
+                "snapshot startup sweep: phase 1 (walk + stat) done",
+            );
 
-                // Phase 2 (parallel): read + hash + write-blob the
-                // fall-through set across the rayon pool. Each worker
-                // is independent — we only emit a staging entry when
-                // the new hash differs from the stored one (or there
-                // was no stored hash). `BlobStore::write` short-circuits
-                // when the content-addressed blob is already on disk,
-                // so re-runs are cheap.
-                let bytes_read = AtomicU64::new(0);
-                let blobs_written = AtomicU64::new(0);
-                let git_backed = AtomicU64::new(0);
-                let phase2_started = Instant::now();
-                let run_phase2 = || -> Vec<(PathBuf, CaptureStaging, bool)> {
-                    needs_hash
+            // Phase 2 (parallel): read + hash + write-blob the
+            // fall-through set across the rayon pool. Each worker
+            // is independent — we only emit a staging entry when
+            // the new hash differs from the stored one (or there
+            // was no stored hash). `BlobStore::write` short-circuits
+            // when the content-addressed blob is already on disk,
+            // so re-runs are cheap.
+            let bytes_read = AtomicU64::new(0);
+            let blobs_written = AtomicU64::new(0);
+            let git_backed = AtomicU64::new(0);
+            let phase2_started = Instant::now();
+            let run_phase2 = || -> Vec<(PathBuf, CaptureStaging)> {
+                needs_hash
                     .into_par_iter()
                     .filter_map(|p| {
                         let Pending {
@@ -1369,20 +1365,9 @@ impl SnapshotCaptureService {
                         if let Some(oid) = clean_oid {
                             // A stream that holds only what it touched has no
                             // history of this file, and nothing changed. A row
-                            // in this take would be every file in the tree
-                            // "added": it is part of the stream's base.
+                            // now would be every file in the tree "added".
                             if sparse && prior_storage.is_none() {
-                                return Some((
-                                    path,
-                                    CaptureStaging {
-                                        size_bytes: size,
-                                        mtime_ms,
-                                        blob_hash: Some(oid),
-                                        storage: SnapshotStorage::Git,
-                                        content_hash: None,
-                                    },
-                                    true,
-                                ));
+                                return None;
                             }
                             // Prior row already at this OID → unchanged.
                             if prior_hash.as_deref() == Some(oid.as_str()) {
@@ -1416,7 +1401,6 @@ impl SnapshotCaptureService {
                                     storage: SnapshotStorage::Git,
                                     content_hash,
                                 },
-                                false,
                             ));
                         }
                         // Genuinely dirty/new → read + hash + blob.
@@ -1428,18 +1412,8 @@ impl SnapshotCaptureService {
                         if sparse && prior_storage.is_none() {
                             let rel = path.strip_prefix(&project_dir).unwrap_or(&path);
                             let head = clean_baseline.head_object(&rel.to_string_lossy());
-                            if let Some(head) = head.filter(|head| *head == objects.id_of(&bytes)) {
-                                return Some((
-                                    path,
-                                    CaptureStaging {
-                                        size_bytes: size,
-                                        mtime_ms,
-                                        blob_hash: Some(head.0),
-                                        storage: SnapshotStorage::Git,
-                                        content_hash: Some(BlobStore::hash(&bytes)),
-                                    },
-                                    true,
-                                ));
+                            if head.is_some_and(|head| head == objects.id_of(&bytes)) {
+                                return None;
                             }
                         }
                         let hash = BlobStore::hash(&bytes);
@@ -1475,98 +1449,56 @@ impl SnapshotCaptureService {
                                 blob_hash: Some(hash),
                                 storage: SnapshotStorage::Oxplow,
                             },
-                            false,
                         ))
                     })
                     .collect()
-                };
-                // Run the read+hash+blob fan-out on a capped pool so a large
-                // worktree sweep leaves cores for the UI / agents instead of
-                // pegging the machine (it's one-time background work).
-                let hashed: Vec<(PathBuf, CaptureStaging, bool)> = match sweep_thread_pool() {
-                    Some(pool) => pool.install(run_phase2),
-                    None => run_phase2(),
-                };
-                let phase2_ms = phase2_started.elapsed().as_millis() as u64;
-                let phase2_bytes = bytes_read.load(Ordering::Relaxed);
-                info!(
-                    rows = hashed.len() as u64,
-                    git_backed = git_backed.load(Ordering::Relaxed),
-                    blobs_written = blobs_written.load(Ordering::Relaxed),
-                    bytes_read = phase2_bytes,
-                    mb_read = phase2_bytes as f64 / 1_048_576.0,
-                    phase2_ms,
-                    throughput_mb_per_s = if phase2_ms == 0 {
-                        0.0
-                    } else {
-                        (phase2_bytes as f64 / 1_048_576.0) / (phase2_ms as f64 / 1000.0)
-                    },
-                    "snapshot startup sweep: phase 2 (parallel read+hash+blob) done",
-                );
-                let mut staged: Vec<(PathBuf, CaptureStaging, bool)> =
-                    staged.into_iter().map(|(p, s)| (p, s, false)).collect();
-                staged.extend(hashed);
-
-                // Any paths still in `latest` had a snapshot but no
-                // file on disk now. Re-record deletions only for
-                // those whose latest row wasn't already a deletion.
-                for (path, stat) in latest {
-                    if !stat.storage.is_deleted() {
-                        staged.push((
-                            project_dir.join(path),
-                            CaptureStaging {
-                                size_bytes: 0,
-                                mtime_ms: None,
-                                blob_hash: None,
-                                storage: SnapshotStorage::Deleted,
-                                content_hash: None,
-                            },
-                            false,
-                        ));
-                    }
-                }
-                staged
-            })
-            .await?;
-
-        let (base, queued): (Vec<_>, Vec<_>) = queued.into_iter().partition(|(_, _, base)| *base);
-        let mut queued: Vec<(PathBuf, CaptureStaging)> =
-            queued.into_iter().map(|(p, s, _)| (p, s)).collect();
-        if !base.is_empty() {
-            let rows: Vec<FileSnapshot> = base
-                .iter()
-                .map(|(path, staging, _)| FileSnapshot {
-                    id: 0,
-                    stream_id: self.inner.stream_id,
-                    path: path
-                        .strip_prefix(&self.inner.project_dir)
-                        .unwrap_or(path)
-                        .to_string_lossy()
-                        .into_owned(),
-                    blob_hash: staging.blob_hash.clone(),
-                    size_bytes: staging.size_bytes,
-                    captured_at: Timestamp::now(),
-                    storage: staging.storage,
-                    snapshot_id: None,
-                    mtime_ms: staging.mtime_ms,
-                    content_hash: staging.content_hash.clone(),
-                })
-                .collect();
-            let based = self
-                .inner
-                .store
-                .record_base(self.inner.stream_id, rows)
-                .await?;
+            };
+            // Run the read+hash+blob fan-out on a capped pool so a large
+            // worktree sweep leaves cores for the UI / agents instead of
+            // pegging the machine (it's one-time background work).
+            let hashed: Vec<(PathBuf, CaptureStaging)> = match sweep_thread_pool() {
+                Some(pool) => pool.install(run_phase2),
+                None => run_phase2(),
+            };
+            let phase2_ms = phase2_started.elapsed().as_millis() as u64;
+            let phase2_bytes = bytes_read.load(Ordering::Relaxed);
             info!(
-                base = base.len(),
-                ?based,
-                "snapshot sweep: recorded the stream's base"
+                rows = hashed.len() as u64,
+                git_backed = git_backed.load(Ordering::Relaxed),
+                blobs_written = blobs_written.load(Ordering::Relaxed),
+                bytes_read = phase2_bytes,
+                mb_read = phase2_bytes as f64 / 1_048_576.0,
+                phase2_ms,
+                throughput_mb_per_s = if phase2_ms == 0 {
+                    0.0
+                } else {
+                    (phase2_bytes as f64 / 1_048_576.0) / (phase2_ms as f64 / 1000.0)
+                },
+                "snapshot startup sweep: phase 2 (parallel read+hash+blob) done",
             );
-            // No snapshot yet: the stream's first take records its tree.
-            if based.is_none() {
-                queued.extend(base.into_iter().map(|(p, s, _)| (p, s)));
+            staged.extend(hashed);
+
+            // Any paths still in `latest` had a snapshot but no
+            // file on disk now. Re-record deletions only for
+            // those whose latest row wasn't already a deletion.
+            for (path, stat) in latest {
+                if !stat.storage.is_deleted() {
+                    staged.push((
+                        project_dir.join(path),
+                        CaptureStaging {
+                            size_bytes: 0,
+                            mtime_ms: None,
+                            blob_hash: None,
+                            storage: SnapshotStorage::Deleted,
+                            content_hash: None,
+                        },
+                    ));
+                }
             }
-        }
+            staged
+        })
+        .await?;
+
         let count = queued.len();
         for (path, staging) in queued {
             self.mark_dirty_with_staging(path, staging);
@@ -1619,19 +1551,6 @@ impl SnapshotCaptureService {
         // The clock starts before the lock: waiting behind another take
         // counts against this one's budget.
         let started = Instant::now();
-        // A sparse stream's first snapshot holds its whole tree, whoever
-        // asks for the first take: a request starting at no snapshot would
-        // see every file its end snapshot holds as added.
-        if self.inner.sparse_history
-            && self
-                .inner
-                .store
-                .latest_snapshot_id_for_stream(self.inner.stream_id)
-                .await?
-                .is_none()
-        {
-            self.enqueue_startup_diff().await?;
-        }
         self.predrain().await;
         let _serialized = self.inner.take_lock.lock().await;
         self.capture_inner(req, started).await
@@ -2318,30 +2237,15 @@ mod tests {
         (svc.with_sparse_history(true), store)
     }
 
-    /// The paths of `snapshot`'s own rows, sorted.
-    async fn rows_of(store: &SqliteSnapshotStore, snapshot: i64) -> Vec<String> {
-        let mut paths: Vec<String> = store
-            .list_files_for_snapshot(snapshot)
-            .await
-            .unwrap()
-            .into_iter()
-            .map(|f| f.path)
-            .collect();
-        paths.sort();
-        paths
-    }
-
     /// A worktree stream has no row for a file it never touched. A rescan of
-    /// its root records none of them in a take — a running turn would see
-    /// thousands of files added — but into the stream's first snapshot, as
-    /// its base: its tree is complete.
+    /// its root must not record them all as new: a running turn would see
+    /// thousands of files added.
     #[tokio::test]
-    async fn a_rescan_of_a_sparse_stream_records_clean_files_as_its_base() {
+    async fn a_rescan_of_a_sparse_stream_records_no_clean_file_it_has_no_history_for() {
         let project = tempdir().unwrap();
         let root = project.path();
         init_git_repo_with(root, &[("a.txt", "a\n"), ("b.txt", "b\n")]);
         let (svc, store) = sparse_svc_for(root).await;
-        let first = store.create_snapshot(TEST_STREAM).await.unwrap();
         svc.on_batch(oxplow_fs_watch::Batch {
             paths: Vec::new(),
             rescans: vec![root.to_path_buf()],
@@ -2351,53 +2255,12 @@ mod tests {
             svc.inner.dirty.lock().unwrap().is_empty(),
             "nothing changed, so nothing is queued"
         );
-        assert_eq!(rows_of(&store, first).await, vec!["a.txt", "b.txt"]);
-        let latest = store.latest_stat_per_path(TEST_STREAM).await.unwrap();
-        assert_eq!(latest["a.txt"].storage, SnapshotStorage::Git);
-        // A second rescan finds them recorded: nothing new.
-        svc.on_batch(oxplow_fs_watch::Batch {
-            paths: Vec::new(),
-            rescans: vec![root.to_path_buf()],
-        })
-        .await;
-        assert!(svc.inner.dirty.lock().unwrap().is_empty());
-        assert_eq!(rows_of(&store, first).await.len(), 2);
-    }
-
-    /// A sparse stream with no snapshot yet records its whole tree in its
-    /// first take, as the primary does: there is no earlier snapshot for a
-    /// base to go into.
-    #[tokio::test]
-    async fn a_sparse_streams_first_take_records_its_whole_tree() {
-        let project = tempdir().unwrap();
-        let root = project.path();
-        init_git_repo_with(root, &[("a.txt", "a\n"), ("b.txt", "b\n")]);
-        let (svc, store) = sparse_svc_for(root).await;
-        assert_eq!(svc.enqueue_startup_diff().await.unwrap(), 2);
-        let first = svc
-            .request_snapshot(SnapshotTrigger::Startup)
+        svc.request_snapshot(SnapshotTrigger::Quiet).await.unwrap();
+        assert!(store
+            .latest_stat_per_path(TEST_STREAM)
             .await
             .unwrap()
-            .unwrap();
-        assert_eq!(rows_of(&store, first).await, vec!["a.txt", "b.txt"]);
-    }
-
-    /// A sparse stream's first take sweeps first, whoever asks for it (a
-    /// turn ending in a worktree made a moment ago): its first snapshot
-    /// holds the whole tree, so no request can start before the base and
-    /// see it all "added".
-    #[tokio::test]
-    async fn a_sparse_streams_first_take_sweeps_first() {
-        let project = tempdir().unwrap();
-        let root = project.path();
-        init_git_repo_with(root, &[("a.txt", "a\n"), ("b.txt", "b\n")]);
-        let (svc, store) = sparse_svc_for(root).await;
-        let first = svc
-            .request_snapshot(SnapshotTrigger::TurnEnd)
-            .await
-            .unwrap()
-            .expect("the first take records the tree");
-        assert_eq!(rows_of(&store, first).await, vec!["a.txt", "b.txt"]);
+            .is_empty());
     }
 
     /// What really changed while no one watched is recorded: an edit of a
@@ -2410,19 +2273,14 @@ mod tests {
         std::fs::write(root.join("edited.txt"), "changed while off\n").unwrap();
         std::fs::write(root.join("new.txt"), "new\n").unwrap();
         let (svc, store) = sparse_svc_for(root).await;
-        let first = store.create_snapshot(TEST_STREAM).await.unwrap();
         assert_eq!(svc.enqueue_startup_diff().await.unwrap(), 2);
-        let take = svc
-            .request_snapshot(SnapshotTrigger::Startup)
+        svc.request_snapshot(SnapshotTrigger::Startup)
             .await
-            .unwrap()
             .unwrap();
         let latest = store.latest_stat_per_path(TEST_STREAM).await.unwrap();
         assert_eq!(latest["edited.txt"].storage, SnapshotStorage::Oxplow);
         assert_eq!(latest["new.txt"].storage, SnapshotStorage::Oxplow);
-        assert_eq!(rows_of(&store, take).await, vec!["edited.txt", "new.txt"]);
-        // The clean neighbour is the stream's base, in its first snapshot.
-        assert_eq!(rows_of(&store, first).await, vec!["clean.txt"]);
+        assert!(!latest.contains_key("clean.txt"), "{:?}", latest.keys());
     }
 
     /// A file with history is followed as ever: going back to clean is a
@@ -2477,20 +2335,13 @@ mod tests {
         std::fs::write(root.join("rewritten.txt"), "same\n").unwrap();
         std::fs::write(root.join("edited.txt"), "new\n").unwrap();
         let (svc, store) = sparse_svc_for(root).await;
-        let first = store.create_snapshot(TEST_STREAM).await.unwrap();
         assert_eq!(svc.enqueue_startup_diff().await.unwrap(), 1);
-        let take = svc
-            .request_snapshot(SnapshotTrigger::Startup)
+        svc.request_snapshot(SnapshotTrigger::Startup)
             .await
-            .unwrap()
             .unwrap();
-        assert_eq!(rows_of(&store, take).await, vec!["edited.txt"]);
-        // The same bytes as HEAD: base, by its HEAD object, its content
-        // hash known from the read.
-        assert_eq!(rows_of(&store, first).await, vec!["rewritten.txt"]);
         let latest = store.latest_stat_per_path(TEST_STREAM).await.unwrap();
-        assert_eq!(latest["rewritten.txt"].storage, SnapshotStorage::Git);
-        assert!(latest["rewritten.txt"].content_hash.is_some());
+        assert!(!latest.contains_key("rewritten.txt"), "{:?}", latest.keys());
+        assert!(latest.contains_key("edited.txt"));
     }
 
     /// The primary stream keeps its whole baseline.

@@ -156,27 +156,6 @@ impl StreamWatchRegistry {
         );
     }
 
-    /// Start a stream made now: its watch, and its first take in the
-    /// background. A worktree's first take records its whole tree (its
-    /// base), so its index covers the files it hasn't changed before any
-    /// turn runs there. Boot starts the streams it finds with
-    /// [`Self::register_all`] and sweeps them itself.
-    pub fn start_new(&self, stream: &Stream) {
-        self.register(stream);
-        let Some(capture) = self.inner.captures.get(&stream.id) else {
-            return;
-        };
-        let id = stream.id;
-        tokio::spawn(async move {
-            if let Err(e) = capture
-                .request_snapshot(oxplow_domain::snapshot::SnapshotTrigger::Startup)
-                .await
-            {
-                warn!(error = %e, stream = %id, "a new stream's first take failed");
-            }
-        });
-    }
-
     /// End `stream`'s watch and everything hung off it.
     pub fn unregister(&self, stream: &StreamId) {
         let removed = self
@@ -554,13 +533,7 @@ mod tests {
         let latest = capture.store().latest_stat_per_path(side.id).await.unwrap();
         assert!(latest.contains_key("edited.txt"), "{:?}", latest.keys());
         assert!(latest.contains_key("new.txt"));
-        // Its first snapshot holds its whole tree: the clean file too, by
-        // its HEAD object.
-        assert_eq!(
-            latest["clean.txt"].storage,
-            oxplow_db::SnapshotStorage::Git,
-            "its base"
-        );
+        assert!(!latest.contains_key("clean.txt"), "it has no history here");
         // The primary's whole baseline, as ever.
         let whole = primary
             .store()
