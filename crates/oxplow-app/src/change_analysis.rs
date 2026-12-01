@@ -923,7 +923,7 @@ pub(crate) async fn stream_root(
     stream: i64,
 ) -> std::path::PathBuf {
     worktrees
-        .resolve(Some(&stream.to_string()))
+        .resolve(Some(&oxplow_domain::StreamId::new(stream).to_string()))
         .await
         .into_local_path()
 }
@@ -1533,6 +1533,34 @@ mod tests {
         super::is_test_function(path, name, container, &shipped_paths(&[]))
     }
     use crate::code_analysis::{AnalyzedFileChurn, AnalyzedFileSide, AnalyzedFunctionChurn};
+
+    /// A worktree stream's changes are read in its own checkout, not the
+    /// primary one.
+    #[tokio::test]
+    async fn a_worktree_streams_root_is_its_own_checkout() {
+        let dir = tempfile::tempdir().unwrap();
+        crate::test_fixtures::init_git_repo(dir.path());
+        let svc = crate::Services::in_memory(dir.path()).await.unwrap();
+        svc.streams.ensure_primary().await.unwrap();
+        let worktree = dir.path().join("wt");
+        std::fs::create_dir_all(&worktree).unwrap();
+        let path = worktree.to_string_lossy().to_string();
+        svc.db
+            .transaction(move |tx| {
+                tx.execute(
+                    "INSERT INTO streams (id, kind, title, branch, branch_ref, branch_source,
+                                          worktree_path, created_at, updated_at)
+                     VALUES (2, 'worktree', 'w', 'w', 'refs/heads/w', 'main', ?1,
+                             '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')",
+                    [&path],
+                )
+                .map(|_| ())
+                .map_err(oxplow_db::map_sql_err)
+            })
+            .await
+            .unwrap();
+        assert_eq!(stream_root(&svc.worktrees, 2).await, worktree);
+    }
 
     /// A duplicate scan a stop cut off is redone at boot: the change still
     /// awaits its duplicates, and `resume_duplicates` stores them.
