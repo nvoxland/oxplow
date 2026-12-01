@@ -20,7 +20,10 @@ use crate::database::{string_to_ts, ts_to_string};
 use crate::event_log_store::append_tx;
 use crate::page_ref_projections::finding_edges;
 use crate::snapshot_tree::{identities, manifest_hash, ContentHasher, SnapshotTree, TreeEntry};
-use oxplow_domain::events::schema::{SnapshotTaken, SnapshotTakenV3, VcsHeadMoved, VcsHeadMovedV3};
+use oxplow_domain::events::schema::{
+    SnapshotBaseRecorded, SnapshotBaseRecordedV1, SnapshotTaken, SnapshotTakenV3, VcsHeadMoved,
+    VcsHeadMovedV3,
+};
 use oxplow_domain::events::{Anchors, Envelope};
 use oxplow_domain::snapshot::SnapshotTrigger;
 use oxplow_domain::uri::build::{commit_uri, snapshot_uri, stream_uri};
@@ -1627,6 +1630,88 @@ impl SqliteSnapshotStore {
         self.db
             .transaction(move |tx| {
                 record_take_tx(tx, &vocabulary.current(), &take, read_before.clone())
+            })
+            .await
+    }
+
+    /// Record a worktree stream's base: `rows` are files it has no history
+    /// for, still as its HEAD has them (a sparse stream's sweep records
+    /// none of them as a change). They go into the stream's **first**
+    /// snapshot, so its current tree is complete and no snapshot after the
+    /// first shows them as a change — an open request's diff is untouched.
+    /// A path that has a row by now is left alone. The current snapshot's
+    /// tree hash is recomputed, so the next take compares against the tree
+    /// as stored; older snapshots keep theirs (a comparison with one of
+    /// them can say "changed" for the same files: an extra snapshot, never
+    /// a missed change). Logs `snapshot.base_recorded` when any was added.
+    /// Returns the first snapshot and how many rows went in; `None` when
+    /// the stream has no snapshot yet (its first take records its tree).
+    pub async fn record_base(
+        &self,
+        stream: StreamId,
+        rows: Vec<FileSnapshot>,
+    ) -> Result<Option<(i64, usize)>, DomainError> {
+        let vocabulary = self.vocabulary.clone();
+        self.db
+            .transaction(move |tx| {
+                use crate::database::map_sql_err;
+                let first: Option<i64> = tx
+                    .query_row(
+                        "SELECT min(id) FROM snapshot WHERE stream_id = ?1",
+                        params![stream.value()],
+                        |r| r.get(0),
+                    )
+                    .map_err(map_sql_err)?;
+                let Some(first) = first else {
+                    return Ok(None);
+                };
+                let mut fresh = Vec::new();
+                {
+                    let mut has = tx
+                        .prepare_cached(
+                            "SELECT EXISTS (SELECT 1 FROM file_snapshot_latest
+                              WHERE stream_id = ?1 AND path = ?2)",
+                        )
+                        .map_err(map_sql_err)?;
+                    for mut row in rows.iter().cloned() {
+                        let known: bool = has
+                            .query_row(params![stream.value(), row.path], |r| r.get(0))
+                            .map_err(map_sql_err)?;
+                        if !known {
+                            row.stream_id = stream;
+                            row.snapshot_id = Some(first);
+                            fresh.push(row);
+                        }
+                    }
+                }
+                if fresh.is_empty() {
+                    return Ok(Some((first, 0)));
+                }
+                insert_rows_tx(tx, &fresh).map_err(map_sql_err)?;
+                if let Some(current) = current_snapshot_tx(tx, stream).map_err(map_sql_err)? {
+                    let hash = manifest_hash(&tree_at_conn(tx, current).map_err(map_sql_err)?);
+                    tx.execute(
+                        "UPDATE snapshot SET tree_hash = ?2 WHERE id = ?1",
+                        params![current, hash],
+                    )
+                    .map_err(map_sql_err)?;
+                }
+                let env = Envelope::typed::<SnapshotBaseRecorded>(
+                    "system:snapshots",
+                    &SnapshotBaseRecordedV1 {
+                        stream: stream.to_string(),
+                        snapshot: first,
+                        file_count: fresh.len() as u32,
+                    },
+                )
+                .with_anchors(Anchors {
+                    stream_id: Some(stream),
+                    snapshot_id: Some(first),
+                    ..Anchors::default()
+                })
+                .with_subject([stream_uri(stream), snapshot_uri(first)]);
+                append_tx(tx, &vocabulary.current(), &env)?;
+                Ok(Some((first, fresh.len())))
             })
             .await
     }
@@ -3771,6 +3856,96 @@ mod tests {
         assert_eq!(taken.len(), 2);
         assert_eq!(taken[1]["unchanged"], true);
         assert_eq!(taken[1]["file_count"], 0);
+    }
+
+    /// A worktree's base — files it has no history for, still as HEAD has
+    /// them — goes into its first snapshot: its tree is complete, no later
+    /// snapshot shows them as a change, a path with history is left alone,
+    /// the current snapshot's tree hash covers them (so the next take
+    /// compares right), and `snapshot.base_recorded` says so. A stream
+    /// with no snapshot yet has no base to add to.
+    #[tokio::test]
+    async fn a_worktrees_base_goes_into_its_first_snapshot() {
+        let db = Database::in_memory();
+        seed_stream(&db, 1);
+        let store = SqliteSnapshotStore::new(db.clone());
+        let git = |path: &str, oid: &str| FileSnapshot {
+            id: 0,
+            stream_id: StreamId::new(1),
+            path: path.into(),
+            blob_hash: Some(oid.into()),
+            size_bytes: 3,
+            captured_at: Timestamp::now(),
+            storage: SnapshotStorage::Git,
+            snapshot_id: None,
+            mtime_ms: Some(7),
+            content_hash: None,
+        };
+        assert_eq!(
+            store
+                .record_base(StreamId::new(1), vec![git("c.txt", "oc")])
+                .await
+                .unwrap(),
+            None
+        );
+        assert_eq!(count(&db, "SELECT count(*) FROM file_snapshot"), 0);
+        let first = store
+            .record_take(take(1, vec![("a.txt", "a1")], SnapshotTrigger::Startup))
+            .await
+            .unwrap()
+            .unwrap()
+            .snapshot_id;
+        let now = store
+            .record_take(take(1, vec![("b.txt", "b1")], SnapshotTrigger::TurnEnd))
+            .await
+            .unwrap()
+            .unwrap()
+            .snapshot_id;
+        assert_eq!(
+            store
+                .record_base(
+                    StreamId::new(1),
+                    vec![git("c.txt", "oc"), git("a.txt", "oa")]
+                )
+                .await
+                .unwrap(),
+            Some((first, 1)),
+            "a.txt has history"
+        );
+        let tree = store.tree_at(now).await.unwrap();
+        assert_eq!(
+            tree.keys().collect::<Vec<_>>(),
+            vec!["a.txt", "b.txt", "c.txt"]
+        );
+        assert_eq!(tree["a.txt"].storage, SnapshotStorage::Oxplow);
+        assert!(store.tree_at(first).await.unwrap().contains_key("c.txt"));
+        let changed: Vec<String> = store
+            .diff_snapshots(Some(first), now)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|c| c.path)
+            .collect();
+        assert_eq!(changed, vec!["b.txt".to_string()]);
+        let stored = store.tree_hash(now).await.unwrap();
+        assert_eq!(
+            stored.as_deref(),
+            Some(store.set_tree_hash(now).await.unwrap().as_str())
+        );
+        assert_eq!(latest_table(&db), log_latest(&db));
+        let based = events(&db, "snapshot.base_recorded");
+        assert_eq!(based.len(), 1);
+        assert_eq!(based[0]["snapshot"], first);
+        assert_eq!(based[0]["file_count"], 1);
+        // Nothing left to add: no event.
+        assert_eq!(
+            store
+                .record_base(StreamId::new(1), vec![git("c.txt", "oc")])
+                .await
+                .unwrap(),
+            Some((first, 0))
+        );
+        assert_eq!(events(&db, "snapshot.base_recorded").len(), 1);
     }
 
     #[tokio::test]

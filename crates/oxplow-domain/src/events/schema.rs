@@ -185,6 +185,8 @@ impl EventSchemaRegistry {
         r.register::<RefDrifted>().expect("core type registers");
         r.register::<ThreadClosed>().expect("core type registers");
         r.register::<StreamArchived>().expect("core type registers");
+        r.register::<SnapshotBaseRecorded>()
+            .expect("core type registers");
         r.register::<ChangeAnalyzed>().expect("core type registers");
         r.register::<CodeDiagnosticsChanged>()
             .expect("core type registers");
@@ -918,6 +920,29 @@ impl EventType for SnapshotTaken {
     const TYPE: &'static str = "snapshot.taken";
     const V: u32 = 3;
     type Payload = SnapshotTakenV3;
+}
+
+/// `snapshot.base_recorded@1`: files a worktree stream had no history for,
+/// still as its HEAD has them, were recorded into the stream's first
+/// snapshot as its base. Its current tree is then complete, and none of
+/// them is a change of any snapshot after the first. What follows a
+/// stream's current files (the symbol index) reads them from its tree.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SnapshotBaseRecordedV1 {
+    /// The stream (`str2`).
+    pub stream: String,
+    /// The stream's first snapshot, which the base files were recorded in.
+    pub snapshot: i64,
+    /// Files recorded.
+    pub file_count: u32,
+}
+
+pub struct SnapshotBaseRecorded;
+impl EventType for SnapshotBaseRecorded {
+    const TYPE: &'static str = "snapshot.base_recorded";
+    const V: u32 = 1;
+    type Payload = SnapshotBaseRecordedV1;
 }
 
 /// `vcs.head.moved@3`: a stream's HEAD moved (a commit, checkout, merge,
@@ -1917,6 +1942,7 @@ mod tests {
                 ("file.renamed", 1),
                 ("file.saved", 1),
                 ("record.read", 1),
+                ("snapshot.base_recorded", 1),
                 ("snapshot.ref_drifted", 1),
                 ("snapshot.taken", 3),
                 ("stream.archived", 1),

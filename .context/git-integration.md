@@ -28,7 +28,8 @@ Every stream then sweeps, one at a time with the primary first (`boot::sweep_all
 what changed in any worktree while oxplow was off is in a snapshot soon after start.
 A stream made after
 boot needs no sweep: nothing can have changed while oxplow was off. A worktree stream's
-history is sparse, so its sweep records only real changes (`data-model.md`).
+sweep records only real changes in its take; a clean file it has no row for goes
+into its first snapshot as base (`data-model.md`).
 
 ### Batches, and events as hints (the `FsWatcher` contract)
 

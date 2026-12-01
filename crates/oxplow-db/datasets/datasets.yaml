@@ -1307,8 +1307,8 @@ datasets:
     - { unique: id }
     - { not_null: path }
 - name: tree_file
-  version: 1
-  description: "Each stream's current files as its latest snapshot recorded them: one row per file it has recorded and not deleted, with the identity of its bytes. The primary stream records its whole tree; a worktree stream records only the files it changed (a file still as its HEAD has it may have no row). Kept as snapshots are taken, so reading a stream's whole tree costs its files, not its history. What a fact about current code (definitions, relations) joins to by (`path`, `content_hash`): equal hashes are equal bytes in any stream. For the files on disk now, with folders and change status, read `v_file`; for every version a file had, `v_snapshot_file`."
+  version: 2
+  description: "Each stream's current files as its latest snapshot recorded them: one row per file that exists, with the identity of its bytes. A worktree's files it never changed are its base, recorded into its first snapshot. (v2: worktrees are whole.) Kept as snapshots are taken, so reading a stream's whole tree costs its files, not its history. What a fact about current code (definitions, relations) joins to by (`path`, `content_hash`): equal hashes are equal bytes in any stream. For the files on disk now, with folders and change status, read `v_file`; for every version a file had, `v_snapshot_file`."
   fields:
     - { name: "stream_id", type: "INTEGER", doc: "The stream whose worktree it is in (v_stream.id)." }
     - { name: "path", type: "TEXT", doc: "Repo-relative file path." }
