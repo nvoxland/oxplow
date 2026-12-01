@@ -1,0 +1,6 @@
+# What C#'s tools write is ignored: out of everything oxplow watches.
+when:
+  sql: "SELECT DISTINCT kind, ignored FROM v_file_kind_rule WHERE extension = 'oxplow-csharp' AND glob_match(glob, 'src/App/obj/project.assets.json')"
+expect:
+  rows:
+    - { kind: generated, ignored: 1 }

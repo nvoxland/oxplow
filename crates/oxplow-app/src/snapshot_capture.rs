@@ -470,6 +470,12 @@ impl SnapshotCaptureService {
         self.inner.refilter.notify_one();
     }
 
+    /// What the filter judges by moved outside it (what extensions mark
+    /// ignored): the watch looks again.
+    pub fn refilter(&self) {
+        self.inner.refilter.notify_one();
+    }
+
     /// This stream's filter: the one its watches judge by.
     pub fn workspace_filter(&self) -> WorkspaceFilter {
         self.inner.workspace_filter.clone()

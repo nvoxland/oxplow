@@ -163,6 +163,15 @@ impl SnapshotCaptureRegistry {
         }
     }
 
+    /// What every filter judges by moved (what extensions mark ignored):
+    /// every live service's watch looks again. One registered later starts
+    /// with it.
+    pub fn refilter(&self) {
+        for svc in self.list() {
+            svc.refilter();
+        }
+    }
+
     /// Set whether takes keep file bytes on every live service and on the
     /// ones registered later (the active snapshot implementation's choice).
     pub fn set_content_policy(&self, policy: ContentPolicy) {

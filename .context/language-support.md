@@ -29,7 +29,10 @@ its idiom metrics and their collectors (`oxplow.rust.*`, `oxplow.ts.*`,
 `oxplow.csharp.*`, `oxplow.clojure.*`, on with the pack; the shared measure
 `oxplow.ast_hit` and dimension `oxplow.rule` are foundation's), its
 `test_conventions:`, its `file_kinds:` (dependency manifests, lockfiles,
-lint and test-harness config), its `run_patterns:` (foundation keeps only
+lint and test-harness config, and the folders its tools write marked
+`ignored: true` — `**/node_modules/**`, Rust's `target/**`, Python's caches
+and environments — so no watch, snapshot or tree has them while the pack is
+on), its `run_patterns:` (foundation keeps only
 `phpunit`, which no pack covers yet), report collectors with a
 bundled parser (Rust's clippy, TypeScript's eslint; each path a setting
 with a default), and a setup skill saying how to make the stack write the

@@ -2,6 +2,7 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, RwLock};
 
 use ignore::gitignore::{Gitignore, GitignoreBuilder};
@@ -41,9 +42,14 @@ const DEFAULT_IGNORED_SEGMENTS: &[&str] = &[".git"];
 /// 2. otherwise, if it matches an **`include`** entry it is **kept**
 ///    (force-track something `.gitignore` would otherwise drop);
 /// 3. otherwise, if it matches an **`exclude`** entry it is ignored;
-/// 4. otherwise, if `.gitignore` (the repo root `.gitignore` +
+/// 4. otherwise, if an enabled extension marks it ignored (`file_kinds:`
+///    with `ignored: true`, [`set_declared_ignored`]) it is ignored;
+/// 5. otherwise, if `.gitignore` (the repo root `.gitignore` +
 ///    `.git/info/exclude`) ignores it, it is ignored;
-/// 5. otherwise it is kept.
+/// 6. otherwise it is kept.
+///
+/// In an extension source (`.oxplow/extensions/<name>/`) 2 to 5 apply too,
+/// but `.oxplow/.gitignore`, which says what isn't committed, is not asked.
 ///
 /// Root-level `.gitignore` patterns are matched at every depth (git
 /// semantics), so `node_modules` / `target` / build caches are pruned
@@ -86,6 +92,8 @@ struct Shared {
     /// Whether each directory judged by [`WorkspaceFilter::ignore_change`]
     /// is ignored, so a burst under an ignored folder costs a lookup each.
     dirs: RwLock<HashMap<PathBuf, bool>>,
+    /// The [`DECLARED_IGNORED_GENERATION`] `dirs` was judged under.
+    declared_seen: AtomicU64,
 }
 
 type Chain = Arc<Vec<Arc<Gitignore>>>;
@@ -130,6 +138,59 @@ static DECLARED_FOLDERS: RwLock<Vec<String>> = RwLock::new(Vec::new());
 /// Replace the folders extensions declare watched (names under `.oxplow/`).
 pub fn set_declared_watched_folders(names: impl IntoIterator<Item = String>) {
     *write(&DECLARED_FOLDERS) = names.into_iter().collect();
+}
+
+/// The globs enabled extensions mark ignored (`file_kinds:` entries with
+/// `ignored: true`: the folders a language's tools write, such as
+/// `**/node_modules/**`), sorted, and the set they make. Process-wide like
+/// [`DECLARED_FOLDERS`]; [`DECLARED_IGNORED_GENERATION`] counts its changes so
+/// a filter forgets what it judged under the last set.
+static DECLARED_IGNORED: RwLock<Option<(Vec<String>, globset::GlobSet)>> = RwLock::new(None);
+static DECLARED_IGNORED_GENERATION: AtomicU64 = AtomicU64::new(0);
+
+/// Replace the globs enabled extensions mark ignored. Whether they differ
+/// from before: if so, a watch should look again ([`crate::Watcher::refilter`]).
+/// A glob that doesn't parse is left out (the manifest check reports it).
+pub fn set_declared_ignored(globs: impl IntoIterator<Item = String>) -> bool {
+    let mut globs: Vec<String> = globs.into_iter().collect();
+    globs.sort();
+    globs.dedup();
+    let mut current = write(&DECLARED_IGNORED);
+    let same = match &*current {
+        Some((now, _)) => *now == globs,
+        None => globs.is_empty(),
+    };
+    if same {
+        return false;
+    }
+    *current = (!globs.is_empty()).then(|| {
+        let mut set = globset::GlobSetBuilder::new();
+        for glob in &globs {
+            match globset::GlobBuilder::new(glob)
+                .literal_separator(true)
+                .build()
+            {
+                Ok(g) => {
+                    set.add(g);
+                }
+                Err(error) => tracing::warn!(%error, %glob, "an ignored glob doesn't parse"),
+            }
+        }
+        let set = set.build().unwrap_or_else(|_| globset::GlobSet::empty());
+        (globs, set)
+    });
+    DECLARED_IGNORED_GENERATION.fetch_add(1, Ordering::AcqRel);
+    true
+}
+
+/// Whether an enabled extension marks `rel` ignored: it matches, or, a
+/// folder, what is in it does.
+fn declared_ignored(rel: &Path, is_dir: bool) -> bool {
+    let current = read(&DECLARED_IGNORED);
+    let Some((_, set)) = current.as_ref() else {
+        return false;
+    };
+    set.is_match(rel) || (is_dir && set.is_match(rel.join("\u{1}")))
 }
 
 fn is_watched_folder(name: &str) -> bool {
@@ -324,6 +385,9 @@ impl WorkspaceFilter {
                 return true;
             }
         }
+        if declared_ignored(rel, is_dir) {
+            return true;
+        }
         if self.shared.root.as_os_str().is_empty() {
             return false;
         }
@@ -363,6 +427,10 @@ impl WorkspaceFilter {
     }
 
     fn dir_ignored(&self, dir: &Path) -> bool {
+        let generation = DECLARED_IGNORED_GENERATION.load(Ordering::Acquire);
+        if self.shared.declared_seen.swap(generation, Ordering::AcqRel) != generation {
+            write(&self.shared.dirs).clear();
+        }
         if let Some(&ignored) = read(&self.shared.dirs).get(dir) {
             return ignored;
         }
@@ -487,7 +555,11 @@ impl WorkspaceFilter {
                 return true;
             }
         }
-        // 4. `.gitignore` — root + nested, full hierarchical semantics.
+        // 4. What enabled extensions mark ignored.
+        if declared_ignored(rel, is_dir) {
+            return true;
+        }
+        // 5. `.gitignore` — root + nested, full hierarchical semantics.
         !path.as_os_str().is_empty() && self.git_decision(path, is_dir).is_ignore()
     }
 }
@@ -767,6 +839,53 @@ mod tests {
             );
         }
         assert!(f.ignore(Path::new(".oxplow/extensions/my-pages/node_modules"), true));
+    }
+
+    /// What enabled extensions mark ignored (`file_kinds:` with `ignored`) is
+    /// out of every filter, folders and files, in an extension source too;
+    /// the project's `include` still brings a path back. A new set reaches
+    /// what a filter already judged.
+    #[test]
+    fn what_extensions_mark_ignored_is_out_unless_the_project_includes_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("repo");
+        std::fs::create_dir_all(root.join("web/node_modules/x")).unwrap();
+        let f =
+            WorkspaceFilter::build(&root, Vec::<String>::new(), ["web/node_modules/keep"], None);
+        let module = Path::new("web/node_modules/x/index.js");
+        let folder = Path::new("web/node_modules");
+        assert!(!f.ignore_change(module, || false), "nothing declared yet");
+        assert!(set_declared_ignored([
+            "**/node_modules/**".to_string(),
+            "target/**".to_string()
+        ]));
+        assert!(
+            !set_declared_ignored(["**/node_modules/**".to_string(), "target/**".to_string()]),
+            "the same set"
+        );
+        assert!(f.ignore(folder, true));
+        assert!(f.ignore(module, false));
+        assert!(
+            f.ignore_change(module, || false),
+            "a judged folder is judged again"
+        );
+        assert!(f.ignore(Path::new("target/debug/a.o"), false));
+        assert!(f.ignore(Path::new("target"), true));
+        assert!(
+            !f.ignore(Path::new("crates/a/target/mod.rs"), false),
+            "only the root's"
+        );
+        assert!(f.ignore(
+            Path::new(".oxplow/extensions/mine/node_modules/y.js"),
+            false
+        ));
+        assert!(
+            !f.ignore(Path::new("web/node_modules/keep/a.js"), false),
+            "the project's include"
+        );
+        assert!(!f.ignore(Path::new("web/src/a.ts"), false));
+        set_declared_ignored(Vec::<String>::new());
+        assert!(!f.ignore_change(module, || false), "taken back");
     }
 
     #[test]

@@ -39316,6 +39316,36 @@
         }
       ],
       "key": []
+    },
+    "2": {
+      "columns": [
+        {
+          "name": "kind",
+          "type": "TEXT",
+          "doc": "The kind: `dependency-manifest`, `lockfile`, `test-harness`, `ci`, `lint-config`, `generated`, `vendored`, `migration`, `sensitive`, or any lowercase-dashed name."
+        },
+        {
+          "name": "glob",
+          "type": "TEXT",
+          "doc": "A repo-relative glob (`*` stays in a folder, `**` crosses folders), matched by `glob_match`."
+        },
+        {
+          "name": "label",
+          "type": "TEXT",
+          "doc": "What a person calls the kind, when the rule says; NULL otherwise."
+        },
+        {
+          "name": "extension",
+          "type": "TEXT",
+          "doc": "The extension that declares the rule; `project-settings` for the project's own."
+        },
+        {
+          "name": "ignored",
+          "type": "INTEGER",
+          "doc": "1 when the rule's files are out of everything oxplow watches (snapshots, a stream's tree, the Files page): what a language's tools write, such as `**/node_modules/**`. The project's `oxplow.generated.include` brings a path back."
+        }
+      ],
+      "key": []
     }
   },
   "language": {

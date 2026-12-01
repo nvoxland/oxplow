@@ -5215,6 +5215,7 @@ dependencies = [
 name = "oxplow-fs-watch"
 version = "0.9.0"
 dependencies = [
+ "globset",
  "ignore",
  "notify",
  "oxplow-unified-deps",

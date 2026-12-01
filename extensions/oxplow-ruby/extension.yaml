@@ -10,6 +10,9 @@ intent:
     names no language and a project that doesn't use one sees none of it.
   origin: null
   examples:
+    - name: ruby-tool-output-is-ignored
+      input: { sql: v_file_kind_rule }
+      expect: what its tools write is out of everything oxplow watches
     - name: ruby-the-language-server-is-suggested
       input: { sql: v_language }
       expect: the Mason package of the language server
@@ -29,6 +32,7 @@ file_kinds:
   - { id: ruby-lockfile, kind: lockfile, label: Lockfile, globs: ['**/Gemfile.lock'] }
   - { id: ruby-lint-config, kind: lint-config, label: Lint config, globs: ['**/.rubocop.yml'] }
   - { id: ruby-test-harness, kind: test-harness, label: Test harness, globs: ['**/.rspec', '**/spec/spec_helper.rb', '**/spec/rails_helper.rb'] }
+  - { id: ruby-installed-gems, kind: vendored, label: Installed gems, globs: ['vendor/bundle/**'], ignored: true }
 run_patterns:
   - { id: ruby-test, kind: test, patterns: [rspec] }
 languages:

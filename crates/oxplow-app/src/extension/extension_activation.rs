@@ -848,6 +848,14 @@ impl ExtensionActivation {
                     oxplow_fs_watch::set_declared_watched_folders(
                         crate::extension::extensions::storage::watched_names(activated.extensions()),
                     );
+                    // What the enabled extensions mark ignored: when it moved,
+                    // each stream's watch looks again, and its rescan records
+                    // what is now out as gone and what is back as there.
+                    if oxplow_fs_watch::set_declared_ignored(
+                        crate::extension::extensions::file_kinds::ignored_globs(activated.extensions()),
+                    ) {
+                        svc.snapshot_captures.refilter();
+                    }
                     bundles
                         .lock()
                         .unwrap_or_else(|error| error.into_inner())

@@ -1,0 +1,6 @@
+# What Typescript's tools write is ignored: out of everything oxplow watches.
+when:
+  sql: "SELECT DISTINCT kind, ignored FROM v_file_kind_rule WHERE extension = 'oxplow-typescript' AND glob_match(glob, 'web/node_modules/react/index.js')"
+expect:
+  rows:
+    - { kind: vendored, ignored: 1 }

@@ -30,6 +30,9 @@ pub struct FileKindDecl {
     pub kind: String,
     pub globs: Vec<String>,
     pub label: Option<String>,
+    /// Whether its files are out of every filter: no watch, snapshot or
+    /// tree has them (the folders a language's tools write).
+    pub ignored: bool,
 }
 
 /// A `file_kinds:` entry as the manifest holds it.
@@ -49,6 +52,12 @@ pub(crate) struct FileKindFile {
     /// What a person calls the kind.
     #[serde(default)]
     label: Option<String>,
+    /// Leave its files out of everything oxplow watches: snapshots, a
+    /// stream's tree, the Files page. For what a language's tools write
+    /// (`**/node_modules/**`), not for a guess at what is generated. The
+    /// project's `oxplow.generated.include` brings a path back.
+    #[serde(default)]
+    ignored: bool,
 }
 
 /// Parse `file_kinds:`: the valid entries, and what's wrong with the rest
@@ -149,9 +158,21 @@ pub(crate) fn parse_file_kinds(
             kind: f.kind,
             globs: f.globs,
             label: f.label.filter(|l| !l.trim().is_empty()),
+            ignored: f.ignored,
         });
     }
     (out, errors)
+}
+
+/// The globs of the enabled extensions' file kinds marked `ignored`.
+pub(crate) fn ignored_globs(extensions: &[super::Extension]) -> Vec<String> {
+    extensions
+        .iter()
+        .filter(|e| e.enabled)
+        .flat_map(|e| e.file_kinds.iter())
+        .filter(|k| k.ignored)
+        .flat_map(|k| k.globs.iter().cloned())
+        .collect()
 }
 
 #[cfg(test)]
@@ -177,13 +198,15 @@ mod tests {
                     id: "ci".into(),
                     kind: "ci".into(),
                     globs: vec![".github/workflows/**".into()],
-                    label: Some("CI".into())
+                    label: Some("CI".into()),
+                    ignored: false,
                 },
                 FileKindDecl {
                     id: "house-rules".into(),
                     kind: "house-rules".into(),
                     globs: vec!["docs/**".into()],
-                    label: None
+                    label: None,
+                    ignored: false,
                 },
             ]
         );

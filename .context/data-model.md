@@ -1175,7 +1175,8 @@ The primary stream's log holds every file, so it has no HEAD part.
 A tree holds the real files: what the stream's watch keeps (`WorkspaceFilter::ignore`),
 not git's view, so it works without git and includes watched folders such as oxwiki
 and extension sources. What the project marks generated (the `oxplow.generated`
-lists and `.gitignore` rules) is left out, inside `.oxplow/extensions/<name>/` too;
+lists and `.gitignore` rules) and what an enabled extension's `file_kinds:` mark
+`ignored` (a pack's `**/node_modules/**`) are left out, inside `.oxplow/extensions/<name>/` too;
 there `.oxplow/.gitignore` is not asked, since it says what isn't committed. The HEAD
 part follows the same filter.
 

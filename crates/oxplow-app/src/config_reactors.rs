@@ -175,7 +175,7 @@ pub fn register(state: &Arc<crate::Services>) {
 /// Restate the project's own file-kind rules (`v_file_kind_rule`, extension
 /// `project-settings`) from `oxplow.files.kinds` as the config stands.
 pub async fn restate_file_kinds(svc: &crate::Services) -> Result<(), DomainError> {
-    let rows: Vec<(String, String, Option<String>, String)> =
+    let rows: Vec<oxplow_db::model_store::FileKindRuleRow> =
         crate::config_service::read_config(&svc.config)
             .files
             .kinds
@@ -186,6 +186,7 @@ pub async fn restate_file_kinds(svc: &crate::Services) -> Result<(), DomainError
                     rule.glob,
                     rule.label,
                     oxplow_db::model_store::PROJECT_FILE_KINDS.to_string(),
+                    false,
                 )
             })
             .collect();
@@ -313,6 +314,56 @@ mod tests {
         }
         assert_eq!(found, json!([["generated", "pulled/**"]]));
         assert!(svc.languages.current().is_excluded("pulled/a.rs"));
+    }
+
+    /// A file kind an extension marks `ignored` is out of every filter (no
+    /// watch, snapshot or tree has it) and says so in `v_file_kind_rule`;
+    /// when the extension stops declaring it, it is back.
+    #[tokio::test]
+    async fn a_file_kind_an_extension_marks_ignored_is_out_of_the_filter() {
+        let f = crate::test_fixtures::services_with_thread().await;
+        let svc = &f.svc;
+        register(svc);
+        let dir = svc.layout.project_dir.join(".oxplow/extensions/mine");
+        std::fs::create_dir_all(&dir).unwrap();
+        let manifest = |kinds: &str| {
+            format!("manifest: 2\nname: mine\nintent: {{ purpose: t, origin: null, examples: [] }}\nfile_kinds:\n{kinds}")
+        };
+        std::fs::write(
+            dir.join("extension.yaml"),
+            manifest("  - { kind: generated, globs: ['out/**'], ignored: true }\n  - { kind: ci, globs: ['ci/**'] }\n"),
+        )
+        .unwrap();
+        let problems = crate::test_fixtures::activate_with_problems(svc).await;
+        assert!(problems.is_empty(), "{problems:?}");
+        let out = svc
+            .sql
+            .query_sql(
+                "SELECT kind, glob, ignored FROM v_file_kind_rule WHERE extension = 'mine' ORDER BY glob",
+                vec![],
+                None,
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            serde_json::to_value(out.rows).unwrap(),
+            json!([["ci", "ci/**", 0], ["generated", "out/**", 1]])
+        );
+        let filter = svc.trees.filter(&svc.layout.project_dir);
+        assert!(filter.ignore(std::path::Path::new("out/a.js"), false));
+        assert!(
+            !filter.ignore(std::path::Path::new("ci/a.yml"), false),
+            "not marked"
+        );
+
+        std::fs::write(
+            dir.join("extension.yaml"),
+            manifest("  - { kind: generated, globs: ['out/**'] }\n"),
+        )
+        .unwrap();
+        let problems = crate::test_fixtures::activate_with_problems(svc).await;
+        assert!(problems.is_empty(), "{problems:?}");
+        assert!(!filter.ignore(std::path::Path::new("out/a.js"), false));
     }
 
     /// `v_file_kind_rule` lists the foundation's kinds, an enabled

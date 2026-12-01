@@ -11,6 +11,9 @@ intent:
     names no language and a project that doesn't use one sees none of it.
   origin: null
   examples:
+    - name: java-tool-output-is-ignored
+      input: { sql: v_file_kind_rule }
+      expect: what its tools write is out of everything oxplow watches
     - name: java-callables-carry-their-parameter-types
       input: { language: java }
       expect: ids with parameter types
@@ -35,6 +38,7 @@ file_kinds:
   - { id: java-dependency-manifest, kind: dependency-manifest, label: Dependency manifest, globs: ['**/pom.xml', '**/build.gradle', '**/build.gradle.kts', '**/settings.gradle*'] }
   - { id: java-lockfile, kind: lockfile, label: Lockfile, globs: ['**/gradle.lockfile'] }
   - { id: java-lint-config, kind: lint-config, label: Lint config, globs: ['**/checkstyle*.xml'] }
+  - { id: java-build-output, kind: generated, label: Build output, globs: ['target/**', '**/.gradle/**'], ignored: true }
 run_patterns:
   - { id: java-test, kind: test, patterns: ['gradle test', 'mvn test', './gradlew test'] }
 skills:
