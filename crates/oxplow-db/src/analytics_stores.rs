@@ -2110,31 +2110,60 @@ impl SqliteSnapshotStore {
         self.set_git_content_hashes(hashed).await
     }
 
-    /// The content hash of each git object in `oids`, hashing what isn't
-    /// known yet and persisting it on every git row with that address
-    /// ([`Self::set_git_content_hashes`]). An object the hasher can't read
-    /// (gone after a history rewrite), or every one without a hasher, is
-    /// absent from the answer.
+    /// The content hash of each git object in `oids`: from the object map
+    /// (`git_blob_hash`, V99) when any stream or row had it hashed, else
+    /// hashed now, once, and kept there and on every git row with that
+    /// address ([`Self::set_git_content_hashes`]). An object the hasher
+    /// can't read (gone after a history rewrite), or one not known without
+    /// a hasher, is absent from the answer.
     pub async fn git_content_hashes(
         &self,
         oids: Vec<String>,
     ) -> Result<std::collections::HashMap<String, String>, DomainError> {
-        let Some(hasher) = self.content_hasher.clone() else {
-            return Ok(Default::default());
-        };
         if oids.is_empty() {
             return Ok(Default::default());
         }
+        let asked = oids.clone();
+        let mut known: std::collections::HashMap<String, String> = self
+            .db
+            .read(move |tx| {
+                let mut st = tx
+                    .prepare_cached("SELECT content_hash FROM git_blob_hash WHERE oid = ?1")
+                    .map_err(crate::database::map_sql_err)?;
+                let mut known = std::collections::HashMap::new();
+                for oid in asked {
+                    let hash: Option<String> = st
+                        .query_row([&oid], |r| r.get(0))
+                        .optional()
+                        .map_err(crate::database::map_sql_err)?;
+                    if let Some(hash) = hash {
+                        known.insert(oid, hash);
+                    }
+                }
+                Ok(known)
+            })
+            .await?;
+        let missing: Vec<String> = oids
+            .into_iter()
+            .filter(|o| !known.contains_key(o))
+            .collect();
+        let Some(hasher) = self.content_hasher.clone() else {
+            return Ok(known);
+        };
+        if missing.is_empty() {
+            return Ok(known);
+        }
         let hashed: Vec<(String, String)> = tokio::task::spawn_blocking(move || {
-            oids.into_iter()
+            missing
+                .into_iter()
                 .filter_map(|oid| hasher(&oid).map(|h| (oid, h)))
                 .collect()
         })
         .await
         .map_err(|e| DomainError::Storage(format!("content hash task: {e}")))?;
-        let by_oid = hashed.iter().cloned().collect();
+        known.extend(hashed.iter().cloned());
         self.set_git_content_hashes(hashed).await?;
-        Ok(by_oid)
+        Ok(known)
     }
 
     /// Persist content hashes for git-backed rows, by OID. An OID names
@@ -2156,6 +2185,12 @@ impl SqliteSnapshotStore {
                 // The map materialized, so SQLite indexes it: json_each has
                 // no key lookup, and each unhashed git row would read it
                 // whole.
+                tx.execute(
+                    "INSERT OR IGNORE INTO git_blob_hash (oid, content_hash)
+                     SELECT key, value FROM json_each(?1)",
+                    params![json],
+                )
+                .map_err(crate::database::map_sql_err)?;
                 tx.execute(
                     "WITH m(oid, hash) AS MATERIALIZED (SELECT key, value FROM json_each(?1))
                      UPDATE file_snapshot SET content_hash = m.hash
@@ -3771,6 +3806,37 @@ mod tests {
         assert_eq!(taken.len(), 2);
         assert_eq!(taken[1]["unchanged"], true);
         assert_eq!(taken[1]["file_count"], 0);
+    }
+
+    /// A git object is hashed once, whichever stream or row asks: the hash
+    /// goes into the object map, and a later ask answers from it.
+    #[tokio::test]
+    async fn a_git_object_is_hashed_once() {
+        let db = Database::in_memory();
+        let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counted = calls.clone();
+        let store = SqliteSnapshotStore::new(db.clone()).with_content_hasher(std::sync::Arc::new(
+            move |oid: &str| {
+                counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                Some(format!("h-{oid}"))
+            },
+        ));
+        let first = store
+            .git_content_hashes(vec!["o1".into(), "o2".into()])
+            .await
+            .unwrap();
+        assert_eq!(first["o1"], "h-o1");
+        let again = store
+            .git_content_hashes(vec!["o1".into(), "o3".into()])
+            .await
+            .unwrap();
+        assert_eq!(again.len(), 2);
+        assert_eq!(
+            calls.load(std::sync::atomic::Ordering::SeqCst),
+            3,
+            "o1 once"
+        );
+        assert_eq!(count(&db, "SELECT count(*) FROM git_blob_hash"), 3);
     }
 
     #[tokio::test]

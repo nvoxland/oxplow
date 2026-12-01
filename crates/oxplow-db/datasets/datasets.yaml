@@ -1307,19 +1307,22 @@ datasets:
     - { unique: id }
     - { not_null: path }
 - name: tree_file
-  version: 1
-  description: "Each stream's current files as its latest snapshot recorded them: one row per file it has recorded and not deleted, with the identity of its bytes. The primary stream records its whole tree; a worktree stream records only the files it changed (a file still as its HEAD has it may have no row). Kept as snapshots are taken, so reading a stream's whole tree costs its files, not its history. What a fact about current code (definitions, relations) joins to by (`path`, `content_hash`): equal hashes are equal bytes in any stream. For the files on disk now, with folders and change status, read `v_file`; for every version a file had, `v_snapshot_file`."
+  version: 2
+  description: "Each stream's current files: one row per file in its worktree as oxplow knows it, with the identity of its bytes. A file the stream's snapshots recorded is as they last recorded it (`origin = 'snapshot'`); every other file is as the stream's HEAD commit has it (`origin = 'head'`) — a worktree's takes record only what changed in it, and its HEAD's tree is stored once per reference shared by the streams near it. What a fact about current code (definitions, relations) joins to by (`path`, `content_hash`): equal hashes are equal bytes in any stream. For the files on disk now, with folders and change status, read `v_file`; for every version a file had, `v_snapshot_file`. (v2: the HEAD layer, `origin`, `oid`.)"
   fields:
     - { name: "stream_id", type: "INTEGER", doc: "The stream whose worktree it is in (v_stream.id)." }
     - { name: "path", type: "TEXT", doc: "Repo-relative file path." }
     - { name: "name", type: "TEXT", doc: "Its last path segment (`lib.rs`)." }
+    - { name: "origin", type: "TEXT", doc: "`snapshot` (as the stream's snapshots last recorded it) or `head` (as the stream's HEAD commit has it: a file the stream never changed). (v2)" }
     - { name: "storage", type: "TEXT", doc: "`oxplow` (bytes in oxplow's blob store), `git` (a clean file, read from git) or `oversize` (too large to keep)." }
-    - { name: "size_bytes", type: "INTEGER", doc: "Its size in bytes." }
-    - { name: "content_hash", type: "TEXT", doc: "The identity of its bytes: two rows with the same hash hold the same content, in any stream. NULL when oversize, and for a `git` row not yet compared." }
-    - { name: "snapshot_id", type: "INTEGER", doc: "The snapshot that recorded this version (v_snapshot.id)." }
-    - { name: "file_snapshot_id", type: "INTEGER", doc: "Its row in the snapshot log (v_snapshot_file.id)." }
+    - { name: "size_bytes", type: "INTEGER", doc: "Its size in bytes; NULL for a `head` file." }
+    - { name: "content_hash", type: "TEXT", doc: "The identity of its bytes: two rows with the same hash hold the same content, in any stream. NULL when oversize, and for a git object not hashed yet." }
+    - { name: "oid", type: "TEXT", doc: "Its git object id, for a `git` file; NULL otherwise. (v2)" }
+    - { name: "snapshot_id", type: "INTEGER", doc: "The snapshot that recorded this version (v_snapshot.id); NULL for a `head` file." }
+    - { name: "file_snapshot_id", type: "INTEGER", doc: "Its row in the snapshot log (v_snapshot_file.id); NULL for a `head` file." }
   tests:
     - { not_null: path }
+    - { sql: "SELECT 1 FROM v_tree_file GROUP BY stream_id, path HAVING count(*) > 1" }
 - name: snapshot_op
   version: 6
   description: "The snapshot operation log: one row per take that captured files (why it ran, what it is anchored to, the snapshot it left the worktree at and its parent). A request that found nothing waiting logs no row: it answers the stream's current snapshot, which is the newest row's. (A snapshot provider's mark is the exception: it logs a row for the state it marked, changed or not.)"
