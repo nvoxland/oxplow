@@ -185,6 +185,8 @@ impl EventSchemaRegistry {
         r.register::<RefDrifted>().expect("core type registers");
         r.register::<ThreadClosed>().expect("core type registers");
         r.register::<StreamArchived>().expect("core type registers");
+        r.register::<StreamBaseChanged>()
+            .expect("core type registers");
         r.register::<ChangeAnalyzed>().expect("core type registers");
         r.register::<CodeDiagnosticsChanged>()
             .expect("core type registers");
@@ -918,6 +920,31 @@ impl EventType for SnapshotTaken {
     const TYPE: &'static str = "snapshot.taken";
     const V: u32 = 3;
     type Payload = SnapshotTakenV3;
+}
+
+/// `stream.base_changed@1`: a stream's base — its HEAD commit's tree, as
+/// a difference from a shared reference tree — was set or moved, so its
+/// current tree (`v_tree_file`) changed in the files it never changed
+/// itself. What follows a stream's current files (the symbol index) reads
+/// them again.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct StreamBaseChangedV1 {
+    /// The stream (`str2`).
+    pub stream: String,
+    /// The commit (its sha) the base is now.
+    pub commit: String,
+    /// The reference tree's commit it is a difference from.
+    pub reference: String,
+    /// Paths where the commit differs from the reference.
+    pub difference: u32,
+}
+
+pub struct StreamBaseChanged;
+impl EventType for StreamBaseChanged {
+    const TYPE: &'static str = "stream.base_changed";
+    const V: u32 = 1;
+    type Payload = StreamBaseChangedV1;
 }
 
 /// `vcs.head.moved@3`: a stream's HEAD moved (a commit, checkout, merge,
@@ -1920,6 +1947,7 @@ mod tests {
                 ("snapshot.ref_drifted", 1),
                 ("snapshot.taken", 3),
                 ("stream.archived", 1),
+                ("stream.base_changed", 1),
                 ("terminal.closed", 1),
                 ("terminal.opened", 1),
                 ("terminal.renamed", 1),

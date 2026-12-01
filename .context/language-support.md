@@ -299,8 +299,11 @@ the index current: what is missing is computed each run, so an error or a
 quit leaves it for the next. The first activation at boot and each one
 that changes the set run it (`extension_activation`).
 
-A worktree stream's snapshot history is sparse (a file still as HEAD has
-it may have no row), so its index holds the files it has rows for.
+A stream's index covers its whole current tree (`v_tree_file`): what its
+snapshots recorded and every other file as its HEAD has it (`data-model.md`
+"A stream's base"). A changed base (`stream.base_changed`) has the collector
+parse what it brings with no version; a worktree near another stream's code
+parses almost nothing.
 
 ### Relations
 
@@ -349,11 +352,9 @@ or `external` (none) — both approximate, since a name isn't a resolved
 path. An import with nothing to look for keeps what collection decided.
 So the same stored version resolves differently in two worktrees, and a
 target added or removed shows at once. A file the snapshot doesn't keep
-(generated, ignored) is never a target. Nor, in a worktree stream, is a
-file it never changed: its sparse history has no row for one (see "The
-index"), so such an import is `unresolved`, and a Rust name whose module
-file exists but is unchanged reads as `external` until the stream's tree
-has a base. Each lookup is a join condition,
+(generated, ignored) is never a target. A lookup reads the stream's tree
+layers itself (its snapshot rows, its HEAD's difference, the reference),
+since SQLite pushes no per-row value into a view. Each lookup is a join condition,
 so it runs once per row; a stream's whole relation set reads in tens of
 milliseconds (`performance.md` "Code structure by file version"). Stored,
 not live: a page draws a graph from these rows in the reader's stream; the

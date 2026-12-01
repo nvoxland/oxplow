@@ -43,7 +43,10 @@ impl AsyncEventConsumer for SymbolCollector {
     }
 
     fn handles(&self, event_type: &str) -> bool {
-        event_type == "snapshot.taken" || event_type == "stream.archived"
+        matches!(
+            event_type,
+            "snapshot.taken" | "stream.base_changed" | "stream.archived"
+        )
     }
 
     async fn handle(&self, event: &StoredEvent) -> Result<(), DomainError> {
@@ -54,6 +57,20 @@ impl AsyncEventConsumer for SymbolCollector {
         // An archived stream's tree names nothing any more: the versions
         // only it had go.
         if event.envelope.event_type == "stream.archived" {
+            return svc.symbol_store.prune(None).await.map(|_| ());
+        }
+        // A stream's base moved: the files as its HEAD has them are new to
+        // its tree. Parse what has no version; drop what nothing names.
+        if event.envelope.event_type == "stream.base_changed" {
+            let Some(stream) = payload["stream"]
+                .as_str()
+                .and_then(|s| s.parse::<StreamId>().ok())
+            else {
+                return Ok(());
+            };
+            let _one_at_a_time = svc.symbol_backfill.lock().await;
+            let languages = svc.languages.current();
+            fill_stream(&svc, stream, &languages).await?;
             return svc.symbol_store.prune(None).await.map(|_| ());
         }
         if payload["unchanged"].as_bool() == Some(true) {
@@ -235,27 +252,39 @@ pub async fn backfill(svc: &Services) -> Result<usize, DomainError> {
         if stream.archived_at.is_some() {
             continue;
         }
-        let wanted: Vec<Wanted> = svc
-            .symbol_store
-            .unparsed_files(stream.id.value())
-            .await?
-            .into_iter()
-            .filter(|f| languages.for_path(&f.path).is_some())
-            .map(|f| Wanted {
-                storage: SnapshotStorage::from_db_str(&f.storage),
-                path: f.path,
-                hash: f.content_hash,
-                address: f.address,
-            })
-            .collect();
-        if wanted.is_empty() {
-            continue;
-        }
-        let (versions, _) = parse_unknown(svc, stream.id, &languages, wanted).await?;
-        parsed += versions.len();
-        svc.symbol_store.record_versions(versions).await?;
+        parsed += fill_stream(svc, stream.id, &languages).await?;
     }
     svc.symbol_store.prune(None).await?;
+    Ok(parsed)
+}
+
+/// Parse every file `stream`'s current tree names — its snapshot rows and
+/// the files as its HEAD has them — that has no version stored. Returns how
+/// many were parsed.
+async fn fill_stream(
+    svc: &Services,
+    stream: StreamId,
+    languages: &oxplow_code_metrics::Languages,
+) -> Result<usize, DomainError> {
+    let wanted: Vec<Wanted> = svc
+        .symbol_store
+        .unparsed_files(stream.value())
+        .await?
+        .into_iter()
+        .filter(|f| languages.for_path(&f.path).is_some())
+        .map(|f| Wanted {
+            storage: SnapshotStorage::from_db_str(&f.storage),
+            path: f.path,
+            hash: f.content_hash,
+            address: f.address,
+        })
+        .collect();
+    if wanted.is_empty() {
+        return Ok(0);
+    }
+    let (versions, _) = parse_unknown(svc, stream, languages, wanted).await?;
+    let parsed = versions.len();
+    svc.symbol_store.record_versions(versions).await?;
     Ok(parsed)
 }
 
@@ -740,6 +769,26 @@ mod tests {
             .unwrap();
         svc.event_pump.run_once().await.unwrap();
         assert_eq!(versions().await, "a.py");
+    }
+
+    /// A stream's base — its HEAD's files it never changed — is indexed
+    /// when it changes: a committed file with no snapshot row has its
+    /// symbols in the stream's index.
+    #[tokio::test]
+    async fn a_streams_base_is_indexed_when_it_changes() {
+        let (svc, dir, primary) = fixture().await;
+        std::fs::write(dir.path().join("base.py"), "def from_head(): pass\n").unwrap();
+        crate::test_fixtures::commit_all(dir.path(), "base");
+        assert!(crate::stream_base::reconcile(&svc, primary).await.unwrap());
+        svc.event_pump.run_once().await.unwrap();
+        assert_eq!(
+            rows(
+                &svc,
+                "SELECT uri, snapshot_id FROM v_symbol WHERE path = 'base.py'"
+            )
+            .await,
+            serde_json::json!([["oxplow:oxplow/symbol?path=base.py&symbol=from_head", null]])
+        );
     }
 
     /// With "Track changes only" the file is read from the working tree,

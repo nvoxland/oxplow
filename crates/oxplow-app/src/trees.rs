@@ -129,7 +129,7 @@ impl Trees {
         }
     }
 
-    fn filter(&self, ws: &Path) -> WorkspaceFilter {
+    pub(crate) fn filter(&self, ws: &Path) -> WorkspaceFilter {
         let cfg = self.config.read().unwrap_or_else(|e| e.into_inner());
         WorkspaceFilter::for_project(ws, &cfg.generated.exclude, &cfg.generated.include)
     }

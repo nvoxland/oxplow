@@ -191,6 +191,8 @@ pub async fn run_boot_orchestration(
     // The event pump: delivers the log to its consumers (page_ref
     // projections first); catches up on anything logged while down.
     crate::indexer::register(state);
+    // Each stream's base (its HEAD tree), before what reads it.
+    crate::stream_base::register(state);
     crate::symbol_collector::register(state);
     // A stream's working tree, re-analyzed as it moves (P7.B4).
     crate::change_reactor::register(state);

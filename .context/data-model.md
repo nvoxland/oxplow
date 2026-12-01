@@ -823,8 +823,7 @@ draft of this doc described a single `snapshot_entry` table with a
   `(stream_id, name)`), `content_hash` falls back to an `oxplow` row's
   address, and `(path, content_hash)` is indexed: a fact about current
   code stored once per file version joins to it there. `v_tree_file` is
-  its live rows. A sparse worktree's rows hold only the files it touched
-  (below), so its tree is incomplete there too.
+  its live rows; a stream's whole current tree adds its base (below).
 - **`snapshot.tree_hash`** (V96) — whole-tree identity: the xxh3-128 of
   the sorted manifest `path \0 identity \n` of the reconstructed tree
   (`oxplow_db::snapshot_tree::manifest_hash`), set by every capture. Equal
@@ -1160,6 +1159,35 @@ is clean against HEAD records nothing. It has no history here, and nothing chang
 A row for each would be its whole tree "added" to a request's change. When git's stat can't vouch for it (every file of a fresh worktree was written in the
 same second as its index), the bytes are compared with HEAD first. A file with a
 row, an offline edit and a new file record as anywhere else.
+
+**A stream's base** (V99, `SqliteTreeBaseStore`, `crates/oxplow-app/src/stream_base.rs`).
+A worktree's takes record only what changed in it, and worktrees of one repository
+are mostly the same code, so none stores its whole tree. A stream's current tree
+(`v_tree_file`) is three layers, the first that has a path deciding:
+
+1. its own snapshot rows (`file_snapshot_latest`; a tombstone hides the file);
+2. its HEAD's **difference** from its reference (`stream_base_file`: a file HEAD has
+   otherwise, or NULL for one it hasn't);
+3. the **reference tree** (`tree_ref`, `tree_ref_file`): one commit's files, flattened
+   and stored once, shared by every stream whose HEAD is near it.
+
+`stream_base` holds each stream's HEAD commit and reference. A git object's content
+hash is in `git_blob_hash`, hashed once whichever stream asks
+(`SqliteSnapshotStore::git_content_hashes`), so a HEAD file joins what was parsed from
+the same bytes anywhere. The `tree.base` consumer reconciles a stream's base when its
+HEAD moves (`vcs.head.moved`) and on the first take of a stream with none; boot
+reconciles every live stream. It takes the reference with the smallest difference;
+when even that is more than a quarter of the tree (and more than 64 paths), the HEAD
+becomes a reference of its own. References no base is on are deleted. A changed base
+logs `stream.base_changed@1 { stream, commit, reference, difference }`; the symbol
+collector parses the files it brings. Measured here: worktrees differ from main by
+285 and 857 of 3,417 paths; one 1,577 commits behind by 3,764, so it gets its own
+reference. An archived stream, or a worktree with no commit, has no base.
+
+SQLite pushes a constant (`WHERE stream_id = ?`, `path = ?`) into the layered view's
+arms, but not a value from another row of the query. So a read joins the view (the
+stream's tree is built once per query), and a lookup per row reads the layers itself
+(`code_relation.sql`).
 
 **A take costs what changed.** It reads the latest row of only the paths it
 looks at (`latest_stat_for_paths`), and a rescan of a directory only those under

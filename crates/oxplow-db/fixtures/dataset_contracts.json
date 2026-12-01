@@ -13884,6 +13884,86 @@
         }
       ],
       "key": []
+    },
+    "6": {
+      "columns": [
+        {
+          "name": "uri",
+          "type": "TEXT",
+          "doc": "`oxplow:oxplow/symbol?path=<path>&symbol=<id>`, the current symbol (no revision; pin one with `@snap:<id>` / `@git:<sha>`). The id is the containers and the name joined by `::` (`Parser::parse`, `<Parser as Display>::fmt`), the parameter types in languages that overload by them (`Parser::parse(String,int)`), and `~n` for the nth same id in a file (`main~2`). Unique per stream."
+        },
+        {
+          "name": "snapshot_id",
+          "type": "INTEGER",
+          "doc": "The snapshot that recorded the file's current version in this stream; NULL for a file as the stream's HEAD commit has it (one it never changed)."
+        },
+        {
+          "name": "stream_id",
+          "type": "INTEGER",
+          "doc": "The stream (v_stream.id)."
+        },
+        {
+          "name": "path",
+          "type": "TEXT",
+          "doc": "Workspace-relative file."
+        },
+        {
+          "name": "name",
+          "type": "TEXT",
+          "doc": "The symbol's own name."
+        },
+        {
+          "name": "kind",
+          "type": "TEXT",
+          "doc": "`function`, `method`, `constructor`, `class`, `struct`, `enum`, `enum_member`, `interface`, `trait`, `type`, `field`, `constant`, `variable`, `module`, `namespace` or `macro` — one vocabulary for every language."
+        },
+        {
+          "name": "container",
+          "type": "TEXT",
+          "doc": "What it's inside, `::`-joined (`Parser`, `acme::Parser`); NULL at top level."
+        },
+        {
+          "name": "signature",
+          "type": "TEXT",
+          "doc": "Its parameter types (or dispatch value) as written, without parentheses, in languages that tell overloads apart by them; NULL otherwise."
+        },
+        {
+          "name": "language",
+          "type": "TEXT",
+          "doc": "Its language (`rust`, `typescript`, …)."
+        },
+        {
+          "name": "line",
+          "type": "INTEGER",
+          "doc": "Where its name is (what to jump to), 1-based."
+        },
+        {
+          "name": "col",
+          "type": "INTEGER",
+          "doc": "1-based."
+        },
+        {
+          "name": "start_line",
+          "type": "INTEGER",
+          "doc": "Where the whole definition starts, 1-based."
+        },
+        {
+          "name": "start_col",
+          "type": "INTEGER",
+          "doc": "1-based."
+        },
+        {
+          "name": "end_line",
+          "type": "INTEGER",
+          "doc": "Where the whole definition ends (its body included), 1-based: the lines `start_line`..`end_line` are the symbol."
+        },
+        {
+          "name": "end_col",
+          "type": "INTEGER",
+          "doc": "1-based, exclusive."
+        }
+      ],
+      "key": []
     }
   },
   "symbol_capture": {
@@ -41093,6 +41173,76 @@
           "name": "snapshot_id",
           "type": "INTEGER",
           "doc": "The snapshot that recorded the file's current version in this stream."
+        },
+        {
+          "name": "path",
+          "type": "TEXT",
+          "doc": "Workspace-relative file the relation is written in."
+        },
+        {
+          "name": "language",
+          "type": "TEXT",
+          "doc": "The file's language (`rust`, `typescript`, …)."
+        },
+        {
+          "name": "kind",
+          "type": "TEXT",
+          "doc": "`import` (the file names another module or file it uses), `implements` (a type implements a trait or interface) or `extends` (a class or interface extends another)."
+        },
+        {
+          "name": "from_symbol",
+          "type": "TEXT",
+          "doc": "For an import, the id of the definition it is written inside (`v_symbol.uri`'s `symbol`), NULL at file level (most imports); for implements and extends, the type that implements or extends, as its bare name (no path, no generics), not a symbol id."
+        },
+        {
+          "name": "target_name",
+          "type": "TEXT",
+          "doc": "What it names, as written: an import's module (`std::fs`, `./store`, `foo.bar`)."
+        },
+        {
+          "name": "target_path",
+          "type": "TEXT",
+          "doc": "The workspace file the target resolves to in this stream's current tree; NULL when it isn't found or is outside the workspace."
+        },
+        {
+          "name": "target_symbol",
+          "type": "TEXT",
+          "doc": "For implements and extends, the `v_symbol.uri` of the type the target was found by name as; NULL for an import."
+        },
+        {
+          "name": "line",
+          "type": "INTEGER",
+          "doc": "Where the relation is written, 1-based."
+        },
+        {
+          "name": "end_line",
+          "type": "INTEGER",
+          "doc": "Where it ends, 1-based."
+        },
+        {
+          "name": "certainty",
+          "type": "TEXT",
+          "doc": "How sure the target is: an import is `exact` (resolved to `target_path`), `unresolved` (it may name workspace files, none are there) or `external` (nothing in the workspace to look for); an implements or extends target is `name` (one trait or interface of that name in the same language — for extends also a class), `ambiguous` (several; `target_path` is the first by path) or `external` (none). A reader shows all but `exact` as approximate."
+        },
+        {
+          "name": "raw",
+          "type": "TEXT",
+          "doc": "An import's declaration as written; NULL for implements and extends."
+        }
+      ],
+      "key": []
+    },
+    "5": {
+      "columns": [
+        {
+          "name": "stream_id",
+          "type": "INTEGER",
+          "doc": "The stream (v_stream.id)."
+        },
+        {
+          "name": "snapshot_id",
+          "type": "INTEGER",
+          "doc": "The snapshot that recorded the file's current version in this stream; NULL for a file as the stream's HEAD commit has it."
         },
         {
           "name": "path",
