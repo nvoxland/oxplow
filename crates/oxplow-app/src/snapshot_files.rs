@@ -186,8 +186,10 @@ impl SnapshotFiles {
         }
     }
 
-    /// Blob-store or VCS-object bytes, off the async runtime (it's file I/O).
-    async fn read_bytes(
+    /// A row's bytes by its storage and address (a blob-store hash or a VCS
+    /// object id), off the async runtime (it's file I/O): for a caller that
+    /// already holds the row, such as a stream's current tree.
+    pub async fn read_bytes(
         &self,
         storage: SnapshotStorage,
         hash: String,

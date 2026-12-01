@@ -2110,24 +2110,58 @@ impl SqliteSnapshotStore {
         self.set_git_content_hashes(hashed).await
     }
 
+    /// The content hash of each git object in `oids`, hashing what isn't
+    /// known yet and persisting it on every git row with that address
+    /// ([`Self::set_git_content_hashes`]). An object the hasher can't read
+    /// (gone after a history rewrite), or every one without a hasher, is
+    /// absent from the answer.
+    pub async fn git_content_hashes(
+        &self,
+        oids: Vec<String>,
+    ) -> Result<std::collections::HashMap<String, String>, DomainError> {
+        let Some(hasher) = self.content_hasher.clone() else {
+            return Ok(Default::default());
+        };
+        if oids.is_empty() {
+            return Ok(Default::default());
+        }
+        let hashed: Vec<(String, String)> = tokio::task::spawn_blocking(move || {
+            oids.into_iter()
+                .filter_map(|oid| hasher(&oid).map(|h| (oid, h)))
+                .collect()
+        })
+        .await
+        .map_err(|e| DomainError::Storage(format!("content hash task: {e}")))?;
+        let by_oid = hashed.iter().cloned().collect();
+        self.set_git_content_hashes(hashed).await?;
+        Ok(by_oid)
+    }
+
     /// Persist content hashes for git-backed rows, by OID. An OID names
     /// its bytes forever, so every row with that address gets the hash.
+    /// One statement for the whole set: `blob_hash` has no index, so a
+    /// statement per OID would read the log once per OID.
     async fn set_git_content_hashes(
         &self,
         hashed: Vec<(String, String)>,
     ) -> Result<(), DomainError> {
+        if hashed.is_empty() {
+            return Ok(());
+        }
+        let by_oid: std::collections::HashMap<String, String> = hashed.into_iter().collect();
+        let json = serde_json::to_string(&by_oid)
+            .map_err(|e| DomainError::Storage(format!("content hashes: {e}")))?;
         self.db
             .transaction(move |tx| {
-                let mut stmt = tx
-                    .prepare(
-                        "UPDATE file_snapshot SET content_hash = ?2
-                          WHERE storage = 'git' AND blob_hash = ?1 AND content_hash IS NULL",
-                    )
-                    .map_err(crate::database::map_sql_err)?;
-                for (oid, hash) in &hashed {
-                    stmt.execute(params![oid, hash])
-                        .map_err(crate::database::map_sql_err)?;
-                }
+                tx.execute(
+                    "UPDATE file_snapshot SET content_hash = m.value
+                       FROM json_each(?1) m
+                      WHERE file_snapshot.storage = 'git'
+                        AND file_snapshot.content_hash IS NULL
+                        AND file_snapshot.blob_hash = m.key",
+                    params![json],
+                )
+                .map_err(crate::database::map_sql_err)?;
                 Ok(())
             })
             .await
@@ -3121,8 +3155,16 @@ mod tests {
         assert_eq!(root["gone.txt"].storage, SnapshotStorage::Deleted);
     }
 
-    /// `(stream, path, storage, content hash, blob, row id)`.
-    type LatestRow = (i64, String, String, Option<String>, Option<String>, i64);
+    /// `(stream, path, storage, content hash, blob, row id, name:size:mtime:snapshot)`.
+    type LatestRow = (
+        i64,
+        String,
+        String,
+        Option<String>,
+        Option<String>,
+        i64,
+        String,
+    );
 
     /// The log's latest row per (stream, path), as `file_snapshot_latest` must hold
     /// it: `(stream, path, storage, content hash, blob, row id)`, sorted.
@@ -3132,7 +3174,10 @@ mod tests {
             .prepare(
                 "SELECT f.stream_id, f.path, f.storage,
                         coalesce(f.content_hash, CASE WHEN f.storage = 'oxplow' THEN f.blob_hash END),
-                        f.blob_hash, f.id
+                        f.blob_hash, f.id,
+                        substr(f.path, length(rtrim(f.path, replace(f.path, '/', ''))) + 1)
+                          || ':' || f.size_bytes || ':' || coalesce(f.mtime_ms, '-')
+                          || ':' || coalesce(f.snapshot_id, '-')
                  FROM file_snapshot f
                  JOIN (SELECT stream_id, path, max(id) AS id FROM file_snapshot GROUP BY stream_id, path) m
                    ON m.id = f.id
@@ -3147,6 +3192,7 @@ mod tests {
                 r.get(3)?,
                 r.get(4)?,
                 r.get(5)?,
+                r.get(6)?,
             ))
         })
         .unwrap()
@@ -3158,7 +3204,9 @@ mod tests {
         let conn = db.conn().unwrap();
         let mut stmt = conn
             .prepare(
-                "SELECT stream_id, path, storage, content_hash, blob_hash, file_snapshot_id
+                "SELECT stream_id, path, storage, content_hash, blob_hash, file_snapshot_id,
+                        name || ':' || size_bytes || ':' || coalesce(mtime_ms, '-')
+                          || ':' || coalesce(snapshot_id, '-')
                  FROM file_snapshot_latest ORDER BY 1, 2",
             )
             .unwrap();
@@ -3170,6 +3218,7 @@ mod tests {
                 r.get(3)?,
                 r.get(4)?,
                 r.get(5)?,
+                r.get(6)?,
             ))
         })
         .unwrap()
@@ -3679,6 +3728,9 @@ mod tests {
         assert_eq!(count(&db, "SELECT count(*) FROM snapshot"), 1);
         assert_eq!(count(&db, "SELECT count(*) FROM file_snapshot"), 1);
         assert_eq!(count(&db, "SELECT count(*) FROM snapshot_op"), 1);
+        // The dropped snapshot's rows went by cascade: the latest table
+        // is back to the base's row.
+        assert_eq!(latest_table(&db), log_latest(&db));
         // Nobody waits on these requests: no event either.
         assert_eq!(events(&db, "snapshot.taken").len(), 1);
         // Nor does a `git_refs` take that found nothing: a move of HEAD is

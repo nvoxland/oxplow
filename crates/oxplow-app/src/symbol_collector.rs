@@ -1,23 +1,25 @@
-//! The symbol collector (`.context/language-support.md` "Symbols"): the
+//! The symbol collector (`.context/language-support.md` "The index"): the
 //! `symbols.collect` pump consumer on `snapshot.taken` (registered after
-//! `search.index`). For each file a snapshot changed in a supported
-//! language, it reads the file as the snapshot captured it, extracts its
-//! definitions with oxplow's own tree-sitter queries
-//! (`oxplow_code_metrics::extract`) and restates the file in `symbol`
-//! (`v_symbol`); a deleted file drops out. No language server is involved.
-//! A snapshot that kept no contents ("Track changes only") is read from the
-//! working tree instead. Each snapshot's coverage is a `symbol_capture` row
-//! (`v_symbol_capture`). At boot, an empty index is filled from each
-//! stream's latest snapshot ([`backfill`]).
+//! `search.index`). The index is stored once per file version — a path and
+//! the content hash its snapshot row already carries — so for each file a
+//! snapshot changed in a supported language, a version another stream (or
+//! an earlier snapshot) already parsed is neither read nor parsed again.
+//! Otherwise it reads the file as the snapshot captured it and extracts its
+//! definitions and relations with oxplow's own tree-sitter queries
+//! (`oxplow_code_metrics::extract`). A snapshot that kept no contents
+//! ("Track changes only") is read from the working tree, and only when its
+//! bytes are still the ones the snapshot hashed. Versions no live tree
+//! names any more are pruned. Each snapshot's coverage is a
+//! `symbol_capture` row (`v_symbol_capture`). At boot, [`backfill`] parses
+//! every version the live trees name that isn't stored.
 
-use std::path::PathBuf;
 use std::sync::{Arc, Weak};
 
-use oxplow_db::{FileSymbols, RelationRow, SnapshotStorage, SymbolCapture, SymbolRow};
+use oxplow_db::{FileVersion, RelationRow, SnapshotStorage, SymbolCapture, SymbolRow};
 use oxplow_domain::stores::StreamStore;
-use oxplow_domain::vcs::Revision;
 use oxplow_domain::{DomainError, StoredEvent, StreamId};
 
+use crate::blob_store::BlobStore;
 use crate::event_pump::AsyncEventConsumer;
 use crate::Services;
 
@@ -41,7 +43,7 @@ impl AsyncEventConsumer for SymbolCollector {
     }
 
     fn handles(&self, event_type: &str) -> bool {
-        event_type == "snapshot.taken"
+        event_type == "snapshot.taken" || event_type == "stream.archived"
     }
 
     async fn handle(&self, event: &StoredEvent) -> Result<(), DomainError> {
@@ -49,6 +51,11 @@ impl AsyncEventConsumer for SymbolCollector {
             return Err(DomainError::Busy("services are shutting down".into()));
         };
         let payload = &event.envelope.payload;
+        // An archived stream's tree names nothing any more: the versions
+        // only it had go.
+        if event.envelope.event_type == "stream.archived" {
+            return svc.symbol_store.prune(None).await.map(|_| ());
+        }
         if payload["unchanged"].as_bool() == Some(true) {
             return Ok(());
         }
@@ -59,283 +66,207 @@ impl AsyncEventConsumer for SymbolCollector {
         let (Some(stream), Some(snapshot)) = (stream, snapshot) else {
             return Ok(());
         };
-        collect(&svc, stream, snapshot).await
+        collect(&svc, stream, snapshot).await.map(|_| ())
     }
 }
 
-/// Collect `snapshot`'s changed files' symbols for `stream`.
-pub async fn collect(svc: &Services, stream: StreamId, snapshot: i64) -> Result<(), DomainError> {
+/// A file to collect: its path, the content hash that keys its version,
+/// and where its bytes are.
+struct Wanted {
+    path: String,
+    hash: Option<String>,
+    storage: SnapshotStorage,
+    address: Option<String>,
+}
+
+/// Collect the files `snapshot` changed for `stream`: store a version for
+/// each one not stored yet, record the capture, and prune the versions of
+/// those paths no live tree names any more. Returns how many files were
+/// parsed.
+pub async fn collect(
+    svc: &Services,
+    stream: StreamId,
+    snapshot: i64,
+) -> Result<usize, DomainError> {
     let mut changed = svc.snapshot_store.list_files_for_snapshot(snapshot).await?;
     changed.sort_by(|a, b| a.path.cmp(&b.path));
+    let languages = svc.languages.current();
+    let paths: Vec<String> = changed.iter().map(|f| f.path.clone()).collect();
+    let wanted: Vec<Wanted> = changed
+        .into_iter()
+        .filter(|f| f.storage != SnapshotStorage::Deleted && languages.for_path(&f.path).is_some())
+        .map(|f| Wanted {
+            hash: f.content_hash.or_else(|| {
+                (f.storage == SnapshotStorage::Oxplow)
+                    .then(|| f.blob_hash.clone())
+                    .flatten()
+            }),
+            path: f.path,
+            storage: f.storage,
+            address: f.blob_hash,
+        })
+        .collect();
+    let (versions, capture) = parse_unknown(svc, stream, &languages, wanted).await?;
+    let parsed = versions.len();
+    svc.symbol_store.record_versions(versions).await?;
+    if capture != SymbolCapture::default() {
+        svc.symbol_store
+            .record_capture(stream.value(), snapshot, capture)
+            .await?;
+    }
+    // An edit or a deletion leaves the path's earlier version unnamed,
+    // unless another stream still has it.
+    svc.symbol_store.prune(Some(paths)).await?;
+    Ok(parsed)
+}
+
+/// Key each of `wanted` by its content hash (hashing a git object not
+/// hashed yet, once, persisted), and parse those with no version stored.
+/// A file that can't be read, or whose working-tree bytes no longer match
+/// the hash when the snapshot kept no contents, is counted as failed.
+async fn parse_unknown(
+    svc: &Services,
+    stream: StreamId,
+    languages: &oxplow_code_metrics::Languages,
+    mut wanted: Vec<Wanted>,
+) -> Result<(Vec<FileVersion>, SymbolCapture), DomainError> {
+    let mut capture = SymbolCapture::default();
+    let oids: Vec<String> = wanted
+        .iter()
+        .filter(|w| w.hash.is_none() && w.storage == SnapshotStorage::Git)
+        .filter_map(|w| w.address.clone())
+        .collect();
+    if !oids.is_empty() {
+        let hashed = svc.snapshot_store.git_content_hashes(oids).await?;
+        for w in wanted.iter_mut().filter(|w| w.hash.is_none()) {
+            w.hash = w.address.as_ref().and_then(|a| hashed.get(a).cloned());
+        }
+    }
+    let keys: Vec<(String, String)> = wanted
+        .iter()
+        .filter_map(|w| Some((w.path.clone(), w.hash.clone()?)))
+        .collect();
+    let known = svc.symbol_store.known_versions(keys).await?;
     let keeps_contents = svc.snapshot_captures.no_contents_reason().is_none();
     let files_api = svc.snapshot_files();
-    let mut files = Vec::new();
-    let mut capture = SymbolCapture::default();
-    let languages = svc.languages.current();
-    for file in changed {
-        // A deleted file drops out whatever its language: one whose pack is
-        // off now still has the rows it was indexed with.
-        if file.storage == SnapshotStorage::Deleted {
-            files.push(FileSymbols {
-                language: languages
-                    .for_path(&file.path)
-                    .map(|l| l.name().to_string())
-                    .unwrap_or_default(),
-                path: file.path,
-                rows: None,
-                relations: Vec::new(),
-            });
-            continue;
-        }
-        let Some(language) = languages.for_path(&file.path) else {
+    let mut texts = Vec::new();
+    for w in wanted {
+        // No hash (an oversize file, a git object that is gone): nothing to
+        // key a version by.
+        let Some(hash) = w.hash else {
+            capture.files_failed += 1;
             continue;
         };
+        if known.contains(&(w.path.clone(), hash.clone())) {
+            capture.files_collected += 1;
+            continue;
+        }
         let bytes = if keeps_contents {
-            files_api
-                .read_file_at_snapshot(snapshot, &file.path)
-                .await
-                .ok()
-                .flatten()
+            match w.address {
+                Some(address) => files_api.read_bytes(w.storage, address).await.ok(),
+                None => None,
+            }
         } else {
+            // The worktree may have moved on since the snapshot: a version
+            // is only ever what the snapshot hashed.
             svc.workspace_files
-                .read(Some(&stream.to_string()), file.path.clone())
+                .read(Some(&stream.to_string()), w.path.clone())
                 .await
                 .ok()
                 .map(|f| f.content.into_bytes())
+                .filter(|b| BlobStore::hash(b) == hash)
         };
         match bytes.and_then(|b| String::from_utf8(b).ok()) {
             Some(text) => {
                 capture.files_collected += 1;
-                files.push(file_symbols(&file.path, &text, language));
+                texts.push((w.path, hash, text));
             }
             None => capture.files_failed += 1,
         }
     }
-    if files.is_empty() && capture == SymbolCapture::default() {
-        return Ok(());
-    }
-    svc.symbol_store
-        .record(stream.value(), snapshot, files, capture)
-        .await?;
-    resolve_relations(svc, stream).await
+    // Parsing is CPU work: off the async threads.
+    let languages = languages.clone();
+    let versions = tokio::task::spawn_blocking(move || {
+        texts
+            .into_iter()
+            .filter_map(|(path, hash, text)| {
+                let language = languages.for_path(&path)?;
+                Some(file_version(&path, hash, &text, language))
+            })
+            .collect()
+    })
+    .await
+    .map_err(|e| DomainError::Invalid(format!("the symbol parse stopped: {e}")))?;
+    Ok((versions, capture))
 }
 
-/// Resolve `stream`'s relations against what it holds now: an import to the
-/// first of its candidate files the stream has (any file, not only one with
-/// definitions), else a file ending as its suffix says (another crate's
-/// `/<name>/src/lib.rs`); an implements or extends relation to the stream's
-/// trait or interface (extends: class, interface or trait) of its name in
-/// the same language (`name` for one, `ambiguous` for several, `external`
-/// for none). Run after each snapshot's
-/// collection and after a backfill, so a target added or removed since a
-/// file was read is right; only the relations whose result changed are
-/// written.
-pub async fn resolve_relations(svc: &Services, stream: StreamId) -> Result<(), DomainError> {
-    let rows = svc.symbol_store.relation_targets(stream.value()).await?;
-    if rows.is_empty() {
-        return Ok(());
-    }
-    let files: std::collections::HashSet<String> = svc
-        .snapshot_store
-        .latest_stat_per_path(stream)
-        .await?
-        .into_iter()
-        .filter(|(_, s)| s.storage != SnapshotStorage::Deleted)
-        .map(|(p, _)| p)
-        .collect();
-    // Each crate root by the path ending a suffix names (`/name/src/lib.rs`),
-    // the first by path when two folders share a name.
-    let mut sorted: Vec<&String> = files.iter().collect();
-    sorted.sort();
-    let mut roots: std::collections::HashMap<String, String> = Default::default();
-    for p in sorted {
-        if let Some(dir) = p.strip_suffix("/src/lib.rs") {
-            let name = dir.rsplit('/').next().unwrap_or(dir);
-            roots
-                .entry(format!("/{name}/src/lib.rs"))
-                .or_insert_with(|| p.clone());
-        }
-    }
-    // Traits, interfaces and classes by (language, name), by path.
-    type Named = std::collections::HashMap<(String, String), Vec<(String, String, String)>>;
-    let mut types: Named = Default::default();
-    for (name, kind, language, path, uri) in svc.symbol_store.type_names(stream.value()).await? {
-        types
-            .entry((language, name))
-            .or_default()
-            .push((kind, path, uri));
-    }
-    // The stream's worktree, for a candidate the snapshot log doesn't keep;
-    // each path looked at once a pass.
-    let root = crate::change_analysis::stream_root(&svc.worktrees, stream.value()).await;
-    let mut seen: std::collections::HashMap<String, bool> = Default::default();
-    let mut on_disk = |path: &String| {
-        *seen
-            .entry(path.clone())
-            .or_insert_with(|| root.join(path).is_file())
-    };
-    let mut changed = Vec::new();
-    for r in rows {
-        let found: (Option<String>, Option<String>, &str) = if r.kind == "import" {
-            match r
-                .candidates
-                .iter()
-                .find(|c| files.contains(*c))
-                .cloned()
-                // A file the snapshot log doesn't keep (generated, ignored)
-                // that the worktree has.
-                .or_else(|| r.candidates.iter().find(|c| on_disk(c)).cloned())
-                .or_else(|| {
-                    r.candidate_suffix
-                        .as_ref()
-                        .and_then(|s| roots.get(s).cloned())
-                }) {
-                Some(path) => (Some(path), None, "exact"),
-                // Nothing to look for: what collection decided stands
-                // (`external` by the pack's rule, `unresolved` with no rule).
-                None if r.candidates.is_empty() && r.candidate_suffix.is_none() => {
-                    (None, None, r.certainty.as_str())
-                }
-                // A name another crate could have: no local module and no
-                // workspace crate folder of it, so a dependency outside.
-                None if r.candidate_suffix.is_some() => (None, None, "external"),
-                None => (None, None, "unresolved"),
-            }
-        } else {
-            // A trait or an interface is implemented; a class, an interface
-            // or a trait is extended; in the relation's own language.
-            let kinds: &[&str] = if r.kind == "implements" {
-                &["trait", "interface"]
-            } else {
-                &["class", "interface", "trait"]
-            };
-            let found: Vec<&(String, String, String)> = r
-                .candidate_name
-                .as_ref()
-                .and_then(|n| types.get(&(r.language.clone(), n.clone())))
-                .map(|all| {
-                    all.iter()
-                        .filter(|(k, _, _)| kinds.contains(&k.as_str()))
-                        .collect()
-                })
-                .unwrap_or_default();
-            match found.first() {
-                None => (None, None, "external"),
-                Some((_, path, uri)) => (
-                    Some(path.clone()),
-                    Some(uri.clone()),
-                    if found.len() == 1 {
-                        "name"
-                    } else {
-                        "ambiguous"
-                    },
-                ),
-            }
-        };
-        if (found.0.as_ref(), found.1.as_ref(), found.2)
-            != (
-                r.target_path.as_ref(),
-                r.target_symbol.as_ref(),
-                r.certainty.as_str(),
-            )
-        {
-            changed.push((r.id, found.0, found.1, found.2.to_string()));
-        }
-    }
-    svc.symbol_store.set_relation_targets(changed).await
+/// What one pass reads from a file: part of each version's fingerprint, so
+/// a pass that reads more restates every version once.
+const INDEX_READS: &str = "definitions+imports+implements+module-items";
+
+/// What a version of `language`'s files is parsed with: the language's own
+/// fingerprint (its pack's declaration and files) and what a pass reads. A
+/// pack edited, turned off or on restates only its own files.
+fn language_fp(language: &oxplow_code_metrics::Language) -> String {
+    format!("{:016x}:{INDEX_READS}", language.fingerprint())
 }
 
-/// What the index was filled with: the language set, and what one pass
-/// reads from a file (its version), so a pass that reads more — relations
-/// beside definitions — restates every file once.
-const INDEX_READS: &str = "definitions+imports+implements+resolved-when-collected+module-items";
-
-fn index_fingerprint(languages: &oxplow_code_metrics::Languages) -> String {
-    format!("{:016x}:{INDEX_READS}", languages.fingerprint())
-}
-
-/// Bring the index in line with the language set: when the index is empty
-/// (a new database, one a migration cleared) or was filled with another set
-/// (a pack turned on or off, a language edited, possibly while oxplow was
-/// off), drop the symbols of languages no longer in it and restate every
-/// file of a parseable language from each live stream's latest snapshot.
-/// Boot runs it, and so does each activation that changes the set.
+/// Bring the index in line with the language set and the live trees: drop
+/// the versions of languages no longer in the set or parsed with another
+/// fingerprint, parse every file a live stream's current tree names that
+/// has no version (a new database, a pack changed while oxplow was off, a
+/// stream whose collection was missed), then prune what no tree names.
+/// Boot runs it, and so does each activation that changes the set. Returns
+/// how many files were parsed.
 pub async fn backfill(svc: &Services) -> Result<usize, DomainError> {
     // One at a time; the set is read after the wait, so a restate that queued
     // behind another starts from the set as it stands then.
     let _one_at_a_time = svc.symbol_backfill.lock().await;
     let languages = svc.languages.current();
-    let fingerprint = index_fingerprint(&languages);
-    let empty = svc.symbol_store.is_empty().await?;
-    let indexed = svc.symbol_store.indexed_languages().await?;
-    if !empty && indexed.as_deref() == Some(fingerprint.as_str()) {
-        return Ok(0);
-    }
-    let ids: Vec<String> = languages
+    let current: Vec<(String, String)> = languages
         .all()
         .iter()
         .filter(|l| l.analyzable())
-        .map(|l| l.name().to_string())
+        .map(|l| (l.name().to_string(), language_fp(l)))
         .collect();
-    svc.symbol_store.restate_languages(ids).await?;
-    let keeps_contents = svc.snapshot_captures.no_contents_reason().is_none();
-    let project_dir = svc.snapshot_files().project_dir;
-    let mut filled = 0;
+    svc.symbol_store.restate_languages(current).await?;
+    let mut parsed = 0;
     for stream in svc.stream_store.list().await? {
         if stream.archived_at.is_some() {
             continue;
         }
-        let Some(snapshot) = svc
-            .snapshot_store
-            .latest_snapshot_id_for_stream(stream.id)
+        let wanted: Vec<Wanted> = svc
+            .symbol_store
+            .unparsed_files(stream.id.value())
             .await?
-        else {
+            .into_iter()
+            .filter(|f| languages.for_path(&f.path).is_some())
+            .map(|f| Wanted {
+                storage: SnapshotStorage::from_db_str(&f.storage),
+                path: f.path,
+                hash: f.content_hash,
+                address: f.address,
+            })
+            .collect();
+        if wanted.is_empty() {
             continue;
-        };
-        let ws = match stream.worktree_path.as_str() {
-            "" => project_dir.clone(),
-            p => PathBuf::from(p),
-        };
-        let rev = if keeps_contents {
-            Revision::Snapshot(snapshot)
-        } else {
-            Revision::Working
-        };
-        let supported = |p: &str| languages.for_path(p).is_some();
-        let corpus = svc.trees.corpus(&ws, &rev, supported).await?;
-        // Parsing is CPU work over every file: off the async threads.
-        let parse_with = languages.clone();
-        let files: Vec<FileSymbols> = tokio::task::spawn_blocking(move || {
-            corpus
-                .iter()
-                .filter_map(|(path, text)| {
-                    let language = parse_with.for_path(path)?;
-                    Some(file_symbols(path, text, language))
-                })
-                .collect()
-        })
-        .await
-        .map_err(|e| DomainError::Invalid(format!("the symbol parse stopped: {e}")))?;
-        let capture = SymbolCapture {
-            files_collected: files.len() as i64,
-            files_failed: 0,
-        };
-        // A snapshot newer than this one may have landed while it read: its
-        // own collection restated only the files it changed, so this stream's
-        // other files get their symbols from here. `record` keeps a newer
-        // snapshot's rows for a file it did restate.
-        filled += files.len();
-        svc.symbol_store
-            .record(stream.id.value(), snapshot, files, capture)
-            .await?;
-        resolve_relations(svc, stream.id).await?;
+        }
+        let (versions, _) = parse_unknown(svc, stream.id, &languages, wanted).await?;
+        parsed += versions.len();
+        svc.symbol_store.record_versions(versions).await?;
     }
-    // Every stream is restated: now the index is current for this set.
-    svc.symbol_store.mark_languages_indexed(fingerprint).await?;
-    Ok(filled)
+    svc.symbol_store.prune(None).await?;
+    Ok(parsed)
 }
 
-fn file_symbols(path: &str, text: &str, language: &oxplow_code_metrics::Language) -> FileSymbols {
+/// What parsing `text` (the version of `path` whose bytes hash to `hash`)
+/// gives: its definitions, and its relations with what each may name.
+fn file_version(
+    path: &str,
+    hash: String,
+    text: &str,
+    language: &oxplow_code_metrics::Language,
+) -> FileVersion {
     let defs = oxplow_code_metrics::extract_with_language(text, language);
     // The definition a line is inside: the innermost (latest-starting) one
     // whose lines hold it.
@@ -358,8 +289,6 @@ fn file_symbols(path: &str, text: &str, language: &oxplow_code_metrics::Language
             kind: "import".into(),
             from_symbol: inside(e.start_line),
             target_name: e.module,
-            target_path: None,
-            target_symbol: None,
             line: e.start_line.into(),
             end_line: e.end_line.into(),
             certainty: match &found {
@@ -374,7 +303,7 @@ fn file_symbols(path: &str, text: &str, language: &oxplow_code_metrics::Language
         .collect();
     // Implements and extends, as the pack's query captures them: from the
     // type (its name without generics), to the target found by name when
-    // the relations are resolved (`candidate_name`, its last path segment).
+    // read (`candidate_name`, its last path segment).
     let bare = |t: &str| t.split('<').next().unwrap_or(t).trim().to_string();
     let mut relations: Vec<RelationRow> = relations;
     relations.extend(
@@ -391,8 +320,6 @@ fn file_symbols(path: &str, text: &str, language: &oxplow_code_metrics::Language
                     kind: r.kind,
                     from_symbol: Some(bare(&r.source)),
                     target_name: r.target,
-                    target_path: None,
-                    target_symbol: None,
                     line: r.line.into(),
                     end_line: r.end_line.into(),
                     certainty: "unresolved".into(),
@@ -419,10 +346,12 @@ fn file_symbols(path: &str, text: &str, language: &oxplow_code_metrics::Language
             end_col: d.end_col.into(),
         })
         .collect();
-    FileSymbols {
+    FileVersion {
         path: path.into(),
+        content_hash: hash,
         language: language.name().into(),
-        rows: Some(rows),
+        language_fp: language_fp(language),
+        rows,
         relations,
     }
 }
@@ -446,6 +375,13 @@ mod tests {
     /// A snapshot capturing `files` (`None` content: deleted), announced as
     /// `snapshot.taken` and handled.
     async fn snapshot(svc: &Services, stream: StreamId, files: &[(&str, Option<&str>)]) -> i64 {
+        let snap = record(svc, stream, files).await;
+        announce(svc, stream, snap, files.len()).await;
+        snap
+    }
+
+    /// A snapshot capturing `files`, not announced.
+    async fn record(svc: &Services, stream: StreamId, files: &[(&str, Option<&str>)]) -> i64 {
         use oxplow_domain::Timestamp;
         let snap = svc.snapshot_store.create_snapshot(stream).await.unwrap();
         for (path, content) in files {
@@ -473,6 +409,11 @@ mod tests {
                 .await
                 .unwrap();
         }
+        snap
+    }
+
+    /// `snapshot.taken` for `snap`, handled.
+    async fn announce(svc: &Services, stream: StreamId, snap: i64, file_count: usize) {
         svc.event_log_store
             .append(oxplow_domain::Envelope::typed::<SnapshotTaken>(
                 "system:test",
@@ -482,7 +423,7 @@ mod tests {
                     parent: None,
                     trigger: oxplow_domain::snapshot::SnapshotTrigger::TurnEnd,
                     unchanged: false,
-                    file_count: files.len() as u32,
+                    file_count: file_count as u32,
                     elapsed_ms: 1,
                     budget_ms: None,
                     over_budget: false,
@@ -491,7 +432,25 @@ mod tests {
             .await
             .unwrap();
         svc.event_pump.run_once().await.unwrap();
-        snap
+    }
+
+    /// A worktree stream beside the primary, at `dir`.
+    async fn worktree_stream(svc: &Services, id: i64, dir: &std::path::Path) -> StreamId {
+        let path = dir.to_string_lossy().to_string();
+        svc.db
+            .transaction(move |tx| {
+                tx.execute(
+                    "INSERT INTO streams (id, kind, title, branch, branch_ref, branch_source,
+                                          worktree_path, created_at, updated_at)
+                     VALUES (?1, 'worktree', 'w', 'w', 'refs/heads/w', 'main', ?2, 'now', 'now')",
+                    rusqlite::params![id, path],
+                )
+                .map(|_| ())
+                .map_err(oxplow_db::map_sql_err)
+            })
+            .await
+            .unwrap();
+        StreamId::new(id)
     }
 
     async fn rows(svc: &Services, sql_text: &'static str) -> serde_json::Value {
@@ -574,16 +533,18 @@ mod tests {
         );
     }
 
-    /// An empty index is filled from each stream's latest snapshot; a
-    /// filled one is left alone.
+    /// An empty index is filled from each stream's current tree; a filled
+    /// one is left alone.
     #[tokio::test]
     async fn backfill_fills_an_empty_index_from_the_latest_snapshot() {
         let (svc, _dir, stream) = fixture().await;
         let snap = snapshot(&svc, stream, &[("a.py", Some(WIDGET))]).await;
         svc.db
             .transaction(|tx| {
-                tx.execute("DELETE FROM symbol", [])
-                    .map_err(oxplow_db::map_sql_err)
+                tx.execute_batch(
+                    "DELETE FROM code_def; DELETE FROM code_ref; DELETE FROM code_file;",
+                )
+                .map_err(oxplow_db::map_sql_err)
             })
             .await
             .unwrap();
@@ -632,11 +593,11 @@ mod tests {
         assert_eq!(backfill(&svc).await.unwrap(), 0);
     }
 
-    /// An index filled before relations were read (another fingerprint) is
-    /// restated once: its files' imports are stored, and the next backfill
-    /// has nothing to do.
+    /// A version parsed with another fingerprint (a pass that reads less, a
+    /// pack since edited) is restated once: its imports are stored, and the
+    /// next backfill has nothing to do.
     #[tokio::test]
-    async fn an_index_without_relations_is_restated_once() {
+    async fn a_version_with_another_fingerprint_is_restated_once() {
         let (svc, _dir, stream) = fixture().await;
         snapshot(
             &svc,
@@ -650,13 +611,13 @@ mod tests {
         let db = svc.db.clone();
         db.transaction(|tx| {
             tx.execute_batch(
-                "DELETE FROM code_relation; UPDATE symbol_index_state SET languages = 'before-relations';",
+                "DELETE FROM code_ref; UPDATE code_file SET language_fp = 'before-relations';",
             )
             .map_err(oxplow_db::map_sql_err)
         })
         .await
         .unwrap();
-        assert!(backfill(&svc).await.unwrap() > 0);
+        assert_eq!(backfill(&svc).await.unwrap(), 1);
         assert_eq!(
             rows(&svc, "SELECT target_name, certainty FROM v_code_relation WHERE path = 'a.py' ORDER BY line").await,
             serde_json::json!([["os", "unresolved"], ["pkg", "unresolved"]])
@@ -664,11 +625,10 @@ mod tests {
         assert_eq!(backfill(&svc).await.unwrap(), 0);
     }
 
-    /// The set is written as the index's only once every stream is restated:
-    /// a restate that fails (or is cut short by a quit) leaves the index not
-    /// current, and the next run restates again.
+    /// A backfill that fails stores nothing for the files it was parsing,
+    /// so the next run parses them again.
     #[tokio::test]
-    async fn a_failed_backfill_leaves_the_index_not_current() {
+    async fn a_failed_backfill_is_done_again() {
         let (svc, _dir, stream) = fixture().await;
         snapshot(&svc, stream, &[("a.py", Some(WIDGET))]).await;
         let sql = |sql: &'static str| {
@@ -679,29 +639,137 @@ mod tests {
                     .unwrap()
             }
         };
-        sql("DELETE FROM symbol; DELETE FROM symbol_index_state;").await;
-        sql("CREATE TRIGGER refuse_symbols BEFORE INSERT ON symbol BEGIN SELECT RAISE(ABORT, 'refused'); END;")
+        sql("DELETE FROM code_def; DELETE FROM code_ref; DELETE FROM code_file;").await;
+        sql("CREATE TRIGGER refuse_versions BEFORE INSERT ON code_file BEGIN SELECT RAISE(ABORT, 'refused'); END;")
             .await;
         assert!(backfill(&svc).await.is_err());
-        let fingerprint = index_fingerprint(&svc.languages.current());
-        assert_ne!(
-            svc.symbol_store
-                .indexed_languages()
-                .await
-                .unwrap()
-                .as_deref(),
-            Some(fingerprint.as_str()),
-            "a failed restate isn't recorded as done"
-        );
-        sql("DROP TRIGGER refuse_symbols;").await;
-        assert_eq!(backfill(&svc).await.unwrap(), 1, "it restates again");
+        sql("DROP TRIGGER refuse_versions;").await;
+        assert_eq!(backfill(&svc).await.unwrap(), 1, "it parses again");
+        assert_eq!(backfill(&svc).await.unwrap(), 0);
+    }
+
+    /// A stream whose files another stream already has parses none of them:
+    /// it reads the versions the other stream's collection stored. Its own
+    /// edit is parsed, and the old version stays while the first stream
+    /// still has it.
+    #[tokio::test]
+    async fn a_stream_with_the_same_files_parses_nothing() {
+        let (svc, dir, primary) = fixture().await;
+        snapshot(
+            &svc,
+            primary,
+            &[("a.py", Some(WIDGET)), ("b.py", Some(WIDGET))],
+        )
+        .await;
+        let other = worktree_stream(&svc, 2, dir.path()).await;
+        let snap = record(
+            &svc,
+            other,
+            &[("a.py", Some(WIDGET)), ("b.py", Some(WIDGET))],
+        )
+        .await;
+        assert_eq!(collect(&svc, other, snap).await.unwrap(), 0);
         assert_eq!(
-            svc.symbol_store
-                .indexed_languages()
+            rows(
+                &svc,
+                "SELECT stream_id, count(*) FROM v_symbol GROUP BY stream_id ORDER BY 1"
+            )
+            .await,
+            serde_json::json!([[1, 4], [2, 4]])
+        );
+        let edit = record(&svc, other, &[("a.py", Some("def go(): pass\n"))]).await;
+        assert_eq!(collect(&svc, other, edit).await.unwrap(), 1);
+        assert_eq!(
+            rows(
+                &svc,
+                "SELECT stream_id, uri FROM v_symbol WHERE path = 'a.py' ORDER BY 1, 2"
+            )
+            .await,
+            serde_json::json!([
+                [1, "oxplow:oxplow/symbol?path=a.py&symbol=Widget"],
+                [1, "oxplow:oxplow/symbol?path=a.py&symbol=Widget::spin"],
+                [2, "oxplow:oxplow/symbol?path=a.py&symbol=go"]
+            ])
+        );
+        let versions: i64 = svc
+            .db
+            .read(|tx| {
+                tx.query_row("SELECT count(*) FROM code_file", [], |r| r.get(0))
+                    .map_err(oxplow_db::map_sql_err)
+            })
+            .await
+            .unwrap();
+        assert_eq!(versions, 3, "a.py's first version stays: stream 1 has it");
+    }
+
+    /// Archiving a stream drops the versions only it had; one another
+    /// stream still has stays.
+    #[tokio::test]
+    async fn an_archived_streams_own_versions_go() {
+        let (svc, dir, primary) = fixture().await;
+        snapshot(&svc, primary, &[("a.py", Some(WIDGET))]).await;
+        let other = worktree_stream(&svc, 2, dir.path()).await;
+        snapshot(
+            &svc,
+            other,
+            &[("a.py", Some(WIDGET)), ("b.py", Some("def go(): pass\n"))],
+        )
+        .await;
+        let versions = || async {
+            svc.db
+                .read(|tx| {
+                    tx.query_row("SELECT group_concat(path, ',') FROM (SELECT path FROM code_file ORDER BY path)", [], |r| r.get::<_, String>(0))
+                        .map_err(oxplow_db::map_sql_err)
+                })
                 .await
                 .unwrap()
-                .as_deref(),
-            Some(fingerprint.as_str())
+        };
+        assert_eq!(versions().await, "a.py,b.py");
+        svc.stream_store.archive(&other).await.unwrap();
+        svc.event_log_store
+            .append(oxplow_domain::Envelope::typed::<
+                oxplow_domain::events::schema::StreamArchived,
+            >(
+                "system:test",
+                &oxplow_domain::events::schema::StreamArchivedV1 {
+                    stream: other.to_string(),
+                    threads: vec![],
+                },
+            ))
+            .await
+            .unwrap();
+        svc.event_pump.run_once().await.unwrap();
+        assert_eq!(versions().await, "a.py");
+    }
+
+    /// With "Track changes only" the file is read from the working tree,
+    /// and only when its bytes are the ones the snapshot hashed: a file
+    /// edited since is skipped (its next snapshot has it), so a version
+    /// never holds another content's symbols.
+    #[tokio::test]
+    async fn a_worktree_read_that_no_longer_matches_is_skipped() {
+        let (svc, dir, stream) = fixture().await;
+        svc.snapshot_captures
+            .set_content_policy(crate::snapshot_capture::ContentPolicy::HashesOnly);
+        std::fs::write(dir.path().join("a.py"), "def other(): pass\n").unwrap();
+        snapshot(&svc, stream, &[("a.py", Some(WIDGET))]).await;
+        assert_eq!(
+            rows(&svc, "SELECT count(*) FROM v_symbol").await,
+            serde_json::json!([[0]])
+        );
+        assert_eq!(
+            rows(
+                &svc,
+                "SELECT files_collected, files_failed FROM v_symbol_capture"
+            )
+            .await,
+            serde_json::json!([[0, 1]])
+        );
+        std::fs::write(dir.path().join("a.py"), WIDGET).unwrap();
+        snapshot(&svc, stream, &[("a.py", Some(WIDGET))]).await;
+        assert_eq!(
+            rows(&svc, "SELECT count(*) FROM v_symbol").await,
+            serde_json::json!([[2]])
         );
     }
 

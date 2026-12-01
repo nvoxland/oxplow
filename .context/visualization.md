@@ -48,7 +48,8 @@ nodes"), with a parsed example in the skill's `view-nodes.md`.
   runs (`data-model.md`, `work-tracking.md`) — the request summary's
   Timeline (`spans`) and Where its time went (`flame`).
 - **Code relations**: `v_code_relation`, what each stream's files import,
-  read with the symbol index and resolved to a workspace file when read
+  implement and extend, stored once per file version with the symbol index
+  and resolved against the reading stream's tree when read
   (`language-support.md` "Relations"). The Crate map is a `graph` of it.
 - **Anchors**: a loader's `anchors: <column>` resolves symbol and file-range
   URIs in the reader's worktree and says whether the code changed since its
@@ -72,7 +73,7 @@ has the view runs.
 ## Not yet built
 
 - A walkthrough step that highlights the matching mark in another node.
-- Relations beyond imports: implements and extends, then calls by name
+- Relations beyond imports, implements and extends: calls by name
   (approximate).
 - A `matrix` view (tests against runs).
 - Read-only pages that send the reader's choice back to the agent.

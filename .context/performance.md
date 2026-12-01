@@ -1809,3 +1809,30 @@ doesn't help): that CTE is computed for every change first. `v_change_fact`
 - `glob_match(glob, path)` cached only a constant glob; the review passes a
   column, so each row compiled it. It now keeps compiled globs by text (256 per
   thread).
+
+## Code structure by file version (measured 2026-12-01)
+
+The symbol index and code relations are stored once per file version and
+read per stream through `file_snapshot_latest` (`data-model.md` "Code
+structure by file version"). Measured read-only on this repository's live
+rows (3 streams), replicated in memory (scripts kept locally):
+
+- **Storage.** The 3 streams held 4,593 parsed file rows but 1,954 distinct
+  `(path, content)`. At 12 streams: ~261 MB stored per stream (symbols 187
+  MB with indexes, relations 75 MB) against ~34 MB by version, which grows
+  with distinct code, not with worktrees.
+- **Reads, at 12 and 24 streams alike** (the view SQL as shipped): one
+  file 0.04 ms, by uri 0.02 ms, by name 0.3 ms, a stream's whole index
+  (Hotspots) 4–5 ms, a stream's relations resolved when read 60–66 ms.
+- **A stream's tree from the log** (latest row per path over 66,327
+  history rows for 3,416 files) took 225 ms and grew with history; that is
+  why `file_snapshot_latest` exists. Its V97 backfill took 0.17–0.48 s on
+  the live log.
+- **The crate-root lookup** walked the stream's key in path order (`min`
+  and `ORDER BY path` match the key) until it named
+  `idx_file_snapshot_latest_name`: the live database has no `sqlite_stat1`,
+  and with statistics SQLite picks the name index by itself.
+- **The projection's triggers** cost a take about 2× on its row writes
+  (synthetic 200k-row first sweep: 0.71 → 1.67 s; 20k-path take 0.09 →
+  0.18 s). The update trigger fires only for the projected columns, so a
+  take's own change-time and git-id updates don't rewrite it.

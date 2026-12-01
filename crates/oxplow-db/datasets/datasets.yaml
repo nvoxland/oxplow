@@ -1308,7 +1308,7 @@ datasets:
     - { not_null: path }
 - name: tree_file
   version: 1
-  description: "Each stream's current files as its latest snapshot recorded them: one row per file that exists, with the identity of its bytes. Kept as snapshots are taken, so reading a stream's whole tree costs its files, not its history. What a fact about current code (definitions, relations) joins to by (`path`, `content_hash`): equal hashes are equal bytes in any stream. For the files on disk now, with folders and change status, read `v_file`; for every version a file had, `v_snapshot_file`."
+  description: "Each stream's current files as its latest snapshot recorded them: one row per file it has recorded and not deleted, with the identity of its bytes. The primary stream records its whole tree; a worktree stream records only the files it changed (a file still as its HEAD has it may have no row). Kept as snapshots are taken, so reading a stream's whole tree costs its files, not its history. What a fact about current code (definitions, relations) joins to by (`path`, `content_hash`): equal hashes are equal bytes in any stream. For the files on disk now, with folders and change status, read `v_file`; for every version a file had, `v_snapshot_file`."
   fields:
     - { name: "stream_id", type: "INTEGER", doc: "The stream whose worktree it is in (v_stream.id)." }
     - { name: "path", type: "TEXT", doc: "Repo-relative file path." }
@@ -1378,11 +1378,11 @@ datasets:
     - { not_null: uri }
     - { unique: uri }
 - name: symbol
-  version: 4
-  description: "What each stream's files define — functions, methods, types, fields, constants, modules — as oxplow's own tree-sitter extraction reads them (every supported language, no language server needed): the current tree, restated per changed file at each snapshot. `v_symbol_capture` says what each snapshot's collection covered."
+  version: 5
+  description: "What each live stream's files define — functions, methods, types, fields, constants, modules — as oxplow's own tree-sitter extraction reads them (every supported language, no language server needed): the stream's current tree (`v_tree_file`), each file read once per version of its content and shared by every stream that has that version. A file edited since its last parse has no rows until it is parsed (moments after its snapshot). `v_symbol_capture` says what each snapshot's collection covered. (v5: archived streams are left out.)"
   fields:
     - { name: "uri", type: "TEXT", doc: "`oxplow:oxplow/symbol?path=<path>&symbol=<id>`, the current symbol (no revision; pin one with `@snap:<id>` / `@git:<sha>`). The id is the containers and the name joined by `::` (`Parser::parse`, `<Parser as Display>::fmt`), the parameter types in languages that overload by them (`Parser::parse(String,int)`), and `~n` for the nth same id in a file (`main~2`). Unique per stream." }
-    - { name: "snapshot_id", type: "INTEGER", doc: "The snapshot the file's symbols were read at." }
+    - { name: "snapshot_id", type: "INTEGER", doc: "The snapshot that recorded the file's current version in this stream." }
     - { name: "stream_id", type: "INTEGER", doc: "The stream (v_stream.id)." }
     - { name: "path", type: "TEXT", doc: "Workspace-relative file." }
     - { name: "name", type: "TEXT", doc: "The symbol's own name." }
@@ -1401,17 +1401,17 @@ datasets:
     - { not_null: name }
     - { sql: "SELECT 1 FROM v_symbol GROUP BY stream_id, uri HAVING count(*) > 1" }
 - name: code_relation
-  version: 3
-  description: "Relations between code elements in each stream's files, read by oxplow's own tree-sitter extraction in the same pass as `v_symbol` and restated per changed file at each snapshot: what each file imports, and what each type implements or extends. Targets are resolved after each snapshot against the stream's current files and types. A page draws a graph or a walkthrough from these rows, never from edges an agent wrote."
+  version: 4
+  description: "Relations between code elements in each live stream's files, read by oxplow's own tree-sitter extraction in the same pass as `v_symbol`, once per version of a file's content: what each file imports, and what each type implements or extends. Targets are resolved when read, against the reading stream's current files (`v_tree_file`) and types, so a target added or removed shows at once. A file the snapshot doesn't keep (generated, ignored) is never a target. A page draws a graph or a walkthrough from these rows, never from edges an agent wrote. (v4: resolved when read; archived streams left out.)"
   fields:
     - { name: "stream_id", type: "INTEGER", doc: "The stream (v_stream.id)." }
-    - { name: "snapshot_id", type: "INTEGER", doc: "The snapshot the file's relations were read at." }
+    - { name: "snapshot_id", type: "INTEGER", doc: "The snapshot that recorded the file's current version in this stream." }
     - { name: "path", type: "TEXT", doc: "Workspace-relative file the relation is written in." }
     - { name: "language", type: "TEXT", doc: "The file's language (`rust`, `typescript`, …)." }
     - { name: "kind", type: "TEXT", doc: "`import` (the file names another module or file it uses), `implements` (a type implements a trait or interface) or `extends` (a class or interface extends another)." }
     - { name: "from_symbol", type: "TEXT", doc: "For an import, the id of the definition it is written inside (`v_symbol.uri`'s `symbol`), NULL at file level (most imports); for implements and extends, the type that implements or extends, as its bare name (no path, no generics), not a symbol id." }
     - { name: "target_name", type: "TEXT", doc: "What it names, as written: an import's module (`std::fs`, `./store`, `foo.bar`)." }
-    - { name: "target_path", type: "TEXT", doc: "The workspace file the target resolves to in this stream (resolved after each snapshot); NULL when it isn't found or is outside the workspace." }
+    - { name: "target_path", type: "TEXT", doc: "The workspace file the target resolves to in this stream's current tree; NULL when it isn't found or is outside the workspace." }
     - { name: "target_symbol", type: "TEXT", doc: "For implements and extends, the `v_symbol.uri` of the type the target was found by name as; NULL for an import." }
     - { name: "line", type: "INTEGER", doc: "Where the relation is written, 1-based." }
     - { name: "end_line", type: "INTEGER", doc: "Where it ends, 1-based." }

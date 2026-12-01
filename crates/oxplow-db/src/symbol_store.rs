@@ -1,8 +1,15 @@
-//! The symbol index (`symbol`, `symbol_capture`; read as `v_symbol`,
-//! `v_symbol_capture`): what each stream's files define, as oxplow's
-//! tree-sitter extraction reads them, restated per changed file at each
-//! snapshot by the symbol collector (`.context/language-support.md`
-//! "Symbols").
+//! The symbol index, stored once per file version: what parsing a file's
+//! content gives — its definitions (`code_def`) and its relations to other
+//! code (`code_ref`) — keyed by `(path, content hash)` in `code_file`, with
+//! no stream in it. A stream's index is its current tree
+//! (`file_snapshot_latest`) joined to the versions: `v_symbol`,
+//! `v_code_relation` (whose targets resolve against the stream's tree when
+//! read). Streams that are worktrees of the same code share every version
+//! they agree on. `symbol_capture` (`v_symbol_capture`) records what each
+//! snapshot's collection covered. `.context/language-support.md` "The
+//! index".
+
+use std::collections::HashSet;
 
 use oxplow_domain::{DomainError, Timestamp};
 
@@ -28,53 +35,41 @@ pub struct SymbolRow {
     pub end_col: i64,
 }
 
-/// A file's definitions as read at a snapshot; `None` rows means the file
-/// is gone (or no longer in a supported language).
+/// What parsing one version of a file gave: its key — the path and the
+/// xxh3 content hash of the bytes parsed — and its definitions and
+/// relations. `language_fp` says what it was parsed with (the language's
+/// fingerprint and what a pass reads), so a changed pack restates it.
 #[derive(Debug, Clone)]
-pub struct FileSymbols {
+pub struct FileVersion {
     pub path: String,
+    pub content_hash: String,
     pub language: String,
-    pub rows: Option<Vec<SymbolRow>>,
-    /// Its relations to other code (`code_relation`), restated with its
-    /// symbols; empty for a deleted file.
+    pub language_fp: String,
+    pub rows: Vec<SymbolRow>,
     pub relations: Vec<RelationRow>,
 }
 
-/// A relation written in a file (`code_relation`): an import, for now.
+/// A relation written in a file (`code_ref`): an import, or a type that
+/// implements or extends another. What it names is resolved when read
+/// (`v_code_relation`), against the reading stream's tree.
 #[derive(Debug, Clone, PartialEq)]
 pub struct RelationRow {
     pub kind: String,
     pub from_symbol: Option<String>,
     pub target_name: String,
-    pub target_path: Option<String>,
-    pub target_symbol: Option<String>,
     pub line: i64,
     pub end_line: i64,
+    /// What collection could tell alone: `external` when the pack's rule
+    /// says nothing in the workspace is named, else `unresolved`.
     pub certainty: String,
     pub raw: Option<String>,
-    /// The files it may name, most specific first (a JSON array when
-    /// stored), and a path ending for one in any folder: what the
-    /// resolution pass resolves an import's `target_path` from.
+    /// The files an import may name, most specific first, and a path
+    /// ending for one in any folder (another crate's `/<name>/src/lib.rs`).
     pub candidates: Vec<String>,
     pub candidate_suffix: Option<String>,
     /// The bare name an implements or extends relation's target is found
     /// by (its trait, base or interface).
     pub candidate_name: Option<String>,
-}
-
-/// A stored relation as the resolution pass reads it: what it may name and
-/// what it is resolved to now.
-#[derive(Debug, Clone, PartialEq)]
-pub struct RelationTarget {
-    pub id: i64,
-    pub kind: String,
-    pub language: String,
-    pub candidates: Vec<String>,
-    pub candidate_suffix: Option<String>,
-    pub candidate_name: Option<String>,
-    pub target_path: Option<String>,
-    pub target_symbol: Option<String>,
-    pub certainty: String,
 }
 
 /// What one snapshot's collection covered.
@@ -90,96 +85,88 @@ pub struct SqliteSymbolStore {
     db: Database,
 }
 
+/// The versions of `?1`'s paths (a JSON array; all when NULL) that no live
+/// stream's current tree names. An archived stream's tree names nothing.
+const UNNAMED_VERSIONS: &str = "SELECT c.id FROM code_file c
+     WHERE (?1 IS NULL OR c.path IN (SELECT value FROM json_each(?1)))
+       AND NOT EXISTS (
+         SELECT 1 FROM file_snapshot_latest t JOIN streams s ON s.id = t.stream_id
+          WHERE t.path = c.path AND t.content_hash = c.content_hash
+            AND s.archived_at IS NULL)";
+
 impl SqliteSymbolStore {
     pub fn new(db: Database) -> Self {
         Self { db }
     }
 
-    /// Restate `files` for `stream_id` as read at `snapshot_id`, and record
-    /// the capture — one transaction. A file a newer snapshot already
-    /// restated keeps that snapshot's rows.
-    pub async fn record(
+    /// Which of `keys` (`(path, content hash)`) have a version stored: a
+    /// file at one of them is neither read nor parsed again.
+    pub async fn known_versions(
         &self,
-        stream_id: i64,
-        snapshot_id: i64,
-        files: Vec<FileSymbols>,
-        capture: SymbolCapture,
-    ) -> Result<(), DomainError> {
+        keys: Vec<(String, String)>,
+    ) -> Result<HashSet<(String, String)>, DomainError> {
+        if keys.is_empty() {
+            return Ok(HashSet::new());
+        }
+        self.db
+            .read(move |tx| {
+                let mut st = tx
+                    .prepare_cached(
+                        "SELECT EXISTS (SELECT 1 FROM code_file WHERE path = ?1 AND content_hash = ?2)",
+                    )
+                    .map_err(map_sql_err)?;
+                let mut known = HashSet::new();
+                for (path, hash) in keys {
+                    let has: bool = st
+                        .query_row(rusqlite::params![path, hash], |r| r.get(0))
+                        .map_err(map_sql_err)?;
+                    if has {
+                        known.insert((path, hash));
+                    }
+                }
+                Ok(known)
+            })
+            .await
+    }
+
+    /// Store each version not stored yet with its definitions and
+    /// relations, one transaction; a version already there (another
+    /// stream's collection got to it first) is left as it is. Returns how
+    /// many were new.
+    pub async fn record_versions(&self, versions: Vec<FileVersion>) -> Result<usize, DomainError> {
+        if versions.is_empty() {
+            return Ok(0);
+        }
         let at = ts_to_string(Timestamp::now());
         self.db
             .transaction(move |tx| {
-                for file in &files {
-                    // A newer snapshot's rows for the file stand: a restate
-                    // that read an older snapshot never overwrites them.
-                    let newer: bool = tx
-                        .query_row(
-                            "SELECT EXISTS (SELECT 1 FROM symbol
-                              WHERE stream_id = ?1 AND path = ?2 AND snapshot_id > ?3)
-                             OR EXISTS (SELECT 1 FROM code_relation
-                              WHERE stream_id = ?1 AND path = ?2 AND snapshot_id > ?3)",
-                            rusqlite::params![stream_id, file.path, snapshot_id],
-                            |r| r.get(0),
+                let mut new = 0;
+                for v in &versions {
+                    let inserted = tx
+                        .execute(
+                            "INSERT INTO code_file (path, content_hash, language, language_fp, parsed_at)
+                             VALUES (?1, ?2, ?3, ?4, ?5)
+                             ON CONFLICT (path, content_hash) DO NOTHING",
+                            rusqlite::params![v.path, v.content_hash, v.language, v.language_fp, at],
                         )
                         .map_err(map_sql_err)?;
-                    if newer {
+                    if inserted == 0 {
                         continue;
                     }
-                    tx.execute(
-                        "DELETE FROM symbol WHERE stream_id = ?1 AND path = ?2",
-                        rusqlite::params![stream_id, file.path],
-                    )
-                    .map_err(map_sql_err)?;
-                    tx.execute(
-                        "DELETE FROM code_relation WHERE stream_id = ?1 AND path = ?2",
-                        rusqlite::params![stream_id, file.path],
-                    )
-                    .map_err(map_sql_err)?;
-                    for r in &file.relations {
+                    new += 1;
+                    let file = tx.last_insert_rowid();
+                    for r in &v.rows {
                         tx.execute(
-                            "INSERT INTO code_relation (stream_id, snapshot_id, path, language,
-                               kind, from_symbol, target_name, target_path, target_symbol,
-                               line, end_line, certainty, raw, candidates, candidate_suffix,
-                               candidate_name)
-                             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13,
-                                     ?14, ?15, ?16)",
+                            "INSERT INTO code_def (file, uri, name, kind, container, signature,
+                               line, col, start_line, start_col, end_line, end_col)
+                             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
                             rusqlite::params![
-                                stream_id,
-                                snapshot_id,
-                                file.path,
-                                file.language,
-                                r.kind,
-                                r.from_symbol,
-                                r.target_name,
-                                r.target_path,
-                                r.target_symbol,
-                                r.line,
-                                r.end_line,
-                                r.certainty,
-                                r.raw,
-                                serde_json::to_string(&r.candidates).unwrap_or_default(),
-                                r.candidate_suffix,
-                                r.candidate_name,
-                            ],
-                        )
-                        .map_err(map_sql_err)?;
-                    }
-                    for r in file.rows.iter().flatten() {
-                        tx.execute(
-                            "INSERT INTO symbol (uri, snapshot_id, stream_id, path, name, kind,
-                               container, signature, language, line, col, start_line,
-                               start_col, end_line, end_col)
-                             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13,
-                                     ?14, ?15)",
-                            rusqlite::params![
-                                oxplow_domain::uri::build::symbol_uri(&file.path, &r.id),
-                                snapshot_id,
-                                stream_id,
-                                file.path,
+                                file,
+                                oxplow_domain::uri::build::symbol_uri(&v.path, &r.id),
                                 r.name,
                                 r.kind,
                                 r.container,
                                 r.signature,
-                                file.language,
                                 r.line,
                                 r.col,
                                 r.start_line,
@@ -190,7 +177,44 @@ impl SqliteSymbolStore {
                         )
                         .map_err(map_sql_err)?;
                     }
+                    for r in &v.relations {
+                        tx.execute(
+                            "INSERT INTO code_ref (file, kind, from_symbol, target_name, line,
+                               end_line, raw, candidates, candidate_suffix, candidate_name,
+                               collected_certainty)
+                             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+                            rusqlite::params![
+                                file,
+                                r.kind,
+                                r.from_symbol,
+                                r.target_name,
+                                r.line,
+                                r.end_line,
+                                r.raw,
+                                serde_json::to_string(&r.candidates).unwrap_or_else(|_| "[]".into()),
+                                r.candidate_suffix,
+                                r.candidate_name,
+                                r.certainty,
+                            ],
+                        )
+                        .map_err(map_sql_err)?;
+                    }
                 }
+                Ok(new)
+            })
+            .await
+    }
+
+    /// Record what `snapshot_id`'s collection for `stream_id` covered.
+    pub async fn record_capture(
+        &self,
+        stream_id: i64,
+        snapshot_id: i64,
+        capture: SymbolCapture,
+    ) -> Result<(), DomainError> {
+        let at = ts_to_string(Timestamp::now());
+        self.db
+            .transaction(move |tx| {
                 tx.execute(
                     "INSERT OR REPLACE INTO symbol_capture (snapshot_id, stream_id,
                        files_collected, files_failed, captured_at)
@@ -209,35 +233,110 @@ impl SqliteSymbolStore {
             .await
     }
 
-    /// `stream_id`'s relations, as the resolution pass reads them.
-    pub async fn relation_targets(
+    /// Delete the versions no live stream's tree names, with their
+    /// definitions and relations: of `paths` (a snapshot's changed files),
+    /// or of every path when `None` (after a backfill, an archive). A
+    /// file back to an earlier content another stream still holds keeps
+    /// it. Returns how many versions went.
+    pub async fn prune(&self, paths: Option<Vec<String>>) -> Result<usize, DomainError> {
+        let paths = match paths {
+            Some(p) if p.is_empty() => return Ok(0),
+            Some(p) => Some(
+                serde_json::to_string(&p)
+                    .map_err(|e| DomainError::Invalid(format!("paths: {e}")))?,
+            ),
+            None => None,
+        };
+        self.db
+            .transaction(move |tx| {
+                let ids: Vec<i64> = {
+                    let mut st = tx.prepare(UNNAMED_VERSIONS).map_err(map_sql_err)?;
+                    let ids = st
+                        .query_map([&paths], |r| r.get(0))
+                        .map_err(map_sql_err)?
+                        .collect::<Result<_, _>>()
+                        .map_err(map_sql_err)?;
+                    ids
+                };
+                delete_versions(tx, &ids)?;
+                Ok(ids.len())
+            })
+            .await
+    }
+
+    /// Whether no version is stored (a new database: the boot backfill
+    /// fills it).
+    pub async fn is_empty(&self) -> Result<bool, DomainError> {
+        self.db
+            .call(|c| {
+                c.query_row("SELECT NOT EXISTS (SELECT 1 FROM code_file)", [], |r| {
+                    r.get(0)
+                })
+            })
+            .await
+    }
+
+    /// Drop every version whose language isn't in `current`
+    /// (`(language, fingerprint)`: its pack was turned off) or was parsed
+    /// with another fingerprint of its language (its pack changed, or what
+    /// a pass reads did). The backfill then parses what the trees name and
+    /// no version has. Returns how many went.
+    pub async fn restate_languages(
         &self,
-        stream_id: i64,
-    ) -> Result<Vec<RelationTarget>, DomainError> {
+        current: Vec<(String, String)>,
+    ) -> Result<usize, DomainError> {
+        let current = serde_json::to_string(
+            &current
+                .into_iter()
+                .collect::<std::collections::BTreeMap<String, String>>(),
+        )
+        .map_err(|e| DomainError::Invalid(format!("languages: {e}")))?;
+        self.db
+            .transaction(move |tx| {
+                let ids: Vec<i64> = {
+                    let mut st = tx
+                        .prepare(
+                            "SELECT id FROM code_file
+                              WHERE language_fp IS NOT (SELECT value FROM json_each(?1) WHERE key = language)",
+                        )
+                        .map_err(map_sql_err)?;
+                    let ids = st
+                        .query_map([&current], |r| r.get(0))
+                        .map_err(map_sql_err)?
+                        .collect::<Result<_, _>>()
+                        .map_err(map_sql_err)?;
+                    ids
+                };
+                delete_versions(tx, &ids)?;
+                Ok(ids.len())
+            })
+            .await
+    }
+
+    /// `stream_id`'s current files with no version stored: `(path, content
+    /// hash, storage, address, snapshot)`, by path. A git-backed file not
+    /// hashed yet has no hash; the backfill hashes it to look it up.
+    pub async fn unparsed_files(&self, stream_id: i64) -> Result<Vec<UnparsedFile>, DomainError> {
         self.db
             .read(move |tx| {
                 let mut st = tx
                     .prepare(
-                        "SELECT id, kind, candidates, candidate_suffix, candidate_name,
-                                target_path, target_symbol, certainty, language
-                         FROM code_relation WHERE stream_id = ?1",
+                        "SELECT t.path, t.content_hash, t.storage, t.blob_hash, t.snapshot_id
+                           FROM file_snapshot_latest t
+                          WHERE t.stream_id = ?1 AND t.storage IN ('oxplow', 'git')
+                            AND NOT EXISTS (SELECT 1 FROM code_file c
+                                             WHERE c.path = t.path AND c.content_hash = t.content_hash)
+                          ORDER BY t.path",
                     )
                     .map_err(map_sql_err)?;
                 let rows = st
                     .query_map([stream_id], |r| {
-                        let candidates: Option<String> = r.get(2)?;
-                        Ok(RelationTarget {
-                            id: r.get(0)?,
-                            kind: r.get(1)?,
-                            candidates: candidates
-                                .and_then(|c| serde_json::from_str(&c).ok())
-                                .unwrap_or_default(),
-                            candidate_suffix: r.get(3)?,
-                            candidate_name: r.get(4)?,
-                            target_path: r.get(5)?,
-                            target_symbol: r.get(6)?,
-                            certainty: r.get(7)?,
-                            language: r.get(8)?,
+                        Ok(UnparsedFile {
+                            path: r.get(0)?,
+                            content_hash: r.get(1)?,
+                            storage: r.get(2)?,
+                            address: r.get(3)?,
+                            snapshot_id: r.get(4)?,
                         })
                     })
                     .map_err(map_sql_err)?;
@@ -245,119 +344,39 @@ impl SqliteSymbolStore {
             })
             .await
     }
+}
 
-    /// Write what the resolution pass found for each relation it changed:
-    /// `(id, target_path, target_symbol, certainty)`.
-    pub async fn set_relation_targets(
-        &self,
-        changed: Vec<(i64, Option<String>, Option<String>, String)>,
-    ) -> Result<(), DomainError> {
-        if changed.is_empty() {
-            return Ok(());
-        }
-        self.db
-            .transaction(move |tx| {
-                let mut st = tx
-                    .prepare(
-                        "UPDATE code_relation SET target_path = ?2, target_symbol = ?3,
-                           certainty = ?4 WHERE id = ?1",
-                    )
-                    .map_err(map_sql_err)?;
-                for (id, path, symbol, certainty) in &changed {
-                    st.execute(rusqlite::params![id, path, symbol, certainty])
-                        .map_err(map_sql_err)?;
-                }
-                Ok(())
-            })
-            .await
-    }
+/// A current file with no version stored ([`SqliteSymbolStore::unparsed_files`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnparsedFile {
+    pub path: String,
+    pub content_hash: Option<String>,
+    /// `oxplow` or `git`.
+    pub storage: String,
+    /// The blob store hash or the git object id.
+    pub address: Option<String>,
+    pub snapshot_id: Option<i64>,
+}
 
-    /// `stream_id`'s traits, interfaces and classes: what an implements or
-    /// extends relation's target is found by. `(name, kind, language, path,
-    /// uri)`, by path.
-    pub async fn type_names(
-        &self,
-        stream_id: i64,
-    ) -> Result<Vec<(String, String, String, String, String)>, DomainError> {
-        self.db
-            .read(move |tx| {
-                let mut st = tx
-                    .prepare(
-                        "SELECT name, kind, language, path, uri FROM symbol WHERE stream_id = ?1
-                           AND kind IN ('trait', 'interface', 'class')
-                         ORDER BY path",
-                    )
-                    .map_err(map_sql_err)?;
-                let rows = st
-                    .query_map([stream_id], |r| {
-                        Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
-                    })
-                    .map_err(map_sql_err)?;
-                rows.collect::<Result<Vec<_>, _>>().map_err(map_sql_err)
-            })
-            .await
+/// Delete versions `ids` and what they hold.
+fn delete_versions(tx: &rusqlite::Transaction<'_>, ids: &[i64]) -> Result<(), DomainError> {
+    if ids.is_empty() {
+        return Ok(());
     }
-
-    /// Whether the index holds nothing (the boot backfill fills it).
-    pub async fn is_empty(&self) -> Result<bool, DomainError> {
-        self.db
-            .call(|c| c.query_row("SELECT NOT EXISTS (SELECT 1 FROM symbol)", [], |r| r.get(0)))
-            .await
+    let json = serde_json::to_string(ids).map_err(|e| DomainError::Invalid(format!("ids: {e}")))?;
+    for table in ["code_def", "code_ref"] {
+        tx.execute(
+            &format!("DELETE FROM {table} WHERE file IN (SELECT value FROM json_each(?1))"),
+            [&json],
+        )
+        .map_err(map_sql_err)?;
     }
-    /// The language set the index was last filled with (its fingerprint),
-    /// or `None` before it ever was.
-    pub async fn indexed_languages(&self) -> Result<Option<String>, DomainError> {
-        self.db
-            .call(|c| {
-                use rusqlite::OptionalExtension;
-                c.query_row(
-                    "SELECT languages FROM symbol_index_state WHERE id = 1",
-                    [],
-                    |r| r.get(0),
-                )
-                .optional()
-            })
-            .await
-    }
-
-    /// Drop every symbol whose language isn't in `languages` (its pack was
-    /// turned off). The set the index holds is [`Self::mark_languages_indexed`]'s:
-    /// it is written once every stream is restated, so an error or a quit in
-    /// between leaves the index "not current" and the next run restates again.
-    pub async fn restate_languages(&self, languages: Vec<String>) -> Result<(), DomainError> {
-        self.db
-            .transaction(move |tx| {
-                let keep = serde_json::to_string(&languages)
-                    .map_err(|e| DomainError::Invalid(format!("languages: {e}")))?;
-                tx.execute(
-                    "DELETE FROM symbol WHERE language NOT IN (SELECT value FROM json_each(?1))",
-                    [&keep],
-                )
-                .map_err(map_sql_err)?;
-                tx.execute(
-                    "DELETE FROM code_relation WHERE language NOT IN (SELECT value FROM json_each(?1))",
-                    [&keep],
-                )
-                .map_err(map_sql_err)?;
-                Ok(())
-            })
-            .await
-    }
-
-    /// Record `fingerprint` as the language set the index now holds.
-    pub async fn mark_languages_indexed(&self, fingerprint: String) -> Result<(), DomainError> {
-        self.db
-            .transaction(move |tx| {
-                tx.execute(
-                    "INSERT INTO symbol_index_state (id, languages) VALUES (1, ?1)
-                     ON CONFLICT (id) DO UPDATE SET languages = excluded.languages",
-                    [&fingerprint],
-                )
-                .map_err(map_sql_err)?;
-                Ok(())
-            })
-            .await
-    }
+    tx.execute(
+        "DELETE FROM code_file WHERE id IN (SELECT value FROM json_each(?1))",
+        [&json],
+    )
+    .map_err(map_sql_err)?;
+    Ok(())
 }
 
 #[cfg(test)]
@@ -380,6 +399,37 @@ mod tests {
         }
     }
 
+    fn import(candidates: &[&str], suffix: Option<&str>, certainty: &str) -> RelationRow {
+        RelationRow {
+            kind: "import".into(),
+            from_symbol: None,
+            target_name: "m".into(),
+            line: 1,
+            end_line: 1,
+            certainty: certainty.into(),
+            raw: Some("use m;".into()),
+            candidates: candidates.iter().map(|c| c.to_string()).collect(),
+            candidate_suffix: suffix.map(Into::into),
+            candidate_name: None,
+        }
+    }
+
+    fn version(
+        path: &str,
+        hash: &str,
+        rows: Vec<SymbolRow>,
+        relations: Vec<RelationRow>,
+    ) -> FileVersion {
+        FileVersion {
+            path: path.into(),
+            content_hash: hash.into(),
+            language: "rust".into(),
+            language_fp: "fp1".into(),
+            rows,
+            relations,
+        }
+    }
+
     async fn stream(db: &Database, id: i64) {
         db.call(move |c| {
             c.execute(
@@ -394,131 +444,342 @@ mod tests {
         .unwrap();
     }
 
-    /// Restating the languages drops the symbols of a language no longer
-    /// in the set and records the set's fingerprint.
-    #[tokio::test]
-    async fn restating_the_languages_drops_the_others_and_records_the_set() {
-        let db = Database::in_memory();
-        stream(&db, 1).await;
-        let store = SqliteSymbolStore::new(db.clone());
-        assert_eq!(store.indexed_languages().await.unwrap(), None);
-        let file = |path: &str, language: &str| FileSymbols {
-            path: path.into(),
-            language: language.into(),
-            rows: Some(vec![row("Widget::value", 10)]),
-            relations: Vec::new(),
-        };
-        store
-            .record(
-                1,
-                7,
-                vec![file("a.py", "python"), file("b.rs", "rust")],
-                SymbolCapture::default(),
+    /// The stream's snapshot records `path` at `hash` (`None`: deleted).
+    async fn snap(db: &Database, stream: i64, snapshot: i64, path: &str, hash: Option<&str>) {
+        let (path, hash) = (path.to_string(), hash.map(str::to_string));
+        db.call(move |c| {
+            c.execute(
+                "INSERT OR IGNORE INTO snapshot (id, stream_id, created_at) VALUES (?1, ?2, 'now')",
+                rusqlite::params![snapshot, stream],
+            )?;
+            c.execute(
+                "INSERT INTO file_snapshot (stream_id, path, blob_hash, size_bytes, captured_at,
+                   storage, snapshot_id, content_hash)
+                 VALUES (?1, ?2, ?3, 1, 'now', CASE WHEN ?3 IS NULL THEN 'deleted' ELSE 'oxplow' END, ?4, ?3)",
+                rusqlite::params![stream, path, hash, snapshot],
             )
-            .await
-            .unwrap();
-        store.restate_languages(vec!["rust".into()]).await.unwrap();
-        assert_eq!(
-            store.indexed_languages().await.unwrap(),
-            None,
-            "restating alone doesn't say the index is current"
-        );
-        store.mark_languages_indexed("f1".into()).await.unwrap();
-        let paths: Vec<String> = db
-            .call(|c| {
-                let mut st = c.prepare("SELECT path FROM symbol ORDER BY path")?;
-                let rows = st.query_map([], |r| r.get(0))?.collect::<Result<_, _>>();
-                rows
-            })
-            .await
-            .unwrap();
-        assert_eq!(paths, vec!["b.rs".to_string()]);
-        assert_eq!(
-            store.indexed_languages().await.unwrap().as_deref(),
-            Some("f1")
-        );
-        store.restate_languages(vec![]).await.unwrap();
-        store.mark_languages_indexed("f2".into()).await.unwrap();
-        assert!(store.is_empty().await.unwrap());
-        assert_eq!(
-            store.indexed_languages().await.unwrap().as_deref(),
-            Some("f2")
-        );
+            .map(|_| ())
+        })
+        .await
+        .unwrap();
     }
 
-    /// A file's rows are restated whole, each under its rev-less ref; the
-    /// same symbol in two streams is a row in each.
+    async fn rows(db: &Database, sql: &'static str) -> Vec<Vec<String>> {
+        db.read(move |tx| {
+            let mut st = tx.prepare(sql).map_err(map_sql_err)?;
+            let n = st.column_count();
+            let rows = st
+                .query_map([], |r| {
+                    (0..n)
+                        .map(|i| {
+                            r.get::<_, rusqlite::types::Value>(i).map(|v| match v {
+                                rusqlite::types::Value::Null => "-".to_string(),
+                                rusqlite::types::Value::Integer(i) => i.to_string(),
+                                rusqlite::types::Value::Text(t) => t,
+                                other => format!("{other:?}"),
+                            })
+                        })
+                        .collect::<rusqlite::Result<Vec<_>>>()
+                })
+                .map_err(map_sql_err)?;
+            rows.collect::<Result<Vec<_>, _>>().map_err(map_sql_err)
+        })
+        .await
+        .unwrap()
+    }
+
+    fn count(rows: &[Vec<String>]) -> usize {
+        rows.len()
+    }
+
+    /// A file version is stored once and every stream whose tree holds it
+    /// reads it: two streams with the same `a.rs` keep one version, one
+    /// set of definitions, and each sees them as its own. Its import
+    /// resolves in each stream against that stream's files.
     #[tokio::test]
-    async fn a_files_symbols_are_restated_under_their_refs_per_stream() {
+    async fn streams_with_the_same_file_share_one_version() {
         let db = Database::in_memory();
         stream(&db, 1).await;
         stream(&db, 2).await;
+        snap(&db, 1, 1, "src/a.rs", Some("h1")).await;
+        snap(&db, 1, 1, "src/b.rs", Some("hb")).await;
+        snap(&db, 2, 2, "src/a.rs", Some("h1")).await;
         let store = SqliteSymbolStore::new(db.clone());
         assert!(store.is_empty().await.unwrap());
-        let file = |rows| FileSymbols {
-            path: "README.md/w.py".into(),
-            language: "python".into(),
-            rows,
-            relations: Vec::new(),
-        };
-        for (stream, snap) in [(1, 7), (2, 8)] {
-            store
-                .record(
-                    stream,
-                    snap,
-                    vec![file(Some(vec![
-                        row("Widget::value", 10),
-                        row("Widget::value~2", 20),
-                    ]))],
-                    SymbolCapture::default(),
-                )
-                .await
-                .unwrap();
-        }
-        store
-            .record(
-                1,
-                9,
-                vec![file(Some(vec![row("Widget::spin", 30)]))],
-                SymbolCapture {
-                    files_collected: 1,
-                    files_failed: 0,
-                },
+        let a = version(
+            "src/a.rs",
+            "h1",
+            vec![row("Widget::run", 3)],
+            vec![import(&["src/b.rs"], None, "unresolved")],
+        );
+        assert_eq!(store.record_versions(vec![a.clone()]).await.unwrap(), 1);
+        // The same version again (another stream's collection) stores nothing.
+        assert_eq!(store.record_versions(vec![a]).await.unwrap(), 0);
+        assert_eq!(count(&rows(&db, "SELECT id FROM code_file").await), 1);
+        assert_eq!(count(&rows(&db, "SELECT id FROM code_def").await), 1);
+        assert_eq!(
+            rows(
+                &db,
+                "SELECT stream_id, snapshot_id, uri FROM v_symbol ORDER BY stream_id"
             )
-            .await
-            .unwrap();
-        let refs: Vec<(i64, String, i64)> = db
-            .call(|c| {
-                let mut stmt = c.prepare(
-                    "SELECT stream_id, uri, snapshot_id FROM symbol ORDER BY stream_id, line",
-                )?;
-                let rows = stmt
-                    .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
-                    .collect::<rusqlite::Result<Vec<_>>>();
-                rows
-            })
+            .await,
+            vec![
+                vec![
+                    "1".to_string(),
+                    "1".into(),
+                    "oxplow:oxplow/symbol?path=src/a.rs&symbol=Widget::run".into()
+                ],
+                vec![
+                    "2".to_string(),
+                    "2".into(),
+                    "oxplow:oxplow/symbol?path=src/a.rs&symbol=Widget::run".into()
+                ],
+            ]
+        );
+        assert_eq!(
+            rows(
+                &db,
+                "SELECT stream_id, target_path, certainty FROM v_code_relation ORDER BY stream_id"
+            )
+            .await,
+            vec![
+                vec!["1".to_string(), "src/b.rs".into(), "exact".into()],
+                vec!["2".to_string(), "-".into(), "unresolved".into()],
+            ]
+        );
+        let known = store
+            .known_versions(vec![
+                ("src/a.rs".into(), "h1".into()),
+                ("src/a.rs".into(), "h2".into()),
+            ])
             .await
             .unwrap();
         assert_eq!(
-            refs,
+            known,
+            [("src/a.rs".to_string(), "h1".to_string())]
+                .into_iter()
+                .collect()
+        );
+    }
+
+    /// An edit names a new version: until it is parsed the stream shows
+    /// none for the file. A version no live stream's tree names is pruned
+    /// with its definitions and relations; one another stream holds stays.
+    /// An archived stream's tree names nothing.
+    #[tokio::test]
+    async fn a_version_no_live_tree_names_is_pruned() {
+        let db = Database::in_memory();
+        stream(&db, 1).await;
+        stream(&db, 2).await;
+        snap(&db, 1, 1, "a.rs", Some("h1")).await;
+        snap(&db, 2, 2, "a.rs", Some("h1")).await;
+        let store = SqliteSymbolStore::new(db.clone());
+        store
+            .record_versions(vec![version(
+                "a.rs",
+                "h1",
+                vec![row("one", 3)],
+                vec![import(&[], None, "external")],
+            )])
+            .await
+            .unwrap();
+        snap(&db, 2, 3, "a.rs", Some("h2")).await;
+        assert_eq!(
+            rows(&db, "SELECT stream_id FROM v_symbol").await,
+            vec![vec!["1".to_string()]],
+            "stream 2's edit isn't parsed yet"
+        );
+        assert_eq!(
+            store.prune(Some(vec!["a.rs".into()])).await.unwrap(),
+            0,
+            "stream 1 holds h1"
+        );
+        store
+            .record_versions(vec![version("a.rs", "h2", vec![row("two", 3)], vec![])])
+            .await
+            .unwrap();
+        snap(&db, 1, 4, "a.rs", None).await;
+        assert_eq!(store.prune(Some(vec!["a.rs".into()])).await.unwrap(), 1);
+        assert_eq!(
+            rows(&db, "SELECT content_hash FROM code_file").await,
+            vec![vec!["h2".to_string()]]
+        );
+        assert_eq!(count(&rows(&db, "SELECT id FROM code_def").await), 1);
+        assert_eq!(count(&rows(&db, "SELECT id FROM code_ref").await), 0);
+        db.call(|c| {
+            c.execute("UPDATE streams SET archived_at = 'now' WHERE id = 2", [])
+                .map(|_| ())
+        })
+        .await
+        .unwrap();
+        assert_eq!(
+            count(&rows(&db, "SELECT uri FROM v_symbol").await),
+            0,
+            "archived"
+        );
+        assert_eq!(store.prune(None).await.unwrap(), 1);
+        assert!(store.is_empty().await.unwrap());
+    }
+
+    /// A crate root resolves an import by its suffix when no candidate is
+    /// there; a name with a suffix and nothing to resolve to is `external`;
+    /// one with nothing to look for keeps what collection said. An
+    /// implements target is found by name among the stream's traits of the
+    /// same language: `name` for one, `ambiguous` (first by path) for
+    /// several, `external` for none.
+    #[tokio::test]
+    async fn relations_resolve_against_the_streams_tree_when_read() {
+        let db = Database::in_memory();
+        stream(&db, 1).await;
+        for (p, h) in [
+            ("crates/app/src/main.rs", "m"),
+            ("crates/oxplow-db/src/lib.rs", "db"),
+            ("a/t.rs", "t1"),
+            ("b/t.rs", "t2"),
+            ("c/one.rs", "o1"),
+        ] {
+            snap(&db, 1, 1, p, Some(h)).await;
+        }
+        let store = SqliteSymbolStore::new(db.clone());
+        let mut trait_row = row("Store", 1);
+        trait_row.kind = "trait".into();
+        trait_row.container = None;
+        let mut only = row("Only", 1);
+        only.kind = "trait".into();
+        only.container = None;
+        let implements = |name: &str| RelationRow {
+            kind: "implements".into(),
+            from_symbol: Some("Widget".into()),
+            target_name: name.into(),
+            line: 9,
+            end_line: 9,
+            certainty: "unresolved".into(),
+            raw: None,
+            candidates: vec![],
+            candidate_suffix: None,
+            candidate_name: Some(name.into()),
+        };
+        store
+            .record_versions(vec![
+                version(
+                    "crates/app/src/main.rs",
+                    "m",
+                    vec![],
+                    vec![
+                        import(
+                            &["crates/app/src/oxplow_db.rs"],
+                            Some("/oxplow-db/src/lib.rs"),
+                            "unresolved",
+                        ),
+                        import(
+                            &["crates/app/src/serde.rs"],
+                            Some("/serde/src/lib.rs"),
+                            "unresolved",
+                        ),
+                        import(&[], None, "external"),
+                        implements("Store"),
+                        implements("Only"),
+                        implements("Missing"),
+                    ],
+                ),
+                version("crates/oxplow-db/src/lib.rs", "db", vec![], vec![]),
+                version("a/t.rs", "t1", vec![trait_row.clone()], vec![]),
+                version("b/t.rs", "t2", vec![trait_row], vec![]),
+                version("c/one.rs", "o1", vec![only], vec![]),
+            ])
+            .await
+            .unwrap();
+        assert_eq!(
+            rows(&db, "SELECT kind, target_name, target_path, target_symbol, certainty FROM v_code_relation ORDER BY line, target_name, certainty").await,
             vec![
-                (
-                    1,
-                    "oxplow:oxplow/symbol?path=README.md/w.py&symbol=Widget::spin".into(),
-                    9
-                ),
-                (
-                    2,
-                    "oxplow:oxplow/symbol?path=README.md/w.py&symbol=Widget::value".into(),
-                    8
-                ),
-                (
-                    2,
-                    "oxplow:oxplow/symbol?path=README.md/w.py&symbol=Widget::value~2".into(),
-                    8
-                ),
+                vec!["import".to_string(), "m".into(), "crates/oxplow-db/src/lib.rs".into(), "-".into(), "exact".into()],
+                vec!["import".to_string(), "m".into(), "-".into(), "-".into(), "external".into()],
+                vec!["import".to_string(), "m".into(), "-".into(), "-".into(), "external".into()],
+                vec!["implements".to_string(), "Missing".into(), "-".into(), "-".into(), "external".into()],
+                vec!["implements".to_string(), "Only".into(), "c/one.rs".into(), "oxplow:oxplow/symbol?path=c/one.rs&symbol=Only".into(), "name".into()],
+                vec!["implements".to_string(), "Store".into(), "a/t.rs".into(), "oxplow:oxplow/symbol?path=a/t.rs&symbol=Store".into(), "ambiguous".into()],
             ]
         );
-        assert!(!store.is_empty().await.unwrap());
+    }
+
+    /// Restating the languages drops the versions of a language no longer
+    /// in the set, or parsed with another fingerprint of its own.
+    #[tokio::test]
+    async fn restating_the_languages_drops_versions_of_others_and_stale_ones() {
+        let db = Database::in_memory();
+        let store = SqliteSymbolStore::new(db.clone());
+        let mut py = version("a.py", "p", vec![row("x", 2)], vec![]);
+        py.language = "python".into();
+        let mut stale = version("c.rs", "c", vec![row("y", 2)], vec![]);
+        stale.language_fp = "fp0".into();
+        store
+            .record_versions(vec![
+                py,
+                version("b.rs", "b", vec![row("z", 2)], vec![]),
+                stale,
+            ])
+            .await
+            .unwrap();
+        assert_eq!(
+            store
+                .restate_languages(vec![("rust".into(), "fp1".into())])
+                .await
+                .unwrap(),
+            2
+        );
+        assert_eq!(
+            rows(&db, "SELECT path FROM code_file").await,
+            vec![vec!["b.rs".to_string()]]
+        );
+        assert_eq!(count(&rows(&db, "SELECT id FROM code_def").await), 1);
+    }
+
+    /// Every per-stream read seeks: by path, uri or name, a stream's whole
+    /// index, and its relations with each target's lookups. The only scans
+    /// are of an import's candidate list and a two-row count.
+    #[tokio::test]
+    async fn the_per_stream_reads_seek() {
+        let db = Database::in_memory();
+        for sql in [
+            "SELECT * FROM v_symbol WHERE stream_id = 1 AND path = 'a'",
+            "SELECT * FROM v_symbol WHERE stream_id = 1 AND uri = 'a'",
+            "SELECT * FROM v_symbol WHERE stream_id = 1 AND name = 'a'",
+            "SELECT * FROM v_symbol WHERE stream_id = 1",
+            "SELECT * FROM v_code_relation WHERE stream_id = 1",
+            "SELECT * FROM v_code_relation WHERE stream_id = 1 AND path = 'a'",
+        ] {
+            let plan: Vec<String> = db
+                .read(move |tx| {
+                    let mut st = tx
+                        .prepare(&format!("EXPLAIN QUERY PLAN {sql}"))
+                        .map_err(map_sql_err)?;
+                    let rows = st
+                        .query_map([], |r| r.get::<_, String>(3))
+                        .map_err(map_sql_err)?;
+                    rows.collect::<Result<Vec<_>, _>>().map_err(map_sql_err)
+                })
+                .await
+                .unwrap();
+            let scans: Vec<&String> = plan
+                .iter()
+                .filter(|l| {
+                    l.starts_with("SCAN")
+                        && !l.starts_with("SCAN j VIRTUAL TABLE")
+                        && !l.starts_with("SCAN (subquery")
+                })
+                .collect();
+            assert!(scans.is_empty(), "{sql} scans:\n{}", plan.join("\n"));
+            // A crate root is found by its name, not by walking the
+            // stream's files in path order.
+            if sql.contains("v_code_relation") {
+                assert!(
+                    plan.iter()
+                        .any(|l| l
+                            .contains("idx_file_snapshot_latest_name (stream_id=? AND name=?)")),
+                    "{sql}:\n{}",
+                    plan.join("\n")
+                );
+            }
+        }
     }
 }

@@ -620,13 +620,14 @@ reads them).
 
 Core keeps no tasks. A task is a row of the shared model `oxplow/task_record`, read as `v_oxplow_task` (with `v_oxplow_task_link`, `v_oxplow_task_comment` and `v_oxplow_request_link`) and written by its store (`.context/tasks.md`, `.context/models.md`). V34 dropped the tables core kept before — `task`, `task_link`, `task_comment`, `task_assignment`, `oxtask`, `oxtask_link`, `oxtask_note` and `request_task` — with their indexes, change-counter triggers and counter rows, and the `event_log_task_uri` index. What requests worked on is the model `request_task` (`model__oxplow__request_task`), which is another table.
 
-### `symbol` + `symbol_capture` — code symbols (migration `V62__symbols_from_tree_sitter.sql`)
+### Code structure — code symbols and relations (migration `V98__code_structure_by_file_version.sql`)
 
-The definitions oxplow's own tree-sitter extraction finds in each stream's
-files, restated per changed file at each snapshot by the `symbols.collect`
-pump consumer, and one `symbol_capture` row per snapshot saying what the
-collection covered. Read as `v_symbol` / `v_symbol_capture`; details in
-[language-support.md](./language-support.md) "Symbols" and
+The definitions and relations oxplow's own tree-sitter extraction finds in
+each file version (`code_file`, `code_def`, `code_ref`), read per stream
+through its current tree, and one `symbol_capture` row per snapshot saying
+what the collection covered. Read as `v_symbol` / `v_code_relation` /
+`v_symbol_capture`; details below ("Code structure by file version"),
+[language-support.md](./language-support.md) "The index" and
 [semantic-layer.md](./semantic-layer.md).
 
 ### `ai_result` — recorded AI computations (`crates/oxplow-db/src/ai_result_store.rs`, migration `V118__ai_result.sql`, P5.E1)
@@ -1185,34 +1186,50 @@ lists to the filter of every live per-stream `SnapshotCaptureService` (each
 has its own, rooted at its worktree) and keeps them for the services
 registered later.
 
-### `symbol` + `symbol_capture` — `SqliteSymbolStore` (`crates/oxplow-db/src/symbol_store.rs`, migration `V62__symbols_from_tree_sitter.sql`)
+### Code structure by file version — `SqliteSymbolStore` (`crates/oxplow-db/src/symbol_store.rs`, migration `V98__code_structure_by_file_version.sql`)
 
-The symbol index: each stream's files' definitions, restated per changed
-file by the symbol collector at each snapshot. `symbol` columns: `uri`
-(`oxplow:oxplow/symbol?path=<path>&symbol=<name>`, no revision; unique per `(stream_id, uri)`),
-`snapshot_id` (the snapshot the file was read at), `name`, `kind`,
-`container`, `signature` (parameter types or dispatch value, NULL where the
-language doesn't overload), `language`, 1-based `line`/`col` (the name) and
-`start_*`/`end_*` (the extent). `symbol_capture` has one row per snapshot
-handled: `files_collected` and `files_failed` (content unreadable at the
-snapshot). V62 cleared both tables, added `signature`, made the ref unique
-per stream and dropped `files_over_budget` / `files_without_server`; the
-boot backfill (`symbol_collector::backfill`) refills an empty index from each
-live stream's latest snapshot. Read as `v_symbol` / `v_symbol_capture`; see
-[language-support.md](./language-support.md) "Symbols".
+The symbol index is stored **once per file version**, not once per stream:
+worktrees are mostly the same code, so a dozen of them would otherwise
+store and parse everything a dozen times (measured on this repository's
+rows at 12 streams: ~261 MB per stream against ~34 MB by version). A
+version is what parsing one file's content gives, with no stream in it:
 
-`code_relation` (V94, V95, V96) holds the relations read in the same pass
-and restated with the file's symbols in one transaction (the newer-snapshot
-guard covers both tables): `stream_id`, `snapshot_id`, `path`, `language`,
-`kind` (`import`, `implements`, `extends`), `from_symbol` (an import's
-enclosing definition, NULL at file level; the implementing type),
-`target_name` (as written), `line`, `end_line`, `raw`; what resolution reads
-— `candidates` (a JSON array of files), `candidate_suffix` (a path ending,
-another crate's `/<name>/src/lib.rs`) and `candidate_name` (a bare type
-name); and what it writes after each collection (`resolve_relations`):
-`target_path`, `target_symbol` and `certainty` (`exact`, `unresolved`,
-`external`, `name`, `ambiguous`). Indexed by `(stream_id, path)`,
-`(stream_id, target_path)` and `(stream_id, id)`. Read as `v_code_relation`.
+- `code_file` — `id`, `path`, `content_hash` (the xxh3 of the bytes
+  parsed: the snapshot row's own `content_hash`), `language`, `language_fp`
+  (the language's own fingerprint and what a pass reads, so a changed pack
+  restates only its files), `parsed_at`; `UNIQUE (path, content_hash)`.
+  The path is part of the key because a symbol's uri and an import's
+  candidate files depend on it (a moved file is parsed again).
+- `code_def` — a version's definitions: `uri`
+  (`oxplow:oxplow/symbol?path=<path>&symbol=<id>`, no revision), `name`,
+  `kind`, `container`, `signature` (parameter types or dispatch value, NULL
+  where the language doesn't overload), 1-based `line`/`col` (the name) and
+  `start_*`/`end_*` (the extent). Indexed by `file`, `uri`, `name`.
+- `code_ref` — a version's relations: `kind` (`import`, `implements`,
+  `extends`), `from_symbol` (an import's enclosing definition, NULL at file
+  level; the implementing type), `target_name` (as written), `line`,
+  `end_line`, `raw`, what the target is found by — `candidates` (a JSON
+  array of files), `candidate_suffix` (a path ending, another crate's
+  `/<name>/src/lib.rs`), `candidate_name` (a bare type name) — and
+  `collected_certainty` (`external` by the pack's rule, else `unresolved`).
+  Indexed by `file`.
+
+A stream's index is its current tree (`file_snapshot_latest`, above) joined
+to the versions on `(path, content_hash)`, for live (not archived) streams:
+`v_symbol` and `v_code_relation`, whose targets resolve when read against
+the reading stream's tree (`language-support.md` "Relations"). Every
+per-stream read seeks (`symbol_store` test `the_per_stream_reads_seek`;
+the crate-root lookup names `idx_file_snapshot_latest_name`, since without
+statistics SQLite would walk the stream's key in path order). Old versions
+go when no live tree names them (`prune`): after each snapshot's
+collection for its changed paths, on `stream.archived`, and after a
+backfill — there is no periodic sweep. `symbol_capture` has one row per
+snapshot handled: `files_collected` and `files_failed` (content
+unreadable, or a working-tree read that no longer hashes to the
+snapshot's). V98 dropped `symbol`, `code_relation` and
+`symbol_index_state`; the boot backfill parses what the trees name. Read as
+`v_symbol` / `v_code_relation` / `v_symbol_capture`; see
+[language-support.md](./language-support.md) "The index".
 
 ### Knowledge pages: no table
 

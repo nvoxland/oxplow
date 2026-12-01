@@ -61,7 +61,7 @@ pub async fn resolve(
         .db
         .read(move |tx| {
             tx.query_row(
-                "SELECT path, line, col FROM symbol WHERE stream_id = ?1 AND uri = ?2",
+                "SELECT path, line, col FROM v_symbol WHERE stream_id = ?1 AND uri = ?2",
                 rusqlite::params![id, current],
                 |row| Ok((row.get::<_, String>(0)?, row.get(1)?, row.get(2)?)),
             )
@@ -380,18 +380,16 @@ mod tests {
                 end_col: d.end_col.into(),
             })
             .collect();
+        // The stream's current version of the file, holding `now`'s symbols.
         svc.symbol_store
-            .record(
-                stream.value(),
-                snap + 1,
-                vec![oxplow_db::FileSymbols {
-                    path: "lib/m.py".into(),
-                    language: "python".into(),
-                    rows: Some(rows),
-                    relations: Vec::new(),
-                }],
-                oxplow_db::SymbolCapture::default(),
-            )
+            .record_versions(vec![oxplow_db::FileVersion {
+                path: "lib/m.py".into(),
+                content_hash: crate::blob_store::BlobStore::hash(then.as_bytes()),
+                language: "python".into(),
+                language_fp: "test".into(),
+                rows,
+                relations: Vec::new(),
+            }])
             .await
             .unwrap();
         let at = |uri: String| {
@@ -511,18 +509,16 @@ mod tests {
             end_line: 4,
             end_col: 25,
         }];
+        // The stream's current version of the file, holding the moved method.
         svc.symbol_store
-            .record(
-                stream.value(),
-                snap + 1,
-                vec![oxplow_db::FileSymbols {
-                    path: "Lib/w.py".into(),
-                    language: "python".into(),
-                    rows: Some(rows),
-                    relations: Vec::new(),
-                }],
-                oxplow_db::SymbolCapture::default(),
-            )
+            .record_versions(vec![oxplow_db::FileVersion {
+                path: "Lib/w.py".into(),
+                content_hash: crate::blob_store::BlobStore::hash(old.as_bytes()),
+                language: "python".into(),
+                language_fp: "test".into(),
+                rows,
+                relations: Vec::new(),
+            }])
             .await
             .unwrap();
 

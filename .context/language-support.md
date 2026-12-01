@@ -267,33 +267,47 @@ named function. `FunctionMetrics` carries the definition's `id`.
 
 ### The index
 
-`v_symbol` / `v_symbol_capture` come from `crates/oxplow-app/src/symbol_collector.rs`,
-the `symbols.collect` pump consumer on `snapshot.taken` (after
-`search.index`). For each changed file of a supported language it reads the
-file as the snapshot captured it (the working tree when snapshots keep no
-contents, "Track changes only"), extracts, and restates the file; a deleted
-file drops out. There is no server and no budget. A `symbol_capture` row per
-snapshot records `files_collected` and `files_failed` (content unreadable at
-the snapshot). A deleted file drops out whatever its language.
-`symbol_collector::backfill` keeps the index in line with the language set:
-the set's fingerprint is kept in `symbol_index_state` (V57), and when the
-index is empty or was filled with another set (a pack turned on or off,
-while oxplow ran or not) it drops the symbols of languages no longer in
-the set and restates every file from each live stream's latest snapshot
-(parsed in `spawn_blocking`). The fingerprint is written last, once every
-stream is restated: an error or a quit in between leaves the index not
-current, and the next run restates again. A newer snapshot landing mid-read
-isn't a reason to skip a stream: that snapshot's own collection restated only
-the files it changed, and `record` keeps a newer snapshot's rows for a file.
-The first activation at boot and each one that changes the set run it
-(`extension_activation`). Columns: `.context/data-model.md`.
+`v_symbol` / `v_code_relation` / `v_symbol_capture` come from
+`crates/oxplow-app/src/symbol_collector.rs`, the `symbols.collect` pump
+consumer on `snapshot.taken` (after `search.index`). The index is stored
+**once per file version** — a path and the xxh3 content hash its snapshot
+row already carries — and read per stream through the stream's current
+tree (`file_snapshot_latest`; tables in `data-model.md` "Code structure by
+file version"). Streams that are worktrees of the same code share every
+version they agree on, and a new worktree parses nothing it shares.
+
+For each changed file of a supported language the collector keys the
+version by the row's hash (a git-backed row not hashed yet is hashed once,
+from its object, and the hash saved on every row of that object:
+`SqliteSnapshotStore::git_content_hashes`). A version already stored is
+neither read nor parsed. Otherwise it reads the file by the row's storage
+and address (`SnapshotFiles::read_bytes`; the working tree when snapshots
+keep no contents, "Track changes only" — and only when those bytes still
+hash to the row's, else the file counts as failed and its next snapshot
+has it) and parses it in `spawn_blocking`. Then it prunes the versions of
+the snapshot's paths that no live tree names. Between a file's snapshot
+and its parse the stream shows no symbols for it. There is no server and
+no budget.
+
+`symbol_collector::backfill` brings the index in line with the language
+set and the trees: it drops the versions of languages no longer in the set
+or parsed with another `language_fp` (a pack edited, turned off or on —
+only that pack's files; `INDEX_READS` is part of it, so a pass that reads
+more restates every version once), parses every file a live stream's tree
+names that has no version (`unparsed_files`), and prunes. Nothing marks
+the index current: what is missing is computed each run, so an error or a
+quit leaves it for the next. The first activation at boot and each one
+that changes the set run it (`extension_activation`).
+
+A worktree stream's snapshot history is sparse (a file still as HEAD has
+it may have no row), so its index holds the files it has rows for.
 
 ### Relations
 
-`v_code_relation` (`code_relation`, V94–V96) is what each stream's files
+`v_code_relation` (`code_ref`, V98) is what each stream's files
 relate to, read by the symbol collector in the same pass and parse as their
-definitions (`symbol_collector::file_symbols`) and restated per file with
-them, in one transaction:
+definitions (`symbol_collector::file_version`) and stored with them, once
+per file version:
 
 - **Imports**, from `oxplow_code_deps::extract_with_language` (the pack's
   `imports` strategy), each attributed to the innermost definition whose
@@ -322,29 +336,25 @@ them, in one transaction:
   target found by its bare name (`candidate_name`) among the stream's
   traits and interfaces (extends: also classes) of the same language.
 
-A relation's target is resolved **when it is collected**, not when it is
-read: after each snapshot's collection and after a backfill,
-`symbol_collector::resolve_relations` reads the stream's current files (the
-snapshot log's latest row per path, deleted ones left out — any file, not
-only one with definitions; a candidate it doesn't keep, a generated or
-ignored file, is looked for in the stream's worktree) and its type-like
-definitions, resolves every
-relation of the stream and writes only the ones whose result changed. An
-import is `exact` (its first candidate the stream has, else the crate root
+A relation's target is resolved **when it is read**, in the dataset
+(`crates/oxplow-db/datasets/code_relation.sql`), against the reading
+stream's current tree: an import is `exact` (its first candidate the
+stream has — any file, not only one with definitions — else the crate root
 its suffix names), `external` (nothing to look for, or a Rust name that is
 no local module and no workspace crate: a dependency) or `unresolved`
-(candidates, none there); an
-implements or extends target is `name` (one of that name), `ambiguous`
-(several; the first by path) or `external` (none) — both approximate,
-since a name isn't a resolved path. An import with nothing to look for
-keeps what collection decided.
-So a target added or removed later is right after the next snapshot, and
-the view is a plain read. Turning a pack off drops its relations with its
-symbols (`restate_languages`). Stored, not live: a page draws a graph from
-these rows in the reader's stream; the language servers' answers stay live
-for the agent. The index fingerprint (`symbol_index_state`) carries what a
-pass reads (`INDEX_READS`), so a pass that reads more restates every file
-once; a change to `resolve.rs`'s rules must bump it too.
+(candidates, none there); an implements or extends target is `name` (one
+of that name among the stream's traits and interfaces, extends: also
+classes, of the same language), `ambiguous` (several; the first by path)
+or `external` (none) — both approximate, since a name isn't a resolved
+path. An import with nothing to look for keeps what collection decided.
+So the same stored version resolves differently in two worktrees, and a
+target added or removed shows at once. A file the snapshot doesn't keep
+(generated, ignored) is never a target. Each lookup is a join condition,
+so it runs once per row; a stream's whole relation set reads in tens of
+milliseconds (`performance.md` "Code structure by file version"). Stored,
+not live: a page draws a graph from these rows in the reader's stream; the
+language servers' answers stay live for the agent. A change to
+`resolve.rs`'s rules changes what collection stores: bump `INDEX_READS`.
 
 ### Resolving a ref
 

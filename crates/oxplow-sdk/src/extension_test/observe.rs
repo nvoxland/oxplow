@@ -467,10 +467,11 @@ pub(super) async fn observe_diagnostics(host: &Host, body: &Value) -> Result<(),
 
 /// `symbols: { path, language?, items?: [{ name, kind, id?, container?,
 /// signature?, line?, col? }] }`: the definitions the symbol index read from
-/// a file (`SqliteSymbolStore::record`), at a snapshot of the tree taken
-/// with the file in it.
+/// a file, at a snapshot of the tree taken with the file in it. The file's
+/// content is made up: its hash is the items', so a second observation of
+/// the file with other items is a new version (`SqliteSymbolStore::record_versions`).
 pub(super) async fn observe_symbols(host: &Host, body: &Value) -> Result<(), String> {
-    use oxplow_db::symbol_store::{FileSymbols, SymbolCapture, SymbolRow};
+    use oxplow_db::symbol_store::{FileVersion, SymbolCapture, SymbolRow};
     let path = body
         .get("path")
         .and_then(Value::as_str)
@@ -512,24 +513,32 @@ pub(super) async fn observe_symbols(host: &Host, body: &Value) -> Result<(), Str
             name,
         });
     }
+    let hash = oxplow_app::blob_store::BlobStore::hash(
+        format!("{language}\n{}", body.get("items").unwrap_or(&Value::Null)).as_bytes(),
+    );
     let outcome = take_snapshot(
         host,
-        &json!({ "trigger": "manual", "files": [{ "path": path, "hash": "symbols" }] }),
+        &json!({ "trigger": "manual", "files": [{ "path": path, "hash": hash }] }),
     )
     .await?
     .ok_or("no snapshot to read the symbols at")?;
     let stream = first_stream(host).await?;
-    host.svc
-        .symbol_store
-        .record(
+    let store = &host.svc.symbol_store;
+    store
+        .record_versions(vec![FileVersion {
+            path: path.into(),
+            content_hash: hash,
+            language: language.into(),
+            language_fp: "observed".into(),
+            rows,
+            relations: Vec::new(),
+        }])
+        .await
+        .map_err(|e| e.to_string())?;
+    store
+        .record_capture(
             stream.value(),
             outcome.snapshot_id,
-            vec![FileSymbols {
-                path: path.into(),
-                language: language.into(),
-                rows: Some(rows),
-                relations: Vec::new(),
-            }],
             SymbolCapture {
                 files_collected: 1,
                 files_failed: 0,

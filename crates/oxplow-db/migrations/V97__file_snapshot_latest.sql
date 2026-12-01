@@ -21,7 +21,7 @@ CREATE TABLE file_snapshot_latest (
 CREATE INDEX idx_file_snapshot_latest_name ON file_snapshot_latest(stream_id, name);
 CREATE INDEX idx_file_snapshot_latest_content ON file_snapshot_latest(path, content_hash);
 
-INSERT INTO file_snapshot_latest
+INSERT INTO file_snapshot_latest (stream_id, path, name, storage, blob_hash, content_hash, size_bytes, mtime_ms, snapshot_id, file_snapshot_id)
 SELECT f.stream_id, f.path,
        substr(f.path, length(rtrim(f.path, replace(f.path, '/', ''))) + 1),
        f.storage, f.blob_hash,
@@ -33,7 +33,7 @@ JOIN (SELECT stream_id, path, max(id) AS id FROM file_snapshot GROUP BY stream_i
 
 -- A newer row of the path replaces the latest (ids only grow).
 CREATE TRIGGER file_snapshot_latest_ai AFTER INSERT ON file_snapshot BEGIN
-    INSERT INTO file_snapshot_latest
+    INSERT INTO file_snapshot_latest (stream_id, path, name, storage, blob_hash, content_hash, size_bytes, mtime_ms, snapshot_id, file_snapshot_id)
     VALUES (new.stream_id, new.path,
             substr(new.path, length(rtrim(new.path, replace(new.path, '/', ''))) + 1),
             new.storage, new.blob_hash,
@@ -48,7 +48,12 @@ CREATE TRIGGER file_snapshot_latest_ai AFTER INSERT ON file_snapshot BEGIN
 END;
 
 -- A change to the latest row (a git row's content hash filled in) reaches it.
-CREATE TRIGGER file_snapshot_latest_au AFTER UPDATE ON file_snapshot BEGIN
+-- Only the projected columns: a take's own updates of its rows' change
+-- times and git ids rewrite nothing here. The log's `path`, `stream_id` and
+-- `id` are never updated (a row is a fact about one path's capture).
+CREATE TRIGGER file_snapshot_latest_au
+AFTER UPDATE OF storage, blob_hash, content_hash, size_bytes, mtime_ms, snapshot_id ON file_snapshot
+BEGIN
     UPDATE file_snapshot_latest SET
         storage = new.storage, blob_hash = new.blob_hash,
         content_hash = coalesce(new.content_hash, CASE WHEN new.storage = 'oxplow' THEN new.blob_hash END),
@@ -62,7 +67,7 @@ END;
 CREATE TRIGGER file_snapshot_latest_ad AFTER DELETE ON file_snapshot BEGIN
     DELETE FROM file_snapshot_latest
     WHERE stream_id = old.stream_id AND path = old.path AND file_snapshot_id = old.id;
-    INSERT OR IGNORE INTO file_snapshot_latest
+    INSERT OR IGNORE INTO file_snapshot_latest (stream_id, path, name, storage, blob_hash, content_hash, size_bytes, mtime_ms, snapshot_id, file_snapshot_id)
     SELECT f.stream_id, f.path,
            substr(f.path, length(rtrim(f.path, replace(f.path, '/', ''))) + 1),
            f.storage, f.blob_hash,

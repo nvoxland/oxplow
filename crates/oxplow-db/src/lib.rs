@@ -122,7 +122,7 @@ pub use semantic_layer::{
 pub use snapshot_tree::{ContentHasher, SnapshotTree, TreeEntry};
 pub use stream_store::SqliteStreamStore;
 pub use symbol_store::{
-    FileSymbols, RelationRow, RelationTarget, SqliteSymbolStore, SymbolCapture, SymbolRow,
+    FileVersion, RelationRow, SqliteSymbolStore, SymbolCapture, SymbolRow, UnparsedFile,
 };
 pub use terminal_store::{SqliteTerminalStore, Terminal};
 pub use thread_store::SqliteThreadStore;
