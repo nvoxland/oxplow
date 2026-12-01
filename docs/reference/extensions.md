@@ -60,6 +60,8 @@ until you deploy it.
   until someone deploys it.
 - `oxplow.extensions.<name>.enabled` controls one extension, resolving local,
   project, global, then default. Foundation is required and always on.
+  An extension with `enabled_when` whose condition holds turns itself on by
+  writing its local switch, unless a level already switched it.
   `oxplow.extension.enable` and `disable` write a local boolean; `remove`
   forgets its deployment and state while retaining source files.
 - `oxplow.extension.share { name }` un-ignores source, writes project true
@@ -101,6 +103,11 @@ intent:
   with a fixture under `fixtures/<example>.yaml` saying what to expect.
 - `version: 1.2.0` (`MAJOR.MINOR.PATCH`) and `engine: ">=0.7"` (the oxplow
   it targets) are optional.
+- `enabled_when` says when oxplow turns the extension on by itself: `always`,
+  or a map of `platform: [macos]` (`macos`, `linux` or `windows`) and
+  `files: ['**/*.rs']` (the project has a file matching a glob). Keys combine
+  with AND, list items with OR. An extension you have switched on or off is
+  never changed.
 - The folder name is lowercase letters, digits and single dashes,
   starting with a letter.
 - A metric, measure, dimension or fact collector's key is shared by every
@@ -415,7 +422,7 @@ datasets:
 
 A language is an extension's `languages:` entry. Core names no language.
 Oxplow ships a pack per language (`oxplow-rust`, `oxplow-python`, …). They
-are off by default, except JSON, YAML and web. Anyone can write one.
+turn themselves on when the project has their files (JSON, YAML and web are on unless turned off). Anyone can write one.
 
 ```yaml
 languages:

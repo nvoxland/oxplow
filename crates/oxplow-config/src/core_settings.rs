@@ -579,11 +579,6 @@ pub fn definitions(fallback_name: &str) -> Vec<SettingDefinition> {
             .iter()
             .map(|role| role_definition(role)),
     );
-    out.extend(
-        crate::DEFAULT_EXTENSIONS
-            .iter()
-            .map(|name| extension_definition(name)),
-    );
     out.sort_by(|a, b| a.key.cmp(&b.key));
     out
 }
@@ -621,10 +616,10 @@ pub fn extension_definition(name: &str) -> SettingDefinition {
     core_definition(
         format!("oxplow.extensions.{name}.enabled"),
         format!("Enable {name}"),
-        "Whether this extension is enabled. Deployment and permission approval are separate.",
+        "Whether this extension is enabled. Unset, it is off until it turns on by itself (its `enabled_when:`, which writes this switch). Deployment and permission approval are separate.",
         "extensions",
         json!({"type": "boolean"}),
-        Some(json!(true)),
+        Some(json!(false)),
     )
 }
 

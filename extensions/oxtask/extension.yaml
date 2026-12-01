@@ -3,6 +3,8 @@ name: oxtask
 namespace: oxtask
 description: oxplow's own task tracker, as an extension. Tasks live in its own SQLite file and fill bundled's task_record model; its commands write the file.
 engine: ">=0.7"
+# On unless a settings level turns it off.
+enabled_when: always
 requires: [oxplow-bundled]
 intent:
   purpose: >-

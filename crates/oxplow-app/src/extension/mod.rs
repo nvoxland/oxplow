@@ -2,6 +2,7 @@
 //! extension machinery. `pub(crate)` by default; a module is `pub` only when
 //! another crate imports it (`.context/working-in-this-repo.md`).
 
+pub(crate) mod auto_enable;
 #[cfg(test)]
 mod contribution_run_pin_tests;
 #[cfg(test)]

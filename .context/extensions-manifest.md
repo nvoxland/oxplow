@@ -609,6 +609,7 @@ description: …
 engine: ">=0.7"          # optional: the oxplow it targets
 permissions: [ai.compute] # optional: what it reaches beyond the baseline (extensions-permissions.md "Permissions")
 requires: [tracker]      # optional: other extensions it needs on (extensions-deploy.md "Sources and deployments" → Requires)
+enabled_when: always     # optional: when oxplow turns it on by itself: `always`, or { platform: [macos], files: ['**/*.rs'] } (extensions-activation.md "Turning on by itself")
 build: { run: bun run build, output: dist, exclude: [node_modules] } # optional: built at deploy (extensions-deploy.md "Builds")
 intent:                  # required
   purpose: What question it answers, or what job it does

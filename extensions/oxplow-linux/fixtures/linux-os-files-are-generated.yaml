@@ -1,0 +1,6 @@
+# Linux writes `src/main.rs~` beside a project's own files: generated, so not tracked.
+when:
+  sql: "SELECT DISTINCT kind FROM v_file_kind_rule WHERE extension = 'oxplow-linux' AND kind = 'generated' AND glob_match(glob, 'src/main.rs~')"
+expect:
+  rows:
+    - { kind: generated }

@@ -277,6 +277,11 @@ impl ExtensionActivation {
     /// First the live set starts (`extension_deploy::start`) from the
     /// deployments recorded active; boot deploys nothing.
     pub async fn initialize(&self, svc: Arc<Services>) -> Result<(), DomainError> {
+        // What turns itself on does so before the first activation, so a
+        // pack's `generated` rules hold before the first watch and sweep.
+        if let Err(error) = crate::extension::auto_enable::at_start(&svc).await {
+            tracing::warn!(%error, "turning extensions on by their enabled_when failed");
+        }
         let missing = match crate::extension::extension_deploy::start(&svc).await {
             Ok(missing) => missing,
             Err(error) => {

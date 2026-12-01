@@ -1096,6 +1096,12 @@ mod tests {
             ".oxplow/local.yaml",
             "oxplow.extensions.oxplow-bundled.enabled: false\n",
         );
+        // What a start turns on (`enabled_when: always`), switched as it would.
+        write(
+            main.path(),
+            ".oxplow/local.yaml",
+            "oxplow.extensions.oxplow-bundled.enabled: true\n",
+        );
         let catalog = ExtensionCatalog::for_project(main.path());
         assert!(matches!(
             catalog.named(side.path(), "review"),
@@ -1125,6 +1131,12 @@ mod tests {
             ".oxplow/extensions/board/extension.yaml",
             EXT.replace("review", "board").as_str(),
         );
+        // What a start turns on (`enabled_when: always`), switched as it would.
+        write(
+            b.path(),
+            ".oxplow/local.yaml",
+            "oxplow.extensions.oxplow-bundled.enabled: true\n",
+        );
         let catalog = ExtensionCatalog::new();
         assert!(catalog.named(a.path(), "review").is_ok());
         assert!(matches!(
@@ -1142,7 +1154,8 @@ mod tests {
         let err = catalog.named(a.path(), "review").unwrap_err();
         assert!(err.to_string().contains("disabled"), "{err}");
         assert_eq!(catalog.loads(), 3);
-        // A bundled extension resolves under every root without a project.
+        // A bundled extension resolves under every root without a project
+        // of its own.
         assert_eq!(
             catalog.named(b.path(), "oxplow-bundled").unwrap().origin,
             "bundled"

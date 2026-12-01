@@ -327,6 +327,7 @@ build runs each one whose source the project has (an `extensionSources` entry or
 `.oxplow/extensions/<name>/` with a manifest) from that source; a release build
 never does (`ExtensionSettings::from_source`). Extension switches resolve to one
 effective `oxplow.extensions.<name>.enabled` per extension (`ExtensionSettings::switches`),
+the registered default is `false` (foundation, required, is `const: true`); an extension with `enabled_when` may write its local switch (extensions-activation.md "Turning on by itself"),
 and a capability's choice records the level it came from (`chosen_by`: `local`,
 `project`, `global`); there are no separate team and personal layers. Metric definitions remain extension contributions; metric settings only
 select them and adjust preferences. Change-ranking coefficients are extension

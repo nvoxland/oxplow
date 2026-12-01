@@ -86,6 +86,9 @@ oxplow.extensionSources:
   oxplow-json: extensions/oxplow-json
   oxplow-yaml: extensions/oxplow-yaml
   oxplow-web: extensions/oxplow-web
+  oxplow-macos: extensions/oxplow-macos
+  oxplow-linux: extensions/oxplow-linux
+  oxplow-windows: extensions/oxplow-windows
 
 # Agent-managed tasks are this repository’s workflow.
 oxtask.tasks.workflow: agent_tracks

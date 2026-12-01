@@ -3,6 +3,8 @@ name: oxplow-web
 namespace: oxplow
 description: "What oxplow knows about HTML and CSS: the language server to suggest. Ships with oxplow, off until a project uses HTML and CSS."
 engine: ">=0.7"
+# On unless a settings level turns it off.
+enabled_when: always
 intent:
   purpose: >-
     Hold everything oxplow knows about HTML and CSS in one place, as an

@@ -49,6 +49,9 @@ const BUNDLED: &[&str] = &[
     "oxplow-json",
     "oxplow-yaml",
     "oxplow-web",
+    "oxplow-macos",
+    "oxplow-linux",
+    "oxplow-windows",
 ];
 
 fn main() {

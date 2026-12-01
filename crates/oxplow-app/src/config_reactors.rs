@@ -499,6 +499,18 @@ mod tests {
     async fn extension_switches_use_the_hosts_global_directory_and_normal_precedence() {
         let f = crate::test_fixtures::services_with_thread().await;
         let key = "oxplow.extensions.oxwiki.enabled";
+        // The start turned oxwiki on (`enabled_when: always`) at the local
+        // level: from no switch at all.
+        f.svc
+            .commands
+            .run(
+                &Actor::Human,
+                "oxplow.config.unset",
+                json!({"key":key,"level":"local"}),
+                false,
+            )
+            .await
+            .unwrap();
         for (level, enabled) in [("global", false), ("project", true), ("local", false)] {
             f.svc
                 .commands

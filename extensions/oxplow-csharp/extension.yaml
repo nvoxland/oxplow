@@ -3,6 +3,8 @@ name: oxplow-csharp
 namespace: oxplow
 description: "What oxplow knows about C#: its grammar, what code analysis reads (functions, complexity, symbols), and the language server to suggest. Ships with oxplow, off until a project uses C#."
 engine: ">=0.7"
+# Turns on when the project has files in its languages.
+enabled_when: { files: ['**/*.cs'] }
 intent:
   purpose: >-
     Hold everything oxplow knows about C# in one place, as an

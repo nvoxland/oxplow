@@ -3,6 +3,8 @@ name: oxplow-lua
 namespace: oxplow
 description: "What oxplow knows about Lua: the language server to suggest. Ships with oxplow, off until a project uses Lua."
 engine: ">=0.7"
+# Turns on when the project has files in its languages.
+enabled_when: { files: ['**/*.lua'] }
 intent:
   purpose: >-
     Hold everything oxplow knows about Lua in one place, as an

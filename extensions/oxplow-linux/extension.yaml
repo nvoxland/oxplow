@@ -1,0 +1,20 @@
+manifest: 2
+name: oxplow-linux
+namespace: oxplow
+description: "What oxplow knows about Linux: the files it writes beside a project's own, which oxplow doesn't track. Ships with oxplow, on when it runs on Linux."
+engine: ">=0.7"
+# Turns on when oxplow runs on Linux.
+enabled_when: { platform: [linux] }
+intent:
+  purpose: >-
+    Hold what oxplow knows about Linux in one place, as an ordinary
+    extension that turns on on that operating system, so core names no
+    operating system's files.
+  origin: null
+  examples:
+    - name: linux-os-files-are-generated
+      input: { sql: v_file_kind_rule }
+      expect: what Linux writes beside a project's files is generated, so not tracked
+# What Linux writes beside a project's own files: generated, so not tracked.
+file_kinds:
+  - { id: linux-desktop-files, kind: generated, label: Desktop and editor files, globs: ['**/.directory', '**/*~', '**/.nfs*', '**/.Trash-*/**'] }

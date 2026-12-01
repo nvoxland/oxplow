@@ -3,6 +3,8 @@ name: oxplow-go
 namespace: oxplow
 description: "What oxplow knows about Go: its grammar, what code analysis reads (functions, complexity, symbols), and the language server to suggest. Ships with oxplow, off until a project uses Go."
 engine: ">=0.7"
+# Turns on when the project has files in its languages.
+enabled_when: { files: ['**/*.go'] }
 permissions: [agent.write]
 intent:
   purpose: >-

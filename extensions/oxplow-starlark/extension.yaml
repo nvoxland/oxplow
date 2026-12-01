@@ -3,6 +3,8 @@ name: oxplow-starlark
 namespace: oxplow
 description: "What oxplow knows about Starlark: its grammar, and what code analysis reads (functions, complexity, symbols). Ships with oxplow, off until a project uses Starlark."
 engine: ">=0.7"
+# Turns on when the project has files in its languages.
+enabled_when: { files: ['**/*.star', '**/*.bzl', '**/*.bazel'] }
 intent:
   purpose: >-
     Hold everything oxplow knows about Starlark in one place, as an

@@ -35,12 +35,20 @@ The `oxplow-foundation` and `oxplow-bundled` extensions, the review packet, and 
       extension.
 
 - **The shipped extensions.** Beside the two above ship oxtask and oxwiki
-  (on by default: they are in `DEFAULT_EXTENSIONS`) and the language packs
-  (off by default, except `oxplow-json`, `oxplow-yaml` and `oxplow-web`,
-  which are in `DEFAULT_EXTENSIONS`; `.context/language-support.md`): `oxplow-rust`,
+  (both declare `enabled_when: always`, so detection turns them on at first
+  start; extensions-activation.md "Turning on by itself") and the language
+  packs (`.context/language-support.md`): `oxplow-rust`,
   `-typescript`, `-python`, `-go`, `-java`, `-c`, `-csharp`, `-clojure`,
   `-starlark`, and the server-only `-lua`, `-ruby`, `-bash`, `-zig`, `-json`,
-  `-yaml` and `-web` (HTML, CSS). All are in `BUNDLED` and `build.rs`'s list; one that is off is turned on
+  `-yaml` and `-web` (HTML, CSS). A pack turns itself on when the project has
+  its files (`enabled_when: { files: [...] }`); `-json`, `-yaml` and `-web` are
+  `enabled_when: always`. Three OS packs follow the machine
+  (`enabled_when: { platform: [...] }`) and mark the files that OS litters as
+  `generated` file kinds: `oxplow-macos` (`.DS_Store`, `._*`, `.Spotlight-V100`,
+  `.Trashes`, `.fseventsd`), `oxplow-linux` (`.directory`, `*~`, `.nfs*`,
+  `.Trash-*`) and `oxplow-windows` (`Thumbs.db`, `desktop.ini`,
+  `$RECYCLE.BIN`); each has a README and a fixture, and room to grow with
+  OS-specific behaviour.  All are in `BUNDLED` and `build.rs`'s list; one that is off is turned on
   with its `oxplow.extensions.<name>.enabled` scalar. oxtask and oxwiki have
   `requires: [oxplow-bundled]`; a language pack requires nothing. `requires:` is by extension name, so it
   crosses namespaces (`oxtask` and `oxwiki` are not in `oxplow`'s). With

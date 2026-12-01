@@ -3,10 +3,11 @@
 Core names no language. Everything oxplow knows about one lives in the
 extension that declares it: a `languages:` entry of its manifest and its
 data files. oxplow's own are its **language packs**, shipped extensions that
-are off by default (`extensions/oxplow-rust`, `oxplow-typescript` (TypeScript,
+turn themselves on when the project has their files (`enabled_when: { files }`; extensions-activation.md "Turning on by itself") (`extensions/oxplow-rust`, `oxplow-typescript` (TypeScript,
 TSX, JavaScript), `oxplow-python`, `oxplow-go`, `oxplow-java`, `oxplow-c` (C,
-C++), `oxplow-csharp`, `oxplow-clojure`); a project turns on the ones it uses
-(`oxplow.extensions.oxplow-rust.enabled: true`). Everything about a language
+C++), `oxplow-csharp`, `oxplow-clojure`); a project can switch one either way
+(`oxplow.extensions.oxplow-rust.enabled`), and a switch set is never
+overridden. Everything about a language
 lives in its pack: **foundation declares no language** (a test holds it). The
 languages oxplow knows only by their language servers have packs too, with no
 grammar, so nothing parses them: `oxplow-lua`, `oxplow-ruby`, `oxplow-bash`
@@ -14,13 +15,10 @@ grammar, so nothing parses them: `oxplow-lua`, `oxplow-ruby`, `oxplow-bash`
 (HTML and CSS). Each declares its files and the Mason package of its server
 (`lsp:`), nothing else; `oxplow-ruby` also holds its `rspec` run pattern, its
 Gemfile, lockfile, RuboCop and RSpec file kinds and its spec-file test
-conventions. `oxplow-json`, `oxplow-yaml` and `oxplow-web` are **on by
-default** (in `DEFAULT_EXTENSIONS`), since nearly every project has those
-files and a suggestion for them would be noise; a project turns one off like
-any extension. The other server-only packs are off by default: a server
-is still suggested while it is off (`v_language` lists off packs), and the
-`language-pack` advisory says "Turn on the Ruby language pack to get its
-language server suggestion".
+conventions. `oxplow-json`, `oxplow-yaml` and `oxplow-web` declare `enabled_when: always`,
+since nearly every project has those files; a project turns one off like any
+extension. The other packs turn on when the project has files in their
+languages, before the first sweep (`v_language` lists packs on or off).
 
 ## What a pack holds
 
@@ -426,7 +424,7 @@ latest values by **package** (directory) or any per-file `dims_json` key
 slice by dimension is `metric_grid(…, dim)` in SQL; a per-package or
 per-language view is page or agent work.
 
-## `v_language` and the pack suggestion
+## `v_language`
 
 `v_language` (`language_decl`, V56) lists every language every *loaded*
 extension declares, on or off: `id`, `title`, `extension`, `enabled` (the
@@ -440,11 +438,6 @@ disabled extensions' declarations too), so a pack that is off is listed.
 - The desktop's Mason suggestion (`apps/desktop/src/lspSuggestions.ts`)
   and Settings → Extensions' suggested servers read `lsp_package` there;
   the hand-made mirrors are gone.
-- Foundation's advisory `language-pack` (`audience: person`, `once_per:
-  row`, on turn end) says once per pack that the project has files in a
-  language whose pack is off (the stream's `v_snapshot_file` paths joined
-  to `v_language.extensions`), with a link to the pack; Alerts' Notices
-  offers **Turn on** (`oxplow.extension.enable { name }`) on such a notice.
 
 ## Test conventions
 

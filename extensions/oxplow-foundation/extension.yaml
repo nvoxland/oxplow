@@ -441,27 +441,6 @@ intent:
 # Mason package to suggest. Languages oxplow parses are the language
 # packs' (`oxplow-rust` and the rest).
 advisories:
-  # A language pack that is off while the project has files in its language:
-  # the person is told once per pack, and Alerts offers to turn it on.
-  - id: language-pack
-    on: turn-end
-    once_per: row
-    audience: person
-    query: |
-      -- A pack with a grammar gives symbols, metrics and review signals; one with
-      -- only a language server gives that server's suggestion.
-      SELECT l.extension AS key,
-             'This project has ' || group_concat(l.title, ', ') || ' files. Turn on the ['
-             || group_concat(l.title, ', ') || ' language pack](oxplow:oxplow/extension?name=' || l.extension
-             || ') to get '
-             || CASE WHEN max(l.analyzable) = 1 THEN 'its symbols, metrics and review signals.'
-                     ELSE 'its language server suggestion.' END AS message
-      FROM v_language l
-      WHERE l.enabled = 0
-        AND EXISTS (SELECT 1 FROM v_snapshot_file f, json_each(l.extensions) e
-                     WHERE f.stream_id = :stream_id AND f.storage <> 'deleted'
-                       AND lower(f.path) LIKE '%.' || e.value)
-      GROUP BY l.extension
   # A turn changed many files under one folder that none of its tool calls
   # named (a build wrote them), and no other turn ran on the stream while they
   # changed (`sole`): the agent is told once per folder to mark it

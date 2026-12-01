@@ -110,6 +110,17 @@
         "type": "string"
       }
     },
+    "enabled_when": {
+      "description": "When it turns itself on, unless a settings level switches it:\n`always`, or `{ platform?: [macos | linux | windows], files?: [glob] }`\n(the machine's OS; the project has a file a glob matches). Turning on\nwrites its switch, so turning it off afterwards sticks.",
+      "anyOf": [
+        {
+          "$ref": "#/definitions/EnabledWhenFile"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
     "build": {
       "description": "A command a deploy runs in the source folder before it copies.\nRead raw so a broken block is\nits own error at its line.",
       "anyOf": [
@@ -606,6 +617,55 @@
       "required": [
         "title"
       ]
+    },
+    "EnabledWhenFile": {
+      "description": "`enabled_when:` as the manifest holds it.",
+      "anyOf": [
+        {
+          "description": "`always`: on whenever no settings level switches it.",
+          "allOf": [
+            {
+              "$ref": "#/definitions/AlwaysWord"
+            }
+          ]
+        },
+        {
+          "description": "Conditions, all of which hold.",
+          "allOf": [
+            {
+              "$ref": "#/definitions/ConditionsFile"
+            }
+          ]
+        }
+      ]
+    },
+    "AlwaysWord": {
+      "type": "string",
+      "enum": [
+        "always"
+      ]
+    },
+    "ConditionsFile": {
+      "type": "object",
+      "properties": {
+        "platform": {
+          "description": "The machine's operating system is one of these: `macos`, `linux`,\n`windows`.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": []
+        },
+        "files": {
+          "description": "The project has a file one of these repo-relative globs matches\n(`*` stays in a folder, `**` crosses folders): `**/*.rs`.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": []
+        }
+      },
+      "additionalProperties": false
     },
     "Build": {
       "description": "What a deploy builds before it copies: `run` in the source folder, as\nthe person, then `output` is copied into the deployment. The hash is of\nthe inputs — every file but `output` and the `exclude` folders — and\n`run` itself, so a build's output never changes what is deployed.",

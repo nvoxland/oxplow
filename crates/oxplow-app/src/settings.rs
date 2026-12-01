@@ -296,6 +296,7 @@ pub(crate) fn store_with_documents(
         let mut definition = oxplow_config::core_settings::extension_definition(&extension.name);
         if crate::bundled_extensions::is_required(&extension.name) {
             definition.schema = serde_json::json!({"type":"boolean", "const":true});
+            definition.default = Some(serde_json::json!(true));
         }
         if registry.get(&definition.key).is_none() {
             registry.register(definition)?;

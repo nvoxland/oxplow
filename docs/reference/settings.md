@@ -143,7 +143,7 @@ Some frequently used settings and defaults (all support local, project and globa
 | `oxplow.ai.<provider>.apiKey` | *unset* | Secret API key, bound to the endpoint where it was saved. |
 | `oxplow.lsp.servers` | *empty* | Per-project language-server pins. |
 | `oxplow.iconTint` | *unset* | Hex colour composited behind this project's app icon, so concurrent windows are tellable apart. See below. |
-| `oxplow.extensions.<name>.enabled` | declared per extension | Enable one extension. Foundation is required and always on. |
+| `oxplow.extensions.<name>.enabled` | `false` | Enable one extension. Foundation is required and always on. An extension may turn itself on (`enabled_when`) by writing its local switch; setting it either way stops that. |
 | `oxplow.extensionSources` | *empty* | Where an extension's source is when it isn't `.oxplow/extensions/<name>/`: `{ <name>: <folder> }`. |
 
 A development build runs each of oxplow's own extensions whose source the

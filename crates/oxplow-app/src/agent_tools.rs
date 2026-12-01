@@ -279,8 +279,9 @@ mod tests {
         let fx = services_with_thread().await;
         let svc = &fx.svc;
         std::fs::create_dir_all(svc.layout.project_dir.join(".oxplow")).unwrap();
+        // Over the local switches the start wrote (`enabled_when`).
         std::fs::write(
-            oxplow_config::config_path(&svc.layout.project_dir),
+            oxplow_config::local_config_path(&svc.layout.project_dir),
             crate::test_fixtures::optional_shipped_disabled(),
         )
         .unwrap();

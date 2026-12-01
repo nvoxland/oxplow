@@ -1,6 +1,6 @@
 # oxplow-go
 
-What oxplow knows about Go, as a language pack that ships with oxplow and is off by default. Turn it on in a project that has Go files (`oxplow.extensions.oxplow-go.enabled: true`); oxplow suggests it when it sees them.
+What oxplow knows about Go, as a language pack that ships with oxplow and turns itself on when the project has Go files (`enabled_when`).
 
 - `languages:` in `extension.yaml` declares each language: its file extensions, other names, its grammar (compiled into oxplow), and the Mason package of its language server.
 - `languages/<id>/analysis.yaml` is what code analysis reads: function and decision node kinds, the parameter list, how visibility and doc comments are told, and the import, merge and duplication facets.

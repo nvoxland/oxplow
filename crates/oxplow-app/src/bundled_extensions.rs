@@ -146,6 +146,21 @@ mod generated {
         FILES.get_or_init(|| read("oxplow-zig"))
     }
 
+    pub fn oxplow_macos() -> Files {
+        static FILES: OnceLock<Files> = OnceLock::new();
+        FILES.get_or_init(|| read("oxplow-macos"))
+    }
+
+    pub fn oxplow_linux() -> Files {
+        static FILES: OnceLock<Files> = OnceLock::new();
+        FILES.get_or_init(|| read("oxplow-linux"))
+    }
+
+    pub fn oxplow_windows() -> Files {
+        static FILES: OnceLock<Files> = OnceLock::new();
+        FILES.get_or_init(|| read("oxplow-windows"))
+    }
+
     pub fn oxplow_json() -> Files {
         static FILES: OnceLock<Files> = OnceLock::new();
         FILES.get_or_init(|| read("oxplow-json"))
@@ -207,94 +222,112 @@ pub const BUNDLED: &[BundledExtension] = &[
         files: generated::oxplow_rust,
         required: false,
     },
-    // A language pack: off until a project uses its language.
+    // A language pack: on when the project has its files.
     BundledExtension {
         name: "oxplow-typescript",
         files: generated::oxplow_typescript,
         required: false,
     },
-    // A language pack: off until a project uses its language.
+    // A language pack: on when the project has its files.
     BundledExtension {
         name: "oxplow-python",
         files: generated::oxplow_python,
         required: false,
     },
-    // A language pack: off until a project uses its language.
+    // A language pack: on when the project has its files.
     BundledExtension {
         name: "oxplow-go",
         files: generated::oxplow_go,
         required: false,
     },
-    // A language pack: off until a project uses its language.
+    // A language pack: on when the project has its files.
     BundledExtension {
         name: "oxplow-java",
         files: generated::oxplow_java,
         required: false,
     },
-    // A language pack: off until a project uses its language.
+    // A language pack: on when the project has its files.
     BundledExtension {
         name: "oxplow-c",
         files: generated::oxplow_c,
         required: false,
     },
-    // A language pack: off until a project uses its language.
+    // A language pack: on when the project has its files.
     BundledExtension {
         name: "oxplow-csharp",
         files: generated::oxplow_csharp,
         required: false,
     },
-    // A language pack: off until a project uses its language.
+    // A language pack: on when the project has its files.
     BundledExtension {
         name: "oxplow-clojure",
         files: generated::oxplow_clojure,
         required: false,
     },
-    // A language pack: off until a project uses its language.
+    // A language pack: on when the project has its files.
     BundledExtension {
         name: "oxplow-starlark",
         files: generated::oxplow_starlark,
         required: false,
     },
-    // A language pack: off until a project uses its language.
+    // A language pack: on when the project has its files.
     BundledExtension {
         name: "oxplow-lua",
         files: generated::oxplow_lua,
         required: false,
     },
-    // A language pack: off until a project uses its language.
+    // A language pack: on when the project has its files.
     BundledExtension {
         name: "oxplow-ruby",
         files: generated::oxplow_ruby,
         required: false,
     },
-    // A language pack: off until a project uses its language.
+    // A language pack: on when the project has its files.
     BundledExtension {
         name: "oxplow-bash",
         files: generated::oxplow_bash,
         required: false,
     },
-    // A language pack: off until a project uses its language.
+    // A language pack: on when the project has its files.
     BundledExtension {
         name: "oxplow-zig",
         files: generated::oxplow_zig,
         required: false,
     },
-    // A language pack: off until a project uses its language.
+    // A language pack: on when the project has its files.
     BundledExtension {
         name: "oxplow-json",
         files: generated::oxplow_json,
         required: false,
     },
-    // A language pack: off until a project uses its language.
+    // A language pack: on when the project has its files.
     BundledExtension {
         name: "oxplow-yaml",
         files: generated::oxplow_yaml,
         required: false,
     },
-    // A language pack: off until a project uses its language.
+    // A language pack: on when the project has its files.
     BundledExtension {
         name: "oxplow-web",
         files: generated::oxplow_web,
+        required: false,
+    },
+    // An OS pack: on when oxplow runs on that operating system.
+    BundledExtension {
+        name: "oxplow-macos",
+        files: generated::oxplow_macos,
+        required: false,
+    },
+    // An OS pack: on when oxplow runs on that operating system.
+    BundledExtension {
+        name: "oxplow-linux",
+        files: generated::oxplow_linux,
+        required: false,
+    },
+    // An OS pack: on when oxplow runs on that operating system.
+    BundledExtension {
+        name: "oxplow-windows",
+        files: generated::oxplow_windows,
         required: false,
     },
 ];
@@ -391,8 +424,15 @@ mod tests {
             assert!(find(name).is_some(), "{name} ships");
             assert!(!is_required(name), "{name} is optional");
         }
-        assert!(oxplow_config::DEFAULT_EXTENSIONS.contains(&"oxtask"));
-        assert!(oxplow_config::DEFAULT_EXTENSIONS.contains(&"oxwiki"));
+        for name in ["oxtask", "oxwiki"] {
+            assert!(
+                matches!(
+                    crate::extension::auto_enable::bundled_condition(name),
+                    Some(crate::extension::extensions::enabled_when::EnabledWhen::Always)
+                ),
+                "{name} turns itself on"
+            );
+        }
         let project = |yaml: &str| {
             let dir = tempfile::tempdir().unwrap();
             crate::test_fixtures::init_git_repo(dir.path());
@@ -401,8 +441,9 @@ mod tests {
             dir
         };
 
-        // The defaults: both are on and running.
+        // The defaults: both turn themselves on at start, and run.
         let dir = project("");
+        let svc = crate::Services::in_memory(dir.path()).await.unwrap();
         let loaded = crate::extension::extensions::load_extensions(dir.path());
         for (name, namespace) in [("oxtask", "oxtask"), ("oxwiki", "oxwiki")] {
             let ext = loaded.iter().find(|e| e.name == name).expect(name);
@@ -411,7 +452,6 @@ mod tests {
             assert_eq!(ext.requires, ["oxplow-bundled"]);
             assert!(ext.enabled, "{name} by default");
         }
-        let svc = crate::Services::in_memory(dir.path()).await.unwrap();
         svc.streams.ensure_primary().await.unwrap();
         crate::test_fixtures::activate(&svc).await;
         let runs = |svc: &crate::Services, name: &str| {

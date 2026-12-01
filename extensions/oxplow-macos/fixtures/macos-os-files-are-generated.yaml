@@ -1,0 +1,6 @@
+# macOS writes `docs/.DS_Store` beside a project's own files: generated, so not tracked.
+when:
+  sql: "SELECT DISTINCT kind FROM v_file_kind_rule WHERE extension = 'oxplow-macos' AND kind = 'generated' AND glob_match(glob, 'docs/.DS_Store')"
+expect:
+  rows:
+    - { kind: generated }

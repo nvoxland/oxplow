@@ -3,6 +3,8 @@ name: oxplow-typescript
 namespace: oxplow
 description: "What oxplow knows about TypeScript and JavaScript: their grammars, what code analysis reads (functions, complexity, symbols), and the language server to suggest. Ships with oxplow, off until a project uses TypeScript and JavaScript."
 engine: ">=0.7"
+# Turns on when the project has files in its languages.
+enabled_when: { files: ['**/*.ts', '**/*.tsx', '**/*.js', '**/*.mjs', '**/*.cjs', '**/*.jsx'] }
 intent:
   purpose: >-
     Hold everything oxplow knows about TypeScript and JavaScript in one place, as an
