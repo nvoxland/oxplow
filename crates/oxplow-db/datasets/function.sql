@@ -14,8 +14,11 @@ SELECT t.stream_id,
        max(CASE WHEN t.measure_key = 'oxplow.fn_length' THEN t.value END) AS length,
        max(CASE WHEN t.measure_key = 'oxplow.parameter_count' THEN t.value END) AS parameters,
        max(t.captured_at) AS captured_at
+  -- The facts first, each looking up its symbol by uri: a plain JOIN lets
+  -- SQLite (no statistics) read the stream's whole tree and search the
+  -- facts per file through an index it builds per query.
   FROM ref('tree_fact') t
-  JOIN ref('symbol') s ON s.stream_id = t.stream_id AND s.uri = t.subject
+  CROSS JOIN ref('symbol') s ON s.stream_id = t.stream_id AND s.uri = t.subject
  WHERE t.subject_kind = 'oxplow/symbol'
    AND t.measure_key IN ('oxplow.complexity', 'oxplow.fn_length', 'oxplow.parameter_count')
  GROUP BY t.stream_id, t.subject

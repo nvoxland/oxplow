@@ -349,7 +349,11 @@ or `external` (none) — both approximate, since a name isn't a resolved
 path. An import with nothing to look for keeps what collection decided.
 So the same stored version resolves differently in two worktrees, and a
 target added or removed shows at once. A file the snapshot doesn't keep
-(generated, ignored) is never a target. Each lookup is a join condition,
+(generated, ignored) is never a target. Nor, in a worktree stream, is a
+file it never changed: its sparse history has no row for one (see "The
+index"), so such an import is `unresolved`, and a Rust name whose module
+file exists but is unchanged reads as `external` until the stream's tree
+has a base. Each lookup is a join condition,
 so it runs once per row; a stream's whole relation set reads in tens of
 milliseconds (`performance.md` "Code structure by file version"). Stored,
 not live: a page draws a graph from these rows in the reader's stream; the

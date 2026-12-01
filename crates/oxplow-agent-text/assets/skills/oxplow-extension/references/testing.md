@@ -247,7 +247,9 @@ dataset the SQL reads and the command it runs. Prefer `answers:` on pages.
      `{ observe: { diagnostics: { path, items: [{ severity, message, line?,
      col? }] } } }` (what a language server reported for a file),
      `{ observe: { symbols: { path, items: [{ name, kind, container?, line? }] } } }`
-     (the definitions the index read from it), `{ observe: { run: { extension,
+     (the definitions the index read from it, standing for the file as it
+     is then: a later `snapshot` of that path replaces them, so with a
+     language pack prefer a `snapshot` file with a `body`), `{ observe: { run: { extension,
      contribution, kind?, version?, outcome?, error?, days_ago?, wall_ms?,
      cpu_ms?, peak_bytes?, ai_calls?, scopes?, decisions?, live?, caused_by? } } }`
      (a contribution run, left unfinished with `live: true`; `caused_by:

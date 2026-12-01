@@ -2153,12 +2153,16 @@ impl SqliteSnapshotStore {
             .map_err(|e| DomainError::Storage(format!("content hashes: {e}")))?;
         self.db
             .transaction(move |tx| {
+                // The map materialized, so SQLite indexes it: json_each has
+                // no key lookup, and each unhashed git row would read it
+                // whole.
                 tx.execute(
-                    "UPDATE file_snapshot SET content_hash = m.value
-                       FROM json_each(?1) m
+                    "WITH m(oid, hash) AS MATERIALIZED (SELECT key, value FROM json_each(?1))
+                     UPDATE file_snapshot SET content_hash = m.hash
+                       FROM m
                       WHERE file_snapshot.storage = 'git'
                         AND file_snapshot.content_hash IS NULL
-                        AND file_snapshot.blob_hash = m.key",
+                        AND file_snapshot.blob_hash = m.oid",
                     params![json],
                 )
                 .map_err(crate::database::map_sql_err)?;

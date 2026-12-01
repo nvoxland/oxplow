@@ -85,11 +85,9 @@ pub struct SqliteSymbolStore {
     db: Database,
 }
 
-/// The versions of `?1`'s paths (a JSON array; all when NULL) that no live
-/// stream's current tree names. An archived stream's tree names nothing.
-const UNNAMED_VERSIONS: &str = "SELECT c.id FROM code_file c
-     WHERE (?1 IS NULL OR c.path IN (SELECT value FROM json_each(?1)))
-       AND NOT EXISTS (
+/// That no live stream's current tree names version `c`. An archived
+/// stream's tree names nothing.
+const UNNAMED: &str = "NOT EXISTS (
          SELECT 1 FROM file_snapshot_latest t JOIN streams s ON s.id = t.stream_id
           WHERE t.path = c.path AND t.content_hash = c.content_hash
             AND s.archived_at IS NULL)";
@@ -249,8 +247,17 @@ impl SqliteSymbolStore {
         };
         self.db
             .transaction(move |tx| {
+                // Two statements, so the one over a snapshot's paths seeks
+                // them (an `OR` over "all" would read every version).
+                let sql = match paths {
+                    Some(_) => format!(
+                        "SELECT c.id FROM code_file c
+                          WHERE c.path IN (SELECT value FROM json_each(?1)) AND {UNNAMED}"
+                    ),
+                    None => format!("SELECT c.id FROM code_file c WHERE ?1 IS NULL AND {UNNAMED}"),
+                };
                 let ids: Vec<i64> = {
-                    let mut st = tx.prepare(UNNAMED_VERSIONS).map_err(map_sql_err)?;
+                    let mut st = tx.prepare(&sql).map_err(map_sql_err)?;
                     let ids = st
                         .query_map([&paths], |r| r.get(0))
                         .map_err(map_sql_err)?
@@ -747,6 +754,7 @@ mod tests {
             "SELECT * FROM v_symbol WHERE stream_id = 1",
             "SELECT * FROM v_code_relation WHERE stream_id = 1",
             "SELECT * FROM v_code_relation WHERE stream_id = 1 AND path = 'a'",
+            "SELECT * FROM v_function WHERE stream_id = 1",
         ] {
             let plan: Vec<String> = db
                 .read(move |tx| {
@@ -768,7 +776,21 @@ mod tests {
                         && !l.starts_with("SCAN (subquery")
                 })
                 .collect();
-            assert!(scans.is_empty(), "{sql} scans:\n{}", plan.join("\n"));
+            // v_function reads v_tree_fact, which scans by design; what
+            // matters there is its own join order (below).
+            assert!(
+                scans.is_empty() || sql.contains("v_function"),
+                "{sql} scans:\n{}",
+                plan.join("\n")
+            );
+            // No index built for the query: over a stream's facts one is a
+            // pass over the stream's tree per fact (v_function joining the
+            // stream's files before its facts).
+            assert!(
+                !plan.iter().any(|l| l.contains("AUTOMATIC")),
+                "{sql} builds an index:\n{}",
+                plan.join("\n")
+            );
             // A crate root is found by its name, not by walking the
             // stream's files in path order.
             if sql.contains("v_code_relation") {
@@ -781,5 +803,16 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// A version's symbol ids are unique, so a uri names one row of a
+    /// stream's index: a writer that repeats one is refused, not stored.
+    #[tokio::test]
+    async fn a_version_refuses_a_repeated_symbol_id() {
+        let db = Database::in_memory();
+        let store = SqliteSymbolStore::new(db.clone());
+        let twice = version("a.rs", "h", vec![row("run", 2), row("run", 9)], vec![]);
+        assert!(store.record_versions(vec![twice]).await.is_err());
+        assert!(store.is_empty().await.unwrap());
     }
 }

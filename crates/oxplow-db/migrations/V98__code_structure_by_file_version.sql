@@ -34,9 +34,10 @@ CREATE TABLE code_def (
     start_line INTEGER NOT NULL,
     start_col INTEGER NOT NULL,
     end_line INTEGER NOT NULL,
-    end_col INTEGER NOT NULL
+    end_col INTEGER NOT NULL,
+    -- A symbol id is unique in its file, so a uri is one row of a stream.
+    UNIQUE (file, uri)
 );
-CREATE INDEX code_def_by_file ON code_def(file);
 CREATE INDEX code_def_by_uri ON code_def(uri);
 CREATE INDEX code_def_by_name ON code_def(name);
 
