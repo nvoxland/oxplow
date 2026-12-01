@@ -45,11 +45,12 @@ pub struct NoInput {}
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct MarkGeneratedInput {
-    /// The file or folder, by the name the project's `generated` list
-    /// holds it by (`target`, `dist`, `*.min.js`).
-    pub entry: String,
-    /// Mark it generated (the default: left out of snapshots and the
-    /// change views), or, `false`, take the mark off.
+    /// What is generated, as a repo-relative glob (`site/out/**`,
+    /// `**/dist/**`, `**/*.min.js`): `*` stays in a folder, `**` crosses
+    /// folders.
+    pub glob: String,
+    /// Mark it generated (the default: not tracked, so out of snapshots,
+    /// trees and the change views), or, `false`, take the mark off.
     #[serde(default = "mark")]
     pub generated: bool,
 }
@@ -175,37 +176,37 @@ pub fn ops(target: ConfigTarget) -> Vec<Op> {
             true,
             settings_handler(move |actor, input| {
                 let input: MarkGeneratedInput = parse(input)?;
-                let entry = input.entry.trim().trim_matches('/').to_string();
-                if entry.is_empty() {
+                let glob = input.glob.trim().trim_start_matches('/').to_string();
+                if glob.is_empty() {
                     return Err(CommandError::Invalid {
-                        field: Some("/entry".into()),
-                        message: "name a file or folder".into(),
+                        field: Some("/glob".into()),
+                        message: "name what is generated".into(),
                     });
                 }
-                let mut exclude: Vec<String> = inherited(
-                    &t.settings()?,
-                    oxplow_config::core_settings::keys::GENERATED_EXCLUDE,
-                    Level::Project,
-                )?
-                .map(serde_json::from_value)
-                .transpose()
-                .map_err(|error| CommandError::Invalid {
-                    field: Some("/entry".into()),
-                    message: error.to_string(),
-                })?
-                .unwrap_or_default();
-                exclude.retain(|excluded| excluded != &entry);
-                if input.generated {
-                    exclude.push(entry);
-                    exclude.sort();
+                let key = oxplow_config::core_settings::keys::FILES_KINDS;
+                let mut kinds: Vec<Value> = inherited(&t.settings()?, key, Level::Project)?
+                    .map(serde_json::from_value)
+                    .transpose()
+                    .map_err(|error| CommandError::Invalid {
+                        field: Some("/glob".into()),
+                        message: error.to_string(),
+                    })?
+                    .unwrap_or_default();
+                let at = kinds
+                    .iter()
+                    .position(|rule| rule["kind"] == "generated" && rule["glob"] == glob.as_str());
+                match (input.generated, at) {
+                    (true, None) => kinds.push(json!({ "kind": "generated", "glob": glob })),
+                    (false, Some(i)) => {
+                        kinds.remove(i);
+                    }
+                    // Already so: the same value, which changes nothing.
+                    (true, Some(_)) | (false, None) => {}
                 }
                 super::settings_commands::write_changes(
                     &t,
                     actor,
-                    vec![(
-                        oxplow_config::core_settings::keys::GENERATED_EXCLUDE.to_owned(),
-                        Some(json!(exclude)),
-                    )],
+                    vec![(key.to_owned(), Some(json!(kinds)))],
                     Level::Project,
                 )
             }),
@@ -559,7 +560,7 @@ mod tests {
             .run(
                 &Actor::Human,
                 SET,
-                json!({"key":"oxplow.generated.exclude","value":["dist", 7],"level":"project"}),
+                json!({"key":"oxplow.testing.testPaths","value":["dist", 7],"level":"project"}),
                 false,
             )
             .await
@@ -586,7 +587,7 @@ mod tests {
         assert_eq!(again.result["changed"], false);
         assert!(again.inverse.is_none());
         // A domain action answers the same way as the generic write.
-        let mark = json!({"entry":"dist"});
+        let mark = json!({"glob":"dist/**"});
         let first = bus
             .run(
                 &Actor::Human,
@@ -740,85 +741,61 @@ mod tests {
         );
     }
 
+    /// Mark as Generated adds a project `generated` file kind, keeping the
+    /// project's other rules (inherited ones copied to the project level);
+    /// unmarking takes only that rule off, and a local level is untouched.
     #[tokio::test(flavor = "multi_thread")]
-    async fn generated_actions_change_only_the_project_exclude_leaf() {
+    async fn generated_actions_change_only_the_project_file_kinds() {
         let (_dir, target, bus) = setup();
         let store = target.settings().unwrap();
-        for (level, include) in [
-            (Level::Global, "global/**"),
-            (Level::Project, "project/**"),
-            (Level::Local, "local/**"),
-        ] {
-            store
-                .set("oxplow.generated.include", json!([include]), level)
-                .unwrap();
-        }
+        let key = "oxplow.files.kinds";
+        store
+            .set(key, json!([{"kind": "ci", "glob": "ci/**"}]), Level::Global)
+            .unwrap();
         store
             .set(
-                "oxplow.generated.exclude",
-                json!(["inherited"]),
-                Level::Global,
+                key,
+                json!([{"kind": "generated", "glob": "private/**"}]),
+                Level::Local,
             )
             .unwrap();
-        store
-            .set("oxplow.generated.exclude", json!(["private"]), Level::Local)
-            .unwrap();
         target.refresh().unwrap();
+        let at = |level| {
+            store
+                .snapshot()
+                .and_then(|snapshot| snapshot.get(key, Some(level)))
+                .unwrap()
+                .value
+        };
         bus.run(
             &Actor::Human,
             "oxplow.file.mark_generated",
-            json!({"entry":"dist"}),
+            json!({"glob":"dist/**"}),
             false,
         )
         .await
         .unwrap();
         assert_eq!(
-            store
-                .snapshot()
-                .and_then(|snapshot| snapshot.get("oxplow.generated.exclude", Some(Level::Project)))
-                .unwrap()
-                .value,
-            Some(json!(["dist", "inherited"]))
-        );
-        for (level, include) in [
-            (Level::Global, "global/**"),
-            (Level::Project, "project/**"),
-            (Level::Local, "local/**"),
-        ] {
-            assert_eq!(
-                store
-                    .snapshot()
-                    .and_then(|snapshot| snapshot.get("oxplow.generated.include", Some(level)))
-                    .unwrap()
-                    .value,
-                Some(json!([include]))
-            );
-        }
-        for entry in ["dist", "inherited"] {
-            bus.run(
-                &Actor::Human,
-                "oxplow.file.mark_generated",
-                json!({"entry":entry,"generated":false}),
-                false,
+            at(Level::Project),
+            Some(
+                json!([{"kind": "ci", "glob": "ci/**"}, {"kind": "generated", "glob": "dist/**"}])
             )
-            .await
-            .unwrap();
-        }
+        );
+        bus.run(
+            &Actor::Human,
+            "oxplow.file.mark_generated",
+            json!({"glob":"dist/**","generated":false}),
+            false,
+        )
+        .await
+        .unwrap();
         assert_eq!(
-            store
-                .snapshot()
-                .and_then(|snapshot| snapshot.get("oxplow.generated.exclude", Some(Level::Project)))
-                .unwrap()
-                .value,
-            Some(json!([]))
+            at(Level::Project),
+            Some(json!([{"kind": "ci", "glob": "ci/**"}]))
         );
         assert_eq!(
-            store
-                .snapshot()
-                .and_then(|snapshot| snapshot.get("oxplow.generated.exclude", Some(Level::Local)))
-                .unwrap()
-                .value,
-            Some(json!(["private"]))
+            at(Level::Local),
+            Some(json!([{"kind": "generated", "glob": "private/**"}]))
         );
     }
 
@@ -839,15 +816,17 @@ mod tests {
             idempotency_key: None,
             confirmed: true,
         };
-        let first = handler(invocation.clone(), json!({"entry":"dist"}))
+        let first = handler(invocation.clone(), json!({"glob":"dist/**"}))
             .await
             .unwrap();
         assert!(first.after_commit.is_none());
         assert!(first.inverse.is_some());
         let path = dir.path().join(".oxplow/project.yaml");
         let before = std::fs::read_to_string(&path).unwrap();
-        assert!(before.contains("oxplow.generated.exclude:"));
-        let second = handler(invocation, json!({"entry":"dist"})).await.unwrap();
+        assert!(before.contains("oxplow.files.kinds:"));
+        let second = handler(invocation, json!({"glob":"dist/**"}))
+            .await
+            .unwrap();
         assert_eq!(second.result["changed"], false);
         assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
     }

@@ -16,7 +16,7 @@ Pick the line for the test runner:
 - vitest: `--reporter=junit --outputFile=target/test-report.xml`.
 - bun: `--reporter=junit --reporter-outfile=target/test-report.xml`.
 
-Declare it in `.oxplow/extensions/project/extension.yaml`:
+Declare it in `.oxplow/extensions/oxplow-custom/extension.yaml`:
 
 ```yaml
 - { id: tests.web_junit, records: tests, entry: "oxplow:junit", report: { path: target/test-report.xml }, on: { run: test } }

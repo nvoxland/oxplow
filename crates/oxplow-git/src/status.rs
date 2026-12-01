@@ -46,6 +46,27 @@ pub fn worktree_status(repo_path: &Path) -> WorktreeStatus {
 /// as a deletion and an addition. Costs what the paths ask, not the size of
 /// the tree: git is told which files to look at, and looks at those. A
 /// folder named as a path brings what changed under it.
+/// Of `paths` (from the worktree's root), those git ignores (`.gitignore`s,
+/// `.git/info/exclude`, the global excludes file) and doesn't track: what
+/// git's view of the worktree leaves out.
+pub fn ignored_untracked(repo_path: &Path, paths: &[String]) -> Vec<String> {
+    let Ok(repo) = git2::Repository::open(repo_path) else {
+        return Vec::new();
+    };
+    let index = repo.index().ok();
+    paths
+        .iter()
+        .filter(|path| {
+            let path = Path::new(path.as_str());
+            repo.is_path_ignored(path).unwrap_or(false)
+                && index
+                    .as_ref()
+                    .is_none_or(|index| index.get_path(path, 0).is_none())
+        })
+        .cloned()
+        .collect()
+}
+
 pub fn worktree_status_of(repo_path: &Path, paths: &[String]) -> WorktreeStatus {
     if paths.is_empty() {
         return WorktreeStatus::default();

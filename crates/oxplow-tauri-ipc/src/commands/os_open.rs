@@ -88,17 +88,21 @@ const BUNDLE_EXTENSIONS: &[&str] = &[
 
 /// Whether `ext` (lower case) is a program's.
 fn is_program_extension(ext: &str) -> bool {
-    if PROGRAM_EXTENSIONS.contains(&ext) {
-        return true;
-    }
-    #[cfg(windows)]
-    {
-        if let Ok(list) = std::env::var("PATHEXT") {
-            return list
-                .split(';')
-                .any(|e| e.trim_start_matches('.').eq_ignore_ascii_case(ext));
-        }
-    }
+    PROGRAM_EXTENSIONS.contains(&ext) || in_pathext(ext)
+}
+
+/// Whether Windows runs `ext` as a program (`PATHEXT`).
+#[cfg(windows)]
+fn in_pathext(ext: &str) -> bool {
+    std::env::var("PATHEXT").is_ok_and(|list| {
+        list.split(';')
+            .any(|e| e.trim_start_matches('.').eq_ignore_ascii_case(ext))
+    })
+}
+
+/// No `PATHEXT` off Windows.
+#[cfg(not(windows))]
+fn in_pathext(_ext: &str) -> bool {
     false
 }
 
@@ -146,7 +150,8 @@ pub(crate) fn check_local_path(path: &str, use_: PathUse) -> Result<PathBuf, Str
 /// Show `path` in the OS file manager, selected.
 #[tauri::command]
 #[specta::specta]
-pub async fn reveal_path(path: String) -> Result<(), IpcError> {
+pub async fn reveal_path(window: tauri::Window, path: String) -> Result<(), IpcError> {
+    super::local_window_only(&window)?;
     let p = check_local_path(&path, PathUse::Reveal).map_err(IpcError::invalid)?;
     tauri_plugin_opener::reveal_item_in_dir(&p)
         .map_err(|e| IpcError::internal(format!("reveal {path}: {e}")))
@@ -155,7 +160,8 @@ pub async fn reveal_path(path: String) -> Result<(), IpcError> {
 /// Open `path` with its default app (a directory: in the file manager).
 #[tauri::command]
 #[specta::specta]
-pub async fn open_path(path: String) -> Result<(), IpcError> {
+pub async fn open_path(window: tauri::Window, path: String) -> Result<(), IpcError> {
+    super::local_window_only(&window)?;
     let p = check_local_path(&path, PathUse::Open).map_err(IpcError::invalid)?;
     tauri_plugin_opener::open_path(&p, None::<&str>)
         .map_err(|e| IpcError::internal(format!("open {path}: {e}")))

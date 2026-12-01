@@ -19,8 +19,11 @@ another extension's page may take over) and `size`. A section may also have:
 - `title_from: <column>`: that column of its first row names it, in its
   heading and Contents; `title` stands when there is no row.
 - `collapsible: true`: its heading folds it; the choice is the tab's.
+  `collapsed: true` starts it folded (and makes it collapsible): for what
+  few people need, such as an Advanced section's settings.
 - `link: <page id>`: an arrow beside its heading opens that page (a bare slug
-  is this extension's). Prefer it to a one-value `group` that only makes a
+  is this extension's) with this page's params of the same names, so a
+  section of a change's page opens another page of that change. Prefer it to a one-value `group` that only makes a
   heading.
 
 **A section needs a `title`.** A section is a child of a `stack`, `grid` or
@@ -61,11 +64,20 @@ view:
   heading. Write one where the heading alone would leave a reader
   guessing (an Alerts section: what lands there and how it leaves).
 - `switch: { param, children }` shows the one child whose `id` equals the
-  param's value (else the first). The param is a filter, drawn in the rail.
-  Loaders only hidden children show do not run. Children may be switches.
+  param's value (else the first). The page's own view as a switch lists its
+  children in the rail as links; a switch inside the body (under a `stack`)
+  draws as tabs, each tab its child's `title`. Either way its param is never
+  among the rail's Filters. Loaders only hidden children show do not run.
+  Children may be switches.
+- `when:` on any node shows it only while params say: `when: { empty: [q,
+  author] }` while every listed param is empty (absent, null or blank),
+  `when: { not_empty: [q, author] }` while one is set. Two nodes with the
+  opposite `when` are "this view until a filter is set, that one after"
+  (Git History: its graph, then its table of matches). A hidden node's
+  loaders do not run. Each name must be a param of the page.
 - `{ markdown: "text" }`: static text. `{ component: { id, props } }`: one of
   the extension's custom components, fed the page's loaders
-  (`commands-and-forms.md`).
+  (`commands-and-forms.md`). Its size comes from the component's `size:`.
 
 ## `viz`
 
@@ -79,9 +91,13 @@ rows draws its `empty:` line instead of its fields.
 themselves.
 `fold: true` starts the rows closed under a row count, for a long list
 nobody reads by default.
-`lead: <column>` puts that column's first-row text as a plain paragraph
-under the node's heading, above its viz: what a thing is, above its facts
-(null or blank draws nothing, no gap).
+`lead: <column>` puts that column's first-row text under the node's
+heading, above its viz: what a thing is, above its facts (null or blank
+draws nothing, no gap). It reads as Markdown (paragraphs, lists, `code`: a
+commit message, a description); `lead: { column: <column>, format: text }`
+shows it as written, line breaks kept, for text whose `*` or `_` are
+literal (a log line, a command). With `title_from: <column>` the row names
+the heading too (a commit: its subject heads, its body is the lead).
 
 - `table`: rows. `list`: one line per row, headlined by the first column
   (in a rail panel, one dense line, the other columns small beside it).
@@ -94,9 +110,94 @@ under the node's heading, above its viz: what a thing is, above its facts
   file's folder's; an action with `edit: true` makes it an
   editor, its Save that action: bind one input to `{{row.<text column>}}`
   and fix the rest with `fixed: [slug]`).
-- `bar`: `chart: { x, y }`. `line`: `chart: { x, y, series?, targets? }`
-  (`targets`: a target line from that column's last value). `treemap`:
-  `chart: { label, size, group? }`; a tile click follows the first column's link.
+- `bar`: `chart: { x, y }`. `line`: `chart: { x, y, series?, targets?, select_range? }`
+  (`targets`: a target line from that column's last value).
+- `treemap` and `flame` (an icicle) draw a tree of sized nodes: `hierarchy: {
+  size, path? | id + parent?, label?, color? }`. Nest by `path` (`a/b/c.rs`:
+  every folder is a node) or by `id` and `parent`. A node is the larger of
+  its own `size` and its children's sum (a turn's time holds its calls').
+  `color` is a number on a five-step sequential scale with a legend (a
+  folder takes its files' size-weighted mean; with many values the top step
+  starts at the 95th percentile), or any other value a series colour each.
+  A node with children drills in (breadcrumbs and Escape go back out); a
+  leaf picks its row when a column selects, else follows the first column's
+  link. A flame graph has a Find box that dims what doesn't match. Use a
+  treemap for "where is the size" (lines, churn, coverage), a flame graph
+  for "where did the time go" (a request's turns and calls, a build).
+
+  ```yaml page
+  title: Hotspots
+  params: [{ name: stream_id }]
+  loaders:
+    files:
+      sql: |
+        SELECT path, max(end_line) AS lines FROM v_symbol
+        WHERE stream_id = :stream_id GROUP BY path
+  view:
+    id: map
+    title: Files by length
+    viz: treemap
+    from: files
+    hierarchy: { path: path, size: lines }
+    columns: [{ key: path, link: { kind: file } }]
+  ```
+- A chart's marks are its rows: give a column `select: <param>` and a click
+  on a bar, a line's point or a treemap's or flame graph's leaf picks that row, as a table row
+  does, and other nodes that read the param follow (a chart that filters a
+  table). The marks are one tab stop; the arrow keys move between them. `select_range: <param>` (a `line`, a `type: date_range` param):
+  dragging across the chart sets the param to the span, drawn shaded; the
+  query reads `:<param>_from` and `:<param>_to`.
+
+  ```yaml page
+  title: Visits by day
+  params:
+  - name: day
+  - { name: span, type: date_range, role: filter }
+  loaders:
+    days: { sql: "SELECT date(visited_at) AS day, min(visited_at) AS at, count(*) AS n FROM v_page_visit GROUP BY 1 ORDER BY 1" }
+    pages:
+      sql: |
+        SELECT label, count(*) AS n FROM v_page_visit
+        WHERE (:day IS NULL OR date(visited_at) = :day)
+          AND (:span_from IS NULL OR visited_at >= :span_from)
+          AND (:span_to IS NULL OR visited_at < :span_to)
+        GROUP BY 1 ORDER BY 2 DESC
+  view:
+    stack:
+    - { id: by_day, title: By day, viz: bar, from: days, chart: { x: day, y: n }, columns: [{ key: day, select: day }] }
+    - { id: trend, title: Trend, viz: line, from: days, chart: { x: at, y: n, select_range: span } }
+    - { id: pages, title: Pages, viz: table, from: pages }
+  ```
+- `spans`: rows as spans of time on one axis — a trace, a build's timings,
+  a request's turns and tool calls. `spans: { start, label, end?, lane?, id?,
+  parent?, tone?, uri?, select_range? }`: `end` empty draws a moment (a
+  diamond); `lane` is the row of the chart (a subject); `parent` names
+  another row's `id` and draws it under that span; `tone` is a tone
+  (`danger`, `success`, …) or any value, coloured per value with a legend;
+  `uri` is what a click opens (a column's `select` picks instead). A drag
+  across the times zooms in; `select_range` names a `date_range` param a
+  drag across the lanes sets. Rows with no start are counted, not drawn; past
+  1000 spans the deepest are left out first (a request keeps its turns and
+  loses calls), and zooming in lays out the window's spans again. One lane per subject with `tone` its
+  state is a state band.
+
+  ```yaml page
+  title: Test runs
+  loaders:
+    runs:
+      sql: |
+        SELECT id, command AS lane, captured_at AS finish,
+               strftime('%Y-%m-%dT%H:%M:%fZ', julianday(captured_at) - coalesce(duration_ms, 0) / 86400000.0) AS start,
+               coalesce(failed, 0) || ' failed' AS label,
+               CASE WHEN coalesce(failed, 0) > 0 THEN 'danger' ELSE 'success' END AS tone
+        FROM v_test_run ORDER BY captured_at DESC LIMIT 200
+  view:
+    id: runs
+    title: Test runs
+    viz: spans
+    from: runs
+    spans: { start: start, end: finish, lane: lane, label: label, tone: tone }
+  ```
 - `tree`: `tree: { id, parent, label, value?, count? }`. `value` and `count`
   name columns drawn beside the label (one line, the whole value on hover; `(n)`).
   A level at a time: `lazy: <param>`
@@ -138,6 +239,72 @@ under the node's heading, above its viz: what a thing is, above its facts
   and body.
 - `board`: groups as columns of cards: `group: { by: <column>, values:
   [<columns in order>] }`. `timeline`, `steps`: ordered events or stages.
+- `graph`: rows as edges, laid out in layers (what depends on what sits
+  above it): `graph: { source, target, label?, weight?, certainty?,
+  source_group?, target_group?, select? }`. Each distinct end is a node; a
+  repeated edge adds up its `weight`; an edge whose `certainty` isn't
+  `exact` is dashed and reads as approximate; a group draws its nodes in a
+  cluster. A node click focuses it (its neighbours stay, Show all or Escape
+  undoes it) and sets the `select` param to the node. Past 50 nodes the most
+  connected are drawn and the rest counted: aggregate first (files to
+  folders, crates) and filter. Build edges from data — `v_code_relation`
+  (imports, resolved to `target_path`), `v_event.cause`,
+  `v_contribution_run.parent_run_id`, task links — never from edges you
+  write by hand.
+
+  ```yaml page
+  title: Folder imports
+  params: [{ name: stream_id }]
+  loaders:
+    edges:
+      sql: |
+        SELECT rtrim(path, replace(path, '/', '')) AS source,
+               rtrim(target_path, replace(target_path, '/', '')) AS target,
+               count(*) AS n
+        FROM v_code_relation
+        WHERE stream_id = :stream_id AND kind = 'import' AND target_path IS NOT NULL
+        GROUP BY 1, 2 HAVING source <> target
+  view:
+    id: map
+    title: Folder imports
+    viz: graph
+    from: edges
+    graph: { source: source, target: target, weight: n }
+  ```
+- `walkthrough`: a guided walk through code, one step at a time, each beside
+  the code it explains. `walkthrough: { title, body?, step? }` (`body` is
+  Markdown; `step` a `role: view` param holding the step, so a link or a
+  reload opens it). The code comes from the loader's `anchors: <column>`:
+  each row's anchor — a symbol URI (`oxplow:oxplow/symbol?path=…&symbol=…`,
+  from `v_symbol.uri`) or a file URI with `#lines=a-b` — is resolved by
+  core in the reader's stream, so the code shown is that worktree's, never
+  text you copied. Pin each anchor to the version you read it at
+  (`&rev=git:<HEAD sha>` for committed code, `&rev=snap:<id>` for a
+  snapshot): a step whose code changed since says so, one whose code isn't
+  in the stream says that. Write the steps in the order a reader should
+  meet them; say what the code does and why, not what it says line by line.
+
+  ```yaml page
+  title: How a request is recorded
+  params:
+  - { name: step, role: view, default: '0' }
+  loaders:
+    steps:
+      anchors: anchor
+      rows:
+      - title: A turn opens
+        body: The harness's prompt hook opens a turn and its request.
+        anchor: "oxplow:oxplow/symbol?path=src/hooks/ingest.rs&rev=git:0123456789abcdef0123456789abcdef01234567&symbol=ingest"
+      - title: Its tool calls are logged
+        body: Each call is recorded as it starts and ends.
+        anchor: "oxplow:oxplow/file?path=src/hooks/ingest.rs&rev=git:0123456789abcdef0123456789abcdef01234567#lines=40-60"
+  view:
+    id: walk
+    title: How a request is recorded
+    viz: walkthrough
+    from: steps
+    walkthrough: { title: title, body: body, step: step }
+  ```
 - `code`: each row's file read-only, on a filesystem at a revision (a
   column each; none: the working tree): `code: { path, filesystem?,
   revision?, lines?, sync? }`. `diff`: the first row's file between two
@@ -158,7 +325,9 @@ under the node's heading, above its viz: what a thing is, above its facts
   extension's settings (`commands-and-forms.md` "Editing your settings on
   a page").
 - `custom`: `custom: { component: <id>, props }`, a sandboxed component;
-  reach for it only when no built-in viz fits.
+  reach for it only when no built-in viz fits. Its size comes from the
+  component's `size:` in `custom_components:` (`content`, the default: as
+  tall as what it draws; `fill`: the page's height, the component scrolls).
 
 An inline page (`markdown-blocks.md`) may not use `form`, `approvals`,
 `terminal`, `editor`, `custom`, actions, components or slots.
@@ -198,7 +367,7 @@ its right-click menu where `failing` is set. A "Problems" line is one more
 ## Columns
 
 `columns: [{ key, label?, width?, format?, link?, select?, highlight?,
-expand?, icon?, tone?, unit?, when? }]` (a column the viz doesn't list still
+expand?, icon?, tone?, badges?, unit?, when?, parents? }]` (a column the viz doesn't list still
 exists for actions and links).
 
 - `width` is pixels; the rest share the space. `format`: `date`,
@@ -207,7 +376,7 @@ exists for actions and links).
   JSON array of numbers), `badge` (a pill in the column's `tone`),
   `markdown` (inline markdown on its line: emphasis, code and links, a
   wikilink by its title; a description's `first_sentence(body)`), `items`,
-  `marks` and `source` (below). It changes only what the person sees;
+  `marks`, `lanes` and `source` (below). It changes only what the person sees;
   agents read the raw values (but for `items`, `marks` and `source`).
 - `format: marks`: short marks drawn tight, each in its own colour, a JSON
   array of strings or `{ "text": ..., "tone"?: ..., "hint"?: ..., "gap"?: true }` (tone:
@@ -215,6 +384,17 @@ exists for actions and links).
   it starts a new group, a dot before it). For
   counts that read by colour: `4A 5M · +179 −175 · 2U`. An agent reads them joined
   by spaces.
+- `format: lanes`: `{ key: <id column>, format: lanes, parents: <column> }`
+  on a `table` draws each row's part of a graph, like `git log --graph`.
+  `parents` is a result column holding a JSON array of ids, first parent
+  first. The table draws each child before its parents, otherwise in the
+  loader's order (newest first). Not with `group` or `depth`. `lanes` needs `parents` and
+  `parents` needs `lanes`. An agent's page text leaves this column out.
+- `badges: <column>`: that column's labels as pills before the cell's text, each in its tone (default accent)
+  (a commit's branches and tags). Its value is a JSON array of strings or
+  `{ "text": ..., "tone"?: ..., "hint"?: ... }`; build it in SQL with
+  `json_group_array(name)`. Leave the badges column out of `columns`. An
+  agent reads it as a column of its own, after this one.
 - `format: items`: the value is a JSON array of items, each a string or
   `{ "text": ..., "hint"?: ..., "uri"?: ... }`, drawn inline separated by
   " · " in a `detail` or `sections` fact, a `table` or `list` cell. `hint`
@@ -251,7 +431,14 @@ under a heading per value. On a `list` in a rail panel, `compact: { Ready: 2 }`
 shows that many of a group's rows, then "+N more" (it grows the panel), and
 `grown: { Ready: 10 }` does the same in the grown panel (there "+N more"
 opens the panel's page); a group not named shows all, and a page shows all; `emphasis: <column>` highlights rows whose value
-is truthy; `depth: <column>` nests (a full-width list draws a parent and
+is truthy; `reveal: <column>` (`list`, `table`) marks the row whose value is
+truthy the same way and scrolls it into view when first drawn;
+`single_line: true` (`table`) keeps each row on one line, a long cell cut
+with "…" (its whole text on hover): for a log-like table of long
+subjects; `chartable: true` (`table`) offers the person **Show as** (list,
+number, bar, line, treemap) and **Save as Page** on it: set it when the
+rows are data worth charting (counts, values over time, a query's
+result), not on a table of records; `depth: <column>` nests (a full-width list draws a parent and
 the deeper rows after it as one panel; a rail panel's list and a table
 indent); `edge: <column>` (a tone: `danger`,
 `warning`, `success`, `accent`, `muted`) draws a coloured bar down the row's
@@ -264,7 +451,7 @@ also?, submit?, help?, confirm?, prominent?, icon?, submenu?, drag?, key?, edit?
 row action) or the page (`page-format.md`).
 
 - `input` is the command's input; `"{{param.x}}"` binds a page param and,
-  with `row: true` (a row's right-click action), `"{{row.col}}"` binds that
+  with `row: true` (an action in the row's menu: its right-click, or a table row's ☰), `"{{row.col}}"` binds that
   row's column, which the loader must return even when `columns:` doesn't
   show it. e.g. `{ id: finish, label: Finish, point:
   oxplow/task.move, row: true, context: { uri: "{{row.uri}}", stage:

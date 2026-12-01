@@ -349,7 +349,7 @@ mod tests {
         let svc = crate::Services::in_memory(dir.path()).await.unwrap();
         let problems = crate::test_fixtures::activate_with_problems(&svc).await;
         assert!(problems.is_empty(), "{problems:?}");
-        let filter = oxplow_fs_watch::WorkspaceFilter::with_user_entries(Vec::<String>::new());
+        let filter = oxplow_fs_watch::WorkspaceFilter::default();
         let page = std::path::Path::new(".oxplow/jotter/a.md");
         assert!(!filter.ignore(page, false), "declared, so watched");
         std::fs::write(

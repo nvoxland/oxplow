@@ -3,7 +3,7 @@ import { act, cleanup, fireEvent, render, waitFor } from "@testing-library/react
 
 import { PageTree, NodeRegistryContext, createNodeRegistry, useNodeFocus, type NodeRegistry } from "./PageTree.js";
 import { PageActionContext, type RunPageAction } from "./useNodeActions.js";
-import { fakeAction, fakePage, fakeRun, gridPage, loader, node, stackPage, switchPage, tablePage } from "./testing/fakeRun.js";
+import { fakeAction, fakePage, fakeRun, gridPage, loader, node, stackPage, switchPage, tablePage, tabsPage } from "./testing/fakeRun.js";
 import type { PageRun } from "../tauri-bridge/generated/bindings.js";
 
 afterEach(cleanup);
@@ -54,6 +54,30 @@ test("a switch draws only the child the server put in view", () => {
   expect(nodeIds(board.container)).toEqual(["modes", "board"]);
 });
 
+test("a switch inside the page's body draws its children as tabs; a tab sets the switch's param", () => {
+  const set: [string, unknown][] = [];
+  const { getByRole, getAllByRole, container } = render(<PageTree run={tabsPage("board")} runId="run-1" onSetParam={(n, v) => set.push([n, v])} />);
+  const tabs = getAllByRole("tab");
+  expect(tabs.map((t) => t.textContent)).toEqual(["List", "Board"]);
+  expect(tabs.map((t) => t.getAttribute("aria-selected"))).toEqual(["false", "true"]);
+  expect(getByRole("tabpanel").getAttribute("aria-labelledby")).toBe(tabs[1]!.id);
+  expect(nodeIds(container)).toEqual(["body", "intro", "modes", "board"]);
+  fireEvent.click(tabs[0]!);
+  expect(set).toEqual([["mode", "list"]]);
+  // The arrows move to the next and previous tab, and wrap.
+  fireEvent.keyDown(tabs[1]!, { key: "ArrowRight" });
+  fireEvent.keyDown(tabs[1]!, { key: "ArrowLeft" });
+  expect(set).toEqual([["mode", "list"], ["mode", "list"], ["mode", "list"]]);
+  // The one in view is clicked again: nothing changes.
+  fireEvent.click(tabs[1]!);
+  expect(set.length).toBe(3);
+});
+
+test("a switch that is the page's view draws no tabs: the rail lists its sections", () => {
+  const { queryByRole } = render(<PageTree run={switchPage("list")} runId="run-1" onSetParam={() => {}} />);
+  expect(queryByRole("tablist")).toBeNull();
+});
+
 test("a grid's children are tiles at their size; a failed loader says why in its tile", () => {
   const { container } = render(<PageTree run={gridPage()} runId="run-1" />);
   expect(nodeIds(container)).toEqual(["tiles", "count", "broken"]);
@@ -88,7 +112,7 @@ test("a row action runs on the open run, naming the node and the row", async () 
       <PageTree run={run} runId="run-1" />
     </PageActionContext.Provider>,
   );
-  fireEvent.contextMenu(getByTestId("viz-row-1"));
+  fireEvent.click(getByTestId("viz-row-menu-1"));
   fireEvent.click(getByTestId("menu-item-viz-action-finish"));
   await waitFor(() => expect(calls).toEqual([["run-1", "items", "finish", { id: "b", title: "Beta" }, null, null, null, false]]));
 });
@@ -105,7 +129,7 @@ test("an embedded node's action names it by its path", async () => {
       <PageTree run={run} runId="run-1" />
     </PageActionContext.Provider>,
   );
-  fireEvent.contextMenu(getByTestId("viz-row-0"));
+  fireEvent.click(getByTestId("viz-row-menu-0"));
   fireEvent.click(getByTestId("menu-item-viz-action-drop"));
   await waitFor(() => expect(calls).toEqual([["run-1", "side/notes", "drop", { note: "n1" }, null, null, null, false]]));
 });
@@ -296,6 +320,19 @@ test("a collapsible section folds at its heading and its link is an arrow beside
   expect(section.querySelector('[data-testid="viz-detail"], table, ul')).toBeNull();
 });
 
+// A `collapsed` section starts folded: its heading opens it.
+test("a collapsed section starts folded and its heading opens it", () => {
+  const page = fakePage(node.stack("stack", [node.viz("list", "items", { columns: [{ key: "id" }] }, { title: "Advanced", collapsed: true })]));
+  const run = fakeRun(page, { loaders: { items: loader(["id"], [["a"]]) } });
+  const { container } = render(<PageTree run={run} runId="run-1" />);
+  const section = container.querySelector('[data-node="list"] section.ox-section')!;
+  const toggle = section.querySelector<HTMLButtonElement>("button.ox-section-toggle")!;
+  expect(toggle.getAttribute("aria-expanded")).toBe("false");
+  fireEvent.click(toggle);
+  expect(toggle.getAttribute("aria-expanded")).toBe("true");
+  expect(section.textContent).toContain("a");
+});
+
 // A button on a fact's line sits with what it acts on, not with the rest
 // under the section; a button with no fact stays where buttons go.
 test("a detail's action with a fact is drawn on that fact's line", () => {
@@ -340,19 +377,25 @@ test("a section's title_from names it from its row", () => {
   expect(container.querySelector('[data-node="none"] .ox-section-title')!.textContent).toBe("Fallback");
 });
 
-// "Show as" is the page's own: a table of an embedded page (a dashboard
-// tile, an Alerts section) is that page's, and gets no toolbar.
-test("show as is offered on the page's own tables, not on an embedded page's", () => {
+// "Show as" is a chartable table's, and the page's own: a table of an
+// embedded page (a dashboard tile, an Alerts section) is that page's, and a
+// table of records (a log, a list of problems) has nothing to chart.
+test("show as is offered on the page's own chartable tables only", () => {
   const inner = fakeRun(
-    fakePage(node.viz("notes", "notes", { columns: [{ key: "note" }] }), { id: "acme/notes" }),
+    fakePage(node.viz("notes", "notes", { columns: [{ key: "note" }], chartable: true }), { id: "acme/notes" }),
     { loaders: { notes: loader(["note"], [["n1"]]) } },
   );
   const run = fakeRun(
-    fakePage(node.stack("s", [node.viz("items", "items", { columns: [{ key: "id" }] }), node.embed("side", "acme/notes")])),
+    fakePage(node.stack("s", [
+      node.viz("items", "items", { columns: [{ key: "id" }], chartable: true }),
+      node.viz("log", "items", { columns: [{ key: "id" }] }),
+      node.embed("side", "acme/notes"),
+    ])),
     { loaders: { items: loader(["id"], [["a"]]) }, embeds: { side: inner } },
   );
   const { queryByTestId } = render(<PageTree run={run} runId="run-1" showAs={{ given: {} }} />);
   expect(queryByTestId("show-as-items")).not.toBeNull();
+  expect(queryByTestId("show-as-log")).toBeNull();
   expect(queryByTestId("show-as-notes")).toBeNull();
   expect(queryByTestId("show-as-side/notes")).toBeNull();
 });

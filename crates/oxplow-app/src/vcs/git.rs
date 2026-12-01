@@ -684,6 +684,15 @@ impl Vcs for GitProvider {
         .await
     }
 
+    async fn ignored(&self, ws: &Path, paths: &[String]) -> Result<Vec<String>, VcsError> {
+        let (ws, paths) = (ws.to_path_buf(), paths.to_vec());
+        blocking(move || {
+            repo_check(&ws)?;
+            Ok(oxplow_git::ignored_untracked(&ws, &paths))
+        })
+        .await
+    }
+
     async fn branches(&self, ws: &Path) -> Result<Vec<Branch>, VcsError> {
         let ws = ws.to_path_buf();
         blocking(move || {
@@ -699,6 +708,8 @@ impl Vcs for GitProvider {
                     upstream: b.upstream,
                     ahead: b.ahead,
                     behind: b.behind,
+                    subject: b.subject,
+                    time: b.time,
                 })
                 .collect())
         })

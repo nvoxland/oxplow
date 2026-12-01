@@ -20,6 +20,7 @@ oxplow-db = { workspace = true }
 rusqlite = { workspace = true }
 oxplow-ai = { workspace = true }
 oxplow-config = { workspace = true }
+oxplow-host-access = { workspace = true }
 globset = { workspace = true }
 oxplow-fs-watch = { workspace = true }
 oxplow-code-deps = { workspace = true }
@@ -47,7 +48,7 @@ serde = { workspace = true }
 serde_json = { workspace = true }
 schemars = { workspace = true }
 # Extension configuration validates offline at runtime; also checks file schemas.
-jsonschema = { version = "0.58", default-features = false }
+jsonschema = { version = "0.63", default-features = false }
 serde_yaml = { workspace = true }
 csv = { workspace = true }
 sha2 = { workspace = true }
@@ -57,7 +58,7 @@ specta = { workspace = true }
 specta-typescript = { workspace = true }
 async-trait = { workspace = true }
 indexmap = "2.14"
-parking_lot = "0.12"
+parking_lot = "0.13"
 fs2 = "0.4"
 libc = { workspace = true }
 xxhash-rust = { version = "0.8", features = ["xxh3"] }
@@ -66,7 +67,7 @@ rayon = "1"
 uuid = { workspace = true }
 tempfile = { workspace = true }
 walkdir = "2.5"
-opentelemetry-proto = { version = "0.33.0", default-features = false, features = ["gen-tonic-messages", "metrics", "logs"] }
+opentelemetry-proto = { version = "0.33.1", default-features = false, features = ["gen-tonic-messages", "metrics", "logs"] }
 prost = "0.14"
 # The metric-ancestry oracle (metric_visibility.rs) asks git two questions —
 # ancestor-of and commit-time — directly via git2; oxplow-git wraps neither.
@@ -92,10 +93,13 @@ oxplow-oauth-sim = { workspace = true }
 proptest = "1"
 # the store-write guard reads oxplow-db's functions to tell which
 # write.
-syn = { version = "2", features = ["full", "visit"] }
+syn = { version = "3", features = ["full", "visit"] }
 
 # The profile_watch example logs the watch's own warnings.
 tracing-subscriber = { workspace = true }
+
+[target.'cfg(unix)'.dependencies]
+tokio-tungstenite = { workspace = true }
 
 [lints]
 workspace = true

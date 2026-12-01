@@ -256,8 +256,8 @@ struct Inner {
     /// What this stream's watch could not cover.
     uncovered: Mutex<oxplow_fs_watch::Uncovered>,
     /// A handle shared with this stream's watches: one filter, rooted at
-    /// this stream's worktree, which follows the `generated` lists
-    /// ([`SnapshotCaptureService::set_generated`]) and ignore-file edits.
+    /// this stream's worktree, which follows the `generated` file kinds
+    /// ([`SnapshotCaptureService::refilter`]) and `.oxplow/.gitignore`.
     workspace_filter: WorkspaceFilter,
     /// Whether takes keep file bytes; read at each take, set by the
     /// registry when the active snapshot implementation changes.
@@ -320,11 +320,10 @@ struct Inner {
     /// permit when no waiter is parked yet, so a shutdown that races
     /// ahead of the watcher's first poll is not lost.
     shutdown: tokio::sync::Notify,
-    /// Signalled by [`SnapshotCaptureService::set_generated`] so the
-    /// watch moves to match the filter. Without this,
-    /// registration-time pruning would freeze the watch set at boot and a
-    /// `generated.include` that un-ignores a directory would never be watched
-    /// until restart — breaking `set_generated`'s "without a restart" contract.
+    /// Signalled by [`SnapshotCaptureService::refilter`] so the watch moves
+    /// to match the filter. Without this, registration-time pruning would
+    /// freeze the watch set at boot and a folder no longer generated would
+    /// never be watched until restart.
     refilter: tokio::sync::Notify,
     /// `true` once this stream's initial startup sweep has completed (or
     /// there was nothing to sweep). Starts `true` so a service that
@@ -452,21 +451,11 @@ impl SnapshotCaptureService {
             .unwrap_or_else(|e| e.into_inner())
     }
 
-    /// The project's `generated` lists changed: they apply to the next
-    /// fs-watch event and the next sweep, without an app restart.
-    pub fn set_generated(&self, generated: &oxplow_config::GeneratedConfig) {
-        // A reload of the config repeats them. Moving the watch for that would
-        // rescan the tree, whose rescan reloads the config: a loop.
-        if !self
-            .inner
-            .workspace_filter
-            .set_user_entries(&generated.exclude, &generated.include)
-        {
-            return;
-        }
-        // The watch SET is derived from the filter, not just the
-        // per-event check — so it has to move, or a newly-included
-        // directory would stay unwatched until restart.
+    /// What the filter judges by moved outside it (the `generated` file
+    /// kinds): the watch looks again. The watch SET is derived from the
+    /// filter, not just the per-event check, so it has to move, or a folder
+    /// no longer generated would stay unwatched until restart.
+    pub fn refilter(&self) {
         self.inner.refilter.notify_one();
     }
 
@@ -542,7 +531,8 @@ impl SnapshotCaptureService {
     }
 
     /// The workspace's branch, and its head revision when the workspace is
-    /// clean at it (so a snapshot's tree equals that revision).
+    /// clean at it: the snapshot's files git tracks are that revision's. (Its
+    /// tree may hold more: files git ignores, which oxplow tracks too.)
     async fn clean_head(&self) -> (Option<String>, Option<Revision>) {
         let (vcs, ws) = (&self.inner.vcs, &self.inner.project_dir);
         let Ok(before) = vcs.head(ws).await else {
@@ -2320,6 +2310,84 @@ mod tests {
         assert!(latest["gone.txt"].storage.is_deleted());
     }
 
+    /// A worktree stream's HEAD part counts as a file's history: deleting a
+    /// file it never edited records a tombstone (or its tree would still
+    /// have it), even in a take whose log tree equals its parent's; touching
+    /// one without changing it records nothing.
+    #[tokio::test]
+    async fn a_sparse_stream_records_deleting_a_file_it_has_from_head() {
+        let project = tempdir().unwrap();
+        let root = project.path();
+        init_git_repo_with(root, &[("gone.txt", "g\n"), ("kept.txt", "k\n")]);
+        let (svc, store) = sparse_svc_for(root).await;
+        let repo = git2::Repository::open(root).unwrap();
+        let tree = repo.head().unwrap().peel_to_tree().unwrap();
+        let oid = |p: &str| {
+            tree.get_path(std::path::Path::new(p))
+                .unwrap()
+                .id()
+                .to_string()
+        };
+        store
+            .set_head_tree(
+                TEST_STREAM,
+                "c1".into(),
+                vec![
+                    (
+                        "gone.txt".into(),
+                        Some((oid("gone.txt"), Some(BlobStore::hash(b"g\n")))),
+                    ),
+                    (
+                        "kept.txt".into(),
+                        Some((oid("kept.txt"), Some(BlobStore::hash(b"k\n")))),
+                    ),
+                ],
+            )
+            .await
+            .unwrap();
+        // An earlier take, so the deleting one has a parent to equal.
+        std::fs::write(root.join("new.txt"), "n\n").unwrap();
+        svc.on_batch(oxplow_fs_watch::Batch {
+            paths: vec![(
+                root.join("new.txt"),
+                oxplow_fs_watch::WatchEventKind::Created,
+            )],
+            rescans: Vec::new(),
+        })
+        .await;
+        svc.request_snapshot(SnapshotTrigger::Quiet).await.unwrap();
+        assert!(
+            store.latest_stat_per_path(TEST_STREAM).await.unwrap()["new.txt"]
+                .content_hash
+                .is_some()
+        );
+        std::fs::remove_file(root.join("gone.txt")).unwrap();
+        std::fs::write(root.join("kept.txt"), "k\n").unwrap();
+        svc.on_batch(oxplow_fs_watch::Batch {
+            paths: vec![
+                (
+                    root.join("gone.txt"),
+                    oxplow_fs_watch::WatchEventKind::Removed,
+                ),
+                (
+                    root.join("kept.txt"),
+                    oxplow_fs_watch::WatchEventKind::Modified,
+                ),
+            ],
+            rescans: Vec::new(),
+        })
+        .await;
+        svc.request_snapshot(SnapshotTrigger::Quiet).await.unwrap();
+        let latest = store.latest_stat_per_path(TEST_STREAM).await.unwrap();
+        assert!(latest["gone.txt"].storage.is_deleted(), "{latest:?}");
+        assert_eq!(latest["kept.txt"].storage, SnapshotStorage::Git, "HEAD's");
+        let rows = store.list_for_path("kept.txt").await.unwrap();
+        assert!(
+            rows.is_empty(),
+            "an unchanged touch records nothing: {rows:?}"
+        );
+    }
+
     /// A file git's stat can't vouch for (written in the same second as the
     /// index, as all of a fresh worktree's are; or rewritten with the same bytes)
     /// is compared with HEAD before it counts as a change.
@@ -2574,24 +2642,18 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn setting_the_filter_signals_the_watcher_to_re_register() {
-        // pruning at registration freezes the watch set, so the
-        // `set_generated` swap MUST wake the watcher — otherwise a newly
-        // INCLUDED dir would never be watched until restart, silently breaking
-        // that IPC's "without an app restart" contract.
+    async fn a_refilter_signals_the_watcher_to_re_register() {
+        // pruning at registration freezes the watch set, so a change of the
+        // generated kinds MUST wake the watcher, or a folder no longer
+        // generated would never be watched until restart.
         let project = tempdir().unwrap();
         let (svc, _store) = svc_for(project.path()).await;
-
-        // A waiter parked before the swap is released by it.
         let notified = svc.inner.refilter.notified();
         tokio::pin!(notified);
-        svc.set_generated(&oxplow_config::GeneratedConfig {
-            exclude: vec!["build".into()],
-            ..Default::default()
-        });
+        svc.refilter();
         tokio::time::timeout(std::time::Duration::from_secs(5), notified)
             .await
-            .expect("set_generated must signal the watch to move");
+            .expect("refilter must signal the watch to move");
     }
 
     #[tokio::test]
@@ -2767,53 +2829,6 @@ mod tests {
         let latest = store.latest_stat_per_path(StreamId::new(1)).await.unwrap();
         assert_eq!(latest["a/f.txt"].size_bytes, 7);
         assert_eq!(latest["b/f.txt"].size_bytes, 1, "not rescanned");
-    }
-
-    /// A reload of the config repeats the lists: the watch doesn't move.
-    #[tokio::test]
-    async fn the_same_generated_lists_again_move_nothing() {
-        let project = tempdir().unwrap();
-        let (svc, _store) = svc_for(project.path()).await;
-        let generated = oxplow_config::GeneratedConfig {
-            exclude: vec!["build".into()],
-            ..Default::default()
-        };
-        svc.set_generated(&generated);
-        // The change's own signal.
-        tokio::time::timeout(Duration::from_secs(5), svc.inner.refilter.notified())
-            .await
-            .unwrap();
-        svc.set_generated(&generated);
-        assert!(
-            tokio::time::timeout(Duration::from_millis(50), svc.inner.refilter.notified())
-                .await
-                .is_err(),
-            "nothing changed: no signal"
-        );
-    }
-
-    #[tokio::test]
-    async fn set_generated_applies_at_runtime() {
-        let project = tempdir().unwrap();
-        let (svc, _store) = svc_for(project.path()).await;
-        let rel = std::path::Path::new("build/out.js");
-
-        // Default filter doesn't ignore a "build" dir.
-        assert!(
-            !svc.inner.workspace_filter.ignore(rel, true),
-            "precondition: default filter should not ignore build/",
-        );
-
-        // Simulate the `set_generated` toggle adding "build" to the
-        // generated list — the new filter must take effect immediately.
-        svc.set_generated(&oxplow_config::GeneratedConfig {
-            exclude: vec!["build".into()],
-            ..Default::default()
-        });
-        assert!(
-            svc.inner.workspace_filter.ignore(rel, true),
-            "set_generated must apply without a restart",
-        );
     }
 
     #[tokio::test]

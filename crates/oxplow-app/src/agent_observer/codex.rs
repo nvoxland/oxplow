@@ -13,6 +13,11 @@
 //! and some that it didn't (Codex's title-generation thread), so only
 //! messages naming this session's thread pass.
 
+#[cfg(unix)]
+mod tui;
+#[cfg(unix)]
+pub use tui::{TuiEndpoint, TOKEN_ENV};
+
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -155,6 +160,10 @@ pub struct CodexConnection {
     /// Set once the thread is open: the pump holds what arrives until it
     /// knows the thread's id.
     opened: watch::Sender<bool>,
+    #[cfg(unix)]
+    host: Arc<dyn super::host::ObserverHost>,
+    #[cfg(unix)]
+    tui: tokio::sync::OnceCell<tui::Relay>,
 }
 
 impl CodexConnection {
@@ -162,6 +171,7 @@ impl CodexConnection {
     /// start the pump that turns its messages into [`Incoming`] ones.
     pub async fn connect(
         open: CodexOpen,
+        #[cfg(unix)] host: Arc<dyn super::host::ObserverHost>,
     ) -> Result<(Arc<Self>, mpsc::UnboundedReceiver<Incoming>), String> {
         let (server, messages) = AppServer::connect(&open.socket, open.program.as_deref()).await?;
         let (tx, rx) = mpsc::unbounded_channel();
@@ -172,6 +182,10 @@ impl CodexConnection {
             tx: tx.clone(),
             state: Arc::default(),
             opened,
+            #[cfg(unix)]
+            host,
+            #[cfg(unix)]
+            tui: tokio::sync::OnceCell::new(),
         });
         tokio::spawn(pump(messages, opened_rx, tx, conn.state.clone()));
         Ok((conn, rx))
@@ -259,7 +273,13 @@ impl Connection for CodexConnection {
     /// and the agent reads it at its next turn (it survives a compaction
     /// and a resume). Sent only when no turn runs (`can_inject`): during
     /// one the daemon takes it as more input and the turn answers again.
-    async fn inject(&self, text: &str) -> Result<(), String> {
+    async fn inject(&self, thread: &str, text: &str) -> Result<(), String> {
+        {
+            let state = self.state.lock();
+            if state.thread.as_deref() != Some(thread) || state.running {
+                return Err("the Codex thread changed before context could be delivered".into());
+            }
+        }
         let item = json!({
             "type": "message",
             "role": "developer",
@@ -268,7 +288,7 @@ impl Connection for CodexConnection {
         self.server
             .request(
                 "thread/inject_items",
-                json!({"threadId": self.thread(), "items": [item]}),
+                json!({"threadId": thread, "items": [item]}),
             )
             .await
             .map(|_| ())

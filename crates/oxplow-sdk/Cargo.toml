@@ -18,6 +18,7 @@ oxplow-app = { workspace = true }
 oxplow-code-deps = { workspace = true }
 oxplow-code-metrics = { workspace = true }
 oxplow-config = { workspace = true }
+oxplow-coverage = { workspace = true }
 oxplow-db = { workspace = true }
 oxplow-domain = { workspace = true }
 oxplow-agent-text = { workspace = true }
@@ -38,7 +39,7 @@ oxplow-ai-fake = { workspace = true }
 oxplow-provider-fake = { workspace = true }
 oxplow-harness-fake = { workspace = true }
 # Scaffolds are checked against the extension schema.
-jsonschema = { version = "0.58", default-features = false }
+jsonschema = { version = "0.63", default-features = false }
 libtest-mimic = "0.8"
 
 # One test per example, made at run time (the file says why).

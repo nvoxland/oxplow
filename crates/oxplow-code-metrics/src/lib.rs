@@ -29,11 +29,14 @@ pub use ast::{ast_query, parse, query, AstQueryError, QueryMatch};
 pub use grammar::{load_wasm, parser, wasm_grammar_name, LangParser};
 pub use language::UnitKind;
 pub use spec::{
-    native_grammar, DocStrategy, Duplication, Forms, GrammarDecl, GrammarSource, ImportStrategy,
-    Language, LanguageDecl, LanguageProblem, LanguageSource, LanguageSpec, Languages, LspDecl,
-    MergeKey, MergeSpec, StarterDecl, VisibilityStrategy,
+    native_grammar, DocStrategy, Duplication, Forms, GrammarDecl, GrammarSource, ImportResolve,
+    ImportStrategy, Language, LanguageDecl, LanguageProblem, LanguageSource, LanguageSpec,
+    Languages, LspDecl, MergeKey, MergeSpec, StarterDecl, VisibilityStrategy,
 };
-pub use symbols::{extract, extract_with_language, Definition, SymbolKind};
+pub use symbols::{
+    extract, extract_relations, extract_relations_with_language, extract_with_language,
+    CodeRelation, Definition, SymbolKind,
+};
 pub use tree_sitter::Tree;
 
 /// Coarse public/private classification. Heuristic per language —

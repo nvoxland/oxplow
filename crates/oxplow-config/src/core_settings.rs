@@ -28,8 +28,6 @@ pub mod keys {
     pub const METRIC_RETENTION_DAYS: &str = "oxplow.metrics.retentionDays";
     pub const METRIC_DETAIL_MAX_PER_PRODUCER: &str = "oxplow.metrics.detailMaxPerProducer";
     pub const METRIC_DETAIL_RETENTION_DAYS: &str = "oxplow.metrics.detailRetentionDays";
-    pub const GENERATED_EXCLUDE: &str = "oxplow.generated.exclude";
-    pub const GENERATED_INCLUDE: &str = "oxplow.generated.include";
     pub const FILES_KINDS: &str = "oxplow.files.kinds";
     pub const TESTING_COMMAND: &str = "oxplow.testing.command";
     pub const TESTING_FAST_COMMAND: &str = "oxplow.testing.fastCommand";
@@ -190,10 +188,6 @@ pub fn valid_file_kind(kind: &str) -> bool {
                     .chars()
                     .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
         })
-}
-
-fn generated(value: Value, key: &str) -> Result<Vec<String>, String> {
-    crate::validate_generated_list(de::<Vec<String>>(value)?, key).map_err(message)
 }
 
 fn message(error: ConfigError) -> String {
@@ -379,30 +373,6 @@ pub fn table(fallback_name: &str) -> Vec<CoreSetting> {
             },
         ),
         setting(
-            keys::GENERATED_EXCLUDE,
-            "Generated: exclude",
-            "files",
-            "Paths oxplow ignores even when `.gitignore` doesn't (watching, snapshots and scans): a single segment (`target`) matches any path component; a repo-relative path (`apps/desktop/dist`) matches that path and what is under it.",
-            json!({"type": "array", "items": {"type": "string"}}),
-            Some(json!([])),
-            |c, v| {
-                c.generated.exclude = generated(v, keys::GENERATED_EXCLUDE)?;
-                Ok(())
-            },
-        ),
-        setting(
-            keys::GENERATED_INCLUDE,
-            "Generated: include",
-            "files",
-            "Paths `.gitignore` ignores that oxplow still watches, snapshots and scans, written as for the exclude list.",
-            json!({"type": "array", "items": {"type": "string"}}),
-            Some(json!([])),
-            |c, v| {
-                c.generated.include = generated(v, keys::GENERATED_INCLUDE)?;
-                Ok(())
-            },
-        ),
-        setting(
             keys::TESTING_COMMAND,
             "Test command",
             "testing",
@@ -453,8 +423,8 @@ pub fn table(fallback_name: &str) -> Vec<CoreSetting> {
         setting(
             keys::FILES_KINDS,
             "File kinds",
-            "project",
-            "The project's own file-kind rules, on top of what the enabled extensions declare (`file_kinds:`): `[{ kind: generated, glob: \"gen/**\" }]`. A kind is lowercase letters, digits and dashes (`ci`, `sensitive`, `lockfile`, …).",
+            "files",
+            "The project's own file-kind rules, on top of what the enabled extensions declare (`file_kinds:`): `[{ kind: generated, glob: \"gen/**\" }]`. A `generated` file is not tracked: no watch, snapshot or tree has it. A kind is lowercase letters, digits and dashes (`ci`, `sensitive`, `lockfile`, …).",
             json!({"type": ["array", "null"], "items": schema_of::<crate::FileKindRule>()}),
             Some(json!([])),
             |c, v| {
@@ -542,7 +512,7 @@ pub fn table(fallback_name: &str) -> Vec<CoreSetting> {
             keys::REPLACEMENTS,
             "Replacements",
             "integrations",
-            "Whose component shows for a replaceable core sub-component, by target: `{ task.board: task-views, vcs.history.graph: oxplow }` — an extension replacing it, or `oxplow` for oxplow's own. Unlisted, the only extension replacing it shows (several: oxplow's own); a bound target (`task.detail.state`) shows its provider's extension's, and may only be set to `oxplow`.",
+            "Whose component shows for a replaceable core sub-component, by target: `{ task.board: task-views, task.list: oxplow }` — an extension replacing it, or `oxplow` for oxplow's own. Unlisted, the only extension replacing it shows (several: oxplow's own); a bound target (`task.detail.state`) shows its provider's extension's, and may only be set to `oxplow`.",
             json!({"type": ["object", "null"], "additionalProperties": {"type": "string"}}),
             Some(json!({})),
             |c, v| {
@@ -691,6 +661,9 @@ pub fn retired_setting(key: &str) -> Option<&'static str> {
             Some("use oxplow.ai.<provider>.enabled, .baseUrl and secret .apiKey")
         }
         "oxplow.ai.roles" => Some("use one oxplow.ai.roles.<role> assignment per role"),
+        "oxplow.generated.exclude" | "oxplow.generated.include" => Some(
+            "mark generated files with oxplow.files.kinds entries of kind `generated` (`.gitignore` no longer decides what oxplow tracks)",
+        ),
         "oxplow.ai.roles.main" => Some(
             "use oxplow.ai.roles.default: the main role is now default, the model every role without one uses",
         ),
@@ -1017,7 +990,6 @@ mod tests {
             Some(json!(7))
         );
         assert_eq!(find("oxplow.scripts.memoryMb").default, Some(json!(512)));
-        assert_eq!(find("oxplow.generated.exclude").default, Some(json!([])));
         assert_eq!(find("oxplow.ai.roles.default").default, None);
         assert_eq!(find("oxplow.ai.roles.default").category, "ai");
         assert!(all
@@ -1060,8 +1032,6 @@ mod tests {
                 (keys::SNAPSHOT_RETENTION_DAYS, json!(14)),
                 (keys::SNAPSHOT_MAX_FILE_BYTES, json!(2048)),
                 (keys::METRIC_RETENTION_DAYS, json!(3)),
-                (keys::GENERATED_EXCLUDE, json!(["dist/"])),
-                (keys::GENERATED_INCLUDE, json!(["vendor"])),
                 (keys::TESTING_COMMAND, json!(" make test ")),
                 (keys::TESTING_FAST_COMMAND, json!("")),
                 (keys::TESTING_RUN_PATTERNS, json!(["pytest"])),
@@ -1093,8 +1063,6 @@ mod tests {
         assert_eq!(config.snapshot_retention_days, 14);
         assert_eq!(config.snapshot_max_file_bytes, 2048);
         assert_eq!(config.metric_retention_days, 3);
-        assert_eq!(config.generated.exclude, ["dist"]);
-        assert_eq!(config.generated.include, ["vendor"]);
         assert_eq!(config.testing.command.as_deref(), Some("make test"));
         assert_eq!(config.testing.fast_command, None);
         assert_eq!(config.testing.run_patterns, ["pytest"]);
@@ -1121,7 +1089,6 @@ mod tests {
         for (key, value) in [
             (keys::PROJECT_NAME, json!("   ")),
             (keys::ICON_TINT, json!("blue")),
-            (keys::GENERATED_EXCLUDE, json!(["/abs"])),
             (keys::TESTING_TEST_PATHS, json!(["[bad"])),
             (keys::TESTING_RUN_PATTERNS, json!([" "])),
             (keys::REPLACEMENTS, json!({"nope": "oxplow"})),

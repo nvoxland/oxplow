@@ -33,6 +33,7 @@ documents each column.
   `head_sha` is where its workspace is. Uncommitted files: `v_change_file`
   of the `v_change` with `kind = 'working'` (`staged`, `untracked`).
 - **`v_file`** — a folder's entries (`references/code.md`).
+- **`v_file_kind_rule`** — what kind of file a path is, by glob (`glob_match(glob, path)`); a `generated` file is not tracked, so it isn't in `v_file` or a snapshot.
 - **`v_branch_divergence`**, **`v_commit_between`** — two revisions
   compared, the commits between (`references/history.md`).
 

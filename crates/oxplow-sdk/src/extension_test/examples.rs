@@ -648,9 +648,36 @@ pub(super) async fn advisory_example(
         ));
     }
     host.current().await;
-    let hits =
-        oxplow_app::advisories::for_thread(&host.svc.advisory_deps(), &thread, advisory.on, None)
-            .await;
+    // A turn-end advisory runs on the thread's checkpoint, as the app runs it:
+    // its `:turn_id` is the turn that ended (the latest).
+    let cause = match advisory.on {
+        oxplow_app::extension::extensions::AdvisoryOn::TurnEnd => host
+            .svc
+            .event_log_store
+            .recent("thread", Some(thread), None, 100)
+            .await
+            .ok()
+            .and_then(|events| {
+                events
+                    .into_iter()
+                    .find(|e| e.envelope.event_type == "thread.checkpoint")
+            })
+            .map(|event| oxplow_app::collection::RunCause {
+                event_id: event.envelope.id.as_str().to_string(),
+                seq: event.seq,
+                anchors: event.envelope.anchors.clone(),
+                at: event.envelope.at,
+                started: None,
+            }),
+        _ => None,
+    };
+    let hits = oxplow_app::advisories::for_thread(
+        &host.svc.advisory_deps(),
+        &thread,
+        advisory.on,
+        cause.as_ref(),
+    )
+    .await;
     let lines: Vec<String> = hits
         .iter()
         .filter(|hit| hit.id == id || hit.id.ends_with(&format!("/{id}")))

@@ -136,6 +136,81 @@ live view; `materialize: on_change` would recompute on every task edit
 for a read that's cheap enough as is. Revisit when a What Deviated slot
 read shows up in a profile.
 
+## A change's facts (measured 2026-11-28)
+
+A change's Review page timed out (5 s) on this repo for every request
+change: `v_oxplow_review_signal_shown` for a 13-file change took 11.7 s on
+a copy of the database (release build). Measured per source, three were
+slow: `findings` 7.8 s, `v_change_fact` 1.6 s, `scope` 1.5 s; the rest
+were milliseconds.
+
+`v_change_fact` picks each (change, path, producer)'s winning capture with
+a correlated lookup over three arms (delta, full, asserted). Two things
+made it slow:
+- **The lookup ran five times a row.** It returned a packed sort key
+  (`captured_at|id|storage`) that three expressions then read (`IS NOT
+  NULL`, the tombstone test, the id). SQLite flattens the subquery into its
+  readers and repeats the lookup at each use. Returning the capture id
+  (NULL for a tombstone) leaves two uses.
+- **Two arms started from the producer.** Correlated with the outer row,
+  the planner drove the delta arm from every delta capture of the producer
+  (1,336 here) and the asserted arm from every capture, instead of from the
+  path's few snapshot rows and facts. `CROSS JOIN` fixes the order, and the
+  asserted arm reads the path's facts by measure (`idx_fact_measure_path`).
+
+| Change | Before | After |
+|---|---|---|
+| 1047 (13 files) | 1.65 s | 0.23 s |
+| 1035 (55 files) | 6.7 s | 1.0 s |
+
+Same rows in both. `review_plan_tests` guards both causes in the plan
+(no lookup copied more than twice; no arm walking a producer's captures).
+
+The arms each took 1 to 3 ms run alone with literal values; only the
+correlated plan showed the walk. Read the plan of the view as it is read.
+
+`findings`' analyzer arm was the larger cost. It joined a change to its
+request's latest static-analysis observation on `o.seq = (SELECT max(seq) …)`
+alone, but `request_observation`'s key starts with `request_id`, so the plan
+scanned every observation once per changed hunk: 6.4 s for the 13-file
+change, 57 s for the 55-file one. Reading the latest `seq` first and the
+observation by `(request_id, seq)`: 22 ms and 86 ms, the same rows (checked
+with findings written into a copy of the database). `review_plan_tests`
+refuses the scan.
+
+The whole review read (`v_oxplow_review_signal_shown` for one change) on the
+live database after both: 1.3 s for 13 files, 1.7 s for 55 (it timed out at
+5 s before). Nothing in the chain is stored: its depth (62 view references)
+cost nothing; two plans did. `scope` still reads `v_oxplow_deviation` whole
+(about 0.4 s a read).
+
+## The task stack stays live (measured 2026-11-28)
+
+Every task dataset (the ready queue, `thread_tasks`, `commit_task`, the
+badges) reads `v_oxplow_task`, which rebuilds each task from the model tables.
+Single reads on this repo's 2,022 tasks, through `oxplow_query_sql` (its
+`v_tool_call.duration_ms`, about 7 ms of it the call itself):
+
+| Read | Time |
+|---|---|
+| `v_oxplow_task` | 18 ms |
+| `v_oxplow_thread_tasks` | 144 ms |
+| `v_oxplow_commit_task` | 127 ms |
+| `v_oxtask_ready_queue`, before | 272 ms |
+| `v_oxtask_ready_queue`, after | 107 ms |
+
+- **The cost was a correlated subquery over a view.** The ready queue's
+  blocker test was a `NOT EXISTS` per task over `v_oxplow_task_link` joined
+  to `v_oxplow_task`. A view has no index, so each task's test rebuilt both:
+  197 ms for the pool's 116 tasks. As an uncorrelated `uri NOT IN (SELECT
+  to_uri …)` SQLite builds the set once, with an index: 12 ms. (It filters
+  `to_uri IS NOT NULL`: one NULL in a `NOT IN` list makes every row fail.)
+- **`v_oxplow_task` isn't stored.** `materialize: on_change` refills after
+  its inputs go quiet, so a read right after a task write would see the old
+  task, and agents and pages read a task as soon as they change it;
+  `incremental` takes only append-only inputs. At 18 ms a read, the cost is
+  in how its readers look rows up in it, which a query shape fixes.
+
 ## The cube decision at 7.1 M facts (P4.4-09-29)
 
 Measured before `metric_grid()` (P4.5) builds on the engine: the harness on a
@@ -692,7 +767,7 @@ machine):
 |---|---|---|
 | `row` loader: `v_branch_divergence d WHERE d.base = v.scope AND d.head = 'HEAD'` | 444 ms (a `compute_divergence`, merge simulation included, for each of 16 refs) | 0 (read only for a branch comparison, one pair) |
 | three libgit2 status scans (conflicted, staged, statuses) | 3 x 30 ms | 30 ms (`oxplow_git::worktree_status`) |
-| filter rebuilt by walking every folder for `.gitignore`s | 35-100 ms | about 1 ms (`WorkspaceFilter` reads only the rules on the way to what it judges) |
+| filter rebuilt by walking every folder for `.gitignore`s | 35-100 ms | about 1 ms (at the time `WorkspaceFilter` read only the rules on the way to what it judged; it now reads no `.gitignore` but `.oxplow/.gitignore`) |
 
 Causes: `d.base = v.scope` compares to a column, so no pair is named and
 the dataset ranges over all branches (`LiveSources::branch_pairs`); the
@@ -1701,10 +1776,32 @@ doesn't help): that CTE is computed for every change first. `v_change_fact`
 - After: the same read among 1,500 changes of 10 files is 9 ms (debug build).
 - What changed: each CTE is read once, or each arm of a UNION spells its own
   join, and the lookups go by an indexed key (`commit_file.path`,
-  `co_change_pair.path`, `change_duplicate.change_id` — V61). The latest
+  `co_change_pair.path`, `change_duplicate.change_id` — V61).
+  `co_change_pair` had no index until its v2 `key: [path, other]` (the
+  stored table's primary key): each file's partner lookup read all ~80k
+  pairs, and a 1,447-file merge's Review brief timed out at 5 s. The plan
+  guard's `BY_PATH` now refuses a scan of it. The latest
   analysed event of a change is a column (`v_change.files_analyzed_seq`, kept
   by a trigger on the log) instead of a `json_extract` scan of every
   `change.analyzed` event.
+- **The rule holds everywhere now:** `cte_read_guard_tests` reads every core
+  dataset, every shipped extension's datasets and every page loader with
+  `oxplow_db::sql_tokens::cte_reads` (a CTE named after `FROM`/`JOIN` more than
+  once, a recursive one's reads of itself aside), against a ratchet of today's
+  sites (`KEPT`), each with why it stays: a new site fails, a fixed one must
+  leave the list. A CTE filtered inside itself to a few rows (one person's
+  tasks, one thread's sessions) stays, since reading it again is free and the
+  read-once rewrite reads worse; a self-join of a CTE's rows stays too. The
+  rest were rewritten (2026-11-28): the ready queue, struggle,
+  `v_ref_pin`, `v_subagent`, and the page loaders, among them metrics-recorded,
+  whose per-metric `metric = c.key` couldn't reach a `pts` CTE it read twice. Deviation
+  stays: its CTEs are `MATERIALIZED` so each is built once and read by
+  index, and the read-once rewrite took it from 0.76 s to 3.5 s. Time a
+  rewrite on real data, not only its fixtures. The
+  extension skill's `loaders.md` says it to authors. One such shape (a CTE in
+  one `UNION ALL` arm and in `NOT EXISTS` in the other, over deep views) is also
+  what SQLite 3.54.1 refuses with "no such table": next-task and Change Review's
+  signals did, and read once they prepare.
 - The guard is `review_plan_tests`: it reads the plan of `v_change_fact` and of
   `v_oxplow_review_signal_shown` (and each source on its own) for one change
   among 300 and refuses a `SCAN` of any per-change table. A new review source
@@ -1712,3 +1809,42 @@ doesn't help): that CTE is computed for every change first. `v_change_fact`
 - `glob_match(glob, path)` cached only a constant glob; the review passes a
   column, so each row compiled it. It now keeps compiled globs by text (256 per
   thread).
+
+## Code structure by file version (measured 2026-12-01)
+
+The symbol index and code relations are stored once per file version and
+read per stream through `stream_file` (`data-model.md` "Code
+structure by file version"). Measured read-only on this repository's live
+rows (3 streams), replicated in memory (scripts kept locally):
+
+- **Storage.** The 3 streams held 4,593 parsed file rows but 1,954 distinct
+  `(path, content)`. At 12 streams: ~261 MB stored per stream (symbols 187
+  MB with indexes, relations 75 MB) against ~34 MB by version, which grows
+  with distinct code, not with worktrees.
+- **Reads, at 12 and 24 streams alike** (the view SQL as shipped): one
+  file 0.04 ms, by uri 0.02 ms, by name 0.3 ms, a stream's whole index
+  (Hotspots) 4–5 ms, a stream's relations resolved when read 60–66 ms.
+- **A stream's tree from the log** (latest row per path over 66,327
+  history rows for 3,416 files) took 225 ms and grew with history; that is
+  why the current-tree table (`file_snapshot_latest`, V97; `stream_file`
+  since V99) exists. Its V97 backfill took 0.17–0.48 s on the live log.
+- **The crate-root lookup** walked the stream's key in path order (`min`
+  and `ORDER BY path` match the key) until it named
+  the name index (`stream_file_by_name`): the live database has no `sqlite_stat1`,
+  and with statistics SQLite picks the name index by itself.
+- **The projection's triggers** cost a take about 2× on its row writes
+  (synthetic 200k-row first sweep: 0.71 → 1.67 s; 20k-path take 0.09 →
+  0.18 s). The update trigger fires only for the projected columns, so a
+  take's own change-time and git-id updates don't rewrite it.
+- **A worktree's whole tree** (2026-12-01, design round, synthetic rows at
+  this repository's shape and at 51k files). Holding each stream's HEAD
+  files as rows beside its own, against storing only how each HEAD
+  differs from a shared reference tree: smaller (3.0 against 5.8 MB at 12
+  streams; 47 against 89 MB at 51k files × 12) and faster (by uri 0.95
+  against 4.7 ms, a rare name 0.08 against 13 ms, one function's facts
+  0.017 against 40 ms at 24 streams). The layered views had plan cliffs (one
+  relation read: 133 ms one way, 40.7 s another), and a per-row value
+  pushed into a union view only when every arm's column types matched. So
+  `stream_file` holds both parts in one row. Resolving every relation of
+  one stream at 51k files took 3–7 s in either design: the crate-root
+  lookup by name.

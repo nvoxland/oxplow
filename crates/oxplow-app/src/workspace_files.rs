@@ -67,14 +67,22 @@ pub struct WorkspaceFiles {
     router: Arc<WorktreeRouter>,
     vcs: Arc<dyn Vcs>,
     events: EventBus,
+    /// The project's `generated` globs, which its filters judge by.
+    generated: oxplow_fs_watch::GeneratedGlobs,
 }
 
 impl WorkspaceFiles {
-    pub fn new(router: Arc<WorktreeRouter>, vcs: Arc<dyn Vcs>, events: EventBus) -> Self {
+    pub fn new(
+        router: Arc<WorktreeRouter>,
+        vcs: Arc<dyn Vcs>,
+        events: EventBus,
+        generated: oxplow_fs_watch::GeneratedGlobs,
+    ) -> Self {
         Self {
             router,
             vcs,
             events,
+            generated,
         }
     }
 
@@ -116,13 +124,10 @@ impl WorkspaceFiles {
             .map_err(|e| WorkspaceError::Io(std::io::Error::other(e.to_string())))?
     }
 
-    /// The filter for `root`: the project's `generated:` lists and that
-    /// workspace's own `.gitignore`s — a stream's, not the primary's.
-    fn filter_for(
-        root: &Path,
-        generated: &oxplow_config::GeneratedConfig,
-    ) -> oxplow_fs_watch::WorkspaceFilter {
-        oxplow_fs_watch::WorkspaceFilter::for_project(root, &generated.exclude, &generated.include)
+    /// The filter for `root`: rooted at that workspace (a stream's, not the
+    /// primary's).
+    fn filter_for(&self, root: &Path) -> oxplow_fs_watch::WorkspaceFilter {
+        oxplow_fs_watch::WorkspaceFilter::for_project(root, &self.generated)
     }
 
     /// Every file, pruned by the stream's filter ([`Self::filter_for`]),
@@ -130,10 +135,9 @@ impl WorkspaceFiles {
     pub async fn list_files(
         &self,
         stream_id: Option<&str>,
-        generated: &oxplow_config::GeneratedConfig,
     ) -> Result<Vec<WorkspaceIndexedFile>, WorkspaceError> {
         let root = self.router.resolve(stream_id).await.into_local_path();
-        let filter = Self::filter_for(&root, generated);
+        let filter = self.filter_for(&root);
         let statuses = self.statuses(&root).await;
         Self::blocking(move || {
             list_workspace_files(&root, &statuses, "", &|path| {
@@ -148,11 +152,10 @@ impl WorkspaceFiles {
     pub async fn list_paths(
         &self,
         stream_id: Option<&str>,
-        generated: &oxplow_config::GeneratedConfig,
         folder: Option<String>,
     ) -> Result<Vec<WorkspacePath>, WorkspaceError> {
         let root = self.router.resolve(stream_id).await.into_local_path();
-        let filter = Self::filter_for(&root, generated);
+        let filter = self.filter_for(&root);
         let statuses = self.statuses(&root).await;
         Self::blocking(move || {
             let ignore = |path: &str, is_dir: bool| filter.ignore(Path::new(path), is_dir);
@@ -169,12 +172,11 @@ impl WorkspaceFiles {
     pub async fn search_text(
         &self,
         stream_id: Option<&str>,
-        generated: &oxplow_config::GeneratedConfig,
         query: String,
         limit: usize,
     ) -> Result<Vec<TextSearchHit>, WorkspaceError> {
         let root = self.router.resolve(stream_id).await.into_local_path();
-        let filter = Self::filter_for(&root, generated);
+        let filter = self.filter_for(&root);
         Self::blocking(move || {
             search_workspace_text(&root, &query, limit, &|path| {
                 filter.ignore(Path::new(path), false)
@@ -645,15 +647,18 @@ mod tests {
         assert!(!primary.join("leak.txt").exists());
     }
 
-    /// a stream's file list and text search honour its own
-    /// workspace's `.gitignore`, not the primary's.
+    /// a stream's file list and text search read its own workspace, every
+    /// file of it but what a `generated` kind names: what git ignores is in.
     #[tokio::test]
-    async fn a_streams_files_follow_its_own_ignores() {
+    async fn a_streams_files_are_its_own_but_the_generated() {
         let fx = crate::test_fixtures::services_with_thread().await;
         let other = tempdir().unwrap();
         std::fs::write(other.path().join(".gitignore"), "local.txt\n").unwrap();
         std::fs::write(other.path().join("local.txt"), "needle\n").unwrap();
         std::fs::write(other.path().join("kept.txt"), "needle\n").unwrap();
+        std::fs::create_dir(other.path().join("gen")).unwrap();
+        std::fs::write(other.path().join("gen/out.txt"), "needle\n").unwrap();
+        fx.svc.generated.set(["gen/**".to_string()]);
         let path = other.path().display().to_string();
         fx.svc
             .db
@@ -670,24 +675,24 @@ mod tests {
             })
             .await
             .unwrap();
-        let generated = oxplow_config::GeneratedConfig::default();
         let files = fx
             .svc
             .workspace_files
-            .list_files(Some("str77"), &generated)
+            .list_files(Some("str77"))
             .await
             .unwrap();
         let paths: Vec<&str> = files.iter().map(|f| f.path.as_str()).collect();
         assert!(paths.contains(&"kept.txt"), "{paths:?}");
-        assert!(!paths.contains(&"local.txt"), "{paths:?}");
+        assert!(paths.contains(&"local.txt"), "{paths:?}");
+        assert!(!paths.contains(&"gen/out.txt"), "{paths:?}");
         let hits = fx
             .svc
             .workspace_files
-            .search_text(Some("str77"), &generated, "needle".into(), 10)
+            .search_text(Some("str77"), "needle".into(), 10)
             .await
             .unwrap();
         let hit_paths: Vec<&str> = hits.iter().map(|h| h.path.as_str()).collect();
-        assert_eq!(hit_paths, vec!["kept.txt"]);
+        assert_eq!(hit_paths, vec!["kept.txt", "local.txt"]);
     }
 
     #[test]

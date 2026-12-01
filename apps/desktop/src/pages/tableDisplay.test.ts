@@ -35,7 +35,7 @@ view: { viz: table, from: items }
   });
 });
 
-test("a saved table keeps its columns' labels, formats and links, and only the params the person set", () => {
+test("a saved table keeps its columns' labels, formats and links, only the params the person set, and its Show as", () => {
   // `head` is resolved by the page (the newest commit): saved, the page
   // would stay on that commit.
   const run = { ...tablePage(), params: { head: "abc123", author: "Ann" } };
@@ -49,10 +49,23 @@ test("a saved table keeps its columns' labels, formats and links, and only the p
     view: {
       viz: "table",
       from: "rows",
+      chartable: true,
       columns: [
         { key: "sha", label: "Commit", link: { kind: "page", from: "uri" } },
         { key: "at", format: "relative" },
       ],
     },
   });
+});
+
+test("a table shown as a treemap is a flat hierarchy: each label a node, sized and coloured by the columns chosen", () => {
+  const result = { ...EMPTY_RESULT, columns: ["path", "lines", "area"], rows: [["a.rs", 8, "core"]] };
+  const display = resolveTableDisplay({ viz: "treemap", fields: { color: "area" } }, result);
+  expect(display).toEqual({ viz: "treemap", fields: { label: "path", size: "lines", color: "area" } });
+  const shown = displayTable({ config: fakeViz(), params: {}, result }, display);
+  expect(shown.config.hierarchy).toEqual({ id: "path", label: "path", size: "lines", color: "area" });
+  expect(shown.config.chart).toBeNull();
+  const saved = parse(tablePageYaml({ run: tablePage(), loader: "items", display, title: "Lines", given: {}, columns: [] }));
+  expect(saved.view.hierarchy).toEqual({ id: "path", label: "path", size: "lines", color: "area" });
+  expect(saved.view.chart).toBeUndefined();
 });

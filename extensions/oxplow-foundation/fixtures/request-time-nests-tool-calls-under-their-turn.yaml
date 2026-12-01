@@ -1,0 +1,26 @@
+# Where a request's time went: each turn, its tool calls under it.
+given:
+  - { command: oxplow.agent_session.open, input: { thread: thr1, harness: claude }, bind: ses }
+  - observe:
+      turn:
+        session: $ses.id
+        prompt: Fix the parser
+        tools: [{ name: Read, kind: read, paths: [src/a.rs], ok: true }, { name: Edit, kind: edit, paths: [src/a.rs], ok: true }]
+        answer: done
+when: { part: request-time, params: { request: req1 } }
+expect:
+  loaders:
+    time:
+      rows:
+        contains:
+          - { id: t1, label: Fix the parser, kind: turn }
+          - { parent: t1, label: "Read src/a.rs", kind: call }
+          - { parent: t1, label: "Edit src/a.rs", kind: call }
+          - { parent: t1, label: Model and waiting, kind: model }
+  nodes:
+    - { id: time, viz: flame }
+  text:
+    contains: ["- Fix the parser"]
+steps:
+  - when: { page: request-summary, params: { request: req1 } }
+    expect: { loaders: { time/time: { rows: $any } } }

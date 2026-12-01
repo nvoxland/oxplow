@@ -58,6 +58,8 @@ pub mod conformance;
 pub mod context_watch;
 pub mod contribution_health;
 pub mod credential_lint;
+#[cfg(test)]
+mod cte_read_guard_tests;
 pub mod daemon_supervisor;
 pub mod datasets_changed;
 pub mod diagnostics;
@@ -156,6 +158,7 @@ pub mod snapshots;
 #[cfg(test)]
 mod source_guards;
 pub mod sql_gateway;
+pub(crate) mod stream_head;
 #[cfg(test)]
 mod stream_service_tests;
 pub mod stream_watch;
@@ -589,6 +592,8 @@ pub struct Services {
     pub agent_turn_store: Arc<SqliteAgentTurnStore>,
     /// What the person's windows show: their tabs per thread (`client_reports`).
     pub client_reports: Arc<client_reports::ClientReports>,
+    /// The devices connected now, as they named themselves (`client_reports::devices`).
+    pub client_devices: Arc<client_reports::devices::ClientDevices>,
     /// Durable atomic fact layer — the unified metric substrate
     /// (the V38 `metric_*` cluster is retired, T-E3). Producers write facts
     /// here; the read surface aggregates them through `metric_engine`.
@@ -615,6 +620,10 @@ pub struct Services {
     pub panel_layout_store: oxplow_db::SqlitePanelLayoutStore,
     /// The person's page memory and app preferences (`ui_preference`).
     pub ui_preference_store: oxplow_db::SqliteUiPreferenceStore,
+    /// Each device's tabs of each thread.
+    pub tab_session_store: Arc<oxplow_db::tab_session_store::TabSessionStore>,
+    /// Tabs an agent opened for a device that was away.
+    pub tab_queue_store: Arc<oxplow_db::tab_queue_store::TabQueueStore>,
     /// Persisted agent tool calls (`v_tool_call` and derived views).
     pub tool_call_store: Arc<oxplow_db::SqliteToolCallStore>,
     /// Git history and branches (`v_commit`, `v_branch`, …).
@@ -622,6 +631,10 @@ pub struct Services {
     pub diagnostic_store: Arc<oxplow_db::SqliteDiagnosticStore>,
     /// The symbol index (`v_symbol`), written by the symbol collector.
     pub symbol_store: oxplow_db::SqliteSymbolStore,
+    /// One stream HEAD reconcile at a time ([`stream_head::reconcile`]): a
+    /// boot pass and a HEAD move reading HEAD in turn, so the last write is
+    /// the newest HEAD.
+    pub stream_head_lock: Arc<tokio::sync::Mutex<()>>,
     /// One symbol-index restate at a time ([`symbol_collector::backfill`]):
     /// two pack toggles close together would otherwise interleave, and the
     /// first to finish mark the index current for a set that has moved on.
@@ -703,6 +716,9 @@ pub struct Services {
     pub dup_cache: Arc<oxplow_code_dup::DupCache>,
     /// A stream's files: list, read, write.
     pub workspace_files: Arc<workspace_files::WorkspaceFiles>,
+    /// The project's `generated` file kinds' globs: what every workspace
+    /// filter leaves out (`language_set::refresh_file_kinds` sets them).
+    pub generated: oxplow_fs_watch::GeneratedGlobs,
     /// Keeps `stream.branch` equal to the checked-out branch; spawned at
     /// boot.
     pub branch_reconciler: Arc<branch_reconciler::BranchReconciler>,
@@ -1042,7 +1058,8 @@ impl Services {
                 .with_content_hasher(Arc::new(move |oid: &str| content.object_content_hash(oid)))
         });
         let search_store = Arc::new(SqliteSearchStore::new(db.clone()));
-        let client_reports = Arc::new(client_reports::ClientReports::new());
+        let client_devices = Arc::new(client_reports::devices::ClientDevices::default());
+        let client_reports = Arc::new(client_reports::ClientReports::new(client_devices.clone()));
         let agent_status_store: Arc<dyn AgentStatusStore> = Arc::new(
             oxplow_db::SqliteAgentStatusStore::new(db.clone(), vocabulary.clone()),
         );
@@ -1132,6 +1149,10 @@ impl Services {
         let output_activity = output_activity::OutputActivity::new();
         let terminal_sessions =
             terminal_sessions::TerminalSessionRegistry::new(pty.clone(), output_activity.clone());
+        terminal_sessions.set_liveness({
+            let devices = client_devices.clone();
+            Arc::new(move |connection| devices.away_for(connection))
+        });
         let worktrees = Arc::new(worktrees::WorktreeRouter::new(
             layout.project_dir.clone(),
             stream_store.clone(),
@@ -1143,10 +1164,14 @@ impl Services {
                 (*diagnostic_store).clone(),
                 machine.lsp_request_timeout,
             ));
+        // The project's `generated` file kinds, which every filter judges by
+        // (`language_set::refresh_file_kinds` sets them).
+        let generated = oxplow_fs_watch::GeneratedGlobs::default();
         let workspace_files = Arc::new(workspace_files::WorkspaceFiles::new(
             worktrees.clone(),
             vcs.clone(),
             event_bus.clone(),
+            generated.clone(),
         ));
         let branch_reconciler = Arc::new(branch_reconciler::BranchReconciler::new(
             worktrees.clone(),
@@ -1159,29 +1184,24 @@ impl Services {
             vcs.clone(),
             snapshot_store.clone(),
             blobs.clone(),
-            config_arc.clone(),
+            generated.clone(),
         ));
         let filesystems = Arc::new(oxplow_domain::filesystem::FileSystemRegistry::new());
         filesystems.register(Arc::new(filesystems::local::LocalFs::new(
             trees.clone(),
             worktrees.clone(),
             workspace_files.clone(),
-            config_arc.clone(),
             languages.clone(),
         )));
 
         // Snapshot capture singleton — owned here so anything in
         // Services can request snapshots. The fs-watcher, startup sweep, and
         // cleanup loop are spawned by the host binary (main.rs).
-        let (max_bytes, generated) = {
-            let g = config_arc.read();
-            let max_bytes = g
-                .as_ref()
-                .map(|c| c.snapshot_max_file_bytes)
-                .unwrap_or(5 * 1024 * 1024);
-            let generated = g.as_ref().map(|c| c.generated.clone()).unwrap_or_default();
-            (max_bytes, generated)
-        };
+        let max_bytes = config_arc
+            .read()
+            .as_ref()
+            .map(|c| c.snapshot_max_file_bytes)
+            .unwrap_or(5 * 1024 * 1024);
         // Snapshot capture is per-stream: each worktree gets its own
         // service so fs-watch sees edits in the right tree. The
         // registry holds them all and is the lookup point for any
@@ -1193,7 +1213,7 @@ impl Services {
                 snapshot_store: snapshot_store.clone(),
                 blobs: blobs.clone(),
                 max_file_bytes: max_bytes,
-                generated,
+                generated: generated.clone(),
             },
         );
         let stream_watches = stream_watch::StreamWatchRegistry::new(
@@ -1654,6 +1674,10 @@ impl Services {
         sql.on_demand().bind(services_slot.clone());
         let panel_layout_store = oxplow_db::SqlitePanelLayoutStore::new(db.clone());
         let ui_preference_store = oxplow_db::SqliteUiPreferenceStore::new(db.clone());
+        let tab_session_store = Arc::new(oxplow_db::tab_session_store::TabSessionStore::new(
+            db.clone(),
+        ));
+        let tab_queue_store = Arc::new(oxplow_db::tab_queue_store::TabQueueStore::new(db.clone()));
         for command in commands::config_commands::ops(config_target.clone())
             .into_iter()
             .chain(commands::agent_settings::ops(
@@ -1688,7 +1712,10 @@ impl Services {
         {
             commands.add_op(command).expect("core ops register");
         }
-        let client_host = Arc::new(client_host::ClientHost::new(event_bus.clone()));
+        let client_host = Arc::new(client_host::ClientHost::new(
+            event_bus.clone(),
+            client_devices.clone(),
+        ));
         // oxplow's own commands are declared in its required extensions
         // over these operations (`commands/ops.rs`).
         for op in commands::bookmark::ops()
@@ -1712,12 +1739,13 @@ impl Services {
             .chain(commands::effect::ops(services_slot.clone()))
             .chain(commands::delivery::ops(services_slot.clone()))
             .chain(commands::ai_settings::ops(services_slot.clone()))
+            .chain(commands::host_devices::ops(services_slot.clone()))
             .chain(commands::credentials::ops(services_slot.clone()))
             .chain(commands::provider_instances::ops(services_slot.clone()))
             .chain([commands::lsp::restart_op(services_slot.clone())])
             .chain(commands::extension_deploy::ops(services_slot.clone()))
             .chain(commands::agent_reads::ops(services_slot.clone()))
-            .chain(client_host::ops(&client_host))
+            .chain(client_host::ops(&client_host, services_slot.clone()))
             .chain([
                 commands::file::save_op(services_slot.clone()),
                 commands::file::create_op(workspace_files.clone()),
@@ -1748,11 +1776,6 @@ impl Services {
         // State entity metrics re-capture as their rows move (P7.B6).
         event_pump.register_async(Arc::new(metrics_service::EntityStates {
             metrics: metrics.clone(),
-        }));
-        // A `generated` change reaches the snapshot captures.
-        event_pump.register_async(Arc::new(config_reactors::WorkspaceFilterConsumer {
-            config: config_arc.clone(),
-            captures: snapshot_captures.clone(),
         }));
         // An agent's telemetry export is counted once it is logged (P10.M2).
         event_pump.register_async(Arc::new(token_usage::OtlpTokensConsumer {
@@ -1852,6 +1875,7 @@ impl Services {
             agent_status_store,
             agent_turn_store,
             client_reports,
+            client_devices,
             fact_store,
             metric_engine,
             metric_visibility,
@@ -1862,10 +1886,13 @@ impl Services {
             collector_runner,
             panel_layout_store,
             ui_preference_store,
+            tab_session_store,
+            tab_queue_store,
             tool_call_store,
             git_store,
             diagnostic_store,
             symbol_store,
+            stream_head_lock: Arc::new(tokio::sync::Mutex::new(())),
             symbol_backfill: Arc::default(),
             ai,
             ai_compute,
@@ -1900,6 +1927,7 @@ impl Services {
             vcs,
             worktrees,
             workspace_files,
+            generated,
             branch_reconciler,
             ref_moves,
             trees,
@@ -2040,9 +2068,9 @@ impl Services {
     }
 
     /// Reload `.oxplow/project.yaml` from disk into the in-memory config, re-apply
-    /// derived state (the snapshot workspace filter, mirroring
-    /// `set_generated`; the project's file kinds when `oxplow.files.kinds`
-    /// moved), and emit `ConfigChanged`. Called by the config
+    /// derived state (the script limits; the project's file kinds, and with
+    /// them the snapshot filter, when `oxplow.files.kinds` moved), and emit
+    /// `ConfigChanged`. Called by the config
     /// fs-watcher when the file changes out-of-band — e.g. the agent
     /// running `/oxplow:configure` writes a `testing:` block — so the
     /// edit goes live without a process restart. A full reload from disk
@@ -2060,14 +2088,13 @@ impl Services {
         if *self.config.read().unwrap_or_else(|e| e.into_inner()) == fresh {
             return Ok(());
         }
-        self.snapshot_captures.set_generated(&fresh.generated);
         config_reactors::apply_script_limits(&fresh);
         *self.config.write().unwrap_or_else(|e| e.into_inner()) = fresh;
         // No command wrote the file, so no `config.changed` reached the
         // reactors that apply a key as it moves (the file kinds restated, the
         // extension catalog and the provider instances re-read, the metrics
-        // reseeded): the reload runs them, as it re-applies the snapshot
-        // filter and the script limits above.
+        // reseeded): the reload runs them, as it re-applies the script limits
+        // above.
         if let (Ok(svc), Ok(runtime)) = (
             self.services_slot.get(),
             tokio::runtime::Handle::try_current(),
@@ -2367,6 +2394,13 @@ mod tests {
                 "oxplow.git.publish",
                 "oxplow.git.rebase",
                 "oxplow.git.revert",
+                // The host's own state (its paired devices, devices asking to pair,
+                // "Allow other devices"), over its owner socket
+                // (`commands/host_devices`): a person's only.
+                "oxplow.host.pair",
+                "oxplow.host.remove_device",
+                "oxplow.host.rename_device",
+                "oxplow.host.set_settings",
                 // A download into .oxplow/lsp/, a person's call (P8.A9).
                 "oxplow.lsp.install_server",
                 "oxplow.lsp.remove_server",

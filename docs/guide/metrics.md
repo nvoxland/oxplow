@@ -108,7 +108,7 @@ looks low.
 The `/oxplow:new-metric` skill walks the same path with more structure.
 A metric that has to run an external program, or parse a report a tool
 writes, goes in the project's own extension,
-`.oxplow/extensions/project/extension.yaml` (below); the extension must
+`.oxplow/extensions/oxplow-custom/extension.yaml` (below); the extension must
 declare the `process` permission, which you approve at deploy.
 
 ## Where the numbers come from
@@ -122,7 +122,7 @@ understanding the software and its development, not only measuring agent
 collaboration. See [Pages and extensions](pages.md).
 
 A metric extension, including the project's own
-(`.oxplow/extensions/project/extension.yaml`), takes four blocks:
+(`.oxplow/extensions/oxplow-custom/extension.yaml`), takes four blocks:
 
 - `measures` -- what is being counted, and how it aggregates.
 - `collectors` -- the script that produces the raw numbers, and when it

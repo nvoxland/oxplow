@@ -669,10 +669,13 @@ pub const PROJECT_FILE_KINDS: &str = "project-settings";
 /// Restate the file-kind rules (`file_kind_rule_decl`) of one source:
 /// the project's own (`project`, `PROJECT_FILE_KINDS`) or the enabled
 /// extensions'. Each row is `(kind, glob, label, extension)`.
+/// One file-kind rule: kind, glob, label, the extension declaring it.
+pub type FileKindRuleRow = (String, String, Option<String>, String);
+
 pub fn replace_file_kind_rules_tx(
     conn: &rusqlite::Connection,
     project: bool,
-    rows: &[(String, String, Option<String>, String)],
+    rows: &[FileKindRuleRow],
 ) -> Result<(), DomainError> {
     conn.execute(
         "DELETE FROM file_kind_rule_decl WHERE (extension = ?1) = ?2",

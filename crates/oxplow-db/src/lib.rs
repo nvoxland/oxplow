@@ -12,6 +12,7 @@ pub mod agent_stores;
 pub mod ai_call_store;
 pub mod ai_result_store;
 pub mod analytics_stores;
+mod authorizer;
 pub mod bookmark_store;
 pub mod capability_store;
 pub mod catalog_listing_store;
@@ -51,6 +52,7 @@ pub mod provider_collector_store;
 pub mod replaceable_store;
 pub mod request_analysis_store;
 pub mod resource_store;
+pub mod search_rank;
 pub mod search_store;
 pub mod semantic_layer;
 pub mod snapshot_tree;
@@ -58,6 +60,8 @@ mod sql_functions;
 pub mod sql_tokens;
 pub mod stream_store;
 pub mod symbol_store;
+pub mod tab_queue_store;
+pub mod tab_session_store;
 pub mod table_generations;
 pub mod terminal_store;
 pub mod thread_store;
@@ -117,7 +121,9 @@ pub use semantic_layer::{
 };
 pub use snapshot_tree::{ContentHasher, SnapshotTree, TreeEntry};
 pub use stream_store::SqliteStreamStore;
-pub use symbol_store::{FileSymbols, SqliteSymbolStore, SymbolCapture, SymbolRow};
+pub use symbol_store::{
+    FileVersion, RelationRow, SqliteSymbolStore, SymbolCapture, SymbolRow, UnparsedFile,
+};
 pub use terminal_store::{SqliteTerminalStore, Terminal};
 pub use thread_store::SqliteThreadStore;
 pub use token_usage_store::{

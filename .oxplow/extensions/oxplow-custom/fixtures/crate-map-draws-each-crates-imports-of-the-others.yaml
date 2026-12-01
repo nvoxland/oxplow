@@ -1,0 +1,17 @@
+# The crate map: an edge from each crate to each workspace crate its files
+# import (resolved through the import's candidates), weighted by how many
+# imports; a crate's own modules aren't edges. A pick lists its imports.
+requires: [oxplow-rust]
+given:
+  - observe: { snapshot: { files: [{ path: crates/db/src/lib.rs, body: "pub fn open() {}\n" }] } }
+  - observe: { snapshot: { files: [{ path: crates/app/src/lib.rs, body: "use db::open;\nuse crate::run::go;\n\npub fn main() {}\n" }] } }
+  - observe: { snapshot: { files: [{ path: crates/app/src/run.rs, body: "use db::open;\npub fn go() {}\n" }] } }
+when: { page: crate-map }
+expect:
+  loaders:
+    edges: { rows: [{ source: app, target: db, imports: 2 }] }
+  nodes:
+    - { id: map, viz: graph }
+steps:
+  - when: { page: crate-map, params: { crate: app } }
+    expect: { loaders: { crate_imports: { rows: 2 } } }

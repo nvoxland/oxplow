@@ -112,7 +112,11 @@ pub enum EnsureWorktreeError {
 }
 
 /// Ensure that a worktree exists at `worktree_path` checked out to
-/// `branch`, creating the branch from `branch_source` if needed.
+/// `branch`, creating the branch from `branch_source` if needed. A branch
+/// made from the remote-tracking branch of its own name (`foo` from
+/// `origin/foo`) tracks it, and any other new branch tracks nothing,
+/// whatever `branch.autoSetupMerge` says: the first is a remote branch
+/// checked out, the second a new line of work.
 ///
 /// Idempotent: if the worktree already exists, this is a no-op.
 /// Uses `git worktree add` shell-out because libgit2's worktree
@@ -150,22 +154,31 @@ pub fn ensure_worktree(
 
     // Create the branch from source if it doesn't exist; otherwise
     // just attach.
-    let branch_exists = {
+    let (branch_exists, tracks) = {
         let repo = git2::Repository::open(repo_root)
             .map_err(|e| EnsureWorktreeError::WorktreeAdd(e.message().to_string()))?;
         let exists = repo.find_branch(branch, git2::BranchType::Local).is_ok();
-        exists
+        let tracks = repo
+            .find_branch(branch_source, git2::BranchType::Remote)
+            .is_ok()
+            && crate::branch::split_remote_ref(&repo, &format!("refs/remotes/{branch_source}"))
+                .is_some_and(|(_, name)| name == branch);
+        (exists, tracks)
     };
 
     let mut cmd = Command::new("git");
     cmd.arg("-C").arg(repo_root).arg("worktree").arg("add");
     if !branch_exists {
+        // Anything else made from a remote branch is a new line of work:
+        // it tracks nothing, whatever `branch.autoSetupMerge` says.
+        cmd.arg(if tracks { "--track" } else { "--no-track" });
         cmd.arg("-b")
             .arg(branch)
+            .arg("--")
             .arg(worktree_path)
             .arg(branch_source);
     } else {
-        cmd.arg(worktree_path).arg(branch);
+        cmd.arg("--").arg(worktree_path).arg(branch);
     }
 
     let out = cmd
@@ -254,6 +267,28 @@ mod tests {
             .shorthand()
             .map(|s| s.to_string())
             .unwrap_or_else(|_| "main".into())
+    }
+
+    /// `x` made from a remote whose name has a `/` (`team/fork/x`) is that
+    /// remote branch checked out: it tracks it.
+    #[test]
+    fn a_branch_from_a_slashed_remote_of_its_name_tracks_it() {
+        let repo_dir = init_repo();
+        let repo = git2::Repository::open(repo_dir.path()).unwrap();
+        repo.remote("team/fork", "https://example.invalid/fork.git")
+            .unwrap();
+        let head = repo.head().unwrap().peel_to_commit().unwrap().id();
+        repo.reference("refs/remotes/team/fork/x", head, false, "")
+            .unwrap();
+        let wt_parent = tempfile::tempdir().unwrap();
+        let wt = wt_parent.path().join("x");
+        ensure_worktree(repo_dir.path(), &wt, "x", "team/fork/x").unwrap();
+        let repo = git2::Repository::open(repo_dir.path()).unwrap();
+        let local = repo.find_branch("x", git2::BranchType::Local).unwrap();
+        assert_eq!(
+            local.upstream().unwrap().name().unwrap(),
+            Some("team/fork/x")
+        );
     }
 
     #[test]

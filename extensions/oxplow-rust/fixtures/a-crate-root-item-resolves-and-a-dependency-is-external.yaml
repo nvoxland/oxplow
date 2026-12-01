@@ -1,0 +1,11 @@
+# `crate::Services` names an item of the crate root, so its target is
+# `lib.rs`; `serde::Serialize` names no local module and no crate folder of
+# the workspace, so it is a dependency outside it: `external`.
+given:
+  - observe: { snapshot: { files: [{ path: crates/app/src/lib.rs, body: "pub struct Services;\n" }] } }
+  - observe: { snapshot: { files: [{ path: crates/app/src/pages/runner.rs, body: "use crate::Services;\nuse serde::Serialize;\n" }] } }
+when: { sql: "SELECT target_name, target_path, certainty FROM v_code_relation WHERE path = 'crates/app/src/pages/runner.rs' ORDER BY line" }
+expect:
+  rows:
+    - { target_name: "crate::Services", target_path: crates/app/src/lib.rs, certainty: exact }
+    - { target_name: "serde::Serialize", target_path: null, certainty: external }

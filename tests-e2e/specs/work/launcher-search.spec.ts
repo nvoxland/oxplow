@@ -3,7 +3,7 @@ import { join } from "node:path";
 
 import { deploy, extensionSource, fileTask, run, searchable } from "../../support/daemon.js";
 import { expect, test } from "../../support/fixtures.js";
-import { searchLauncher, load } from "../../support/ui.js";
+import { searchLauncher, load, tabOf } from "../../support/ui.js";
 
 test("search finds a task and a knowledge page, and opens them", async ({ page, daemon }) => {
   const created = await fileTask(daemon, "Quokka migration");
@@ -17,7 +17,7 @@ test("search finds a task and a knowledge page, and opens them", async ({ page, 
   await expect(page.getByTestId("page-nav-title").filter({ visible: true })).toContainText("Quokka migration");
   await searchLauncher(page, "quokka");
   await page.getByTestId("launcher-hit-oxplow:oxplow/knowledge?id=quokka-notes&store=oxwiki").click();
-  await expect(page.getByTestId("center-tab-oxplow:oxplow/knowledge?id=quokka-notes&store=oxwiki")).toBeVisible();
+  await expect(tabOf(page, "oxplow:oxplow/knowledge?id=quokka-notes&store=oxwiki")).toBeVisible();
   await expect(page.getByTestId("page-nav-title").filter({ visible: true })).toContainText("Quokka notes");
 });
 
@@ -40,6 +40,9 @@ test("a page added while the window is open is in the launcher", async ({ page, 
     "title: Wombat Tasks\ncategory: Work\nloaders:\n  items: { sql: SELECT uri FROM v_oxplow_task }\nview: { from: items, viz: table }\n",
   );
   await deploy(daemon, "wombat");
+  // The launcher shows what the search index holds; the index follows the
+  // new generation a moment after it is active.
+  await searchable(daemon, "wombat tasks", "page");
   await expect(async () => {
     await searchLauncher(page, "Wombat Tasks");
     await expect(page.locator('[data-testid^="launcher-page-"]').filter({ hasText: "Wombat Tasks" })).toHaveCount(1, {

@@ -22,7 +22,7 @@ path = "junit.xml"
 The file lands at `target/nextest/default/junit.xml`.
 Keep the tool's own `classname`. oxplow builds the test tree from it.
 
-Declare it in `.oxplow/extensions/project/extension.yaml`:
+Declare it in `.oxplow/extensions/oxplow-custom/extension.yaml`:
 
 ```yaml
 - { id: tests.rust_junit, records: tests, entry: "oxplow:junit", report: { path: target/nextest/default/junit.xml }, on: { run: test } }

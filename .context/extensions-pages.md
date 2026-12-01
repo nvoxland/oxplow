@@ -13,7 +13,7 @@ The page YAML: metadata, params, loaders, view nodes, actions, checks, custom co
   optional `head` version column and opens the side-by-side
   `duplicate-block` page, which is the general compare page (two `code`
   rows with `sync: true`).
-  Both URIs carry their whole spec, so App's `handleOpenPage` and
+  Both URIs carry their whole spec, so the window's `handleOpenPage` (`window/useWindowOpeners.ts`) and
   in-tab navigation register them directly.
 
 - **A page keeps one shape whatever its data holds.** In a `stack`, every
@@ -73,7 +73,7 @@ a typo is an error at the line):
   A page's `description` says what the page is (what it shows, for
   what, over which scope and order), not what you can do on it. A page
   whose purpose is an action (a form to file an item) may name that action; never list UI mechanics ("drag
-  to reorder", "right-click for the rest") or the actions on offer.
+  to reorder", "☰ for the rest") or the actions on offer.
 - **`loaders:`**: named loaders ("Loaders" below).
 - **`view:`**, and an optional `rail:`: a tree of nodes ("View nodes").
 
@@ -115,7 +115,10 @@ Where it lives, and what is loaded:
   authored loader's first row, else `content`'s), filters `|short`, `|basename`, `|url`. Any other
   `{{…}}` is refused (`label_refs`).
   A label that shortens a path with `{{param.x|basename}}` (Editor, Directory, Diff) is
-  also the tab's hover: the whole path (`tabHint`, `CenterTab.hint`).
+  also the tab's hover: the whole path (`tabHint`, `WindowTab.hint`).
+  A label whose every `{{…}}` is empty is the page's title, not its other
+  words alone: Git History's `'{{param.path|basename}} history'` is
+  "Git History" with no path (`tabLabel`).
   Check warns (`page.label_column`) when a `{{row.col}}` names a column the
   first loader's dry run doesn't return: a loader reads only the ones declared
   before it, so that loader can't move; it returns the column instead.
@@ -211,6 +214,14 @@ A param (`PageParam`) takes `name`, `label`, `default`, `options`,
   component draws its own controls declares them so (the Work board) (`ParamRole::rides_view`
   is the one test for "rides the `#`"). A `filter`, `selection` or `view`
   param found in a `?` is refused.
+  **A param a link sets to name what the page shows is a `resource`**, never
+  a filter: a file's history (Git History's `path`), a knowledge page's
+  freshness (`store`, `id`), an extension's problems (`extension`). A tab
+  is reused for a URI with the same `?` (`identityOf`, pages-and-tabs.md
+  "page ids"), so a filter set by a link turns the person's open tab into
+  other content. A filter is what the person narrows in the rail. A
+  renderer (`for:`) is the exception: it runs with its resource's URI
+  params, so its own settings ride the `#` (Changes' `start`/`end`).
 - **`options_from`** makes a choice whose options rows list: `value`,
   `label`, optional `group`. It names a **query** (`<slug>` of the
   extension or `<namespace>/<slug>`, its last loader; `…#<loader>` for
@@ -235,12 +246,20 @@ A param (`PageParam`) takes `name`, `label`, `default`, `options`,
   the matching dataset, by title (`viz/vizParams.ts`); any other is typed.
 - **Implicit params.** A param named `stream_id` or `thread_id` is bound
   to the viewer's context (`ViewContext`, numeric ids) unless the caller
-  supplies it. Precedence: supplied, then context, then `default`.
+  supplies it. `device_id` is the viewing device's id (`dev-…`, text; NULL
+  for a viewer with no device) and binds the same way: a page that shows
+  what a device did (Go To's visits) keeps that device's rows. Precedence: supplied, then context, then `default`.
   `view_context(svc, stream?, thread?)` resolves it: the given stream
   (else the thread's, else the primary) and the given thread (else the
   stream's selected-or-first one). IPC `open_page` and `run_page_action`
-  resolve it from their `stream_id`; MCP `oxplow_run_page` also takes the
-  agent's `thread_id`; `oxplow_get_open_page` uses the viewer's thread.
+  resolve it from their `stream_id`; MCP `oxplow_run_page` takes an
+  optional `stream_id` and `thread_id`. With no `thread_id`, an agent's run
+  (and `oxplow_show_page`, which takes neither) uses the agent's own thread
+  when it is in the run's stream, never the person's selected one; on
+  another stream it uses that stream's selected-or-first thread
+  (`page_tools.rs`, `own_thread_in`). A person's run keeps the
+  selected-or-first thread. `oxplow_get_open_page` uses the viewer's
+  thread.
   A dry run (a check, `validate`) uses no context.
 - **`head_sha`.** A param so named is, unless supplied, the viewed
   stream's HEAD commit (`v_stream.head_sha`, `PageRunner::params_of`).
@@ -259,6 +278,15 @@ record whose resource's `resolve` view has no row for it. A URI nothing
 resolves, and a web URL, stay. `pages/live.rs`; foundation's `thread-go-to`
 uses it, so Go To and the Go menu never offer a place that is gone). Its name is lowercase letters,
 digits and `_`, never a dataset's (`v_*`, `m_*`).
+
+A loader's `anchors: <column>` (`pages/anchors.rs`, run after `live:`)
+resolves each row's anchor in the run's stream (`symbol_resolve::anchor`)
+and adds `anchor_path`, `anchor_from`, `anchor_to` and `anchor_state`
+(`ANCHOR_COLUMNS`), `invalid` for a row whose anchor isn't one; a loader
+that already returns one of those is refused. Its result reads `v_snapshot`
+and `v_symbol`, so an open page runs again when the worktree is next
+captured; the dry run adds the four columns, and the loader's cache key
+includes its `live:` and `anchors:`.
 
 - `sql`: one read-only statement over the `v_*` datasets and the extension's
   own. `:param` binds a page param or a loader `params:` entry (`{ param
@@ -332,14 +360,31 @@ those. A catalog change (a deploy) re-runs every open run
 `view:` is one node, usually a `stack`. Every node has an `id` (default:
 its loader, embedded page, slot or component; else `stack`, `stack-2`, …),
 unique in the page. `#node=<id>` in a link lands on it. `title`,
-`replaceable` and `size` are on any node. An embedded page's nodes are
+`replaceable` and `size` are on any node, and `when`: `when: { empty: [q,
+author] }` shows the node only while every listed param is empty (absent,
+null or blank text), `when: { not_empty: [..] }` only while one is set
+(`NodeWhen`, `pages/schema.rs`). A hidden node is not in the run, so its
+loaders don't run (`hidden_loaders`), and the one node shown of a stack
+counts as the whole page (`railHas.ts` `wholeNode`). Each name is one of the
+page's params, or the page doesn't load. Git History is the case: the graph
+while nothing filters, the table of matches while something does. An embedded page's nodes are
 `<embed-id>/<node-id>`; `oxplow_run_page` text prints each node under
 `[node <id>]` (`pages/text.rs`).
 
 - `stack: [nodes]`; `grid: [nodes]` (a child's `size`: `small`, `wide`,
   `tall`, `full`).
 - `switch: { param, children }` shows the one child whose id is the
-  param's value (else the first).
+  param's value (else the first). Its picker is never a filter: the
+  page's own view (`view: switch`) lists its children in the rail as links
+  (`PageRail` `switchSections`, Settings and Management); a switch inside
+  the body draws as tabs over the child in view (`kit/Tabs.tsx`, each tab
+  its child's `title`, Left/Right move between them, the strip labelled by
+  the switch's `title`, else the param's `label`). Either way the choice is
+  the param, so it rides the tab's `#` and Back steps through it. The
+  rail's Filters leave out every switch's param (`switchParams`). An
+  agent's text names the children under the switch: `Tabs, picked by
+  `area`: One (`one`), **Two** (`two`, shown)` (`pages/text.rs`
+  `switch_line`).
 - `embed: { page, params }` shows another page inline. Its params flow by
   name: the embed's `params`, else the host's param of that name, else
   that column of the host loaders' first rows, in order. Its page actions
@@ -361,11 +406,20 @@ unique in the page. `#node=<id>` in a link lands on it. `title`,
   `fold: true`: the rows start closed under a row count (a `<details>` the
   desktop draws around the viz); a click opens them. For a long list that is
   rarely read. A list row leaves out a cell with no value, not a dash.
-  `lead: <column>`: the first row's text of that column is a plain paragraph
-  under the node's heading and above its viz (what a thing is, above its
-  facts); null or blank draws nothing. It is a column of the loader, checked
-  in a dry run like a role block's; the desktop draws it in `VizNode`
-  (`leadOf`) and `text.rs` writes it under the heading.
+  `lead: <column>`: the first row's text of that column is drawn under the
+  node's heading and above its viz (what a thing is, above its facts); null
+  or blank draws nothing. It reads as Markdown through the one `Markdown`
+  component (a commit message's paragraphs and lists, a description's
+  `code`); `lead: { column, format: text }` (`VizConfig.lead_format`,
+  `TextFormat`) draws it as written with its line breaks (`pre-line`), for
+  text whose `*`, `_` or `#` are literal. One paragraph is the muted
+  `ox-section-desc`; more than one block (a blank line or a list) reads in
+  the body's colour (`ox-section-lead`). Only the lead takes a format: a
+  heading is one line, and the ⓘ `description` is a hover. It is a column
+  of the loader, checked in a dry run like a role block's; the desktop
+  draws it in `VizNode` (`leadOf`, `Lead`) and `text.rs` writes the raw
+  text under the heading either way. The commit page heads its section
+  with the subject (`title_from`) and leads with the body.
 
 **Vizes** (`Viz`): `table`, `list` (in a compact view, a rail panel, each
 row one dense line: the headline, then the other columns small beside it,
@@ -379,7 +433,7 @@ Markdown component, `.context/markdown.md`; `base: <column>` names the URI
 the text came from, a file whose folder its relative links and images
 resolve against; with an `edit` action it is
 that component's editor, saving through the action), `bar`, `line`,
-`treemap`, `tree`, `timeline`, `detail`, `sections` (a subsection per
+`treemap` and `flame` (over a `hierarchy`, below), `tree`, `timeline`, `detail`, `sections` (a subsection per
 row: **`settings`** is the native registry editor, fed full `v_config_value` rows
 (`from: settings`) including schema/UI metadata, default, effective origin,
 ordinary overrides and redacted per-level statuses. Settings' index links to
@@ -472,12 +526,58 @@ counts the result's rows it doesn't show (a folded branch shows all under
 it), not the folder rows made from paths, so a panel of files says how many
 files are left.
 
-Each component names the columns it draws from in its own block: `chart`
-(`x`, `y`, `series`, `label`, `size`, `group`, and a `line`'s `targets`: a
-target line from that column's last non-null value), `tree` (`id`,
+Each component names the columns it draws from in its own block:
+`hierarchy` (`treemap` and `flame`: `size`, and `path` or `id` with an
+optional `parent` — never both — plus `label` and `color`; `VizHierarchy`.
+`viz/hierarchy.ts` `hierarchyTree` builds the tree (every folder of a path a
+node; a parent missing or in a cycle leaves a root; a node the larger of its
+own size and its children's sum; a folder's numeric colour its leaves'
+size-weighted mean) and `hierarchyColors` colours it (numbers on
+`--chart-seq-1..5`, the top step from the 95th percentile with 20 or more
+values; text a series colour each; none, a series colour per top-level
+node); `viz/HierarchyViz.tsx` draws a treemap a level and its children at a
+time, or an icicle, drilling into a node with children, a leaf acting as
+`leafAct` in `VizView.tsx` says; `viz_text.rs` `hierarchy` writes the same
+tree largest first with sizes and shares), `chart`
+(`x`, `y`, `series`, and a `line`'s `targets`: a
+target line from that column's last non-null value, and its `select_range`:
+a `date_range` param a drag across the chart sets to `<from>..<to>`, the span
+drawn shaded while the param holds one; `shape_problem` refuses it on another
+viz or naming a param that isn't a declared `date_range`). A chart mark is a
+row: a column's `select` makes a bar, a line's point or a treemap tile pick
+its row as a table row does (`rowPicks`, `chartMarks` in `VizView.tsx`;
+the marks keep their `row` from `barRows`, `lineSeries`, `hierarchyTree`),
+before a tile's link. The marks are a listbox of options, one tab stop with
+arrow keys between them (`components/charts/chartMarks.ts`); a drag that ends
+on a point picks no point; the range is read and written with the rail's own
+helpers (`kit/rangePresets.ts` `resolveRange`, `rangeValue`), so a preset
+shades its window too, `tree` (`id`,
 `parent`, `label`, or `path` in their place, and `status`; lazy: `lazy`,
 `branch`), `timeline` (`at`, `label`,
-`uri`), `steps` (`label`, `status`), `sections` (`title`; optional `id`,
+`uri`), `graph` (`source`, `target`; optional `label`, `weight`,
+`certainty`, `source_group`, `target_group`, and `select`, a param a node
+pick sets, counted as read: `VizGraph`; `viz/graph.ts` `graphLayout` lays
+the edges out with dagre in layers (`rankdir: TB`, groups as compound
+clusters), adds up a repeated edge's weight, keeps the `MAX_NODES` = 50
+most connected; `viz/GraphViz.tsx` draws it, a node pick focusing its
+neighbours; the text form lists each node's edges out, approximate ones
+marked), `walkthrough` (`title`; optional `body` and `step`, a param the
+check counts as read: `VizWalkthrough`; `viz/WalkthroughViz.tsx` draws the
+step list, the step's text and its code through `CodeViz` at the loader's
+`anchor_*` columns — the working tree of the reader's stream — with a note
+when `anchor_state` is `changed`, `missing` or `pin_gone`; the text form
+lists every step with its anchor), `spans` (`start`, `label`; optional `end`, `lane`, `id`, `parent`
+(needs `id`), `tone`, `uri`, and `select_range` as a line's: `VizSpans`;
+the layout is `viz/spans.ts` `spanLayout` — lanes in first-start order,
+each root then its subtree placed on the first track of its lane below its
+parent's where it overlaps nothing, at most `MAX_SPANS` = 1000 kept
+shallowest first, a zoom window laid out again with its own cap; SQLite's
+zoneless `YYYY-MM-DD HH:MM:SS` is UTC and an end before the start is a
+moment, in both forms — drawn by `viz/SpansViz.tsx`: a drag on the axis
+zooms, Show all undoes it, Escape lets go of a drag, the spans a list of
+options when they pick or open a `uri`; the text form is `viz_text.rs`
+`spans`, each lane's spans nested with their lengths, each lane a share of
+the line budget, rows with no start counted), `steps` (`label`, `status`), `sections` (`title`; optional `id`,
 `link`, `body`), `hunks` (`path`, `from`, `to` — two
 revisions, `working` / `snap:<id>` / `git:<rev>`), `code` (`path`,
 `revision`; optional `lines`, a column holding `12-40` or `12`, marked and
@@ -509,7 +609,9 @@ whose loader does not return one (`viz_column_problems`). An agent reads
   schema says `writeOnly: true` is masked without the flag
   ([commands.md](./commands.md) "Secrets"). The command must keep a secret
   out of its record (`unrecorded`), or the form refuses to open
-  (`form_start`). `mode: edit` edits what is saved: it starts from the
+  (`form_start`). A form is at most 36rem wide (`FORM_WIDTH`), one column however wide the page; a
+  checkbox's starting value is ticked from `true` or `1` (a loader's row:
+  SQL has no booleans). `mode: edit` edits what is saved: it starts from the
   saved values, Save is enabled only when the form is changed, Discard (or
   Escape) puts them back, and it lists its `fields`. `create`, the
   default, gathers something new. `choices` maps a field to a page of the
@@ -525,6 +627,9 @@ whose loader does not return one (`viz_column_problems`). An agent reads
   child — `name`, `title`, `kind` (`enum`, `text`, `number`), `values`,
   `read_only` — and its value is the object of those children; the form
   reads again when what the page read changes (`viz_actions::subfields_from`).
+  `submit: <label>` names a create form's button when the node's title
+  is the wrong words for it (a tab named "New Branch" whose button is
+  "Create Stream"); without it the button is the title.
   `again: { label, keep: [...] }` adds a second submit ("Save and
   Another"). `form_fields_problem` and `page_ref_problem` are the load
   checks.
@@ -541,10 +646,15 @@ whose loader does not return one (`viz_column_problems`). An agent reads
   `fact: <column>` on that fact's line (any `detail`'s)
   (`.ox-section[data-callout]`); one fact's label is left to the title, and
   with `hide_title` it is one line. `title_from: <column>` names it from its first row (`title` stands with
-  no row; agents' text reads `title`). `collapsible: true` folds at the heading,
-  remembered in the tab's history state (`PageTree` is the outermost
+  no row; agents' text reads `title`). `collapsible: true` folds at the heading (`collapsed: true` starts
+  it folded: an Advanced section), remembered in the tab's history state (`PageTree` is the outermost
   `CollapsibleSections`). `link: <page id>` is the arrow beside the heading
-  (`RefSite::SectionLink`: it must name a page).
+  (`RefSite::SectionLink`: it must name a page). It opens that page with
+  this page's params of the names it declares (the run resolves it:
+  `RunNode.link`, `section_link`), so a Review section's arrow opens the
+  Tests page of the same `change_id`. A loader's column is never one, as
+  it is for an embed: the rows under a heading are not what its page is
+  about.
 - **A `rail:` tree** draws first in the page's rail, under its root's
   `title` as a group (bare without one): what the page is about, such as
   the branch a history is of. A row it picks sets the page's view param.
@@ -552,13 +662,33 @@ whose loader does not return one (`viz_column_problems`). An agent reads
   filters and the links.
 
 **Columns** (`PageColumn`): `key`, `label`, `link`, `unit`, `icon`,
-`tone`, `width`, `format`, `highlight`, `select`, `expand`, `when`.
+`tone`, `badges`, `width`, `format`, `parents`, `highlight`, `select`, `expand`, `when`.
+
+- `badges: <column>` draws that column's labels as pills at the right end of
+  the cell (a commit's branches and tags), so every row's text starts in the
+  same place; each is outlined and tinted in its `tone` (the accent when it
+  names none), at most 12em wide with the full label on hover. The value is a JSON array, as
+  `marks` reads it: each element a string or `{ "text", "tone"?, "hint"? }`.
+  The column must be in the result (`viz_column_problems`). An agent's page
+  text reads it as a column of its own, after this one, joined by spaces
+  (`viz_text.rs` `shown`/`value`).
 
 - `when: <column>` on a `detail`'s column draws the fact only while that
   column of the row is truthy (the same rule as an action's `when`): a
   merge's second parent on a merge alone. A null value with no `when`
   reads "(none)".
 
+- `format: lanes` (`{ key: <id column>, format: lanes, parents: <column> }`,
+  `viz: table` only): draws, for each row, its part of the lanes of the
+  graph the rows form. The `parents` column of a row is a JSON array of
+  ids, first parent first. The rows are drawn each child before its
+  parents, otherwise in the loader's order, as `git log --date-order`
+  does (`childrenFirst`, `inLaneOrder` in `lanes.ts`): a loader ordering
+  by time can put a parent first, and its lane would never close. It is
+  refused with `group` or `depth`. `lanes` needs `parents`, and `parents`
+  needs `lanes`; `parents` must be a result column (`lanes_problem` in
+  `extensions.rs`; `lanes.ts`, `LaneCell.tsx`). An agent's page text
+  leaves the lanes column out.
 - `link: { kind, from, line?, base?, head? }` makes a cell a link
   (kinds: `task`, `file`, `knowledge`, `commit`, `metric`, `request`,
   `page`, `diff-at`, `compare`). `page` opens any oxplow URI. `request`
@@ -584,7 +714,8 @@ whose loader does not return one (`viz_column_problems`). An agent reads
   `v_oxplow_task.state`, never a list's own stage), a file's
   status (`added`, `modified`, `deleted`, `renamed`, `untracked`,
   `conflicted`), the kinds (`epic`, `task`, `knowledge`, `file`, `folder`,
-  `commit`, `diff`, `metric`, `dashboard`, `comment`), the resource icon
+  `commit`, `diff`, `metric`, `dashboard`, `comment`; `oxplow`, the app's
+  logo, for something oxplow ran), the resource icon
   names (`extension_resources::ICONS`), and any page kind's icon. `tone`'s
   value is `accent`, `success`, `warning`, `danger` or `muted`. Values
   come from the query, so the loader cannot check them: an unknown name
@@ -602,7 +733,8 @@ whose loader does not return one (`viz_column_problems`). An agent reads
   value), `items` (a JSON array of
   strings or `{text, hint?, uri?}`, drawn inline separated by " · ", the
   hint on hover, the uri a link; an agent reads `text (hint) · text`),
-  `source` (who caused the row, a JSON object `{kind, label, uri?}` with
+  `lanes` (a table only: the row's part of the lanes of the graph the rows
+  form, like `git log --graph`; see below), `source` (who caused the row, a JSON object `{kind, label, uri?}` with
   `kind` one of `agent`, `you`, `extension`, `page`: the `SourceChip`
   every Alerts row uses, its kind's icon and label, a link with a `uri`;
   an agent reads `agent in <label>`, `extension <label>`, `You`). It
@@ -637,7 +769,18 @@ more", which grows the panel, or, grown, opens the page its header opens. A
 group not named shows every row, and a list that caps its groups isn't cut
 at the panel's row cap. A page and an agent's read show every row
 (`capGroups`, `VizView.rows.test.tsx`); `emphasis` (`list` / `table` /
-`tree`) highlights rows with a truthy value; `depth` (`list` / `table`) is
+`tree`) highlights rows with a truthy value; `reveal: <column>` (`list` /
+`table`) marks the row whose column is truthy as `emphasis` does and
+scrolls it into view (nearest) when first drawn (`rowRevealed`);
+`single_line: true` (`table` only) keeps each row on one line: every cell
+is cut to its column with "…", its whole text on hover, and a cell's
+`badges` stay whole at its right end (`ox-cell-text` in
+`oxplow-kit.css`; a cut column lays the table out fixed);
+`chartable: true` (`table` only) says the rows are data a chart can draw
+(counts, values over time, a dataset's or a file's rows), so the page
+offers **Show as** and its **Save as Page** on that table
+(`TablePresentation`); a table of records (a log, problems, runs) leaves
+it off, the default, since none of the other presentations helps there; `depth` (`list` / `table`) is
 a whole number 0–8 that nests: in a full-width `list` a row followed by
 deeper rows is their parent, and the two are one raised panel (the kit's
 `ox-nest`, as the Work board's epics: the parent row its top line, with
@@ -665,7 +808,7 @@ prominent?, submenu?, icon?, drag?, bulk?, key?, edit?, confirm?, options_from?,
 checked at load). A page action with `when` or `{{row.*}}` and no `row`
 reads the page's first loader's one row. A drag action also binds
 `{{before.x}}`, `{{after.x}}`, `{{onto.x}}`, `{{group.value}}`, and
-`{{order.x}}` (a list of column `x` in the new order).
+`{{order.x}}` (a list of column `x` in the new order). A drag action runs only on a drop: it is never a menu item, a click, a key or a bulk button, and the loader refuses `drag` with `primary`, `form`, `group`, `key` or `bulk`.
 
 An action that fails needs nothing from the page: core records it once
 (Failed operations on the Alerts page) and shows it beside the button
@@ -768,9 +911,9 @@ is gone, is the toast's (usability.md "A person's command that fails").
   person"). Without it the button is the label without its `…`. Load
   refuses it on an action that isn't a form, and blank.
 - `primary: true` (a row action) is what a click on the row, or Enter,
-  runs: the first one the row is offered (`when`). When it is a form, a
-  table row also ends in its icon button (a pencil, or its `icon`; the
-  label its hover: `rowButton`, `usability.md`). `prominent: true`
+  runs: the first one the row is offered (`when`). It is also in the
+  row's menu (no button of its own): a right-click on any row, or a
+  table row's ☰ (`usability.md` "Per-row actions"). `prominent: true`
   keeps a page action a button in the nav bar; the rest go in the ☰ menu
   (`submenu` groups them). `bulk` runs once per marked row; `key` runs on
   the cursor row; `group: <value>` puts the button in that group's

@@ -1,9 +1,9 @@
 import { parse, stringify } from "yaml";
-import type { PageColumn, PageRun, SqlCell, SqlQueryResult, VizChart, VizRun } from "../tauri-bridge/generated/bindings.js";
+import type { PageColumn, PageRun, SqlCell, SqlQueryResult, VizChart, VizHierarchy, VizRun } from "../tauri-bridge/generated/bindings.js";
 
 export const TABLE_PRESENTATIONS = ["table", "list", "number", "bar", "line", "treemap"] as const;
 export type TablePresentation = typeof TABLE_PRESENTATIONS[number];
-type Role = "value" | "x" | "y" | "series" | "label" | "size" | "group";
+type Role = "value" | "x" | "y" | "series" | "label" | "size" | "color";
 
 export interface TableDisplay {
   viz: TablePresentation;
@@ -18,7 +18,7 @@ export const TABLE_ROLES: Record<TablePresentation, readonly { key: Role; label:
   number: [{ key: "value", label: "Value" }],
   bar: [{ key: "x", label: "Label" }, { key: "y", label: "Value" }],
   line: [{ key: "x", label: "X axis" }, { key: "y", label: "Y axis" }, { key: "series", label: "Series", optional: true }],
-  treemap: [{ key: "label", label: "Label" }, { key: "size", label: "Size" }, { key: "group", label: "Group", optional: true }],
+  treemap: [{ key: "label", label: "Label" }, { key: "size", label: "Size" }, { key: "color", label: "Colour", optional: true }],
 };
 
 export function resolveTableDisplay(display: TableDisplay, { columns, rows }: SqlQueryResult): TableDisplay {
@@ -40,7 +40,7 @@ export function resolveTableDisplay(display: TableDisplay, { columns, rows }: Sq
   const x = valid(display.fields.x) ?? (display.viz === "line" ? time ?? numbers[0] : labels[0]) ?? columns[0]!;
   const y = numbers.find((column) => column !== x) ?? numbers[0] ?? columns.find((column) => column !== x) ?? x;
   const defaults: Record<Role, string> = {
-    x, y, value: numbers[0] ?? columns[0]!, label: labels[0] ?? columns[0]!, size: y, series: "", group: "",
+    x, y, value: numbers[0] ?? columns[0]!, label: labels[0] ?? columns[0]!, size: y, series: "", color: "",
   };
   const fields = { ...display.fields };
   for (const { key } of roles) fields[key] = valid(fields[key]) ?? defaults[key];
@@ -52,11 +52,14 @@ function chartOf(display: TableDisplay): VizChart | null {
     const { x, y, series } = display.fields;
     return { x: x ?? null, y: y ?? null, ...(display.viz === "line" && series ? { series } : {}) };
   }
-  if (display.viz === "treemap") {
-    const { label, size, group } = display.fields;
-    return { label: label ?? null, size: size ?? null, ...(group ? { group } : {}) };
-  }
   return null;
+}
+
+/** A table as a treemap: flat, each row a node named by its label. */
+function hierarchyOf(display: TableDisplay): VizHierarchy | null {
+  if (display.viz !== "treemap") return null;
+  const { label, size, color } = display.fields;
+  return { id: label ?? null, label: label ?? null, size: size ?? null, ...(color ? { color } : {}) };
 }
 
 export function displayTable(run: VizRun, display: TableDisplay): VizRun {
@@ -66,7 +69,7 @@ export function displayTable(run: VizRun, display: TableDisplay): VizRun {
   const order = [at, ...result.columns.map((_, i) => i).filter((i) => i !== at)];
   return {
     ...run,
-    config: { ...run.config, viz: display.viz, chart: chartOf(display) },
+    config: { ...run.config, viz: display.viz, chart: chartOf(display), hierarchy: hierarchyOf(display) },
     result: at <= 0 ? result : {
       ...result,
       columns: order.map((i) => result.columns[i]!),
@@ -114,6 +117,7 @@ export function tablePageYaml({ run, loader, display, title, given, columns, inl
     written = written.filter((column) => column.key === display.fields.value);
   }
   const chart = chartOf(display);
+  const hierarchy = hierarchyOf(display);
   return stringify({
     title,
     ...(source?.params ? {
@@ -121,6 +125,10 @@ export function tablePageYaml({ run, loader, display, title, given, columns, inl
     } : {}),
     ...(run.page.refresh ? { refresh: true } : {}),
     loaders,
-    view: { viz: display.viz, from, ...(chart ? { chart } : {}), ...(written.length ? { columns: written } : {}) },
+    // Saved as a table, it stays one the person can show as a chart.
+    view: {
+      viz: display.viz, from, ...(display.viz === "table" ? { chartable: true } : {}),
+      ...(chart ? { chart } : {}), ...(hierarchy ? { hierarchy } : {}), ...(written.length ? { columns: written } : {}),
+    },
   });
 }

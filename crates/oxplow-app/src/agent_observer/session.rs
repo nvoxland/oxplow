@@ -175,6 +175,17 @@ impl Actor {
                     }
                 }
                 msg = incoming.recv() => match msg {
+                    Some(Incoming::Switched { id, name, ready }) => {
+                        let result = self.switch(id, name).await;
+                        let failed = result.is_err();
+                        if !failed {
+                            self.inject_context(conn.as_ref()).await;
+                        }
+                        let _ = ready.send(result);
+                        if failed {
+                            break;
+                        }
+                    }
                     Some(msg) => {
                         self.on_incoming(msg).await;
                         if self.inject_due {
@@ -213,13 +224,31 @@ impl Actor {
             self.on_incoming(msg).await;
         }
         self.replaying = false;
-        let session_id = opened?;
+        let name = self.replayed_name.take();
+        self.bind(opened?, name).await
+    }
+
+    async fn bind(&mut self, session_id: String, name: Option<String>) -> Result<(), String> {
+        self.host
+            .session_started(self.thread(), &session_id)
+            .await?;
         self.session_id = session_id.clone();
         self.view.lock().session_id = Some(session_id.clone());
-        self.host.session_started(self.thread(), &session_id).await;
-        if let Some(title) = self.replayed_name.take() {
+        if let Some(title) = name {
             self.host.named(self.thread(), &session_id, &title).await;
         }
+        Ok(())
+    }
+
+    async fn switch(&mut self, session_id: String, name: Option<String>) -> Result<(), String> {
+        self.bind(session_id, name).await?;
+        self.turn = false;
+        self.harness_turn = None;
+        self.tools.clear();
+        self.started.clear();
+        self.recorded.clear();
+        self.answer.clear();
+        self.answering = false;
         Ok(())
     }
 
@@ -240,7 +269,7 @@ impl Actor {
         else {
             return;
         };
-        match conn.inject(&context.text).await {
+        match conn.inject(&self.session_id, &context.text).await {
             Ok(()) => self.host.context_delivered(context).await,
             // Nothing was taken: the next chance builds it all again.
             Err(e) => tracing::warn!(error = %e, "context not delivered to the agent"),
@@ -267,6 +296,9 @@ impl Actor {
             self.host.activity(self.thread());
         }
         match msg {
+            Incoming::Switched { ready, .. } => {
+                let _ = ready.send(Err("the Codex observer is closing".into()));
+            }
             Incoming::Update(update) => self.on_update(*update).await,
             Incoming::Named(title) if self.replaying => self.replayed_name = Some(title),
             Incoming::Named(title) => {

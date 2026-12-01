@@ -22,8 +22,9 @@ loaders:
         UNION
         SELECT p.value FROM reach JOIN v_commit c ON c.sha = reach.sha, json_each(c.parents) p
       )
-      SELECT EXISTS (SELECT 1 FROM reach WHERE sha = :sha) AS in_history,
-             NOT EXISTS (SELECT 1 FROM reach WHERE sha = :sha) AS not_in_history
+      -- The walk is read once: whether it met the commit, said both ways.
+      SELECT hit AS in_history, NOT hit AS not_in_history
+      FROM (SELECT coalesce(max(sha = :sha), 0) AS hit FROM reach)
   row:
     sql: |
       SELECT id AS change_id, base_revision, head_revision
@@ -34,9 +35,10 @@ loaders:
     - key: head_revision
   detail:
     sql: |
-      -- The message whole, subject first; the parents as facts: the first
+      -- The subject heads the section and the body (Markdown, as commit
+      -- messages are written) is its lead; the parents as facts: the first
       -- is the line the commit sits on, the second (a merge's) what came in.
-      SELECT subject, CASE WHEN body = '' THEN subject ELSE subject || char(10, 10) || body END AS message,
+      SELECT subject, body,
              author || CASE WHEN email = '' THEN '' ELSE ' <' || email || '>' END AS author,
              committed_at, sha,
              CASE WHEN :in_history THEN 'Yes' ELSE 'No' END AS on_branch,
@@ -77,9 +79,10 @@ view:
   stack:
   - id: detail
     title: About
+    title_from: subject
     from: detail
     viz: detail
-    lead: message
+    lead: body
     columns:
     - key: committed_at
       label: Date

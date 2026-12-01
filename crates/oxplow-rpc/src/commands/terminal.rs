@@ -4,11 +4,13 @@
 //! (`plugin_runtime`); both the Tauri shell and the daemon populate
 //! them from their own control plane.
 
+#[cfg(unix)]
 use std::sync::Arc;
 
-use oxplow_app::agent_observer::codex::CodexOpen;
-use oxplow_app::agent_observer::host::ServicesObserverHost;
-use oxplow_app::agent_observer::session::SessionSpec;
+#[cfg(unix)]
+use oxplow_app::agent_observer::{
+    codex::CodexOpen, host::ServicesObserverHost, session::SessionSpec,
+};
 use oxplow_app::agent_prompt::assemble_system_prompt;
 use oxplow_app::config_service::read_config;
 use oxplow_app::terminal_sessions::{agent_pane_key, terminal_key, AttachResult, SpawnRequest};
@@ -21,7 +23,7 @@ use oxplow_domain::stores::{AgentSessionStore, StreamStore, ThreadStore};
 use oxplow_domain::{AgentSessionId, Stream, StreamId, Thread, ThreadId};
 
 use crate::error::IpcError;
-use crate::RpcContext;
+use crate::{RpcContext, RpcRequest};
 
 /// Whether `session` has a terminal oxplow may start: it is open.
 fn has_a_terminal(session: &AgentSession) -> Result<(), IpcError> {
@@ -138,7 +140,7 @@ pub(crate) fn terminal_cwd(worktree: &str, dir: Option<&str>) -> std::path::Path
 /// and a re-attach replays its buffer. The URI is the key — opening it
 /// again, from another window or a browser client, resumes the one process.
 pub async fn open_terminal_session(
-    ctx: &RpcContext,
+    ctx: &RpcRequest<'_>,
     uri: String,
     cols: u16,
     rows: u16,
@@ -163,8 +165,12 @@ pub async fn open_terminal_session(
             let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/sh".to_string());
             return Ok(ctx
                 .terminal_sessions
-                .attach_or_create(terminal_key(id), cols.max(20), rows.max(5), |c, r| {
-                    SpawnRequest {
+                .attach_or_create(
+                    terminal_key(id),
+                    ctx.caller.map(|c| &c.connection),
+                    cols.max(20),
+                    rows.max(5),
+                    |c, r| SpawnRequest {
                         command: shell,
                         args: vec!["-l".into()],
                         cwd,
@@ -172,8 +178,8 @@ pub async fn open_terminal_session(
                         env_remove: oxplow_app::agent_path::not_inherited(&ctx.harnesses),
                         cols: c,
                         rows: r,
-                    }
-                })
+                    },
+                )
                 .await?);
         }
         // An agent session's pane. The session names its thread, the thread
@@ -181,13 +187,20 @@ pub async fn open_terminal_session(
         Target::AgentSession(id) => id,
     };
     let _launch = ctx.terminal_sessions.lock_agent_launch(session_id).await;
-    open_agent_terminal(ctx, session_id, cols, rows).await
+    open_agent_terminal(
+        ctx,
+        session_id,
+        ctx.caller.map(|c| &c.connection),
+        cols,
+        rows,
+    )
+    .await
 }
 
 /// Replace a terminal process without closing the agent session or
 /// changing its conversation binding. The ordinary launch resolves the
 /// harness executable again and, for Codex, attaches to the same thread.
-pub async fn restart_agent_terminal(ctx: &RpcContext, uri: String) -> Result<(), IpcError> {
+pub async fn restart_agent_terminal(ctx: &RpcRequest<'_>, uri: String) -> Result<(), IpcError> {
     let Target::AgentSession(id) = target_of(&uri)? else {
         return Err(IpcError::invalid(
             "restart requires an agent session terminal",
@@ -211,11 +224,16 @@ pub async fn restart_agent_terminal(ctx: &RpcContext, uri: String) -> Result<(),
         ));
     };
     let (cols, rows) = terminals.size(&pty).await.unwrap_or((80, 24));
+    // The replacement keeps who owns the size: no pane has to win it again.
+    let held = terminals.ownership(&pty).await;
     match terminals.close(&pty).await {
         Ok(()) | Err(oxplow_app::terminal_sessions::TerminalSessionError::NotFound(_)) => {}
         Err(err) => return Err(err.into()),
     }
-    let result = open_agent_terminal(ctx, id, cols, rows).await;
+    let result = open_agent_terminal(ctx, id, None, cols, rows).await;
+    if let (Ok(opened), Some(held)) = (&result, held) {
+        terminals.inherit(&opened.session_id, held).await;
+    }
     terminals.report_restart(pty, result.as_ref().err().map(|err| err.message.as_str()));
     result.map(|_| ())
 }
@@ -223,6 +241,7 @@ pub async fn restart_agent_terminal(ctx: &RpcContext, uri: String) -> Result<(),
 async fn open_agent_terminal(
     ctx: &RpcContext,
     session_id: AgentSessionId,
+    connection: Option<&oxplow_domain::ConnectionId>,
     cols: u16,
     rows: u16,
 ) -> Result<AttachResult, IpcError> {
@@ -230,7 +249,7 @@ async fn open_agent_terminal(
     // back to its stream shouldn't wait on the database to work that out.
     if let Some(attached) = ctx
         .terminal_sessions
-        .reattach(&agent_pane_key(session_id), cols, rows)
+        .reattach(&agent_pane_key(session_id), connection, cols, rows)
         .await?
     {
         return Ok(attached);
@@ -297,15 +316,13 @@ async fn open_agent_terminal(
     let cwd = std::path::PathBuf::from(&stream.worktree_path);
     let (program, args, launch_env) = match launch.spec {
         LaunchSpec::Pty { command, env } => ("sh".to_string(), vec!["-lc".into(), command], env),
-        // Codex's TUI on the thread oxplow opens and observes first, so the
-        // thread has oxplow's MCP server and system prompt before the TUI
-        // attaches (one already observed is kept).
+        #[cfg(unix)]
         LaunchSpec::CodexAppServer {
             socket,
             program,
             method,
             params,
-            attach,
+            mut attach,
         } => {
             let thread_id = ctx
                 .observer
@@ -329,8 +346,26 @@ async fn open_agent_terminal(
                 )
                 .await
                 .map_err(|e| IpcError::invalid(e.to_string()))?;
+            let tui = ctx
+                .observer
+                .codex_tui(&session_id)
+                .await
+                .map_err(|e| IpcError::invalid(e.to_string()))?;
+            let token_env = oxplow_app::agent_observer::codex::TOKEN_ENV;
+            attach.extend([
+                "--remote".into(),
+                tui.url,
+                "--remote-auth-token-env".into(),
+                token_env.into(),
+            ]);
             let (program, args) = tui_argv(attach, thread_id)?;
-            (program, args, Vec::new())
+            (program, args, vec![(token_env.into(), tui.token)])
+        }
+        #[cfg(not(unix))]
+        LaunchSpec::CodexAppServer { .. } => {
+            return Err(IpcError::invalid(
+                "Codex sessions aren't available on this platform",
+            ));
         }
     };
     let env_remove = oxplow_app::agent_path::not_inherited(&ctx.harnesses);
@@ -346,6 +381,7 @@ async fn open_agent_terminal(
                     transcript_missing: launch.transcript_missing,
                 },
             }),
+            connection,
             cols.max(20),
             rows.max(5),
             |c, r| SpawnRequest {
@@ -367,6 +403,7 @@ async fn open_agent_terminal(
 
 /// The TUI's program and arguments: its argv with the thread it attaches
 /// to appended.
+#[cfg(any(unix, test))]
 fn tui_argv(attach: Vec<String>, thread: String) -> Result<(String, Vec<String>), IpcError> {
     let mut argv = attach.into_iter();
     let program = argv
@@ -436,8 +473,14 @@ pub(crate) async fn launch_session(
 /// in oxplow may synthesize `{type:"input"}` here to "type at" the agent.
 /// See the no-automation invariant in `.context/agent-model.md`. Message
 /// shapes live in `oxplow_app::terminal_sessions`.
-pub fn terminal_input(svc: &Services, uri: String, message: String) -> Result<(), IpcError> {
-    svc.terminal_sessions.enqueue_input(key_of(&uri)?, message);
+pub fn terminal_input(
+    svc: &Services,
+    connection: Option<oxplow_domain::ConnectionId>,
+    uri: String,
+    message: String,
+) -> Result<(), IpcError> {
+    svc.terminal_sessions
+        .enqueue_input(key_of(&uri)?, connection, message);
     Ok(())
 }
 
@@ -596,7 +639,7 @@ mod tests {
         let stream = ctx.streams.ensure_primary().await.unwrap();
         let thread = ctx
             .threads
-            .selected_or_first(&stream.id)
+            .selected_or_first(None, &stream.id)
             .await
             .unwrap()
             .expect("the primary stream has a thread");
@@ -890,7 +933,7 @@ mod tests {
             let stream = ctx.streams.ensure_primary().await.unwrap();
             let thread = ctx
                 .threads
-                .selected_or_first(&stream.id)
+                .selected_or_first(None, &stream.id)
                 .await
                 .unwrap()
                 .expect("the primary stream has a thread");
@@ -1091,6 +1134,7 @@ mod tests {
         let (ctx, _dir) = services().await;
         let err = super::terminal_input(
             &ctx.services,
+            None,
             "oxplow:oxplow/thread?id=thr1".into(),
             r#"{"type":"input","bytes":"eA=="}"#.into(),
         )

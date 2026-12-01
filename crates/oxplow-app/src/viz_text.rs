@@ -313,9 +313,12 @@ pub fn render(run: &VizRun, resolved: &Resolved) -> String {
             .unwrap_or_default(),
         Viz::Bar => bar(run),
         Viz::Line => line(run),
-        Viz::Treemap => treemap(run),
+        Viz::Treemap | Viz::Flame => hierarchy(run),
+        Viz::Walkthrough => walkthrough(run),
+        Viz::Graph => graph(run),
         Viz::Tree => tree(run),
         Viz::Timeline => timeline(run),
+        Viz::Spans => spans(run),
         Viz::Detail => detail(run),
         Viz::Sections => sections(run),
         // A board reads as its columns, each a section of its cards.
@@ -457,6 +460,16 @@ fn value(run: &VizRun, r: &[SqlCell], i: usize) -> String {
         .get(i)
         .and_then(|key| run.config.columns.iter().find(|c| &c.key == key))
         .and_then(|c| c.format);
+    // A column's `badges` read as its marks.
+    let badges = run.result.columns.get(i).is_some_and(|key| {
+        run.config
+            .columns
+            .iter()
+            .any(|c| c.badges.as_ref() == Some(key))
+    });
+    if badges {
+        return marks(c);
+    }
     match format {
         Some(ColumnFormat::Items) => items(c),
         Some(ColumnFormat::Marks) => marks(c),
@@ -551,7 +564,8 @@ fn table(run: &VizRun) -> String {
 
 /// The displayed columns (the UI's `displayColumns`): the declared ones in
 /// their order with their labels, else every result column — never the
-/// row-styling ones (`group.by`, `emphasis`, `depth`).
+/// row-styling ones (`group.by`, `emphasis`, `reveal`, `depth`) nor a
+/// `lanes` column (how the rows look, not what they say).
 fn shown(run: &VizRun) -> Vec<(usize, String)> {
     let styling: Vec<&String> = run
         .config
@@ -559,7 +573,15 @@ fn shown(run: &VizRun) -> Vec<(usize, String)> {
         .iter()
         .map(|g| &g.by)
         .chain(run.config.emphasis.iter())
+        .chain(run.config.reveal.iter())
         .chain(run.config.depth.iter())
+        .chain(
+            run.config
+                .columns
+                .iter()
+                .filter(|c| c.format == Some(crate::pages::spec::ColumnFormat::Lanes))
+                .map(|c| &c.key),
+        )
         .collect();
     let all: Vec<(usize, String)> = if run.config.columns.is_empty() {
         run.result.columns.iter().cloned().enumerate().collect()
@@ -567,9 +589,16 @@ fn shown(run: &VizRun) -> Vec<(usize, String)> {
         run.config
             .columns
             .iter()
-            .filter_map(|c| {
-                let i = run.result.columns.iter().position(|k| k == &c.key)?;
-                Some((i, c.label.clone().unwrap_or_else(|| c.key.clone())))
+            .flat_map(|c| {
+                let at = |key: &String| run.result.columns.iter().position(|k| k == key);
+                let Some(i) = at(&c.key) else {
+                    return vec![];
+                };
+                // Its `badges` read as a column of their own, after it.
+                let badges = c.badges.as_ref().and_then(|b| Some((at(b)?, b.clone())));
+                std::iter::once((i, c.label.clone().unwrap_or_else(|| c.key.clone())))
+                    .chain(badges)
+                    .collect()
             })
             .collect()
     };
@@ -802,6 +831,178 @@ fn timeline(run: &VizRun) -> String {
         .collect();
     entries.sort_by(|a, b| a.0.cmp(&b.0));
     capped_lines(entries.into_iter().map(|(_, l)| l).collect())
+}
+
+/// A time cell as epoch ms: a number of ms, RFC 3339 text, or SQLite's own
+/// `YYYY-MM-DD HH:MM:SS[.fff]` (no zone), read as UTC as the desktop reads it.
+fn time_ms(c: &SqlCell) -> Option<i64> {
+    let ms = |at: time::OffsetDateTime| (at.unix_timestamp_nanos() / 1_000_000) as i64;
+    match c {
+        SqlCell::Int(i) => Some(*i),
+        SqlCell::Real(r) => Some(*r as i64),
+        SqlCell::Text(t) => {
+            let t = t.trim();
+            if let Ok(at) =
+                time::OffsetDateTime::parse(t, &time::format_description::well_known::Rfc3339)
+            {
+                return Some(ms(at));
+            }
+            let plain = time::macros::format_description!(
+                version = 2,
+                "[year]-[month]-[day][first [ ][T]][hour]:[minute][optional [:[second][optional [.[subsecond]]]]]"
+            );
+            time::PrimitiveDateTime::parse(t, &plain)
+                .ok()
+                .map(|at| ms(at.assume_utc()))
+        }
+        _ => None,
+    }
+}
+
+/// How long `ms` is, as a person says it: `450ms`, `2s`, `2m 30s`, `1h 5m`.
+fn span_length(ms: i64) -> String {
+    let ms = ms.max(0);
+    let s = ms / 1000;
+    match s {
+        _ if ms < 1000 => format!("{ms}ms"),
+        0..=59 => format!("{s}s"),
+        60..=3599 if s % 60 == 0 => format!("{}m", s / 60),
+        60..=3599 => format!("{}m {}s", s / 60, s % 60),
+        _ if (s % 3600) / 60 == 0 => format!("{}h", s / 3600),
+        _ => format!("{}h {}m", s / 3600, (s % 3600) / 60),
+    }
+}
+
+/// Spans: each lane (in the order its first span starts), its spans under
+/// their parents in start order, each with its start and how long it took
+/// (a moment: its time alone). The rows with no start are counted.
+fn spans(run: &VizRun) -> String {
+    let s = run.config.spans.clone().unwrap_or_default();
+    let (Some(start), Some(label)) = (column(run, s.start.as_ref()), column(run, s.label.as_ref()))
+    else {
+        return table(run);
+    };
+    let [end, lane, id, parent] =
+        [&s.end, &s.lane, &s.id, &s.parent].map(|c| column(run, c.as_ref()));
+    struct Span {
+        id: Option<String>,
+        parent: Option<String>,
+        lane: String,
+        start: i64,
+        line: String,
+    }
+    let text = |r: &[SqlCell], at: Option<usize>| {
+        at.and_then(|i| r.get(i))
+            .map(cell)
+            .filter(|v| !v.is_empty())
+    };
+    let mut unplaced = 0;
+    let mut all: Vec<Span> = Vec::new();
+    for r in &run.result.rows {
+        let Some(begin) = r.get(start).and_then(time_ms) else {
+            unplaced += 1;
+            continue;
+        };
+        let at = r.get(start).map(cell).unwrap_or_default();
+        let name = r.get(label).map(cell).unwrap_or_default();
+        // An end before the start is a moment, as the desktop draws it.
+        let line = match end.and_then(|e| r.get(e)).and_then(time_ms) {
+            Some(finish) if finish >= begin => {
+                format!("{name} — {at}, {}", span_length(finish - begin))
+            }
+            _ => format!("{name} — at {at}"),
+        };
+        all.push(Span {
+            id: text(r, id),
+            parent: text(r, parent),
+            lane: text(r, lane).unwrap_or_default(),
+            start: begin,
+            line,
+        });
+    }
+    all.sort_by_key(|sp| sp.start);
+    let ids: std::collections::HashSet<&str> =
+        all.iter().filter_map(|sp| sp.id.as_deref()).collect();
+    let mut lanes: Vec<&str> = Vec::new();
+    for sp in &all {
+        if !lanes.contains(&sp.lane.as_str()) {
+            lanes.push(&sp.lane);
+        }
+    }
+    // A span and its children, in start order, under it (a parent that
+    // isn't in the result leaves the span a root; `seen` stops a cycle).
+    fn walk<'a>(
+        all: &'a [Span],
+        of: &'a Span,
+        depth: usize,
+        seen: &mut std::collections::HashSet<*const Span>,
+        out: &mut Vec<String>,
+    ) {
+        if !seen.insert(of as *const Span) {
+            return;
+        }
+        out.push(format!("{}- {}", "  ".repeat(depth), of.line));
+        let Some(me) = of.id.as_deref() else { return };
+        for child in all.iter().filter(|c| c.parent.as_deref() == Some(me)) {
+            walk(all, child, depth + 1, seen, out);
+        }
+    }
+    // Each lane gets its share of the line budget, so a late lane is never
+    // crowded out by a busy one; past its share a lane keeps its shallow
+    // spans (roots before calls) and says how many it left out.
+    let headed = lanes.len() > 1 || lanes.first().is_some_and(|l| !l.is_empty());
+    let share = (MAX_ROWS / lanes.len().max(1)).max(5);
+    let mut lines = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for lane in lanes {
+        if headed {
+            lines.push(format!("**{}**", if lane.is_empty() { "—" } else { lane }));
+        }
+        let mine: Vec<&Span> = all.iter().filter(|sp| sp.lane == lane).collect();
+        let mut walked = Vec::new();
+        for root in mine
+            .iter()
+            .filter(|sp| sp.parent.as_deref().is_none_or(|p| !ids.contains(p)))
+        {
+            walk(&all, root, 0, &mut seen, &mut walked);
+        }
+        // What a cycle kept from being reached, as roots.
+        for sp in &mine {
+            walk(&all, sp, 0, &mut seen, &mut walked);
+        }
+        if walked.len() <= share {
+            lines.extend(walked);
+            continue;
+        }
+        let roots = walked.iter().filter(|l| l.starts_with("- ")).count();
+        // Every root while they fit, then the first children with the room left.
+        let mut room = share.saturating_sub(roots);
+        let mut taken = 0;
+        let kept: Vec<String> = walked
+            .into_iter()
+            .filter(|l| {
+                let keep = if l.starts_with("- ") {
+                    taken < share
+                } else {
+                    let fits = room > 0;
+                    room = room.saturating_sub(1);
+                    fits
+                };
+                taken += usize::from(keep);
+                keep
+            })
+            .collect();
+        let left = mine.len() - kept.len();
+        lines.extend(kept);
+        lines.push(format!("({left} more in this lane)"));
+    }
+    let mut out = lines.join("\n");
+    match unplaced {
+        0 => {}
+        1 => out.push_str("\n\n1 row has no start and isn't drawn."),
+        n => out.push_str(&format!("\n\n{n} rows have no start and aren't drawn.")),
+    }
+    out
 }
 
 /// A detail: the first row's displayed columns as label/value lines. A
@@ -1251,50 +1452,322 @@ fn line(run: &VizRun) -> String {
     )
 }
 
-/// A treemap: each label's size (and group), largest first.
-fn treemap(run: &VizRun) -> String {
-    let chart = run.config.chart.clone().unwrap_or_default();
-    let (Some(label), Some(size)) = (
-        column(run, chart.label.as_ref()),
-        column(run, chart.size.as_ref()),
+/// A graph: each node's edges out, the busiest node first (then by name),
+/// each target with its label, approximate when its certainty isn't
+/// `exact`; then how many nodes and edges.
+fn graph(run: &VizRun) -> String {
+    let g = run.config.graph.clone().unwrap_or_default();
+    let (Some(source), Some(target)) = (
+        column(run, g.source.as_ref()),
+        column(run, g.target.as_ref()),
     ) else {
         return table(run);
     };
-    let group = column(run, chart.group.as_ref());
-    let mut items: Vec<(String, f64, Option<String>)> = run
-        .result
-        .rows
-        .iter()
-        .filter_map(|r| {
-            let v = r.get(size).and_then(number)?;
-            (v > 0.0).then(|| {
-                (
-                    r.get(label).map(cell).unwrap_or_default(),
-                    v,
-                    group.and_then(|g| r.get(g)).map(cell),
-                )
-            })
-        })
-        .collect();
-    items.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
-    let mut header = vec![
-        chart.label.clone().unwrap_or_default(),
-        chart.size.clone().unwrap_or_default(),
-    ];
-    if let Some(g) = &chart.group {
-        header.push(g.clone());
+    let [label, certainty, weight] =
+        [&g.label, &g.certainty, &g.weight].map(|c| column(run, c.as_ref()));
+    let text = |r: &[SqlCell], at: Option<usize>| {
+        at.and_then(|i| r.get(i))
+            .map(cell)
+            .filter(|v| !v.is_empty())
+    };
+    // One edge per (source, target), as the picture draws it: the rows'
+    // weights added up, approximate only when every row is.
+    struct Edge {
+        source: String,
+        target: String,
+        label: Option<String>,
+        weight: f64,
+        approximate: bool,
     }
-    let rows: Vec<Vec<String>> = items
-        .into_iter()
-        .map(|(l, v, g)| {
-            let mut row = vec![l, fmt_number(v)];
-            if group.is_some() {
-                row.push(g.unwrap_or_default());
+    let mut edges: Vec<Edge> = Vec::new();
+    let mut nodes = std::collections::BTreeSet::new();
+    for r in &run.result.rows {
+        let (Some(s), Some(t)) = (text(r, Some(source)), text(r, Some(target))) else {
+            continue;
+        };
+        nodes.insert(s.clone());
+        nodes.insert(t.clone());
+        let w = weight
+            .and_then(|i| r.get(i))
+            .and_then(number)
+            .unwrap_or(1.0);
+        let approximate = certainty.is_some() && text(r, certainty).as_deref() != Some("exact");
+        match edges.iter_mut().find(|e| e.source == s && e.target == t) {
+            Some(e) => {
+                e.weight += w;
+                e.approximate &= approximate;
             }
-            row
-        })
+            None => edges.push(Edge {
+                source: s,
+                target: t,
+                label: text(r, label),
+                weight: w,
+                approximate,
+            }),
+        }
+    }
+    let mut out: Vec<(String, Vec<String>)> = Vec::new();
+    for e in &edges {
+        let mut to = e.target.clone();
+        if let Some(l) = &e.label {
+            to.push_str(&format!(" ({l})"));
+        } else if weight.is_some() {
+            to.push_str(&format!(" (×{})", fmt_number(e.weight)));
+        }
+        if e.approximate {
+            to.push_str(" (approximate)");
+        }
+        match out.iter_mut().find(|(n, _)| *n == e.source) {
+            Some((_, list)) => list.push(to),
+            None => out.push((e.source.clone(), vec![to])),
+        }
+    }
+    out.sort_by(|a, b| b.1.len().cmp(&a.1.len()).then(a.0.cmp(&b.0)));
+    let lines: Vec<String> = out
+        .into_iter()
+        .map(|(n, to)| format!("- **{n}** → {}", to.join(", ")))
         .collect();
-    markdown_table(&header, &rows)
+    format!(
+        "{}\n\n{} nodes, {} edges.",
+        capped_lines(lines),
+        nodes.len(),
+        edges.len()
+    )
+}
+
+/// A walkthrough: each step in order, its title, where its anchor is now
+/// and whether that changed since the step was written, then its text.
+fn walkthrough(run: &VizRun) -> String {
+    let w = run.config.walkthrough.clone().unwrap_or_default();
+    let Some(title) = column(run, w.title.as_ref()) else {
+        return table(run);
+    };
+    let body = column(run, w.body.as_ref());
+    let named = |name: &str| run.result.columns.iter().position(|c| c == name);
+    let [path, from, to, state] =
+        ["anchor_path", "anchor_from", "anchor_to", "anchor_state"].map(named);
+    let text = |r: &[SqlCell], at: Option<usize>| {
+        at.and_then(|i| r.get(i))
+            .map(cell)
+            .filter(|v| !v.is_empty())
+    };
+    let mut out = Vec::new();
+    for (i, r) in run.result.rows.iter().enumerate() {
+        let mut line = format!(
+            "{}. **{}**",
+            i + 1,
+            text(r, Some(title)).unwrap_or_default()
+        );
+        match (text(r, state).as_deref(), text(r, path)) {
+            (Some("missing"), _) => line.push_str(" — (its code isn't in this stream)"),
+            (Some("invalid"), _) => line.push_str(" — (its anchor isn't a symbol or a file range)"),
+            (state, Some(p)) => {
+                line.push_str(&format!(" — {p}"));
+                if let (Some(a), Some(b)) = (text(r, from), text(r, to)) {
+                    line.push_str(&format!(":{a}-{b}"));
+                }
+                match state {
+                    Some("changed") => line.push_str(" (changed since it was written)"),
+                    Some("pin_gone") => {
+                        line.push_str(" (the version it was written against is gone)")
+                    }
+                    _ => {}
+                }
+            }
+            _ => {}
+        }
+        out.push(line);
+        if let Some(b) = text(r, body) {
+            out.extend(b.lines().map(|l| format!("   {l}")));
+        }
+    }
+    out.join("\n")
+}
+
+/// A node of a `hierarchy` as the text reads it.
+struct HNode {
+    label: String,
+    own: f64,
+    color: Option<SqlCell>,
+    children: Vec<usize>,
+}
+
+/// The rows of a `treemap` or `flame` as a tree: nodes, their roots. Over
+/// paths every folder is a node; over ids a parent missing from the
+/// result (or in a cycle) leaves its child a root.
+fn hierarchy_nodes(run: &VizRun) -> Option<(Vec<HNode>, Vec<usize>)> {
+    let h = run.config.hierarchy.clone().unwrap_or_default();
+    let size = column(run, h.size.as_ref())?;
+    let [path, id, parent, label, color] =
+        [&h.path, &h.id, &h.parent, &h.label, &h.color].map(|c| column(run, c.as_ref()));
+    let mut nodes: Vec<HNode> = Vec::new();
+    let mut roots = Vec::new();
+    let text = |r: &[SqlCell], at: Option<usize>| {
+        at.and_then(|i| r.get(i))
+            .map(cell)
+            .filter(|v| !v.is_empty())
+    };
+    if let Some(path) = path {
+        let mut by_path: std::collections::HashMap<String, usize> = Default::default();
+        for r in &run.result.rows {
+            let Some(p) = text(r, Some(path)) else {
+                continue;
+            };
+            let parts: Vec<&str> = p.split('/').filter(|s| !s.is_empty()).collect();
+            let mut up: Option<usize> = None;
+            for depth in 0..parts.len() {
+                let key = parts[..=depth].join("/");
+                let at = match by_path.get(&key) {
+                    Some(at) => *at,
+                    None => {
+                        nodes.push(HNode {
+                            label: parts[depth].to_string(),
+                            own: 0.0,
+                            color: None,
+                            children: Vec::new(),
+                        });
+                        let at = nodes.len() - 1;
+                        by_path.insert(key, at);
+                        match up {
+                            Some(u) => nodes[u].children.push(at),
+                            None => roots.push(at),
+                        }
+                        at
+                    }
+                };
+                up = Some(at);
+            }
+            if let Some(leaf) = up {
+                nodes[leaf].own += r.get(size).and_then(number).unwrap_or(0.0).max(0.0);
+                if let Some(l) = text(r, label) {
+                    nodes[leaf].label = l;
+                }
+                nodes[leaf].color = color.and_then(|c| r.get(c)).cloned();
+            }
+        }
+    } else {
+        let id = id?;
+        let mut by_id: std::collections::HashMap<String, usize> = Default::default();
+        let mut ups = Vec::new();
+        for r in &run.result.rows {
+            let Some(key) = text(r, Some(id)) else {
+                continue;
+            };
+            nodes.push(HNode {
+                label: text(r, label).unwrap_or_else(|| key.clone()),
+                own: r.get(size).and_then(number).unwrap_or(0.0).max(0.0),
+                color: color.and_then(|c| r.get(c)).cloned(),
+                children: Vec::new(),
+            });
+            by_id.insert(key, nodes.len() - 1);
+            ups.push(text(r, parent));
+        }
+        for (at, up) in ups.into_iter().enumerate() {
+            match up.and_then(|u| by_id.get(&u).copied()).filter(|u| *u != at) {
+                Some(u) if !reaches(&nodes, at, u) => nodes[u].children.push(at),
+                _ => roots.push(at),
+            }
+        }
+    }
+    Some((nodes, roots))
+}
+
+/// Whether `to` is `from` or under it: adding `from` under `to` would loop.
+fn reaches(nodes: &[HNode], from: usize, to: usize) -> bool {
+    from == to || nodes[from].children.iter().any(|c| reaches(nodes, *c, to))
+}
+
+/// A node's size: the larger of its own and its children's sum.
+fn hnode_size(nodes: &[HNode], at: usize) -> f64 {
+    let kids: f64 = nodes[at]
+        .children
+        .iter()
+        .map(|c| hnode_size(nodes, *c))
+        .sum();
+    nodes[at].own.max(kids)
+}
+
+/// A treemap or flame graph: each node, largest first under its parent,
+/// with its size and share of the whole and a leaf's colour value; at most
+/// `MAX_ROWS` lines, ten children a node.
+fn hierarchy(run: &VizRun) -> String {
+    let Some((nodes, roots)) = hierarchy_nodes(run) else {
+        return table(run);
+    };
+    let color = run.config.hierarchy.as_ref().and_then(|h| h.color.clone());
+    let total: f64 = roots.iter().map(|r| hnode_size(&nodes, *r)).sum();
+    let mut lines = Vec::new();
+    // Up to `budget` lines for the nodes `at` and what is under them:
+    // each node shown takes a line, the rest is shared among their
+    // subtrees (the larger first), and what doesn't fit is counted.
+    #[allow(clippy::too_many_arguments)]
+    fn walk(
+        nodes: &[HNode],
+        mut at: Vec<usize>,
+        depth: usize,
+        budget: usize,
+        total: f64,
+        color: &Option<String>,
+        lines: &mut Vec<String>,
+    ) {
+        at.retain(|n| hnode_size(nodes, *n) > 0.0);
+        at.sort_by(|a, b| {
+            hnode_size(nodes, *b)
+                .partial_cmp(&hnode_size(nodes, *a))
+                .unwrap_or(std::cmp::Ordering::Equal)
+        });
+        if budget == 0 || at.is_empty() {
+            return;
+        }
+        let fits = at.len().min(10).min(budget);
+        // A "more" line takes one of the shown lines when some don't fit.
+        let shown = if at.len() > fits {
+            fits.saturating_sub(1).max(1)
+        } else {
+            fits
+        };
+        let more = at.len() - shown;
+        let mut rest = budget - shown - usize::from(more > 0 && budget > shown);
+        for (i, n) in at.iter().take(shown).enumerate() {
+            let node = &nodes[*n];
+            let size = hnode_size(nodes, *n);
+            let share = if total > 0.0 {
+                size / total * 100.0
+            } else {
+                0.0
+            };
+            let mut line = format!(
+                "{}- {} — {} ({:.0}%)",
+                "  ".repeat(depth),
+                node.label,
+                fmt_number(size),
+                share
+            );
+            if let (Some(name), Some(v), true) = (color, &node.color, node.children.is_empty()) {
+                line.push_str(&format!(", {name} {}", cell(v)));
+            }
+            lines.push(line);
+            // This node's share of what is left, rounded up for the larger.
+            let left = shown - i;
+            let mine = rest.div_ceil(left);
+            let before = lines.len();
+            walk(
+                nodes,
+                node.children.clone(),
+                depth + 1,
+                mine,
+                total,
+                color,
+                lines,
+            );
+            rest -= lines.len() - before;
+        }
+        if more > 0 && budget > shown {
+            lines.push(format!("{}- ({more} more)", "  ".repeat(depth)));
+        }
+    }
+    walk(&nodes, roots, 0, MAX_ROWS, total, &color, &mut lines);
+    lines.join("\n")
 }
 
 #[cfg(test)]
@@ -1320,6 +1793,165 @@ mod tests {
         assert!(out.contains("# Hello") && !out.contains("\na\n"), "{out}");
     }
 
+    /// Spans read as their lanes, each span under its parent with its
+    /// start and how long it took; one with no end is a moment, and rows
+    /// with no start are counted, not dropped silently.
+    #[test]
+    fn spans_read_as_lanes_of_nested_spans_with_durations() {
+        let mut r = run(
+            Viz::Spans,
+            None,
+            &["id", "up", "lane", "s", "e", "l"],
+            vec![
+                vec![
+                    t("t1"),
+                    SqlCell::Null(()),
+                    t("agent"),
+                    t("2026-11-01T10:00:00Z"),
+                    t("2026-11-01T10:02:30Z"),
+                    t("turn 1"),
+                ],
+                vec![
+                    t("c1"),
+                    t("t1"),
+                    t("agent"),
+                    t("2026-11-01T10:00:05Z"),
+                    t("2026-11-01T10:00:07Z"),
+                    t("Read"),
+                ],
+                vec![
+                    t("x1"),
+                    SqlCell::Null(()),
+                    t("tests"),
+                    t("2026-11-01T10:01:00Z"),
+                    SqlCell::Null(()),
+                    t("cargo test"),
+                ],
+                vec![
+                    t("z"),
+                    SqlCell::Null(()),
+                    t("agent"),
+                    SqlCell::Null(()),
+                    SqlCell::Null(()),
+                    t("lost"),
+                ],
+            ],
+        );
+        r.config.spans = Some(crate::pages::spec::VizSpans {
+            id: Some("id".into()),
+            parent: Some("up".into()),
+            lane: Some("lane".into()),
+            start: Some("s".into()),
+            end: Some("e".into()),
+            label: Some("l".into()),
+            ..Default::default()
+        });
+        let out = render(&r, &Resolved::default());
+        let expected = "**agent**\n- turn 1 — 2026-11-01T10:00:00Z, 2m 30s\n  - Read — 2026-11-01T10:00:05Z, 2s\n**tests**\n- cargo test — at 2026-11-01T10:01:00Z\n\n1 row has no start and isn't drawn.";
+        assert_eq!(out, expected);
+    }
+
+    fn spans_run(rows: Vec<Vec<SqlCell>>) -> VizRun {
+        let mut r = run(Viz::Spans, None, &["id", "up", "lane", "s", "e", "l"], rows);
+        r.config.spans = Some(crate::pages::spec::VizSpans {
+            id: Some("id".into()),
+            parent: Some("up".into()),
+            lane: Some("lane".into()),
+            start: Some("s".into()),
+            end: Some("e".into()),
+            label: Some("l".into()),
+            ..Default::default()
+        });
+        r
+    }
+
+    /// SQLite's own time (no zone) is UTC, as the desktop reads it; an end
+    /// before the start is a moment; spans in a parent cycle still show.
+    #[test]
+    fn spans_read_sqlite_times_moments_and_cycles() {
+        let null = || SqlCell::Null(());
+        let r = spans_run(vec![
+            vec![
+                t("a"),
+                null(),
+                t("x"),
+                t("2026-11-01 10:00:00"),
+                t("2026-11-01 10:00:03"),
+                t("plain"),
+            ],
+            vec![
+                t("b"),
+                null(),
+                t("x"),
+                t("2026-11-01T10:00:05Z"),
+                t("2026-11-01T10:00:01Z"),
+                t("backwards"),
+            ],
+            vec![
+                t("c"),
+                t("d"),
+                t("x"),
+                t("2026-11-01T10:00:06Z"),
+                null(),
+                t("loop one"),
+            ],
+            vec![
+                t("d"),
+                t("c"),
+                t("x"),
+                t("2026-11-01T10:00:07Z"),
+                null(),
+                t("loop two"),
+            ],
+        ]);
+        let out = render(&r, &Resolved::default());
+        assert!(out.contains("- plain — 2026-11-01 10:00:00, 3s"), "{out}");
+        assert!(
+            out.contains("- backwards — at 2026-11-01T10:00:05Z"),
+            "{out}"
+        );
+        assert!(
+            out.contains("loop one") && out.contains("loop two"),
+            "{out}"
+        );
+    }
+
+    /// Over the line budget each lane keeps a share: a late lane is never
+    /// crowded out, and a lane cut short says how many it left out.
+    #[test]
+    fn spans_text_gives_each_lane_a_share() {
+        let mut rows = vec![vec![
+            t("t"),
+            SqlCell::Null(()),
+            t("agent"),
+            t("2026-11-01T10:00:00Z"),
+            t("2026-11-01T11:00:00Z"),
+            t("turn"),
+        ]];
+        for i in 0..80 {
+            rows.push(vec![
+                t(&format!("c{i}")),
+                t("t"),
+                t("agent"),
+                t(&format!("2026-11-01T10:{:02}:00Z", i % 60)),
+                SqlCell::Null(()),
+                t(&format!("call {i}")),
+            ]);
+        }
+        rows.push(vec![
+            t("x"),
+            SqlCell::Null(()),
+            t("tests"),
+            t("2026-11-01T10:59:00Z"),
+            t("2026-11-01T10:59:30Z"),
+            t("cargo test"),
+        ]);
+        let out = render(&spans_run(rows), &Resolved::default());
+        assert!(out.contains("**tests**\n- cargo test"), "{out}");
+        assert!(out.contains("- turn"), "{out}");
+        assert!(out.contains("more in this lane"), "{out}");
+    }
+
     fn run(viz: Viz, chart: Option<VizChart>, columns: &[&str], rows: Vec<Vec<SqlCell>>) -> VizRun {
         VizRun {
             config: VizConfig {
@@ -1336,6 +1968,10 @@ mod tests {
                 chart,
                 tree: None,
                 timeline: None,
+                spans: None,
+                hierarchy: None,
+                walkthrough: None,
+                graph: None,
                 steps: None,
                 sections: None,
                 hunks: None,
@@ -1351,12 +1987,17 @@ mod tests {
                 custom: None,
                 group: None,
                 emphasis: None,
+                reveal: None,
+                single_line: false,
+                chartable: false,
                 depth: None,
                 edge: None,
                 fills: false,
+                sizing: None,
                 actions: Vec::new(),
                 origin: Default::default(),
                 lead: None,
+                lead_format: None,
             },
             params: BTreeMap::new(),
             result: SqlQueryResult {
@@ -1421,26 +2062,172 @@ mod tests {
         );
     }
 
-    /// A treemap lists its labels largest first.
+    fn hierarchy_run(
+        viz: Viz,
+        h: crate::pages::spec::VizHierarchy,
+        columns: &[&str],
+        rows: Vec<Vec<SqlCell>>,
+    ) -> VizRun {
+        let mut r = run(viz, None, columns, rows);
+        r.config.hierarchy = Some(h);
+        r
+    }
+
+    /// A treemap over paths reads as its folders, largest first, each
+    /// with its size and share of the whole, its colour value beside it.
     #[test]
-    fn a_treemap_is_its_labels_by_size() {
-        let r = run(
+    fn a_treemap_over_paths_is_a_tree_of_sizes_and_shares() {
+        let r = hierarchy_run(
             Viz::Treemap,
-            Some(VizChart {
-                label: Some("path".into()),
+            crate::pages::spec::VizHierarchy {
+                path: Some("path".into()),
                 size: Some("lines".into()),
-                ..VizChart::default()
-            }),
-            &["path", "lines"],
+                color: Some("churn".into()),
+                ..Default::default()
+            },
+            &["path", "lines", "churn"],
             vec![
-                vec![t("a.rs"), SqlCell::Int(10)],
-                vec![t("b.rs"), SqlCell::Int(30)],
-                vec![t("c.rs"), SqlCell::Int(0)],
+                vec![t("docs/x.md"), SqlCell::Int(5), SqlCell::Int(1)],
+                vec![t("src/a.rs"), SqlCell::Int(30), SqlCell::Int(9)],
+                vec![t("src/b.rs"), SqlCell::Int(10), SqlCell::Int(0)],
+                vec![t("src/c.rs"), SqlCell::Int(0), SqlCell::Int(0)],
             ],
         );
         assert_eq!(
             render(&r, &Resolved::default()),
-            "| path | lines |\n| --- | --- |\n| b.rs | 30 |\n| a.rs | 10 |\n"
+            "- src — 40 (89%)\n  - a.rs — 30 (67%), churn 9\n  - b.rs — 10 (22%), churn 0\n- docs — 5 (11%)\n  - x.md — 5 (11%), churn 1"
+        );
+    }
+
+    /// A graph reads as each node's edges out, the busiest first, with an
+    /// approximate edge marked and the label beside it.
+    #[test]
+    fn a_graph_reads_as_each_nodes_edges_out() {
+        let mut r = run(
+            Viz::Graph,
+            None,
+            &["s", "t", "l", "c"],
+            vec![
+                vec![t("app"), t("db"), t("3 uses"), t("exact")],
+                vec![t("app"), t("domain"), SqlCell::Null(()), t("exact")],
+                vec![t("db"), t("domain"), SqlCell::Null(()), t("name")],
+            ],
+        );
+        r.config.graph = Some(crate::pages::spec::VizGraph {
+            source: Some("s".into()),
+            target: Some("t".into()),
+            label: Some("l".into()),
+            certainty: Some("c".into()),
+            ..Default::default()
+        });
+        assert_eq!(
+            render(&r, &Resolved::default()),
+            "- **app** → db (3 uses), domain\n- **db** → domain (approximate)\n\n3 nodes, 3 edges."
+        );
+    }
+
+    /// A walkthrough reads as its steps in order: each one's title, where
+    /// it points now and whether that changed since it was written, and its
+    /// text.
+    #[test]
+    fn a_walkthrough_reads_as_its_steps_with_their_anchors() {
+        let null = || SqlCell::Null(());
+        let mut r = run(
+            Viz::Walkthrough,
+            None,
+            &[
+                "t",
+                "b",
+                "anchor_path",
+                "anchor_from",
+                "anchor_to",
+                "anchor_state",
+            ],
+            vec![
+                vec![
+                    t("Enter the bus"),
+                    t("It starts here."),
+                    t("src/bus.rs"),
+                    SqlCell::Int(10),
+                    SqlCell::Int(20),
+                    t("current"),
+                ],
+                vec![
+                    t("Validate"),
+                    t("Then it checks."),
+                    t("src/bus.rs"),
+                    SqlCell::Int(30),
+                    SqlCell::Int(42),
+                    t("changed"),
+                ],
+                vec![t("Gone"), null(), null(), null(), null(), t("missing")],
+                vec![t("Plain"), t("No anchor."), null(), null(), null(), null()],
+            ],
+        );
+        r.config.walkthrough = Some(crate::pages::spec::VizWalkthrough {
+            title: Some("t".into()),
+            body: Some("b".into()),
+            ..Default::default()
+        });
+        assert_eq!(
+            render(&r, &Resolved::default()),
+            "1. **Enter the bus** — src/bus.rs:10-20\n   It starts here.\n2. **Validate** — src/bus.rs:30-42 (changed since it was written)\n   Then it checks.\n3. **Gone** — (its code isn't in this stream)\n4. **Plain**\n   No anchor."
+        );
+    }
+
+    /// Over the line budget every top-level node still shows: the budget
+    /// is shared down the tree, and what doesn't fit is counted.
+    #[test]
+    fn a_big_hierarchy_shares_its_lines_and_counts_what_it_left_out() {
+        let mut rows = Vec::new();
+        for i in 0..200 {
+            rows.push(vec![
+                t(&format!("crates/c{}/src/f{i}.rs", i % 4)),
+                SqlCell::Int(100 + i),
+            ]);
+        }
+        rows.push(vec![t("apps/a.ts"), SqlCell::Int(5)]);
+        let r = hierarchy_run(
+            Viz::Treemap,
+            crate::pages::spec::VizHierarchy {
+                path: Some("p".into()),
+                size: Some("n".into()),
+                ..Default::default()
+            },
+            &["p", "n"],
+            rows,
+        );
+        let out = render(&r, &Resolved::default());
+        assert!(out.contains("- apps — 5"), "{out}");
+        assert!(out.contains("more)"), "{out}");
+        assert!(out.lines().count() <= MAX_ROWS, "{}", out.lines().count());
+    }
+
+    /// A flame graph over ids reads the same way; a parent is the larger of
+    /// its own size and its children's sum.
+    #[test]
+    fn a_flame_over_ids_takes_the_larger_of_own_and_children() {
+        let r = hierarchy_run(
+            Viz::Flame,
+            crate::pages::spec::VizHierarchy {
+                id: Some("id".into()),
+                parent: Some("up".into()),
+                label: Some("l".into()),
+                size: Some("ms".into()),
+                ..Default::default()
+            },
+            &["id", "up", "l", "ms"],
+            vec![
+                vec![t("t"), SqlCell::Null(()), t("turn"), SqlCell::Int(100)],
+                vec![t("a"), t("t"), t("Read"), SqlCell::Int(30)],
+                vec![t("b"), t("t"), t("Edit"), SqlCell::Int(20)],
+                vec![t("u"), SqlCell::Null(()), t("turn 2"), SqlCell::Null(())],
+                vec![t("c"), t("u"), t("Bash"), SqlCell::Int(50)],
+            ],
+        );
+        assert_eq!(
+            render(&r, &Resolved::default()),
+            "- turn — 100 (67%)\n  - Read — 30 (20%)\n  - Edit — 20 (13%)\n- turn 2 — 50 (33%)\n  - Bash — 50 (33%)"
         );
     }
 
@@ -1729,12 +2516,14 @@ mod tests {
             unit: None,
             icon: None,
             tone: None,
+            badges: None,
             width: None,
             format: None,
             highlight: None,
             select: None,
             expand: None,
             when: when.map(str::to_string),
+            parents: None,
         };
         let one = with(
             run(
@@ -1803,12 +2592,14 @@ mod tests {
                     unit: None,
                     icon: None,
                     tone: None,
+                    badges: None,
                     width: None,
                     format: None,
                     highlight: None,
                     select: None,
                     expand: None,
                     when: None,
+                    parents: None,
                 }];
             },
         );
@@ -1849,12 +2640,14 @@ mod tests {
                     unit: None,
                     icon: None,
                     tone: None,
+                    badges: None,
                     width: None,
                     format: None,
                     highlight: None,
                     select: None,
                     expand: None,
                     when: None,
+                    parents: None,
                 }];
             },
         );
@@ -1884,12 +2677,14 @@ mod tests {
                     unit: None,
                     icon: None,
                     tone: None,
+                    badges: None,
                     width: None,
                     format,
                     highlight: None,
                     select: None,
                     expand: None,
                     when: None,
+                    parents: None,
                 };
                 l.columns = vec![
                     col("perms", Some(crate::pages::spec::ColumnFormat::Items)),
@@ -1901,6 +2696,86 @@ mod tests {
             render(&r, &Resolved::default()),
             "**perms**: plain · sql.read (may run its own SQL) · to\n**other**: [1]"
         );
+    }
+
+    /// A `lanes` column is how the rows look, not what they say: an agent
+    /// reads the table without it.
+    #[test]
+    fn a_lanes_column_is_left_out_of_the_text() {
+        let r = with(
+            run(
+                Viz::Table,
+                None,
+                &["sha", "parents", "subject"],
+                vec![vec![t("abc1234"), t("[]"), t("First work")]],
+            ),
+            |l| {
+                let col =
+                    |key: &str, format, parents: Option<&str>| crate::pages::spec::PageColumn {
+                        key: key.into(),
+                        label: None,
+                        link: None,
+                        unit: None,
+                        icon: None,
+                        tone: None,
+                        badges: None,
+                        width: None,
+                        format,
+                        highlight: None,
+                        select: None,
+                        expand: None,
+                        when: None,
+                        parents: parents.map(str::to_string),
+                    };
+                l.columns = vec![
+                    col(
+                        "sha",
+                        Some(crate::pages::spec::ColumnFormat::Lanes),
+                        Some("parents"),
+                    ),
+                    col("subject", None, None),
+                ];
+            },
+        );
+        let text = render(&r, &Resolved::default());
+        assert!(text.contains("First work"), "{text}");
+        assert!(!text.contains("abc1234"), "{text}");
+    }
+
+    /// A column's `badges` are pills beside its text in the app; an agent
+    /// reads them as a column of their own, after it, as marks read.
+    #[test]
+    fn a_columns_badges_read_as_a_column_after_it() {
+        let r = with(
+            run(
+                Viz::Table,
+                None,
+                &["subject", "refs", "author"],
+                vec![vec![t("First work"), t(r#"["main","v1.0"]"#), t("Ann")]],
+            ),
+            |l| {
+                let col = |key: &str, badges: Option<&str>| crate::pages::spec::PageColumn {
+                    key: key.into(),
+                    label: None,
+                    link: None,
+                    unit: None,
+                    icon: None,
+                    tone: None,
+                    badges: badges.map(str::to_string),
+                    width: None,
+                    format: None,
+                    highlight: None,
+                    select: None,
+                    expand: None,
+                    when: None,
+                    parents: None,
+                };
+                l.columns = vec![col("subject", Some("refs")), col("author", None)];
+            },
+        );
+        let text = render(&r, &Resolved::default());
+        assert!(text.contains("subject | refs | author"), "{text}");
+        assert!(text.contains("First work | main v1.0 | Ann"), "{text}");
     }
 
     /// A `marks` column reads as its marks joined by spaces, a hint in
@@ -1918,12 +2793,14 @@ mod tests {
                     unit: None,
                     icon: None,
                     tone: None,
+                    badges: None,
                     width: None,
                     format: Some(crate::pages::spec::ColumnFormat::Marks),
                     highlight: None,
                     select: None,
                     expand: None,
                     when: None,
+                    parents: None,
                 }];
             },
         );
@@ -1959,12 +2836,14 @@ mod tests {
                     unit: None,
                     icon: None,
                     tone: None,
+                    badges: None,
                     width: None,
                     format: Some(crate::pages::spec::ColumnFormat::Source),
                     highlight: None,
                     select: None,
                     expand: None,
                     when: None,
+                    parents: None,
                 };
                 l.columns = vec![col("by"), col("ext"), col("you"), col("other")];
             },

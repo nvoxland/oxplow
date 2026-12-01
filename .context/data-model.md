@@ -330,6 +330,9 @@ installed one — see [DEV.md](../DEV.md):
   dedups by canonical path, bumps recency, caps at 20. The IPC layer
   resolves the path via the Tauri path resolver and manages it as
   `RecentProjectsState` on the shell.
+- **`device.json`** — this install's device id and name, made once, in the
+  same app-config dir (`oxplow_config::this_device`,
+  `crates/oxplow-config/src/device.rs`). The shell gives it to each window.
 - **`session.json`** — the set of project dirs open last, in the same
   app-config dir. Managed by `oxplow_config::SessionProjects`
   (`crates/oxplow-config/src/session.rs`); drives session restore on a
@@ -348,6 +351,13 @@ installed one — see [DEV.md](../DEV.md):
   set or recents list. The path is resolved by
   `oxplow_config::global_config_dir()` so `main.rs` can read it before
   any Tauri handle exists.
+- **`host.db`** — the host's own SQLite file in the same app-config dir:
+  paired devices, the projects it knows, a headless host's holds
+  (`crates/oxplow-host/src/db.rs`, its own refinery migrations in
+  `crates/oxplow-host/migrations/`, not the project schema). The running
+  host holds it in SQLite's exclusive locking mode for its whole life,
+  which is also what keeps one host per home; everyone else goes through
+  the host (`.context/host.md`).
 - **`.oxplow/instance.lock`** — a per-project advisory lock (fs2) held
   for the life of the project's `oxplow-daemon`, so a second daemon
   can't boot on the same `local.sqlite`. Helpers:
@@ -406,7 +416,8 @@ Each stream owns:
 - two agent pane targets (`working` and `talking`)
 - per-pane / per-thread agent resume session ids (so reconnecting picks up
   history for the assigned agent)
-- a `runtime_state.current_stream_id` pointer (singleton row, id=1)
+- no shared "current stream": each device shows its own stream and its own
+  thread in each stream (see "device_view_state" below)
 - a `custom_prompt` column (migration V6, nullable TEXT; read as `v_stream.prompt`, v3) — per-stream
   standing instructions appended to the agent's system prompt after the
   global `agentPromptAppend` section. Set via the `oxplow.stream.set_prompt`
@@ -415,6 +426,53 @@ Each stream owns:
   V6 also dropped a legacy `summary` column that was carried over from
   the TS schema and never displayed; the prompt feature briefly
   piggybacked on that slot before getting its own column.
+
+### device_view_state and thread_selection — each device's place
+
+The stream a device shows and the thread it shows in each stream are that
+device's own (migration V86; the device is the request's caller,
+`.context/remote-daemon.md` "Who is asking"):
+
+- `device_view_state(device_id PK, current_stream_id)`: the stream the
+  device shows. `get_current_stream` reads the caller's; `switch_stream`
+  writes it.
+- `thread_selection(device_id, stream_id, selected_thread_id,
+  PK(device_id, stream_id))`: the thread the device shows in a stream.
+  `get_thread_state` reads the caller's; `select_thread` writes it.
+
+- `tab_session(device_id, thread_id, session_json, revision, updated_at,
+  PK(device_id, thread_id))` (V87): the device's tabs of a thread, as the
+  window's session (`apps/desktop/src/tabs/session.ts`) writes them, at most
+  256 KB. A save gives the revision it read (`TabSessionStore::save`) and is
+  refused when the row moved on; a thread that goes takes its tabs. A thread
+  this device has no row for, with no agent session, opens the session
+  picker on it (the new-thread signal, per device). Another device's rows of
+  a thread are read by `list_other_device_tabs` (Continue from <device>:
+  never the caller's own, the device used last first), once, when the
+  person asks.
+
+- `tab_queued(id, device_id, thread_id, uri, queued_at, UNIQUE (device_id,
+  thread_id, uri))` (V91, the unique key V92): a tab an agent opened for a
+  device that was away (`TabQueueStore`), only for a device the project knows;
+  at most 50 per device (the oldest goes). The device reads its rows, oldest
+  first, when its window connects; a read drops the rows older than 14 days
+  and those of a closed thread or an archived stream, and keeps the rest until
+  the window has stored the tabs and calls `forget_queued_tabs`. Only deleting
+  a thread takes its rows with it (closing one does not: a read drops them).
+
+A device's choice that was archived (a stream) or closed (a thread) since,
+on another device say, reads as no choice: the primary stream, the
+stream's first open thread. Closing a thread keeps its `tab_session` rows;
+only deleting it takes them.
+
+A reader with no device (an agent, a job, an effect, a script with the
+token) gets the defaults: the primary stream, a stream's first open thread
+(`ThreadService::selected_or_first(None, …)`), never one device's choice. A
+write with no device is `INVALID` ("this needs a device"). A page viewed
+with no thread named takes the thread the caller's device shows
+(`pages::spec::view_context`); an agent's page is about its own thread. The
+old shared rows were dropped, not carried over: each device starts from the
+defaults.
 
 Streams never look outside the project root for data; see
 `architecture.md`'s "Workspace isolation rule."
@@ -522,12 +580,15 @@ One agent slot a person opened on a thread (V32; `ses<n>`, ref
   ends the open binding, opens the next, clears `native_title` and
   `fork_next`. The hook ingest binds the id a prompt or `SessionStart`
   names when it differs: `started` (the slot had none), `forked` (a fork
-  launch's new id) or `switched` (a native `/resume`, `/branch`).
-  `chosen` is bound by `agent_session.open { resume }` and by `fork_conversation` (the conversation the person picked); there is no move of an existing session onto another conversation. Rows an earlier `resume_conversation` wrote keep `chosen`. A `/clear` of
-  exactly the bound session and `start_fresh` unbind (`unbind_tx`,
-  conditional on the expected id, so a newer one stays); a launch never
-  does. `bound_elsewhere_tx` keeps one conversation in one open slot per
-  host. V78 backfilled a `started` binding for every bound slot.
+  launch's new id) or `switched` (a native session change such as Codex
+  `/clear` or `/resume`). `chosen` is bound by
+  `agent_session.open { resume }` and by `fork_conversation` (the
+  conversation the person picked). Rows an earlier `resume_conversation`
+  wrote keep `chosen`. A harness's clear signal for exactly the bound
+  session and `start_fresh` unbind (`unbind_tx`, conditional on the expected
+  id, so a newer one stays). `bind_tx` checks ownership with
+  `bound_elsewhere_tx` in the binding transaction, keeping one conversation
+  in one open slot per host. V78 backfilled a `started` binding for every bound slot.
 - **Turns and events carry it.** `agent_turn.agent_session_id` (nullable:
   a hook from an agent oxplow didn't start claims none) and the
   `event_log.agent_session_id` anchor (`Anchors.agent_session_id`, named
@@ -559,13 +620,14 @@ reads them).
 
 Core keeps no tasks. A task is a row of the shared model `oxplow/task_record`, read as `v_oxplow_task` (with `v_oxplow_task_link`, `v_oxplow_task_comment` and `v_oxplow_request_link`) and written by its store (`.context/tasks.md`, `.context/models.md`). V34 dropped the tables core kept before — `task`, `task_link`, `task_comment`, `task_assignment`, `oxtask`, `oxtask_link`, `oxtask_note` and `request_task` — with their indexes, change-counter triggers and counter rows, and the `event_log_task_uri` index. What requests worked on is the model `request_task` (`model__oxplow__request_task`), which is another table.
 
-### `symbol` + `symbol_capture` — code symbols (migration `V62__symbols_from_tree_sitter.sql`)
+### Code structure — code symbols and relations (migration `V98__code_structure_by_file_version.sql`)
 
-The definitions oxplow's own tree-sitter extraction finds in each stream's
-files, restated per changed file at each snapshot by the `symbols.collect`
-pump consumer, and one `symbol_capture` row per snapshot saying what the
-collection covered. Read as `v_symbol` / `v_symbol_capture`; details in
-[language-support.md](./language-support.md) "Symbols" and
+The definitions and relations oxplow's own tree-sitter extraction finds in
+each file version (`code_file`, `code_def`, `code_ref`), read per stream
+through its current tree, and one `symbol_capture` row per snapshot saying
+what the collection covered. Read as `v_symbol` / `v_code_relation` /
+`v_symbol_capture`; details below ("Code structure by file version"),
+[language-support.md](./language-support.md) "The index" and
 [semantic-layer.md](./semantic-layer.md).
 
 ### `ai_result` — recorded AI computations (`crates/oxplow-db/src/ai_result_store.rs`, migration `V118__ai_result.sql`, P5.E1)
@@ -722,11 +784,18 @@ Time-ordered snapshots in two tables (the actual schema; an earlier
 draft of this doc described a single `snapshot_entry` table with a
 `version_hash`/`source` manifest — that pre-V13 shape is gone):
 
-- **`git_branch`** (V86 adds `upstream`, `ahead`, `behind`) and
+- **`git_branch`** (V86 adds `upstream`, `ahead`, `behind`; V81 after the
+  squash adds `subject`, `committed_at`) and
   **`stream_head`** (V86: `stream_id`, `head_sha`) — restated whole by the
-  refs scan (`commit_indexer::refresh_refs`) and read as `v_branch` (v2) and
+  refs scan (`commit_indexer::refresh_refs`) and read as `v_branch` (v3) and
   `v_stream.head_sha` (v4): a local branch's tracked branch and how far they
-  have parted, and where each stream's workspace is (detached or not).
+  have parted, each branch's head commit subject and time (read with the
+  branch list, one peel per branch, so a branch no stream uses still says
+  what it holds: `v_commit` only has commits reachable from stream heads;
+  a remote branch is split at the remote git's config names, since a
+  remote's name may hold `/` (`oxplow_git::split_remote_ref`), and a
+  remote's symbolic `HEAD` is no row),
+  and where each stream's workspace is (detached or not).
 - **`snapshot`** (V13/V16/V42) — the grouping row, one per
   `request_snapshot()` call that had dirty files. Columns: `id,
   stream_id, created_at, revision, branch` (renamed from `git_commit`
@@ -743,6 +812,23 @@ draft of this doc described a single `snapshot_entry` table with a
   content_hash`. Each points back at its `snapshot_id`. `storage` (V37)
   is the explicit class telling you where the bytes live and how to read
   `blob_hash` back — see "Storage classes" below.
+- **`stream_file`** (V99; V97's `file_snapshot_latest` before it) — each
+  stream's current tree, one row per `(stream_id, path)`, read without the
+  log's history (reading a stream's tree from the log took 225 ms and grew
+  with history). A row has two parts (see "A stream's current tree" below):
+  the **snapshot part**, the log's latest row of the path (tombstones
+  included), and the **HEAD part** (`head_oid`, `head_content_hash`), the
+  file as a worktree stream's HEAD has it. The snapshot part is a
+  projection, never a second truth: triggers on `file_snapshot` keep it
+  (insert: a newer row replaces; update: a git row's `content_hash` filled
+  in reaches it; delete: the path's row before it comes back, or none), so
+  every writer reaches it. `content_hash` falls back to an `oxplow` row's
+  address and to a git row's object hash (`git_blob_hash`). Two stored
+  generated columns say what the stream has: `present` and `current_hash`
+  (the snapshot part when there is one, else the HEAD part). `name` is the
+  last path segment (index `(stream_id, name)`), and `(path, current_hash)`
+  is indexed: a fact about current code stored once per file version joins
+  there. `v_tree_file` is its present rows.
 - **`snapshot.tree_hash`** (V96) — whole-tree identity: the xxh3-128 of
   the sorted manifest `path \0 identity \n` of the reconstructed tree
   (`oxplow_db::snapshot_tree::manifest_hash`), set by every capture. Equal
@@ -1079,46 +1165,108 @@ A row for each would be its whole tree "added" to a request's change. When git's
 same second as its index), the bytes are compared with HEAD first. A file with a
 row, an offline edit and a new file record as anywhere else.
 
+**A stream's current tree** (V99, `stream_file`, `SqliteSnapshotStore::set_head_tree`,
+`crates/oxplow-app/src/stream_head.rs`). A worktree's log is sparse, so its current
+tree is its own rows over its HEAD's files, in the one table: the snapshot part of a
+row, when there is one, is the file (a tombstone: no file), else its HEAD part. HEAD
+never overrides what the worktree recorded, and the log stays as sparse as it was.
+The primary stream's log holds every file, so it has no HEAD part.
+
+A tree holds the real files: every file `WorkspaceFilter` tracks, not git's
+view, so it works without git and includes what git ignores, watched folders such
+as oxwiki and extension sources. Left out: `.git`, oxplow's own `.oxplow/`
+state (a file directly in it only when `.oxplow/.gitignore` un-ignores it) and
+files of the `generated` file kind (foundation's, an enabled extension's
+`file_kinds:`, the project's `oxplow.files.kinds`). `.gitignore` is not asked.
+The HEAD part follows the same filter.
+
+The `tree.head` consumer moves a worktree stream's HEAD part when its HEAD moves
+(`vcs.head.moved`), when a stream is made (`oxplow.stream.create`'s
+`command.executed`), on a take of a stream with none, and clears it when the stream is
+archived. Boot reconciles every stream before its sweeps, so a sweep compares with the
+current HEAD (a pull while oxplow was down records nothing it didn't change). A move
+writes only the paths whose object changed (`stream_file_head` holds the commit it is
+from) and logs `stream.head_tree_changed@1 { stream, commit, changed }` in the same
+transaction; the symbol collector parses the files it brings. Then the paths that
+moved are taken again (`head_moved`): a HEAD can move without the files changing
+(`git reset --soft`), so each records whatever on disk differs from the new HEAD. A
+path that is a symlink in the worktree is left out (a sweep never records one). A git object's content hash is in `git_blob_hash`, hashed once
+whichever stream asks (`SqliteSnapshotStore::git_content_hashes`), so a HEAD file
+joins what was parsed from the same bytes anywhere. A worktree with no commit has no
+HEAD part. Rows are a few dozen bytes per stream and path; what is stored once is the
+facts parsed from each file version (below), which is where the size was.
+
+Capture reads a path's file as its prior (`latest_stat_*`): the snapshot part, else
+the HEAD part as a `git` row. So a worktree deleting a file it never edited records a
+tombstone, and touching one without changing it records nothing. Such a tombstone
+changes the stream's tree but not its log's, so a take holding one is kept even when
+its log tree equals its parent's (`snapshot.tree_hash` is the log tree's).
+
 **A take costs what changed.** It reads the latest row of only the paths it
 looks at (`latest_stat_for_paths`), and a rescan of a directory only those under
-it (`latest_stat_under`), each a seek on `idx_file_snapshot_stream_path`. Only a
-stream's first sweep reads every path. `latest_stat_per_path` over all history
-took 15.8 s at 5 million rows.
+it (`latest_stat_under`), each a seek on `stream_file`'s key. Only a
+stream's first sweep reads every path (`latest_stat_per_path`, one row per path
+since V97; over all history it took 15.8 s at 5 million rows).
 
-**Ignoring generated directories.** The fs-watcher and the snapshot
-seeder share one filter: `shouldIgnoreWorkspaceWatchPath` in
-`crates/oxplow-fs-watch/src/lib.rs`. It covers `.git/`, `.oxplow/logs/`,
-`.oxplow/worktrees/`, and a hardcoded list of common build/cache dir
-names (`node_modules`, `dist`, `build`, `target`, `.next`, `.turbo`,
-`.cache`, `.venv`, `__pycache__`, …). Users can extend the list via
-`generatedDirs: [...]` in `.oxplow/project.yaml` — names are single path
-segments matched anywhere in the relative path, and apply to both
-the workspace watcher and the snapshot store. No changes to
-existing snapshots on toggle; newly ignored paths simply stop
-appearing in future dirty sets.
+**Ignoring generated files.** The watch, the snapshot seeder and a stream's tree
+share one filter, `WorkspaceFilter` (`crates/oxplow-fs-watch/src/filter.rs`),
+with one rule: everything is tracked except `.git`, oxplow's own `.oxplow/`
+state and files of the `generated` file kind ([git-integration.md](./git-integration.md)
+"How a watch sits on the OS"). A project marks its own with `oxplow.files.kinds`
+entries (the Directory page's Mark as Generated →
+`oxplow.file.mark_generated`). A change takes effect immediately, no restart:
+`language_set::refresh_file_kinds` gives the globs to the filter, and every
+stream's watch rescans, recording what is now out as gone and what is back as
+new. Existing snapshots are not rewritten. What no rule names yet is caught
+by foundation's `churn-is-generated` advisory: a turn that changed 20 or more
+files under one top-level folder that none of its tool calls claimed
+(`v_turn_file.claim IS NULL`) tells the agent to mark their deepest common
+folder generated.
 
-Toggling the list at runtime (the Directory page's Mark as Generated →
-`oxplow.file.mark_generated`) takes effect immediately, no restart: the
-command calls `SnapshotCaptureRegistry::set_generated`, which gives the new
-lists to the filter of every live per-stream `SnapshotCaptureService` (each
-has its own, rooted at its worktree) and keeps them for the services
-registered later.
+### Code structure by file version — `SqliteSymbolStore` (`crates/oxplow-db/src/symbol_store.rs`, migration `V98__code_structure_by_file_version.sql`)
 
-### `symbol` + `symbol_capture` — `SqliteSymbolStore` (`crates/oxplow-db/src/symbol_store.rs`, migration `V62__symbols_from_tree_sitter.sql`)
+The symbol index is stored **once per file version**, not once per stream:
+worktrees are mostly the same code, so a dozen of them would otherwise
+store and parse everything a dozen times (measured on this repository's
+rows at 12 streams: ~261 MB per stream against ~34 MB by version). A
+version is what parsing one file's content gives, with no stream in it:
 
-The symbol index: each stream's files' definitions, restated per changed
-file by the symbol collector at each snapshot. `symbol` columns: `uri`
-(`oxplow:oxplow/symbol?path=<path>&symbol=<name>`, no revision; unique per `(stream_id, uri)`),
-`snapshot_id` (the snapshot the file was read at), `name`, `kind`,
-`container`, `signature` (parameter types or dispatch value, NULL where the
-language doesn't overload), `language`, 1-based `line`/`col` (the name) and
-`start_*`/`end_*` (the extent). `symbol_capture` has one row per snapshot
-handled: `files_collected` and `files_failed` (content unreadable at the
-snapshot). V62 cleared both tables, added `signature`, made the ref unique
-per stream and dropped `files_over_budget` / `files_without_server`; the
-boot backfill (`symbol_collector::backfill`) refills an empty index from each
-live stream's latest snapshot. Read as `v_symbol` / `v_symbol_capture`; see
-[language-support.md](./language-support.md) "Symbols".
+- `code_file` — `id`, `path`, `content_hash` (the xxh3 of the bytes
+  parsed: the snapshot row's own `content_hash`), `language`, `language_fp`
+  (the language's own fingerprint and what a pass reads, so a changed pack
+  restates only its files), `parsed_at`; `UNIQUE (path, content_hash)`.
+  The path is part of the key because a symbol's uri and an import's
+  candidate files depend on it (a moved file is parsed again).
+- `code_def` — a version's definitions: `uri`
+  (`oxplow:oxplow/symbol?path=<path>&symbol=<id>`, no revision), `name`,
+  `kind`, `container`, `signature` (parameter types or dispatch value, NULL
+  where the language doesn't overload), 1-based `line`/`col` (the name) and
+  `start_*`/`end_*` (the extent). Indexed by `file`, `uri`, `name`.
+- `code_ref` — a version's relations: `kind` (`import`, `implements`,
+  `extends`), `from_symbol` (an import's enclosing definition, NULL at file
+  level; the implementing type), `target_name` (as written), `line`,
+  `end_line`, `raw`, what the target is found by — `candidates` (a JSON
+  array of files), `candidate_suffix` (a path ending, another crate's
+  `/<name>/src/lib.rs`), `candidate_name` (a bare type name) — and
+  `collected_certainty` (`external` by the pack's rule, else `unresolved`).
+  Indexed by `file`.
+
+A stream's index is its current tree (`stream_file`, above) joined
+to the versions on `(path, current_hash)`, for live (not archived) streams:
+`v_symbol` and `v_code_relation`, whose targets resolve when read against
+the reading stream's tree (`language-support.md` "Relations"). Every
+per-stream read seeks (`symbol_store` test `the_per_stream_reads_seek`;
+the crate-root lookup names `stream_file_by_name`, since without
+statistics SQLite would walk the stream's key in path order). Old versions
+go when no live tree names them (`prune`): after each snapshot's
+collection for its changed paths, on `stream.archived`, and after a
+backfill — there is no periodic sweep. `symbol_capture` has one row per
+snapshot handled: `files_collected` and `files_failed` (content
+unreadable, or a working-tree read that no longer hashes to the
+snapshot's). V98 dropped `symbol`, `code_relation` and
+`symbol_index_state`; the boot backfill parses what the trees name. Read as
+`v_symbol` / `v_code_relation` / `v_symbol_capture`; see
+[language-support.md](./language-support.md) "The index".
 
 ### Knowledge pages: no table
 
@@ -1518,7 +1666,8 @@ layer (V94). Nothing is skipped silently.
 `command_run` is the command detail table named by V68. Its unique,
 required `run_id` names a `contribution_run`. It keeps the integer
 `id`, the command's name, `input_json`, `result_json`, `event_id`,
-`inverse_json` and `undone_by`. Reads and no-ops leave the payload and
+`inverse_json`, `undone_by` and `device_id` (the device a person asked
+from; NULL for agents, effects, jobs and requests with no caller). Reads and no-ops leave the payload and
 inverse columns NULL. The bus writes the run and its details through
 `command_run_store::insert_tx`, then links an event or undo when there
 is one. A nested write's details land with its transaction. A rolled-back
@@ -1559,17 +1708,14 @@ The store coalesces rapid repeats: if the most recent matching
 a new row. This keeps history clean when a user re-selects the same
 target several times in quick succession.
 
-Current write hookpoints (all in `apps/desktop/src/App.tsx`, all pass both
-`streamId` and `threadId`):
+Current write hookpoints (both in `apps/desktop/src/window/useWindowOpeners.ts`,
+both pass `streamId` and `threadId`):
 
-- `wiki-note` — `handleOpenNote` records a visit when a note becomes
-  the active center tab. Nothing reads it any more: the Knowledge page's
-  "Recently visited" is the `wiki-visited` page over `v_page_visit`.
-- `editor-file` — `handleOpenFile` records a visit when a file
-  becomes the active center tab. Not yet surfaced in UI; collected
-  for future "recent files" / "files this thread cares about" views.
-- `task` — `handleRequestEditTask` records a visit when the
-  user opens the edit modal. Not yet surfaced.
+- `editor-file` — `handleOpenFile` records a use when a file opens.
+  Not yet surfaced in UI; collected for future "recent files" /
+  "files this thread cares about" views.
+- `knowledge` — `handleOpenKnowledge` records a use when a knowledge
+  page opens. Not yet surfaced.
 
 UI surfaces consume via `subscribeUsageEvents(listener, { kind })` to
 refresh on cross-window visits without polling.
@@ -1819,8 +1965,10 @@ foundation's `thread-activity`, bundled's `usage`), which re-run on `DatasetsCha
 
 ### `panel_layout` — `SqlitePanelLayoutStore` (`crates/oxplow-db/src/panel_layout_store.rs`)
 
-V126 (P6.G1), in three lists since V79: the person's left-nav layout in
-this project. A row is a panel (`ext:<namespace>/<id>`) at a
+V126 (P6.G1), in three lists since V79, and each device's own since V89
+(`device_id`, in the unique index; the old shared rows were dropped, so each
+device starts from the panels' declared order): a device's left-nav layout in this
+project. A row is a panel (`ext:<namespace>/<id>`) at a
 `visibility_scope` — `thread` (`thread_id`), `stream` (`stream_id`) or
 `project` (neither), FKs cascading as bookmarks' — with its `position` in
 that list, `collapsed`, and `hidden` (a project row only). A viewer — a
@@ -1836,21 +1984,35 @@ stream Z. A panel no list names shows expanded at the end of the
 project's, and a named panel that no longer exists is dropped
 (`components/Panels/panelLayout.ts` `resolveLayout`). Local state, never
 the repo. UI-only RPCs `get_panel_layout` / `set_panel_layout { stream_id?,
-thread_id? }` (a thread's stream is its own, `viewer_tx`).
+thread_id? }` (a thread's stream is its own, `viewer_tx`) read and write the
+caller's device's lists; a request with no device reads the defaults (no
+list) and may not set them. The rules hold within one device's lists.
 
-### `ui_preference` — `SqliteUiPreferenceStore` (`crates/oxplow-db/src/ui_preference_store.rs`)
+### `ui_preference` and `component_memory` — `SqliteUiPreferenceStore` (`crates/oxplow-db/src/ui_preference_store.rs`)
 
-V96. What the person's oxplow remembers for them outside any one tab
-(`.context/pages-and-tabs.md` "Page state"): `(scope, key)` → `value_json`
-(JSON text), `updated_at`. Scopes: `app` (app preferences); a page's URI
-without its params (`oxplow:oxplow/page?page=work`, `…?page=acme/pulls`) or
-`resource:<namespace>/<name>` (page memory, shared by every tab of the page); a panel's
-URI; `component:<namespace>/<id>` (a custom component's own memory). Anything
-else is refused, as is text that isn't JSON or a value over 64 KB, and a
-component's keys together stay under 1 MB. Local state, never the repo,
-like `panel_layout`. UI-only RPCs `get_ui_preferences` (all, read once at
-start by `prefs/remembered.ts`) / `set_ui_preference { scope, key,
-value_json | null }`; agents read `v_ui_preference`.
+V88. What a device's oxplow remembers for it outside any one tab
+(`.context/pages-and-tabs.md` "Page state"): `ui_preference(device_id,
+scope, key, value_json, updated_at)`, keyed by device, scope and key. Each
+device's values are its own: a phone and a Mac keep their own rail widths.
+Scopes: `app` (app preferences); a page's URI without its params
+(`oxplow:oxplow/page?page=work`, `…?page=acme/pulls`) or
+`resource:<namespace>/<name>` (page memory, shared by every tab of the page on
+that device); a panel's URI. V88 dropped the shared rows: each device starts
+from the defaults.
+
+A custom component's memory is extension data, so it is shared by every
+device: `component_memory(scope, key, value_json, updated_at)`, scope
+`component:<namespace>/<id>` (V84 copied the old rows into it). A set of a
+`component:` scope writes it and needs no device; any other scope with no
+device is refused (`Invalid`, "this needs a device"). Anything else is refused,
+as is text that isn't JSON or a value over 64 KB, and a component's keys
+together stay under 1 MB. Local state, never the repo, like `panel_layout`.
+
+UI-only RPCs `get_ui_preferences` (the caller device's rows and every
+component's; with no device, the components' alone; read by
+`prefs/remembered.ts` at start, on reconnect and when the rows change) /
+`set_ui_preference { scope, key, value_json | null }`. Agents read
+`v_ui_preference` and `v_component_memory`.
 
 ### `bookmark` — `bookmark_store` (`crates/oxplow-db/src/bookmark_store.rs`)
 
@@ -1992,6 +2154,8 @@ attempt so retries have their own timing, costs and outcome.
   `snapshot_id` are integer anchors. `cause_event_id` identifies the
   causing event (indexed with `contribution`: a change's review check reads
   the run its analysis event caused), and `mode` says how the run executes.
+  `turn_id` is indexed (V93): a request's timeline reads the runs its turns
+  set off.
 - **Parent.** `parent_run_id` is set only if the parent's row exists.
   Deleting the parent clears the link. A run without a contribution
   still writes no shared row.
@@ -2104,8 +2268,8 @@ inside the bus's transactions; read as `v_command_proposal` (ref
 ### `page_visit` — `PageVisitStore` (`crates/oxplow-db/src/analytics_stores.rs`)
 
 Append-only event log of in-app page navigations. One row per visit
-recorded by `App.handleOpenPage` (skipping `agent`, `new-stream`,
-`new-task`).
+recorded by the window's visit effect (`App.tsx`) as its active page changes
+(skipping `agent`, `new-stream`, `new-task`).
 
 Rows carry canonical tab ids ([resources.md](./resources.md)); V93 wiped the
 pre-canonical ones, and V102 emptied the table again when a visit became the page's identity (the id without its `#`), so no row holds a view. Columns: `id`, `page_kind`, `page_id`, `visited_at` (ISO),
@@ -2115,7 +2279,15 @@ recorded open when its page is shown (`record_page_visit`, no length) and
 finished by `finish_page_visit { id, duration_ms }` when it ends: another
 page shown, the thread changed, or the window's `pagehide`. The length is
 time with the window visible (`apps/desktop/src/pageVisitTimer.ts`); a
-visit whose end the app missed (it quit) keeps NULL. Indexes on
+visit whose end the app missed (it quit) keeps NULL. `device_id?` (V86)
+is the device the page was opened on, taken from the request's caller. A
+visit with a NULL `device_id` is from before devices (or recorded with no
+device) and counts as every device's. What a page shows of the visits is the
+viewing device's: its own and the NULL ones. `list_recent`, `list_top` and
+`list_frequent` take the device; with none they read every device's. The
+`device_id` page param is supplied by the view context, and Go To
+(`go-to`, `thread-go-to`) filters on it. The project-wide analytics pages
+(Usage, Dashboards) read every device's visits. Indexes on
 `visited_at DESC`, `(page_kind, page_id)`, and
 `(thread_id, visited_at DESC)`. Aggregates derived by query:
 
@@ -2147,41 +2319,47 @@ anchored-comment feature is gone; the person's remark for the agent is the
 note on a context-basket item (`context_item.note`, V44).
 (A shared model's child comments, such as a task's, are not these tables.)
 
-### `search_entry` + `search_fts` — `SqliteSearchStore` (`crates/oxplow-db/src/search_store.rs`, migration `V25__search_index.sql`)
+### `search_entry` + `search_fts` + `search_name` — `SqliteSearchStore` (`crates/oxplow-db/src/search_store.rs`; V1, `search_name` V82)
 
-The unified site-wide search index (FTS5/BM25). `search_fts` is a standalone
-FTS5 virtual table (`tokenize = 'porter unicode61'`, `prefix = '2 3'`) storing
-`(title, body)` for every searchable entity; `search_entry` maps
-`(kind, uri, stream_id)` (resource, URI, stream) → the FTS rowid so a single entity can be updated
-or removed in place (a `UNIQUE` index over `(kind, uri, COALESCE(stream_id,''))`
-enforces identity, treating global rows' `NULL` stream as `''`).
+The unified site-wide search index. Three tables share one rowid per entry:
 
-- `kind` holds a resource (`oxplow/knowledge`) that `v_resource` lists as
-  `searchable` (oxplow's `oxplow/task`,
-  `oxplow/knowledge`, `oxplow/thread`,
-  `oxplow/agent_session`, `oxplow/turn`,
-  `oxplow/commit`, `oxplow/page`; an
-  extension's, P9.D3), or
-  `oxplow/file`; `uri` is the thing's URI, and a hit is that URI.
-  Every resource but `oxplow/file` is derived from a model by an asset per kind
-  (`kind_search.rs`: `plan_restate_tx` decides from each entry's `version`
-  — the feed's own `version` column, else its title-and-body hash; V77
-  renamed V164's `content_hash` — and `apply_restate_tx` writes only
-  entries added, changed or gone); bundled's read `v_oxplow_search_task`
-  (every store's tasks) / `v_oxplow_search_knowledge` and the feeds for the other resources named above
-  (`models/search_<kind>.sql`; `.context/extensions-events.md` "Resources" says
-  how a resource gets one, and the models' docs say
-  what each indexes and whether archived work is included). Files are upserted by the `search.index` pump consumer from
-  `snapshot.taken` (`indexer.rs`).
-- `stream_id` is `NULL` for project-global rows (knowledge pages, a backlog task) and
-  the owning stream otherwise. Search filters `stream_id = ?  OR stream_id
-  IS NULL`; BM25 weights title above body (`bm25(search_fts, 5.0, 1.0)`).
-- The store is a **derived cache**, never a source of truth: those two
-  writers are its only ones. `purge_stream_files` is called when a stream
-  is archived.
-- `sanitize_query` turns arbitrary user input into a safe MATCH expression
-  (each token double-quoted + `*` prefix), so junk input can't throw FTS5
-  syntax errors. Exposed as the `search` IPC command + MCP `oxplow_search` tool.
+- `search_entry(kind, uri, stream_id, version)`: the identity. A `UNIQUE`
+  index over `(kind, uri, COALESCE(stream_id,''))` enforces it, treating a
+  global row's `NULL` stream as `''`. `uri` is the URI a hit opens, its
+  view included (a page's switch section is the page `#area=…`).
+- `search_fts(title, body)`: FTS5, `tokenize = 'porter unicode61'`,
+  `prefix = '2 3'`. BM25 weights the title above the body
+  (`bm25(search_fts, 5.0, 1.0)`).
+- `search_name(name)`: FTS5, `tokenize = 'trigram'`. What a person types
+  for the entry: a file's name, a page's title, a command's label.
+
+- `kind` holds a resource that `v_resource` lists as `searchable` (oxplow's
+  tasks, knowledge, threads, commits, pages, commands, …; an extension's,
+  P9.D3), or `oxplow/file`.
+- **Every kind is restated, never upserted one by one.** `plan_restate_tx`
+  decides from each entry's `version` (the feed's own `version` column,
+  else the hash of its name, title and body) what to write, and
+  `apply_restate_tx` writes only the entries added, changed or gone. A
+  dataset kind is restated whole by its asset (`kind_search.rs`) from its
+  `search_<kind>` feed, whose optional `name` column names each entry
+  (else its title). Files are restated one stream at a time
+  (`plan_restate_tx(…, Some(stream), …)`) to that stream's working tree
+  by the `search.index` pump consumer (`indexer.rs`), each file versioned
+  by its snapshot blob (or name-only); `purge_stream_files` restates a stream's files to none when
+  it is archived. (`upsert` writes one entry; tests seed with it.)
+- `stream_id` is `NULL` for project-global rows (knowledge pages, a backlog
+  task) and the owning stream otherwise. Only files are scoped: a search
+  for a stream keeps `kind <> 'oxplow/file' OR stream_id = ?`.
+- `search` ranks: candidates from `search_fts` (each word a prefix of a
+  title or body word; `sanitize_query` quotes each token and adds `*`, so
+  junk input can't throw FTS5 syntax errors) and from `search_name` (names
+  holding every word, those starting with the first word first), each
+  given a tier by
+  `search_rank` (exact, name prefix, word starts in the name, inside the
+  name, word starts in the title, body only). A hit is
+  `{ resource, uri, stream_id, title, snippet, tier, score }`. Exposed as
+  the `search` IPC command and the MCP `oxplow_search` tool.
+- The store is a **derived cache**, never a source of truth.
 
 ## Assignment queues
 

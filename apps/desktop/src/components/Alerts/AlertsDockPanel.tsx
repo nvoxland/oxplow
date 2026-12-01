@@ -21,6 +21,7 @@ import { decide, type Proposal } from "../../proposals.js";
 import { insertIntoAgent } from "../../agent-input-bus.js";
 import { personCommands } from "../../personCommands.js";
 import { dockStore } from "../Dock/dockStore.js";
+import { extensionProblemLine } from "../../extensionProblems.js";
 import { refFromTabId } from "../../tabs/pageRefs.js";
 import { InlineConfirm } from "../InlineConfirm.js";
 import type { DockBadge, DockBodyProps } from "../Dock/dockPanels.js";
@@ -28,6 +29,7 @@ import { BarButton, DockToolbar } from "../Dock/DockToolbar.js";
 import { formatFullDateTime } from "../format.js";
 import { alertCounts, alertRows, alertsSummary, clearable, shortAge, type AlertItems, type AlertKind, type AlertRow } from "./alertsModel.js";
 import { useAlerts } from "./useAlerts.js";
+import { copyText } from "../../clipboard.js";
 
 export function useAlertsBadge(): DockBadge | null {
   const { items } = useAlerts();
@@ -55,9 +57,9 @@ export function AlertsDockBody({ onOpenPage }: DockBodyProps) {
   const rows = alertRows({
     proposals: alerts.proposals,
     opErrors: alerts.opErrors,
-    undelivered: items.undelivered,
-    failedReactions: items.failedReactions,
-    extensionProblems: items.extensionProblems,
+    undelivered: alerts.undelivered,
+    failedReactions: alerts.failedReactions,
+    extensionProblems: alerts.extensionProblems.map((x) => ({ name: x.name, message: extensionProblemLine(x), at: x.at })),
     badges: alerts.badges,
     hints: alerts.hints,
   });
@@ -278,7 +280,7 @@ function AlertRowView({
                 </button>
               ) : null}
               {whole ? (
-                <button type="button" data-testid="alerts-item-copy" onClick={() => void navigator.clipboard?.writeText([row.title, whole].join("\n\n")).catch(() => {})} style={linkButton}>
+                <button type="button" data-testid="alerts-item-copy" onClick={() => void copyText([row.title, whole].join("\n\n"))} style={linkButton}>
                   Copy
                 </button>
               ) : null}

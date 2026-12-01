@@ -1,0 +1,23 @@
+# Agent work: requests by day as bars and a trend line. A click on a day's
+# bar picks the day, a drag across the line sets a span, and the requests
+# table follows either one.
+given:
+  - { command: oxplow.agent_session.open, input: { thread: thr1, harness: claude }, bind: ses }
+  - observe: { turn: { session: $ses.id, prompt: first ask, answer: one } }
+  - observe: { turn: { session: $ses.id, prompt: second ask, answer: two } }
+when: { page: agent-work }
+expect:
+  loaders:
+    days: { rows: [{ requests: 2, tool_calls: 0 }] }
+    listed: { rows: 2 }
+  nodes:
+    - { id: by_day, viz: bar }
+    - { id: trend, viz: line }
+    - { id: requests, viz: table }
+steps:
+  # A day nothing happened on lists no requests.
+  - when: { page: agent-work, params: { day: "2000-01-01" } }
+    expect: { loaders: { listed: { rows: 0 } } }
+  # A span that ends before any request lists none either.
+  - when: { page: agent-work, params: { span: "2000-01-01..2000-01-02" } }
+    expect: { loaders: { listed: { rows: 0 } } }

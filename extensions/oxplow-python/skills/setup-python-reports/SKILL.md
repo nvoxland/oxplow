@@ -20,7 +20,7 @@ addopts = "--junit-xml=target/test-report.xml --cov --cov-report=xml:coverage.xm
 3. Keep the tool's own `classname`. oxplow builds the test tree from
    `classname` and `name`.
 4. Declare both files as report collectors in the project's extension
-   (`.oxplow/extensions/project/extension.yaml`). The coverage parser is
+   (`.oxplow/extensions/oxplow-custom/extension.yaml`). The coverage parser is
    `oxplow:cobertura`. The test parser is `oxplow:junit`.
 5. Make the smallest change that works. Leave the diff for the person
    to review.

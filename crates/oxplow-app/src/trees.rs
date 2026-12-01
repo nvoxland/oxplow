@@ -4,7 +4,7 @@
 //! [`Revision`]. Diff views, change analysis and the code-quality scans
 //! read through here, so none of them knows where the bytes live.
 //!
-//! Every tree honours the workspace filter (`generated:` config and
+//! Every tree honours the workspace filter (the `generated` file kinds and
 //! `.gitignore`), on every side of a diff: a path filtered on one side
 //! only would show as deleted.
 //!
@@ -16,9 +16,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Component, Path, PathBuf};
-use std::sync::{Arc, RwLock};
+use std::sync::Arc;
 
-use oxplow_config::OxplowConfig;
 use oxplow_db::{SnapshotStorage, SnapshotTree, SqliteSnapshotStore};
 use oxplow_domain::vcs::{FileStatus, ObjectId, ObjectStore, Revision, Vcs, WorkspaceStatus};
 use oxplow_domain::{ChangeStatus, DomainError, FileChange};
@@ -88,7 +87,8 @@ pub struct Trees {
     vcs: Arc<dyn Vcs>,
     snapshots: Arc<SqliteSnapshotStore>,
     blobs: BlobStore,
-    config: Arc<RwLock<OxplowConfig>>,
+    /// The project's `generated` globs, which every tree leaves out.
+    generated: oxplow_fs_watch::GeneratedGlobs,
 }
 
 fn invalid(m: impl Into<String>) -> DomainError {
@@ -119,19 +119,18 @@ impl Trees {
         vcs: Arc<dyn Vcs>,
         snapshots: Arc<SqliteSnapshotStore>,
         blobs: BlobStore,
-        config: Arc<RwLock<OxplowConfig>>,
+        generated: oxplow_fs_watch::GeneratedGlobs,
     ) -> Self {
         Self {
             vcs,
             snapshots,
             blobs,
-            config,
+            generated,
         }
     }
 
-    fn filter(&self, ws: &Path) -> WorkspaceFilter {
-        let cfg = self.config.read().unwrap_or_else(|e| e.into_inner());
-        WorkspaceFilter::for_project(ws, &cfg.generated.exclude, &cfg.generated.include)
+    pub(crate) fn filter(&self, ws: &Path) -> WorkspaceFilter {
+        WorkspaceFilter::for_project(ws, &self.generated)
     }
 
     /// The VCS revision `rev` names, refusing another VCS's.
@@ -271,7 +270,7 @@ impl Trees {
     ) -> Result<Vec<DiffEntry>, DomainError> {
         let (before, after, changes) = self.compare(ws, from, to).await?;
         let reader = self.reader(ws);
-        blocking(move || {
+        let entries = blocking(move || {
             changes
                 .into_iter()
                 .map(|c| {
@@ -291,46 +290,74 @@ impl Trees {
                 })
                 .collect()
         })
-        .await
+        .await?;
+        match (from, to) {
+            (Some(Revision::Vcs { .. }), Revision::Working) => self.in_vcs_view(ws, entries).await,
+            _ => Ok(entries),
+        }
     }
 
-    /// [`Self::diff`] of the working tree against `from`, given what the VCS
-    /// just said of it. When `from` is the head, `status` already names every
-    /// path that can differ, so this looks at those alone, and costs what
-    /// changed rather than the size of the tree: this runs on every burst of
-    /// edits. It gives what [`Self::diff`] gives, which it falls back to when
-    /// `status` can't answer: another base, or a `generated.include`, which
-    /// keeps files the VCS ignores and so doesn't report.
+    /// The VCS's view of the working tree against `from`, given what it just
+    /// said of it (`status`): what the change views show. When `from` is the
+    /// head, `status` already names every path that can differ, so this looks
+    /// at those alone, and costs what changed rather than the size of the
+    /// tree: this runs on every burst of edits. It gives what [`Self::diff`]
+    /// gives, which it falls back to otherwise.
     pub async fn diff_from_status(
         &self,
         ws: &Path,
         from: Option<&Revision>,
         status: &WorkspaceStatus,
     ) -> Result<Vec<DiffEntry>, DomainError> {
-        let working = Revision::Working;
-        let full = || self.diff(ws, from, &working);
-        let Some(Revision::Vcs { rev, .. }) = from else {
-            return full().await;
-        };
         let at_head = self.vcs.head(ws).await.ok().and_then(|h| h.revision);
-        let includes = {
-            let cfg = self.config.read().unwrap_or_else(|e| e.into_inner());
-            !cfg.generated.include.is_empty()
-        };
         let paths: BTreeSet<&String> = status
             .entries
             .iter()
             .map(|e| &e.path)
             .chain(&status.moved)
             .collect();
-        if at_head.as_ref() != Some(rev) || includes || paths.len() > MAX_PATHS_ASKED {
-            return full().await;
+        match from {
+            Some(Revision::Vcs { rev, .. })
+                if at_head.as_ref() == Some(rev) && paths.len() <= MAX_PATHS_ASKED =>
+            {
+                self.diff_paths(ws, rev, paths).await
+            }
+            // No revision yet: the whole tree is new, as the VCS sees it.
+            None => {
+                let entries = self.diff(ws, None, &Revision::Working).await?;
+                self.in_vcs_view(ws, entries).await
+            }
+            _ => self.diff(ws, from, &Revision::Working).await,
         }
-        self.diff_paths(ws, rev, paths).await
     }
 
-    /// What differs from `rev` in the working tree among `paths` alone: a
-    /// path the filter drops, or with the same bytes as at `rev`, says nothing.
+    /// Of `entries` (changes from a VCS revision to the working tree), what
+    /// the VCS sees: a file it ignores and doesn't track (a local plan) is
+    /// the project's, and in every other view, but not new to the VCS.
+    async fn in_vcs_view(
+        &self,
+        ws: &Path,
+        entries: Vec<DiffEntry>,
+    ) -> Result<Vec<DiffEntry>, DomainError> {
+        let added: Vec<String> = entries
+            .iter()
+            .filter(|e| e.status == FileStatus::Added)
+            .map(|e| e.path.clone())
+            .collect();
+        if added.is_empty() {
+            return Ok(entries);
+        }
+        let ignored: std::collections::HashSet<String> =
+            self.vcs.ignored(ws, &added).await?.into_iter().collect();
+        Ok(entries
+            .into_iter()
+            .filter(|e| e.status != FileStatus::Added || !ignored.contains(&e.path))
+            .collect())
+    }
+
+    /// What differs from `rev` in the working tree among `paths` alone, as the
+    /// VCS sees it: a path the filter drops, one the VCS ignores and doesn't
+    /// track, or one with the same bytes as at `rev`, says nothing.
     /// It costs what is asked about, not the size of the tree.
     pub async fn diff_paths(
         &self,
@@ -341,13 +368,13 @@ impl Trees {
         let filter = self.filter(ws);
         let mut heads = Vec::new();
         for path in paths {
-            if !filter.ignore_in_trees(Path::new(path), false) {
+            if !filter.ignore(Path::new(path), false) {
                 let id = self.vcs.object_at(ws, rev, path).await?;
                 heads.push((path.clone(), id));
             }
         }
         let (root, objects) = (ws.to_path_buf(), self.vcs.object_store(ws));
-        blocking(move || {
+        let entries = blocking(move || {
             heads
                 .into_iter()
                 .filter_map(|(path, head)| {
@@ -379,7 +406,8 @@ impl Trees {
                 })
                 .collect()
         })
-        .await
+        .await?;
+        self.in_vcs_view(ws, entries).await
     }
 
     /// Both sides' cells, in one identity space, and the paths whose ids
@@ -428,7 +456,7 @@ impl Trees {
     /// `rev`'s filtered `path → Cell` tree and its identity space.
     async fn cells(&self, ws: &Path, rev: &Revision) -> Result<(Cells, Space), DomainError> {
         let filter = self.filter(ws);
-        let keep = |p: &str| !filter.ignore_in_trees(Path::new(p), false);
+        let keep = |p: &str| !filter.ignore(Path::new(p), false);
         match rev {
             Revision::Snapshot(id) => {
                 let tree = self.snapshots.tree_at(*id).await?;
@@ -485,7 +513,7 @@ impl Trees {
                 .filter_entry(|e| {
                     e.depth() == 0 || {
                         let rel = e.path().strip_prefix(&root).unwrap_or(e.path());
-                        !filter.ignore_in_trees(rel, e.file_type().is_dir())
+                        !filter.ignore(rel, e.file_type().is_dir())
                     }
                 })
                 .filter_map(Result::ok)
@@ -577,7 +605,7 @@ fn file_status(status: ChangeStatus) -> FileStatus {
 /// A snapshot's files, filtered, in snapshot space.
 fn snapshot_cells(tree: SnapshotTree, filter: &WorkspaceFilter) -> Cells {
     tree.into_iter()
-        .filter(|(p, _)| !filter.ignore_in_trees(Path::new(p), false))
+        .filter(|(p, _)| !filter.ignore(Path::new(p), false))
         .map(|(path, entry)| {
             let id = entry.identity();
             let source = snapshot_source(entry.storage, entry.address.as_deref());
@@ -708,7 +736,7 @@ mod tests {
             f.svc.stream_store.list().await.unwrap()[0].id,
             1_000_000,
             // The filter production captures with — what `Trees` reads by.
-            WorkspaceFilter::for_project(&ws, Vec::<String>::new(), Vec::<String>::new()),
+            WorkspaceFilter::for_project(&ws, &f.svc.generated),
         )
         .with_settle_duration(std::time::Duration::ZERO)
         .with_predrain_delay(std::time::Duration::ZERO);
@@ -873,8 +901,8 @@ mod tests {
     }
 
     /// Asking about some paths says what the whole compare says of them: an
-    /// edit, an addition, a deletion, and nothing for a clean, an unknown, an
-    /// ignored or an excluded one.
+    /// edit, an addition, a deletion, and nothing for a clean, an unknown or
+    /// a git-ignored one (a diff from a commit is git's view).
     #[tokio::test]
     async fn a_diff_of_some_paths_is_what_the_whole_diff_says_of_them() {
         let f = services_with_thread().await;
@@ -912,7 +940,7 @@ mod tests {
             .filter(|e| asked.contains(&e.path))
             .cloned()
             .collect();
-        assert_eq!(d, expected);
+        assert_eq!(by_path(&d), by_path(&expected));
         let d = by_path(&d);
         assert_eq!(d.get("edit.txt"), Some(&(FileStatus::Modified, 1, 1)));
         assert_eq!(d.get("gone.txt").map(|e| e.0), Some(FileStatus::Deleted));
@@ -921,8 +949,9 @@ mod tests {
     }
 
     /// Asking git what changed gives what comparing the whole trees gives:
-    /// every kind of change, a rename's two ends, an ignored file, a file
-    /// touched with the same bytes, a generated one and a binary one.
+    /// every kind of change, a rename's two ends, a file git ignores, a file
+    /// touched with the same bytes, a generated one and a binary one; from
+    /// another base too.
     #[tokio::test]
     async fn a_diff_from_status_is_what_a_full_diff_says() {
         let f = services_with_thread().await;
@@ -997,18 +1026,28 @@ mod tests {
             "{d:?}"
         );
 
-        // What `generated` excludes is out of both.
-        f.svc.config.write().unwrap().generated.exclude = vec!["out".into()];
+        // What a `generated` kind names is out of both.
+        f.svc.generated.set(["out/**".to_string()]);
         let d = same(&f, rev.clone()).await;
         assert!(!by_path(&d).contains_key("out/gen.txt"));
 
-        // A `generated.include` keeps what git ignores: git can't say.
-        f.svc.config.write().unwrap().generated.include = vec!["ignored.txt".into()];
-        let d = same(&f, rev).await;
+        // From another base: the whole comparison, less what git ignores.
+        std::fs::write(ws.join("later.txt"), "x\n").unwrap();
+        commit_all(&ws, "c2");
+        let status = f.svc.vcs.status(&ws).await.unwrap();
+        let d = f
+            .svc
+            .trees
+            .diff_from_status(&ws, Some(&rev), &status)
+            .await
+            .unwrap();
+        let d = by_path(&d);
         assert_eq!(
-            by_path(&d).get("ignored.txt").map(|e| e.0),
-            Some(FileStatus::Added)
+            d.get("later.txt").map(|e| e.0),
+            Some(FileStatus::Added),
+            "tracked at the head"
         );
+        assert!(!d.contains_key("ignored.txt"), "{d:?}");
     }
 
     /// `changes` is the paths-only diff: what changed and how, without
@@ -1080,10 +1119,11 @@ mod tests {
         assert!(deleted.is_empty(), "{deleted:?}");
     }
 
-    /// oxplow watches oxwiki though git ignores it, but a tree
-    /// is git's view: oxwiki is not uncommitted work.
+    /// A tree is every file oxplow tracks: oxwiki's pages and a plan git
+    /// ignores are in the working tree. A diff from a commit to it is git's
+    /// view: they are not new to git, but a change to a shared file is.
     #[tokio::test]
-    async fn the_working_tree_leaves_out_the_git_ignored_oxwiki() {
+    async fn the_working_tree_has_what_git_ignores() {
         let f = services_with_thread().await;
         let ws = f.svc.layout.project_dir.clone();
         std::fs::create_dir_all(ws.join(".oxplow/oxwiki")).unwrap();
@@ -1092,13 +1132,24 @@ mod tests {
             "*\n!.gitignore\n!project.yaml\n",
         )
         .unwrap();
+        std::fs::write(ws.join(".gitignore"), "ideas/\n").unwrap();
         let c1 = commit_all(&ws, "c1");
         std::fs::write(ws.join(".oxplow/oxwiki/notes.md"), "# Notes\n").unwrap();
+        std::fs::create_dir_all(ws.join("ideas")).unwrap();
+        std::fs::write(ws.join("ideas/plan.md"), "# Plan\n").unwrap();
         std::fs::write(
             ws.join(".oxplow/project.yaml"),
             "oxplow.testing.command: x\n",
         )
         .unwrap();
+        let files = f.svc.trees.files_at(&ws, &Revision::Working).await.unwrap();
+        for path in [
+            ".oxplow/oxwiki/notes.md",
+            "ideas/plan.md",
+            ".oxplow/project.yaml",
+        ] {
+            assert!(files.iter().any(|f| f == path), "{path}: {files:?}");
+        }
         let d = f
             .svc
             .trees
@@ -1107,16 +1158,17 @@ mod tests {
             .unwrap();
         let d = by_path(&d);
         assert!(!d.contains_key(".oxplow/oxwiki/notes.md"), "{d:?}");
+        assert!(!d.contains_key("ideas/plan.md"), "{d:?}");
         assert!(d.contains_key(".oxplow/project.yaml"), "{d:?}");
     }
 
     /// a diff between two commits honours the workspace filter
-    /// like every other pair — an excluded path isn't reported.
+    /// like every other pair — a generated path isn't reported.
     #[tokio::test]
     async fn a_commit_diff_leaves_out_filtered_paths() {
         let f = services_with_thread().await;
         let ws = f.svc.layout.project_dir.clone();
-        f.svc.config.write().unwrap().generated.exclude = vec!["dist".into()];
+        f.svc.generated.set(["dist/**".to_string()]);
         std::fs::create_dir_all(ws.join("dist")).unwrap();
         std::fs::write(ws.join("dist/app.js"), "v1\n").unwrap();
         std::fs::write(ws.join("src.txt"), "a\n").unwrap();

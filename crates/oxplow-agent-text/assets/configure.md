@@ -1,5 +1,5 @@
 ---
-description: Set up oxplow collection — wire EVERY test stack in the project to emit standard-format coverage + test reports and declare them as report collectors in the project's own extension (.oxplow/extensions/project/extension.yaml) and the test commands in .oxplow/project.yaml.
+description: Set up oxplow collection — wire EVERY test stack in the project to emit standard-format coverage + test reports and declare them as report collectors in the project's own extension (.oxplow/extensions/oxplow-custom/extension.yaml) and the test commands in .oxplow/project.yaml.
 ---
 
 Set up oxplow's **collection** so it can track which tests ran (the
@@ -14,7 +14,7 @@ JS/TS frontend, or a backend + a separate e2e suite. Find them all
 (look for `Cargo.toml`, `package.json`, `pyproject.toml`/`pytest.ini`,
 `go.mod`, `pom.xml`/`build.gradle`, etc.). You will wire **each** one
 to emit reports and declare **each** report as a report collector in
-the project's own extension (`.oxplow/extensions/project/extension.yaml`, shared and committed; deploy it with `oxplow.extension.deploy { name: "project" }` when it is right) —
+the project's own extension (`.oxplow/extensions/oxplow-custom/extension.yaml`, shared and committed; deploy it with `oxplow.extension.deploy { name: "oxplow-custom" }` when it is right) —
 oxplow reads every collector a run's kind
 triggers and keeps what that run wrote, so every stack lights up.
 
@@ -67,14 +67,14 @@ oxplow.testing.agentHint: "Run tests with <command>."
 ```
 
 Each report is read by a **report collector** under `collectors:` in
-`.oxplow/extensions/project/extension.yaml` — one per report, across
+`.oxplow/extensions/oxplow-custom/extension.yaml` — one per report, across
 **all** stacks. `project.yaml` no longer takes `collectors:`. Create the
 file with this header when it is missing (keep any other blocks it
 already has):
 
 ```yaml
 manifest: 2
-name: project
+name: oxplow-custom
 description: This repository's own collectors, measures and metrics.
 intent:
   purpose: >-
@@ -94,7 +94,7 @@ collectors:
 parser: `junit`, `lcov`, `cobertura`, `jacoco`, `clippy`, `eslint`.
 `on: { run: test }` reads the report after each test run oxplow
 sees, when that run wrote it (an analyzer's report: `on_run: analysis`);
-without a trigger it runs only by hand (`oxplow.collector.sync { collector: "project/<id>" }`). So a frontend
+without a trigger it runs only by hand (`oxplow.collector.sync { collector: "oxplow_custom/<id>" }`). So a frontend
 run uses the frontend reports, a Python run the Python reports, JUnit
 merging into the per-test tree and coverage into diff coverage. You
 never parse or report any of these numbers yourself — oxplow does, so
@@ -112,7 +112,7 @@ script that maps the report into oxplow's coverage/test/analysis shape,
 run in-process (no recompile):
 
 ```yaml
-# in .oxplow/extensions/project/extension.yaml
+# in .oxplow/extensions/oxplow-custom/extension.yaml
 # A parser of its own reads the report file and can keep its text, so the
 # extension says it reads files (the person approves it).
 permissions: [files.read]
@@ -120,13 +120,13 @@ collectors:
   - id: tests.clover
     records: coverage
     runtime: jaq                        # jaq (jq) | starlark | exec
-    entry: collectors/clover.jq         # the script file, relative to .oxplow/extensions/project/
+    entry: collectors/clover.jq         # the script file, relative to .oxplow/extensions/oxplow-custom/
     report: { path: target/clover.xml, format: xml }   # host pre-parse: text | json | xml | lcov | lines
     on: { run: test }
 ```
 
 The script goes in its own file under
-`.oxplow/extensions/project/collectors/` (`entry` is relative to the
+`.oxplow/extensions/oxplow-custom/collectors/` (`entry` is relative to the
 extension folder; `report.path` stays project-relative), not inline in
 the yaml. Prefer `jaq` (jq) — the host pre-parses the report
 (`format`) so the script just reshapes JSON. Use `starlark` for logic jq

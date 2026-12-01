@@ -4923,21 +4923,20 @@ mod tests {
             end_line: 5,
             end_col: 1,
         };
-        let file = |path: &str, rows: Vec<crate::SymbolRow>| crate::FileSymbols {
+        // `snapshot_with` gives every file the content hash `h`.
+        let file = |path: &str, rows: Vec<crate::SymbolRow>| crate::FileVersion {
             path: path.into(),
+            content_hash: "h".into(),
             language: "rust".into(),
-            rows: Some(rows),
+            language_fp: "fp".into(),
+            rows,
+            relations: Vec::new(),
         };
         crate::SqliteSymbolStore::new(store.db.clone())
-            .record(
-                1,
-                1,
-                vec![
-                    file("a.rs", vec![row("one", None), row("two", None)]),
-                    file("b.rs", vec![row("Widget::three", Some("Widget"))]),
-                ],
-                crate::SymbolCapture::default(),
-            )
+            .record_versions(vec![
+                file("a.rs", vec![row("one", None), row("two", None)]),
+                file("b.rs", vec![row("Widget::three", Some("Widget"))]),
+            ])
             .await
             .unwrap();
         let (c, f) = capture(

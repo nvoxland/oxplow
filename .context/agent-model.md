@@ -253,7 +253,7 @@ Every tool foundation declares is named below
 | Ask a model | `oxplow_ai_decide` (typed questions about some text, on the `decide` role), `oxplow_ai_summarize` (on `summarize`): recorded computations paid with the person's key, as the asking thread ([ai-providers.md](./ai-providers.md)) |
 | Pages | `oxplow_show_page` (shows the person a page beside the conversation — a page with params, or a `spec` of your own, written as a page file on `oxplow:temp` and shown as `oxplow:oxplow/page?page=temp/<id>`; returns its text and whether a window opened it), `oxplow_find_page` (the pages that answer a question, best first, each with its params; `about` a uri keeps the pages that show that kind of thing and binds its uri), `oxplow_run_page` (a page's text, each node under `[node <id>]`, or its loaders' rows; `page` or an inline `spec`), `oxplow_run_page_action` (a page's action as the page acting for you; a row action on one of the node's rows); `oxplow.page.describe { uri, text?, params? }` through `run_command` (what a page file is made of and where each node comes from; `uri` is the page's file on `oxplow:extensions`, `oxplow:temp` or the worktree; a file that is no page gives no rows) — [pages-and-tabs.md](./pages-and-tabs.md) "Page files" |
 | Show the person | `oxplow_navigate` (takes them to any URI's page, switching stream when needed; by default the shown tab goes there, pushed; `replace` rewrites its entry, `new_tab` opens another) |
-| Common questions, typed | foundation pages with `tool:`: `oxplow_thread_tasks`, `oxtask_next_task` (oxtask's page), `oxplow_catalog`, `oxplow_request_summary { request }` (a request at a glance: its facts, tasks, files, tests and coverage, metric changes and commits; foundation's `request-summary`) (each runs `oxplow.page.run` on its page, its params the tool's input: `agent_tools::ToolTarget::Page`). Every other page is `oxplow_find_page` → `oxplow_run_page` (`file-history`, `recent-commits`, `snapshots`, `thread-sessions`, `session-transcript`) |
+| Common questions, typed | foundation pages with `tool:`: `oxplow_thread_tasks`, `oxtask_next_task` (oxtask's page), `oxplow_catalog`, `oxplow_request_summary { request }` (a request at a glance: its facts, tasks, files, tests and coverage, metric changes and commits; foundation's `request-summary`) (each runs `oxplow.page.run` on its page, its params the tool's input: `agent_tools::ToolTarget::Page`). Every other page is `oxplow_find_page` → `oxplow_run_page` (`git-history { path }`, `recent-commits`, `snapshots`, `thread-sessions`, `session-transcript`) |
 | What the person has | `oxplow_list_tabs` (the tabs each of their windows shows, per thread, stream or project: selected, on screen, stale), `oxplow_get_open_page` (the page open in a thread in the window they were in last, the others' beside it, or one listed tab: `page` is its identity, `view` its `#`; the page's run as a tree with their params, and the focused node) |
 | Pinned refs | `oxplow_ref_drift { uri, path }` (one pinned file ref of any model row: its diff against its pin) |
 | Extension authoring | `oxplow_validate_extension`, `oxplow_preview_collector`; its tests run in a process of their own, `$OXPLOW_BIN extension test <name>` (`OXPLOW_BIN`: the daemon's binary, set for every agent session) |
@@ -530,7 +530,8 @@ one no longer offered is removed, a person's own stay.
 - **Codex** keeps nothing under `.oxplow/runtime/`: its launch is the
   request that opens the session's thread on Codex's shared daemon, its
   MCP server and system prompt in the thread's own config, and the TUI
-  that attaches to it ("Codex: its TUI on a thread oxplow observes").
+  that attaches through a session-scoped relay ("Codex: its TUI on a
+  thread oxplow observes").
   `oxplow.agents.codex.model` is the open request's `model` param and
   `.effort` its `config.model_reasoning_effort` (never the person's
   `~/.codex/config.toml`). Its skills (and
@@ -653,6 +654,20 @@ for an open session, the `agent-session` page's `agent_session_conversations` lo
 page, "Earlier sessions"), which adds the stream's closed sessions and says per row whether taking it
 reopens, resumes (`agent_session.open { resume }`), switches to a tab or
 does nothing. Nothing is adopted until a person picks a row.
+
+Every saved conversation is a resource, `oxplow/agent_conversation?harness=<h>&id=<native id>`
+(foundation's manifest; no `resolve`, since `v_agent_conversation` is a
+live dataset), and foundation's **Agent Conversation** page
+(`agent-conversation`, its default) shows one, begun in oxplow or outside
+it: what the harness lists about it (name, first prompt, started, last
+active, size, the conversation it was forked from) and, when an oxplow
+session ran it, that session, its Session transcript and the prompts
+oxplow recorded. It reads nothing from the harness's transcript: a
+conversation begun outside oxplow shows only what the list has. New
+Session's rows link to it (an open-here row to its tab, a row with no
+conversation to its session), mark the ones oxplow ran with oxplow's icon
+(`icon: oxplow`), and say a status only when there is one ("closed here",
+"open in …"); Saved conversations' rows link to it too.
 
 ### The observer machinery (`agent_observer/`)
 
@@ -777,8 +792,37 @@ and oxplow's MCP server in `config`; and `attach`, the TUI's argv
 embedded). No `codex` where oxplow looks is a launch error.
 `open_terminal_session` opens the observer (`ObserverManager::open_codex`,
 which keeps one already running and answers its thread's id), then
-spawns the session's PTY as any agent pane, running `attach` with the
-thread id appended. The thread's id is the session's resume id.
+spawns the session's PTY with `attach --remote <loopback websocket>
+--remote-auth-token-env OXPLOW_CODEX_TUI_TOKEN <thread id>`. The listener
+belongs to the observer, and its random bearer is passed to the TUI in its
+environment. The relay forwards the TUI's JSON-RPC connection to the same
+Codex daemon over its Unix socket, including the person's input and replies
+to Codex. It supplies oxplow's launch config on new root `thread/start`,
+`thread/resume` and `thread/fork` requests, merging the MCP server into the
+request's other configuration. This keeps the MCP identity, developer
+instructions, project model and effort, and worktree sandbox on the thread
+opened by `/clear`, `/new` or `/resume` as well as on the initial one.
+
+**Conversation switches.** A successful response to a root open from that
+TUI identifies the new conversation. Before returning it to the TUI,
+`agent_observer/codex/tui.rs` saves a new rollout, subscribes the observer,
+and waits for `SessionStart` ingest to bind the conversation to the same
+oxplow agent session. Its runtime bookkeeping starts with that
+conversation, and terminal or application restarts resume the saved id.
+A rejected request leaves the binding alone. Subagent and side-chat
+attachments do not change it. Resuming another root is scoped to this
+worktree. A conversation already loaded by another client can hold settings
+from that client, so the relay refuses to take it over. The observer holds
+the conversations it configured until it closes, so the TUI can switch
+back to one it already used.
+
+**Integration boundary.** The shared App Server supplies native history,
+turn events, approvals and the TUI. Worktree skills carry reusable agent
+guidance. The launch and relay carry the short-lived MCP credentials and
+the worktree-specific instructions. A Codex plugin can distribute reusable
+guidance too, but the conversation binding belongs to oxplow. App Server
+support for per-client thread defaults and primary-conversation changes
+would let the TUI attach directly again.
 
 **The observer.** The chat session's actor (`agent_observer/session.rs`) over
 Codex's `conn::Connection`, with no view. It:
@@ -899,9 +943,8 @@ Codex edit, so the cross-stream rule ("Isolation") is Codex's sandbox:
 the open request always carries `workspace-write` with the thread's
 worktree as its root, so Codex may change that tree and nothing outside
 it — another stream's included. oxplow never changes the sandbox after.
-A thread the TUI starts itself (`/new`, or a switch of its own) runs on
-the TUI's own config and is outside oxplow: it is the person's Codex
-session, and oxplow leaves it alone.
+Root opens sent by the pane's TUI use the same worktree sandbox.
+Independent Codex clients connect to the shared daemon directly.
 
 **Context between turns.** The TUI owns the prompt, so oxplow cannot
 put context on one. Codex declares `prompt_context` all the same, and
@@ -1799,7 +1842,7 @@ available from outside.
   or a `.gitignore`) names it: then the scans and the claims leave it out,
   as for any ignored path. Another stream's agent can't edit it. A person
   can adopt it as a stream like any git worktree
-  (New Stream's worktree choice lists it). Adopted, it belongs to that
+  (New Stream's From Worktree tab lists it). Adopted, it belongs to that
   stream alone: the write guard gives a path to the deepest stream tree
   that holds it (`foreign_worktree_reason`), so the enclosing checkout's
   agent can't edit it. Pinned by
@@ -2175,7 +2218,7 @@ The `configure` command (`crates/oxplow-agent-text/assets/configure.md`;
 project's test tooling to write standard-format reports at stable paths,
 then records the `testing:` block in `.oxplow/project.yaml` and one report
 collector per report in the project's extension
-(`.oxplow/extensions/project/extension.yaml`). The `oxplow-collection`
+(`.oxplow/extensions/oxplow-custom/extension.yaml`). The `oxplow-collection`
 skill describes how report collection works when the project wants it.
 A missing report can leave a one-shot notice for the person in Alerts.
 The integration makes the project's test commands available through

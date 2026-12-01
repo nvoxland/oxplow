@@ -94,7 +94,8 @@ rules, `[{ kind, glob, label? }]`: a kind is lowercase words joined by dashes
 and a glob parses as `testing.testPaths` do (a bad one is refused when set).
 They are the `project-settings` rows of `v_file_kind_rule`, beside the enabled
 extensions' `file_kinds:`; `config_reactors::restate_file_kinds` restates them
-on a change and at boot.
+on a change and at boot. A `generated` rule there is what the workspace filter
+does not track (`refresh_file_kinds`; there is no separate generated-paths setting): `{ kind: generated, glob: "site/**", label: Built docs site }`.
 
 ## APIs and consumers
 

@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Extension, VizConfig, VizRun, SqlCell } from "../tauri-bridge/generated/bindings.js";
-import { rowMention, markParts, treeNodes, lazyTreeNodes, lazyTreeProblem, drawnTreeRows, wantedBranches, timelineEntries, stepItems, sectionRows, sectionParts, itemList, hunkRows, codeRows, diffRow, editorRow, embedRow, parseLines, mergeDirectory, barRows, lineSeries, sparklineValues, numericRowId, treemapItems, cellLinkRef, rowOpenInRef, changedParams, foldedAway, displayColumns, formatCell, parseParamInput, limitRows, slugify, isTimestamp, rowGroups, rowEmphasized, rowDepth, columnWrap, nestRows, actionOptionsOf } from "./vizModel.js";
+import { rowMention, markParts, treeNodes, lazyTreeNodes, lazyTreeProblem, drawnTreeRows, wantedBranches, timelineEntries, stepItems, sectionRows, sectionParts, itemList, hunkRows, codeRows, diffRow, editorRow, embedRow, parseLines, mergeDirectory, barRows, lineSeries, sparklineValues, numericRowId, cellLinkRef, rowOpenInRef, changedParams, foldedAway, displayColumns, formatCell, parseParamInput, limitRows, slugify, isTimestamp, rowGroups, rowEmphasized, rowDepth, columnWrap, nestRows, actionOptionsOf } from "./vizModel.js";
 import { formatMetricValue, formatShortDateTime } from "../components/format.js";
 import { diffSpecOf, duplicateBlockOf, isPage, lineOf, pagePayload } from "../tabs/pageRefs.js";
 import type { TabRef } from "../tabs/tabState.js";
@@ -22,6 +22,10 @@ const viz = (over: Partial<VizConfig> = {}): VizConfig => ({
   tree: null,
   tile: null,
   timeline: null,
+  spans: null,
+  hierarchy: null,
+  walkthrough: null,
+  graph: null,
   steps: null,
   hunks: null,
   form: null,
@@ -244,8 +248,8 @@ describe("chart data", () => {
   test("bar rows read chart.x / chart.y", () => {
     const l = viz({ viz: "bar", chart: { x: "day", y: "n", series: null, label: null, size: null, group: null } });
     expect(barRows(l, result(["day", "n"], [["mon", 3], ["tue", null]]))).toEqual([
-      { label: "mon", value: 3 },
-      { label: "tue", value: 0 },
+      { label: "mon", value: 3, row: ["mon", 3] },
+      { label: "tue", value: 0, row: ["tue", null] },
     ]);
   });
   test("line series split by chart.series and parse times", () => {
@@ -255,11 +259,12 @@ describe("chart data", () => {
       result(["at", "v", "s"], [["2026-01-01T00:00:00Z", 1, "a"], ["2026-01-02T00:00:00Z", 2, "a"], [5, 9, "b"]]),
     );
     expect(out.map((s) => s.name)).toEqual(["a", "b"]);
+    // Each point keeps its row, so a click on it can pick that row.
     expect(out[0]!.points).toEqual([
-      { t: Date.parse("2026-01-01T00:00:00Z"), v: 1 },
-      { t: Date.parse("2026-01-02T00:00:00Z"), v: 2 },
+      { t: Date.parse("2026-01-01T00:00:00Z"), v: 1, row: ["2026-01-01T00:00:00Z", 1, "a"] },
+      { t: Date.parse("2026-01-02T00:00:00Z"), v: 2, row: ["2026-01-02T00:00:00Z", 2, "a"] },
     ]);
-    expect(out[1]!.points).toEqual([{ t: 5, v: 9 }]);
+    expect(out[1]!.points).toEqual([{ t: 5, v: 9, row: [5, 9, "b"] }]);
   });
   test("a line's targets column gives each series its target: the last one it states", () => {
     const l = viz({ viz: "line", chart: { x: "at", y: "v", series: "s", label: null, size: null, group: null, targets: "goal" } });
@@ -271,11 +276,6 @@ describe("chart data", () => {
     // Without the column, no series has one.
     const plain = lineSeries(viz({ viz: "line", chart: { x: "at", y: "v", series: null, label: null, size: null, group: null } }), result(["at", "v"], [[1, 1]]));
     expect(plain[0]!.target).toBeNull();
-  });
-  test("treemap items drop non-positive sizes and keep their row", () => {
-    const l = viz({ viz: "treemap", chart: { x: null, y: null, series: null, label: "p", size: "c", group: "z" } });
-    const items = treemapItems(l, result(["p", "c", "z"], [["a.rs", 5, "core"], ["b.rs", 0, "ui"]]));
-    expect(items).toEqual([{ label: "a.rs", size: 5, group: "core", row: ["a.rs", 5, "core"] }]);
   });
 });
 

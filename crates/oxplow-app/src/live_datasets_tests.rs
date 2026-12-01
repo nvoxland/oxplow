@@ -422,7 +422,7 @@ async fn a_folder_listing_reads_that_folder_alone() {
     std::fs::write(root.join("src/a.rs"), "a").unwrap();
     std::fs::write(root.join("src/deep/x.rs"), "x").unwrap();
     std::fs::write(root.join("src/skipped/y.rs"), "y").unwrap();
-    std::fs::write(root.join(".gitignore"), "skipped/\n").unwrap();
+    fx.svc.generated.set(["src/skipped/**".to_string()]);
 
     let walked = "SELECT path, name, kind FROM v_file WHERE parent || '' = 'src' ORDER BY path";
     let expected = vec![
@@ -676,6 +676,17 @@ async fn vcs_workspaces_say_which_stream_uses_each() {
         )
         .await,
         vec![vec![json!(stream)]]
+    );
+    // Each says what its head commit is and how many files it has changed,
+    // so a list can say what a worktree no stream uses holds.
+    std::fs::write(loose.join("new.txt"), "n\n").unwrap();
+    assert_eq!(
+        rows(
+            &fx,
+            "SELECT subject, committed_at LIKE '20%T%', changes FROM v_vcs_workspace WHERE branch = 'loose'"
+        )
+        .await,
+        vec![vec![json!("seed"), json!(1), json!(1)]]
     );
 }
 

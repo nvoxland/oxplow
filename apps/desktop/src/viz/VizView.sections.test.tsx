@@ -1,5 +1,5 @@
 import { afterAll, afterEach, expect, mock, test } from "bun:test";
-import { cleanup, fireEvent, render as rtlRender, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render as rtlRender, waitFor, within } from "@testing-library/react";
 
 import type { ReactElement, ReactNode } from "react";
 import type { VizConfig, VizRun, SqlCell } from "../tauri-bridge/generated/bindings.js";

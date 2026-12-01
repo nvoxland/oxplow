@@ -54,7 +54,7 @@ pub trait Connection: Send + Sync + 'static {
     /// Append `text` to the agent's model-visible history as context. It
     /// starts no turn and answers nothing; the agent reads it at its next
     /// turn.
-    async fn inject(&self, _text: &str) -> Result<(), String> {
+    async fn inject(&self, _conversation: &str, _text: &str) -> Result<(), String> {
         Err("this agent takes no injected context".into())
     }
     /// Name the agent's conversation (what its own UI lists it as). An
@@ -66,6 +66,12 @@ pub trait Connection: Send + Sync + 'static {
 
 /// What the agent sends, in arrival order.
 pub enum Incoming {
+    /// The managed TUI opened a different root conversation.
+    Switched {
+        id: String,
+        name: Option<String>,
+        ready: tokio::sync::oneshot::Sender<Result<(), String>>,
+    },
     Update(Box<ChatUpdate>),
     /// The agent named the conversation (Codex's thread name).
     Named(String),

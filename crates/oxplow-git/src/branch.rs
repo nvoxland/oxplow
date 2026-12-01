@@ -27,6 +27,10 @@ pub struct BranchRef {
     pub ahead: u32,
     /// Commits its upstream has that the branch lacks; 0 without one.
     pub behind: u32,
+    /// The head commit's subject (its message's first line).
+    pub subject: Option<String>,
+    /// When the head commit was made, in seconds since the Unix epoch.
+    pub time: Option<i64>,
 }
 
 /// List local + remote branches in a repo. Empty list when not a repo.
@@ -40,6 +44,10 @@ pub fn list_branches(path: impl AsRef<Path>) -> Vec<BranchRef> {
     let mut out = Vec::new();
     for branch in branches.flatten() {
         let (b, ty) = branch;
+        // A remote's `HEAD` points at one of its branches: it is no branch.
+        if b.get().kind() == Some(git2::ReferenceType::Symbolic) {
+            continue;
+        }
         let Ok(Some(short)) = b.name() else { continue };
         let short = short.to_string();
         // A local branch's upstream, and how far the two have parted.
@@ -54,7 +62,12 @@ pub fn list_branches(path: impl AsRef<Path>) -> Vec<BranchRef> {
         };
         let r = b.into_reference();
         let full = r.name().unwrap_or("").to_string();
-        let head = r.peel_to_commit().ok().map(|c| c.id().to_string());
+        let commit = r.peel_to_commit().ok();
+        let head = commit.as_ref().map(|c| c.id().to_string());
+        let subject = commit
+            .as_ref()
+            .and_then(|c| c.summary().ok().flatten().map(str::to_string));
+        let time = commit.as_ref().map(|c| c.time().seconds());
         let (ahead, behind, upstream) = match (&upstream, r.peel_to_commit().ok()) {
             (Some((name, theirs)), Some(mine)) => {
                 let (a, b) = repo
@@ -75,18 +88,24 @@ pub fn list_branches(path: impl AsRef<Path>) -> Vec<BranchRef> {
                 upstream,
                 ahead,
                 behind,
+                subject,
+                time,
             }),
             git2::BranchType::Remote => {
-                let (remote, name) = split_remote(&short);
+                let Some((remote, name)) = split_remote_ref(&repo, &full) else {
+                    continue;
+                };
                 out.push(BranchRef {
                     kind: BranchRefKind::Remote,
-                    name: name.to_string(),
+                    name,
                     ref_: full,
-                    remote: Some(remote.to_string()),
+                    remote: Some(remote),
                     head,
                     upstream: None,
                     ahead: 0,
                     behind: 0,
+                    subject,
+                    time,
                 });
             }
         }
@@ -94,11 +113,32 @@ pub fn list_branches(path: impl AsRef<Path>) -> Vec<BranchRef> {
     out
 }
 
-fn split_remote(short: &str) -> (&str, &str) {
-    match short.split_once('/') {
-        Some((r, n)) => (r, n),
-        None => ("", short),
-    }
+/// A remote-tracking ref (`refs/remotes/team/fork/x`) as its remote and
+/// its branch (`team/fork`, `x`). The remote is the one git's config says
+/// fetches into the ref, else the longest configured remote name it starts
+/// with, else its first segment (a ref left by a remote since removed): a
+/// remote's name may hold `/`, so the first `/` is no boundary.
+pub fn split_remote_ref(repo: &git2::Repository, full: &str) -> Option<(String, String)> {
+    let short = full.strip_prefix("refs/remotes/")?;
+    let configured = repo
+        .branch_remote_name(full)
+        .ok()
+        .and_then(|b| b.as_str().ok().map(str::to_string));
+    let prefixed = || {
+        repo.remotes().ok().and_then(|names| {
+            names
+                .iter()
+                .filter_map(|r| r.ok().flatten())
+                .filter(|r| short.starts_with(&format!("{r}/")))
+                .max_by_key(|r| r.len())
+                .map(str::to_string)
+        })
+    };
+    let remote = configured
+        .or_else(prefixed)
+        .or_else(|| short.split_once('/').map(|(r, _)| r.to_string()))?;
+    let name = short.strip_prefix(remote.as_str())?.strip_prefix('/')?;
+    Some((remote, name.to_string()))
 }
 
 #[cfg(test)]
@@ -122,6 +162,50 @@ mod tests {
         assert!(
             b.iter().all(|r| r.head.as_deref() == Some(head.as_str())),
             "{b:?}"
+        );
+        // And that commit's subject and time, for a list to show.
+        assert!(
+            b.iter()
+                .all(|r| r.subject.as_deref() == Some("init") && r.time.is_some_and(|t| t > 0)),
+            "{b:?}"
+        );
+    }
+
+    /// A remote is named by git's config, not by the first `/`: a branch of
+    /// remote `team/fork` is its `x`, not remote `team`'s `fork/x`. A
+    /// remote's `HEAD` points at a branch and is no branch itself.
+    #[test]
+    fn a_remote_branch_is_split_at_its_remotes_name() {
+        let dir = init_repo();
+        let repo = git2::Repository::open(dir.path()).unwrap();
+        repo.remote("team/fork", "https://example.invalid/fork.git")
+            .unwrap();
+        repo.remote("origin", "https://example.invalid/origin.git")
+            .unwrap();
+        let head = repo.head().unwrap().peel_to_commit().unwrap().id();
+        repo.reference("refs/remotes/team/fork/x", head, false, "")
+            .unwrap();
+        repo.reference("refs/remotes/origin/feature/y", head, false, "")
+            .unwrap();
+        repo.reference_symbolic(
+            "refs/remotes/origin/HEAD",
+            "refs/remotes/origin/feature/y",
+            false,
+            "",
+        )
+        .unwrap();
+        let mut remote: Vec<(String, String)> = list_branches(dir.path())
+            .into_iter()
+            .filter(|b| b.kind == BranchRefKind::Remote)
+            .map(|b| (b.remote.unwrap(), b.name))
+            .collect();
+        remote.sort();
+        assert_eq!(
+            remote,
+            vec![
+                ("origin".to_string(), "feature/y".to_string()),
+                ("team/fork".to_string(), "x".to_string())
+            ]
         );
     }
 

@@ -449,11 +449,7 @@ fn column_hint(conn: &rusqlite::Connection, sql: &str, column: &str) -> Option<S
             let stmt = conn
                 .prepare(&format!("SELECT * FROM \"{v}\" LIMIT 0"))
                 .ok()?;
-            let cols = stmt
-                .column_names()
-                .into_iter()
-                .map(str::to_string)
-                .collect();
+            let cols = stmt.column_names().map(str::to_string).collect();
             Some((v, cols))
         })
         .collect();
@@ -649,6 +645,9 @@ pub(crate) enum Access {
 /// user of the connection gets it back as it was.
 pub(crate) struct ReadSession<'c> {
     conn: &'c rusqlite::Connection,
+    /// The recording authorizer's policy on `conn` (`crate::authorizer`):
+    /// in force until the session drops.
+    policy: Option<crate::authorizer::Policy>,
     seen: std::sync::Arc<std::sync::Mutex<Seen>>,
     /// Every view in the database, to tell a dataset read from a table read.
     views: std::collections::HashSet<String>,
@@ -695,7 +694,8 @@ impl<'c> ReadSession<'c> {
         // Tables read inside a view so far (SQLite reports a view's own
         // reads before a `count(*)`'s empty-column read of its base table).
         let mut under: std::collections::HashSet<String> = std::collections::HashSet::new();
-        conn.authorizer(Some(
+        let policy = crate::authorizer::Policy::set(
+            conn,
             move |ctx: rusqlite::hooks::AuthContext<'_>| -> rusqlite::hooks::Authorization {
                 use rusqlite::hooks::{AuthAction as A, Authorization};
                 let mut seen = sink.lock().unwrap_or_else(|e| e.into_inner());
@@ -747,10 +747,11 @@ impl<'c> ReadSession<'c> {
                     _ => Authorization::Allow,
                 }
             },
-        ))
+        )
         .map_err(crate::database::map_sql_err)?;
         Ok(Self {
             conn,
+            policy: Some(policy),
             seen,
             views,
             tables,
@@ -893,9 +894,7 @@ impl<'c> ReadSession<'c> {
 
 impl Drop for ReadSession<'_> {
     fn drop(&mut self) {
-        let _ = self.conn.authorizer(
-            None::<fn(rusqlite::hooks::AuthContext<'_>) -> rusqlite::hooks::Authorization>,
-        );
+        drop(self.policy.take());
         if let Err(e) = self.conn.execute_batch("PRAGMA query_only = OFF") {
             tracing::error!(error = %e, "query_sql: could not restore a pooled connection to writable");
         }
@@ -1056,11 +1055,7 @@ fn run_read_only(
     });
 
     let result = (|| {
-        let columns: Vec<String> = stmt
-            .column_names()
-            .iter()
-            .map(|c| (*c).to_string())
-            .collect();
+        let columns: Vec<String> = stmt.column_names().map(str::to_string).collect();
         let mut rows_out = Vec::new();
         let mut truncated = false;
         let mut rows = stmt.raw_query();

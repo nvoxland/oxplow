@@ -50,6 +50,33 @@ async fn see_also_links_resolve_in_order_without_errors() {
     );
 }
 
+/// A section's `link` opens its page with the host's params of the names
+/// that page declares. A loader's column is never one: a section's rows
+/// are not what its page is about. A param the host lacks is left out, and
+/// a section with no `link` has none.
+#[tokio::test]
+async fn a_section_link_carries_the_params_of_its_page() {
+    let (_dir, svc) = fixture().await;
+    let r = run(&svc, "acme/linked", &[]).await;
+    let links: Vec<(&str, Option<&str>)> = r
+        .tree
+        .children
+        .iter()
+        .map(|c| (c.id.as_str(), c.link.as_deref()))
+        .collect();
+    assert_eq!(
+        links,
+        [
+            (
+                "to-numbers",
+                Some("oxplow:oxplow/page?n=4&page=acme/numbers")
+            ),
+            ("to-picked", Some("oxplow:oxplow/page?page=acme/picked")),
+            ("plain", None),
+        ]
+    );
+}
+
 #[tokio::test]
 async fn loaders_run_in_order_and_later_ones_read_earlier_ones() {
     let (_dir, svc) = fixture().await;
@@ -102,6 +129,65 @@ async fn a_switch_runs_only_the_child_in_view() {
         !r.loaders.contains_key("one"),
         "a loader only the hidden child shows doesn't run"
     );
+}
+
+/// A node's `when` keeps it out of the run while its params say so: the
+/// one shown is the only child, and the hidden one's loader doesn't run.
+/// Blank text is empty.
+#[tokio::test]
+async fn a_node_when_shows_it_only_while_its_params_say() {
+    let (_dir, svc) = fixture().await;
+    let ids =
+        |r: &PageRun| -> Vec<String> { r.tree.children.iter().map(|c| c.id.clone()).collect() };
+    let r = run(&svc, "acme/chosen", &[]).await;
+    assert_eq!(ids(&r), ["every"]);
+    assert!(
+        !r.loaders.contains_key("found"),
+        "the hidden node's loader doesn't run"
+    );
+    let r = run(&svc, "acme/chosen", &[("q", SqlCell::Text("  ".into()))]).await;
+    assert_eq!(ids(&r), ["every"]);
+    let r = run(&svc, "acme/chosen", &[("q", SqlCell::Text("fix".into()))]).await;
+    assert_eq!(ids(&r), ["found"]);
+    assert!(
+        !r.loaders.contains_key("every"),
+        "the hidden node's loader doesn't run"
+    );
+}
+
+/// A custom component says how it sizes (`size:` in `custom_components:`);
+/// the run carries it on each viz and node that shows it, so the page lays
+/// out before the frame loads: `fill` takes the page's height (the viz
+/// fills), `content` (the default) is as tall as what it draws.
+#[tokio::test]
+async fn a_run_carries_each_custom_components_declared_size() {
+    use crate::pages::spec::ComponentSize;
+    let (_dir, svc) = fixture().await;
+    let r = run(&svc, "gamma/sized", &[]).await;
+    let viz = |id: &str| match &r
+        .page
+        .nodes()
+        .into_iter()
+        .find(|n| n.id == id)
+        .unwrap()
+        .kind
+    {
+        crate::pages::schema::NodeKind::Viz { config, .. } => (*config).clone(),
+        _ => panic!("a viz"),
+    };
+    let board = viz("board");
+    assert_eq!(board.sizing, Some(ComponentSize::Fill));
+    assert!(board.fills, "a component that fills makes its viz fill");
+    let chart = viz("chart");
+    assert_eq!(chart.sizing, Some(ComponentSize::Content));
+    assert!(!chart.fills);
+    let node = r.page.nodes().into_iter().find(|n| n.id == "node").unwrap();
+    match &node.kind {
+        crate::pages::schema::NodeKind::Component { sizing, .. } => {
+            assert_eq!(*sizing, ComponentSize::Fill)
+        }
+        _ => panic!("a component node"),
+    }
 }
 
 /// A loader only a choice's `options_from` names feeds the rail's list

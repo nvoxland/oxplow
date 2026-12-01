@@ -3068,10 +3068,10 @@ mod tests {
         snap
     }
 
-    /// A file of the project extension (`.oxplow/extensions/project/`) under
+    /// A file of the project extension (`.oxplow/extensions/oxplow-custom/`) under
     /// `root`, its folder made: where its collectors' scripts live.
     fn project_ext_file(root: &Path, rel: &str) -> std::path::PathBuf {
-        let path = root.join(".oxplow/extensions/project").join(rel);
+        let path = root.join(".oxplow/extensions/oxplow-custom").join(rel);
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         path
     }
@@ -3088,7 +3088,9 @@ mod tests {
         };
         std::fs::write(
             manifest,
-            format!("manifest: 2\nname: project\nintent:\n  purpose: test\n{permissions}{blocks}"),
+            format!(
+                "manifest: 2\nname: oxplow-custom\nintent:\n  purpose: test\n{permissions}{blocks}"
+            ),
         )
         .unwrap();
     }
@@ -3098,7 +3100,7 @@ mod tests {
     fn declare_project_collectors(root: &Path, collectors: &str) {
         let value: serde_yaml::Value = serde_yaml::from_str(collectors).unwrap();
         let (_, errors) = oxplow_config::collectors::parse_collectors(
-            &oxplow_config::collectors::Declarer::own("project"),
+            &oxplow_config::collectors::Declarer::own(oxplow_config::collectors::PROJECT_EXTENSION),
             &value,
             &|_| true,
         );
@@ -3138,7 +3140,7 @@ mod tests {
                 c.query_row(
                     "SELECT (SELECT count(*) FROM metric_capture WHERE producer = 'repo.once'),
                             (SELECT count(*) FROM event_log WHERE type = 'collector.synced'
-                               AND json_extract(payload, '$.collector') = 'project/repo.once')",
+                               AND json_extract(payload, '$.collector') = 'oxplow_custom/repo.once')",
                     [],
                     |r| Ok((r.get(0)?, r.get(1)?)),
                 )
@@ -3905,7 +3907,9 @@ mod tests {
     fn starlark_collector_emits(key: &str, entry_file: &str, facts: Vec<String>) -> FactCollector {
         FactCollector {
             key: key.into(),
-            owner: oxplow_config::collectors::PROJECT_EXTENSION.into(),
+            owner: oxplow_domain::contribution::extension_namespace(
+                oxplow_config::collectors::PROJECT_EXTENSION,
+            ),
             extension: oxplow_config::collectors::PROJECT_EXTENSION.into(),
             path: format!(
                 "{}/{}",
@@ -5421,7 +5425,7 @@ def transform(input):
             .expect("seeded");
         assert_eq!(spec.display_kind, "gauge"); // displayKind defaults to gauge
         assert_eq!(spec.aggregation, "sum");
-        assert_eq!(spec.scope, "oxplow:oxplow/extension?name=project");
+        assert_eq!(spec.scope, "oxplow:oxplow/extension?name=oxplow-custom");
         assert_eq!(spec.source_measure.as_deref(), Some("acme.lines"));
     }
 
@@ -5472,7 +5476,7 @@ def transform(input):
             .await
             .unwrap()
             .expect("measure seeded");
-        assert_eq!(measure.scope, "oxplow:oxplow/extension?name=project");
+        assert_eq!(measure.scope, "oxplow:oxplow/extension?name=oxplow-custom");
         assert_eq!(measure.unit.as_deref(), Some("ms"));
         assert_eq!(measure.temporal_semantics, "non-additive");
 
@@ -5481,7 +5485,7 @@ def transform(input):
             .iter()
             .find(|d| d.key == "acme.endpoint")
             .expect("dimension seeded");
-        assert_eq!(ep.scope, "oxplow:oxplow/extension?name=project");
+        assert_eq!(ep.scope, "oxplow:oxplow/extension?name=oxplow-custom");
         assert_eq!(ep.vocabulary_json.as_deref(), Some("[\"list\",\"get\"]"));
     }
 
@@ -5494,14 +5498,14 @@ def transform(input):
         // Zombies: a project measure + spec that no config declares.
         svc.fact_store
             .upsert_measure(oxplow_db::NewMeasure {
-                scope: "oxplow:oxplow/extension?name=project".into(),
+                scope: "oxplow:oxplow/extension?name=oxplow-custom".into(),
                 ..oxplow_db::NewMeasure::new("repo.zombie", "Zombie")
             })
             .await
             .unwrap();
         let mut spec =
             oxplow_db::NewMetricSpec::base("repo.zombie", "Zombie", "repo.zombie", "sum");
-        spec.scope = "oxplow:oxplow/extension?name=project".into();
+        spec.scope = "oxplow:oxplow/extension?name=oxplow-custom".into();
         svc.fact_store.upsert_spec(spec).await.unwrap();
         // A DECLARED project measure+metric that must survive.
         write_project_extension(
@@ -6058,7 +6062,7 @@ def transform(input):
         assert_eq!(
             svc.metrics
                 .run_collector_by_key(
-                    "project",
+                    "oxplow_custom",
                     "repo.count",
                     None,
                     &RunContext::core(Actor::Human, Mode::External)

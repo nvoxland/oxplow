@@ -63,10 +63,28 @@ test("a form node starts from page_form on the open run and submits with submit_
   const field = (await findByTestId("viz-form-fields-title")) as HTMLInputElement;
   expect(field.value).toBe("Old");
   expect(calls[0]).toEqual(["start", "run-1", "edit"]);
+  // A form reads down one column, never the page's whole width.
+  expect(getByTestId("viz-form").style.maxWidth).toBe("36rem");
   fireEvent.change(field, { target: { value: "New" } });
   fireEvent.click(getByTestId("viz-form-fields-submit"));
   await waitFor(() => expect(calls.some((c) => c[0] === "submit")).toBe(true));
   expect(calls.find((c) => c[0] === "submit")).toEqual(["submit", "run-1", "edit", { uri: "u1", title: "New" }, false]);
+});
+
+// A tab named for what a form gathers ("New branch") has a button named for
+// what it does: the form's `submit`, else the node's title.
+test("a create form node's button is its submit label, else its title", async () => {
+  const { forms } = fakes();
+  const page = fakePage(node.viz("make", "item", { viz: "form", title: "New branch", form: { mode: "create", then: "stay", again: null, submit: "Create Stream" } as never }), {
+    loaders: [decl("item")],
+  });
+  const run = fakeRun(page, { loaders: { item: loader(["uri", "title"], [["u1", "Old"]]) } });
+  const { findByTestId } = render(
+    <PageFormsContext.Provider value={forms}>
+      <PageTree run={run} runId="run-1" />
+    </PageFormsContext.Provider>,
+  );
+  expect((await findByTestId("viz-form-fields-submit")).textContent).toBe("Create Stream");
 });
 
 test("a form node's draft survives the run being read again", async () => {
@@ -103,7 +121,7 @@ test("a node's form action opens from page_action_form and submits through run_p
       </PageFormsContext.Provider>
     </PageActionContext.Provider>,
   );
-  fireEvent.contextMenu(getByTestId("viz-row-0"));
+  fireEvent.click(getByTestId("viz-row-menu-0"));
   fireEvent.click(getByTestId("menu-item-viz-action-retitle"));
   const field = (await findByTestId("viz-action-form-fields-title")) as HTMLInputElement;
   expect(calls[0]).toEqual(["actionStart", "run-1", "items", "retitle", { id: "a", title: "Alpha" }]);

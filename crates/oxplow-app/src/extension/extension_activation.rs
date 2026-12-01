@@ -899,8 +899,9 @@ impl ExtensionActivation {
             }
         };
         retired.finish().await;
-        // The file kinds this activation wrote: what a corpus leaves out.
-        crate::extension::language_set::refresh_excluded(&svc).await;
+        // The file kinds this activation wrote: what is tracked, and what a
+        // corpus leaves out.
+        crate::extension::language_set::refresh_file_kinds(&svc).await;
         if offer_stale.load(std::sync::atomic::Ordering::SeqCst) {
             self.request();
         }

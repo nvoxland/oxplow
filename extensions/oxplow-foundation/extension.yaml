@@ -109,9 +109,9 @@ intent:
     - name: recent-commits-lists-the-latest-first
       input: { page: recent-commits }
       expect: the latest commits, newest first, cut to the limit
-    - name: file-history-lists-the-commits-that-touched-a-file
-      input: { page: file-history }
-      expect: the commits that touched a file, newest first
+    - name: git-history-narrowed-to-a-file-lists-the-commits-that-touched-it
+      input: { page: git-history, params: { path: src/lib.rs } }
+      expect: the commits that touched a file, newest first, with its lines added and removed in each
     - name: the-command-page-says-what-a-command-needs-and-whether-it-asks-first
       input: { page: command, params: { uri: "oxplow:oxplow/command?command=oxplow.agent.draft" } }
       expect: a command's permission, whether it asks first and can be undone, and where it is declared
@@ -462,6 +462,40 @@ advisories:
                      WHERE f.stream_id = :stream_id AND f.storage <> 'deleted'
                        AND lower(f.path) LIKE '%.' || e.value)
       GROUP BY l.extension
+  # A turn changed many files under one folder that none of its tool calls
+  # named (a build wrote them), and no other turn ran on the stream while they
+  # changed (`sole`): the agent is told once per folder to mark it
+  # generated, so oxplow stops tracking it. The folder is the deepest that
+  # holds all of them under their top-level folder.
+  - id: churn-is-generated
+    on: turn-end
+    once_per: row
+    query: |
+      WITH RECURSIVE
+      loose AS (
+        SELECT path FROM v_turn_file
+        WHERE turn_id = :turn_id AND claim IS NULL AND confidence = 'sole'
+          AND instr(path, '/') > 0
+      ),
+      dirs(path, dir, rest) AS (
+        SELECT path, substr(path, 1, instr(path, '/') - 1), substr(path, instr(path, '/') + 1) FROM loose
+        UNION ALL
+        SELECT path, dir || '/' || substr(rest, 1, instr(rest, '/') - 1), substr(rest, instr(rest, '/') + 1)
+        FROM dirs WHERE instr(rest, '/') > 0
+      ),
+      counted AS (SELECT dir, count(*) AS n FROM dirs GROUP BY dir),
+      top AS (SELECT dir, n FROM counted WHERE instr(dir, '/') = 0 AND n >= 20),
+      folder AS (
+        SELECT t.n,
+               (SELECT c.dir FROM counted c
+                 WHERE c.n = t.n AND (c.dir = t.dir OR substr(c.dir, 1, length(t.dir) + 1) = t.dir || '/')
+                 ORDER BY length(c.dir) DESC LIMIT 1) AS dir
+        FROM top t
+      )
+      SELECT dir AS key,
+             n || ' files under `' || dir || '` changed this turn without your edits. If it is build output, mark it generated so oxplow stops tracking it: `oxplow.file.mark_generated { glob: "' || dir || '/**" }`.' AS message
+      FROM folder
+      ORDER BY dir
 panels:
   # The left nav's Go To, beside the Go To page its header opens: the
   # thread's bookmarks, recent or most visited pages, one kind at a time
@@ -707,6 +741,11 @@ resources:
     title: display_name
     searchable: search_agent_session
     icon: terminal
+  - name: agent_conversation
+    description: "A coding agent's saved conversation, kept by its harness: started in oxplow or outside it."
+    label: Agent conversation
+    params: { harness: { required: true, pattern: '^[a-z][a-z0-9_-]*$' }, id: { required: true, pattern: '^[!-~]+$' } }
+    icon: message-square
   - name: terminal
     description: "A terminal running in a stream's checkout."
     label: Terminal
@@ -1043,6 +1082,29 @@ commands:
     scope: ai.test
     op: test_provider
     example: {"id": "anthropic", "model": "claude-haiku-5-5"}
+  # host.manage — the host's devices (the Devices page; it reads
+  # v_host_device and v_host_settings); a person's only.
+  - name: host.pair
+    summary: "Pair the device that shows this code: a new device opens this computer's address and shows one. A person's only."
+    scope: host.manage
+    op: pair
+    example: {"code": "ABCD-EFGH"}
+  - name: host.rename_device
+    summary: "Rename a paired device. A person's only."
+    scope: host.manage
+    op: rename_device
+    example: {"id": "dev-1", "name": "Kitchen tablet"}
+  - name: host.remove_device
+    summary: "Remove a paired device: its token stops working and it is disconnected at once. A person's only."
+    scope: host.manage
+    op: remove_device
+    confirm: destructive
+    example: {"id": "dev-1"}
+  - name: host.set_settings
+    summary: "Whether and how other devices reach this computer: allowed, the address (one of its private IPs), the port (none: 7400), names a device may use, and a certificate of your own. Applies at the next start. A person's only."
+    scope: host.manage
+    op: set_settings
+    example: {"allow_other_devices": true, "address": "192.168.1.20", "names": ["studio.local"]}
   # bookmarks.write — the person's navigation.
   - name: bookmark.set
     summary: "Bookmark a page at a visibility scope (`thread`, `stream` or `project`), moving it there if it's bookmarked at another."
@@ -1160,10 +1222,10 @@ commands:
     op: set
     example: {"key": "oxplow.metrics.retentionDays", "value": 30, "level": "project"}
   - name: file.mark_generated
-    summary: "Mark a file or folder (by the name the project's `generated` list holds it by: `target`, `dist`, `*.min.js`) as generated, or with `generated: false` take the mark off. Writes `oxplow.generated.exclude` in .oxplow/project.yaml (logged as config.changed, undoable); snapshots and change views leave marked paths out."
+    summary: "Mark what a repo-relative glob names (`site/out/**`, `**/dist/**`, `**/*.min.js`) as generated, or with `generated: false` take the mark off. Adds a `generated` rule to `oxplow.files.kinds` in .oxplow/project.yaml (logged as config.changed, undoable); a generated file is not tracked: no snapshot, tree or change view has it."
     scope: config.write
     op: mark_generated
-    example: {"entry": "dist"}
+    example: {"glob": "site/out/**"}
   - name: capability.choose
     summary: "Choose a capability implementation at an explicit local, project or global level through the scalar oxplow.activeProviders.<capability> setting. Omit provider to remove that capability choice at the chosen level."
     scope: config.write
@@ -1523,7 +1585,7 @@ commands:
     tool: find_page
     example: {"question": "which tests failed this week"}
   - name: page.show
-    summary: "Show the person a page beside the conversation. Give `page` (`<extension>/<slug>`, from `oxplow.page.find`) with `params`, or `spec`: a page of your own as YAML (`title`, `loaders:` with sql / rows / page loaders, `view:` with table, list, chart, tree, number or markdown nodes; it only reads) — kept as a page file on `oxplow:temp` (`oxplow:oxplow/page?page=temp/<id>`) the person can save as a knowledge page or as a page. It opens as a tab of your thread when their window is open (`opened`), and returns the page's text so you can keep your prose short."
+    summary: "Show the person a page beside the conversation. Give `page` (`<extension>/<slug>`, from `oxplow.page.find`) with `params`, or `spec`: a page of your own as YAML (`title`, `loaders:` with sql / rows / page loaders, `view:` with table, list, chart, tree, number or markdown nodes; it only reads) — kept as a page file on `oxplow:temp` (`oxplow:oxplow/page?page=temp/<id>`) the person can save as a knowledge page or as a page. It opens as a tab of your thread when their window is open (`opened`), and returns the page's text so you can keep your prose short. `client` names the device to open it on: its id (`dev-…`, as `oxplow_list_tabs` shows `device`) or a connected device's name; without it, the window the person used last. A device that is not connected, named by id, gets the tab when it next connects (`queued: true`)."
     scope: pages.show
     op: show
     tool: show_page
@@ -1645,7 +1707,7 @@ commands:
     example: {"uri": "oxplow:oxplow/knowledge?id=architecture&store=oxwiki", "path": "src/app/main.py"}
   # search.read
   - name: search.find
-    summary: "Site-wide BM25 search across every searchable resource (`v_resource.searchable`: tasks, knowledge pages, an extension's) and file contents. Tokens match as stemmed prefixes. `stream_id` scopes file/stream-bound hits to one worktree (knowledge pages etc. always included); omit it to search everything. `resources` optionally restricts to some of those (`oxplow/knowledge`), or `oxplow/file`. Each hit names the `uri` it found and its `resource` (read it with `oxplow_read`, show it with `oxplow_navigate`); best first."
+    summary: "Site-wide search across every searchable resource (`v_resource.searchable`: tasks, knowledge pages, pages, commands, an extension's) and a stream's files, by name and by contents, ranked on one scale: a hit whose name is the query or starts with it first, then one whose name or title holds each word, then one whose body does (BM25). Each hit's `tier` says which (0 exact … 5 body only). Only files belong to a stream: `stream_id` keeps that worktree's files, and every other hit is found whatever stream it is in; omit it for every stream's files. `resources` optionally restricts to some of those (`oxplow/knowledge`), or `oxplow/file`. Each hit names the `uri` it found and its `resource` (read it with `oxplow_read`, show it with `oxplow_navigate`); best first."
     scope: search.read
     op: search
     tool: search
@@ -1905,7 +1967,7 @@ commands:
     op: copy_text
     example: {"text": "https://github.com/acme/app/blob/abc1234/src/main.rs"}
   - name: window.navigate
-    summary: "Take the person to a uri: opens and focuses its page (a file's editor, a task, request, knowledge page, directory or `oxplow:oxplow/page?page=<route>`), or selects a `stream:` / `thread:`. `stream` switches to that stream first. Changes what the person sees. Returns `{ opened, stream }`."
+    summary: "Take the person to a uri: opens and focuses its page (a file's editor, a task, request, knowledge page, directory or `oxplow:oxplow/page?page=<route>`), or selects a `stream:` / `thread:`. `stream` switches to that stream first. Changes what the person sees. `client` names the device to show it on: its id (`dev-…`, as `oxplow_list_tabs` shows `device`) or a connected device's name; without it, the window the person used last. A device that is not connected, named by id, gets the page as a tab of your thread when it next connects (`{ queued: true, device }`). Returns `{ opened, stream }`."
     scope: window.show
     op: navigate
     example: {"uri": "oxplow:oxplow/file?path=src/auth.rs"}

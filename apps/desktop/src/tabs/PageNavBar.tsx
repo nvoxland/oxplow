@@ -1,7 +1,6 @@
 import type { OpenWithProps } from "./pageMenuItems.js";
-import type { MenuPosition } from "../menu.js";
 import { PageModes } from "./PageModes.js";
-import type { MutableRefObject, ReactNode } from "react";
+import type { ReactNode } from "react";
 import { useEffect, useRef, useState } from "react";
 import type { AskTarget } from "../components/Prompts/askTarget.js";
 import type { PagePin } from "../pages/PagePinMenu.js";
@@ -90,8 +89,6 @@ export interface PageNavBarProps {
   openWith?: OpenWithProps;
   /** The page's "See also" links, listed in the ☰. */
   seeAlso?: { links: ReadonlyArray<{ title: string; uri: string; description?: string | null }>; open(uri: string): void };
-  /** The ☰'s opener, for the chrome's right-click on the body (`PageMenu`). */
-  menuOpenAtRef?: MutableRefObject<((position: MenuPosition) => void) | null>;
 }
 
 /**
@@ -120,7 +117,6 @@ export function PageNavBar({
   ask,
   openWith,
   seeAlso,
-  menuOpenAtRef,
 }: PageNavBarProps) {
   const [scopeOpen, setScopeOpen] = useState(false);
   const [siblingListOpen, setSiblingListOpen] = useState(false);
@@ -151,6 +147,9 @@ export function PageNavBar({
       data-testid="page-nav-bar"
       style={{
         display: "flex",
+        // On a narrow screen the buttons that don't fit go to a second line
+        // rather than squeezing the title to nothing.
+        flexWrap: "wrap",
         alignItems: "center",
         gap: 8,
         padding: "6px 12px",
@@ -231,7 +230,7 @@ export function PageNavBar({
                     background: "transparent",
                     padding: "2px 4px",
                     marginLeft: 2,
-                    fontSize: 11,
+                    fontSize: "var(--text-xs)",
                     color: "var(--text-secondary)",
                     fontVariantNumeric: "tabular-nums",
                     cursor: "pointer",
@@ -266,7 +265,7 @@ export function PageNavBar({
                       <div
                         style={{
                           padding: "4px 8px 6px",
-                          fontSize: 10,
+                          fontSize: "var(--text-xs)",
                           textTransform: "uppercase",
                           letterSpacing: 0.4,
                           color: "var(--text-secondary)",
@@ -308,7 +307,7 @@ export function PageNavBar({
                               flexShrink: 0,
                               width: 28,
                               color: "var(--text-secondary)",
-                              fontSize: 11,
+                              fontSize: "var(--text-xs)",
                               textAlign: "right",
                             }}
                           >
@@ -335,7 +334,7 @@ export function PageNavBar({
                 data-testid="page-nav-sibling-indicator"
                 title={siblings.indicatorTitle}
                 style={{
-                  fontSize: 11,
+                  fontSize: "var(--text-xs)",
                   color: "var(--text-secondary)",
                   marginLeft: 2,
                   fontVariantNumeric: "tabular-nums",
@@ -355,7 +354,7 @@ export function PageNavBar({
             display: "flex",
             alignItems: titleIcon ? "center" : "baseline",
             gap: 8,
-            flex: 1,
+            flex: "1 1 120px",
             minWidth: 0,
             paddingLeft: 6,
           }}
@@ -444,7 +443,7 @@ export function PageNavBar({
                   Bookmarked at other values: update that bookmark
                 </button>
               ) : null}
-              <div style={{ padding: "4px 6px", fontSize: 11, color: "var(--muted)" }} data-testid="page-nav-bookmark-heading">
+              <div style={{ padding: "4px 6px", fontSize: "var(--text-xs)", color: "var(--muted)" }} data-testid="page-nav-bookmark-heading">
                 Bookmark for:
               </div>
               {VISIBILITY_SCOPES.map((scope) => {
@@ -490,7 +489,6 @@ export function PageNavBar({
         backlinks={backlinks}
         outbound={outbound}
         pin={pin}
-        openAtRef={menuOpenAtRef}
         // The ☰ is the bar's edge, not one more button: no box around it.
         buttonStyle={{ ...navButtonStyle(true), borderColor: "transparent" }}
       />
@@ -510,10 +508,10 @@ function navButtonStyle(enabled: boolean): React.CSSProperties {
     cursor: enabled ? "pointer" : "default",
     opacity: enabled ? 1 : 0.4,
     fontSize: "var(--text-sm)",
-    minWidth: 28,
+    minWidth: "var(--control-height)",
     // One height for every control in the bar, its glyph, icon or label
     // centered: a text button and an icon-only one line up.
-    height: 28,
+    height: "var(--control-height)",
     boxSizing: "border-box",
     display: "inline-flex",
     alignItems: "center",

@@ -11,24 +11,13 @@ use oxplow_fs_watch::WorkspaceFilter;
 
 use crate::error::IpcError;
 
-/// Build a `WorkspaceFilter` from the project's currently-live
-/// `generated` config. Used by the snapshot-list IPCs so that paths
-/// matching the user's current ignore list are stripped from the
-/// returned list — even if those paths were captured under an older
-/// config (or before they were marked generated). The capture
-/// pipeline already filters going forward via this same struct; this
-/// is the read-side complement.
+/// The project's filter as it is now. Used by the snapshot-list IPCs so that
+/// paths now out (marked generated since) are stripped from the returned
+/// list, even if they were captured before. The capture pipeline already
+/// filters going forward with the same filter; this is the read-side
+/// complement.
 fn current_filter(svc: &Services) -> WorkspaceFilter {
-    let cfg = svc.config.read();
-    cfg.as_ref()
-        .map(|c| {
-            WorkspaceFilter::for_project(
-                &svc.layout.project_dir,
-                &c.generated.exclude,
-                &c.generated.include,
-            )
-        })
-        .unwrap_or_default()
+    WorkspaceFilter::for_project(&svc.layout.project_dir, &svc.generated)
 }
 
 /// The stream's snapshot operation log, newest first: every take — a new

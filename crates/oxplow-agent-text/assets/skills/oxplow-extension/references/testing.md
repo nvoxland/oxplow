@@ -92,7 +92,7 @@ dataset the SQL reads and the command it runs. Prefer `answers:` on pages.
 | page | `{ page: <slug \| ext/slug>, params? }` | `{ loaders?, nodes?, text?, alert?, badge?, label?, inactive?, actions?, see_also? }` |
 | part | `{ part: <slug \| ext/slug>, params? }` | `{ loaders?, nodes?, text?, alert?, badge?, label?, inactive?, actions?, see_also? }` |
 | query | `{ query: <slug \| ext/slug>, params? } or { query: <page>#<loader>, params? } (any page file's loader)` | `{ rows, columns? }` |
-| panel | `{ panel: <id \| ext/id>, thread?, stream?, choices? } (the panel run whole, as the rail shows it)` | `{ body?, collapsed?, count_page?, badge? (each a part's run, as a page's expect), count?, alert?, choices?, text? }` |
+| panel | `{ panel: <id \| ext/id>, thread?, stream?, device?, choices? } (the panel run whole, as the rail shows it)` | `{ body?, collapsed?, count_page?, badge? (each a part's run, as a page's expect), count?, alert?, choices?, text? }` |
 | form | `{ form: <page \| part>, node?, params? }` | `{ values?, fixed?, fields? }` |
 | job | `{ job: <id>, intentKey, request, cancel?, setup?, rows? }` | `{ state, result?, text?, toolCalls?, output?, effects?, commands?, pages? }` |
 | component | `{ component: <id>, invokes?: [{ command, input? } \| { point, context?, command? }] }` | `{ invokes: [{ ok, result? } \| { ok: false, refused }] }` |
@@ -138,7 +138,7 @@ dataset the SQL reads and the command it runs. Prefer `answers:` on pages.
      `view: { stream: str1, thread: thr1 }` runs it from that stream and
      thread; with none, it runs from the project's first stream, so a page
      that declares `stream_id` gets it without a param.
-   - a panel: `when: { panel: <id | ext/id>, thread?, stream?, choices? }`
+   - a panel: `when: { panel: <id | ext/id>, thread?, stream?, device?, choices? }`
      runs the panel whole, as the rail shows it: its `body`, `collapsed`,
      `count` and `badge` parts, each from the view `thread` / `stream` name
      (default: the project's first stream, its first thread), every part
@@ -180,14 +180,15 @@ dataset the SQL reads and the command it runs. Prefer `answers:` on pages.
      <nav-bar action id>`, `view_params` (the view params a component sets, and
      these, are the page's params for its next run, as the app's tab does), `given`, `confirm: false`, `form: {
      submit: {..} }`, and `expect: { visible, count, text, title, actions,
-     view_params, invoked, navigated, confirmed, forms, shown }` (waited for,
+     view_params, invoked, navigated, confirmed, forms, shown, revealed: [{ top, bottom }] }` (waited for,
      5 s). It drives the page's first component, or `node: <id>`; a
      component inside an embed, a slot mount or a replacement is
      `node: <embed node>/<node>` (or the first found when the page has
      none of its own). It needs the app (`OXPLOW_SHELL`, or the `oxplow` beside
      `$OXPLOW_BIN`); without it, or while the display is locked or asleep
      (the app's window draws nothing then), the report warns that the
-     `ui` steps, and the steps after them, didn't run. With `--require-ui` (CI's run) that is an
+     `ui` steps, and the steps after them, didn't run, with what the
+     window and its page said about why. With `--require-ui` (CI's run) that is an
      error, not a warning, so a run that can't draw fails.
      Write the `ui` fixture first, then the component. A step can also act as a person would: `{ press: {
      action, node?, row?: { uri: $t.uri }, input?, option? } }` presses one of the
@@ -211,18 +212,19 @@ dataset the SQL reads and the command it runs. Prefer `answers:` on pages.
      happens around it, made through the API core makes it with:
      `{ observe: { turn: { prompt?, during?: [{ command, input?, as? }],
      tools?: [{ name, kind, paths?, command?, detail?, ok?, exit_code? }],
-     write?: { path, body }, answer?, compactions?: n,
+     write?: { path, body } | [{ path, body }], answer?, compactions?: n,
      context?: { tokens, window? } } } }` — one turn on the thread, as its
      harness's hooks report it: the prompt, the commands made `during` it
      (a task started mid-turn), each tool call (a finished call; a shell
-     test command also records a test run), the file the turn wrote (with a
+     test command also records a test run), the files the turn wrote (with a
      snapshot before and after, so the turn's checkpoint says `changed`) and
      the turn's end with the agent's last message. Read the result with
      `when: { sql }` (`v_tool_call`, `v_agent_turn`, `v_request`, …).
      Other kinds: `{ observe: { event: { type, payload, … } } }` (an event
-     oxplow logs on its own, your effects reacting), `{ observe: { evidence:
-     { request, observations: [{ kind, metric_value?, payload? }] } } }` (a
-     request's `test-run` and `diff-coverage` evidence) and `{ observe: {
+     oxplow logs on its own, your effects reacting), `{ observe: { analysis:
+     { turn, findings?: [{ path, line?, column?, severity, rule?, message }] } } }`
+     (an analyzer run in the turn, recorded as a real run with a parsed report
+     is: its request's static-analysis observation is the latest run's) and `{ observe: {
      commit: { sha, at?, subject, files?: [{ path, status?, additions?,
      deletions?, blob? }] } } }` (a commit the git indexer read, `at` now
      when absent; a file's `blob` is the git blob id it holds, and links the
@@ -239,11 +241,15 @@ dataset the SQL reads and the command it runs. Prefer `answers:` on pages.
      status }], asserted_failed? } } }` (a test run: a
      capture with a fact per case) and `{ observe: { snapshot: { trigger?,
      elapsed_ms?, budget_ms?, files?: [{ path, hash, blob?, body? }] } } }` (one take in
-     the stream's snapshot log; its parent is the take before it,
+     the stream's snapshot log; a file with a `body` is read by the symbol
+     index as at boot, so `v_symbol` and a loader's `anchors:` see its
+     definitions, and a later snapshot of the file restates them; its parent is the take before it,
      `{ observe: { diagnostics: { path, items: [{ severity, message, line?,
      col? }] } } }` (what a language server reported for a file),
      `{ observe: { symbols: { path, items: [{ name, kind, container?, line? }] } } }`
-     (the definitions the index read from it), `{ observe: { run: { extension,
+     (the definitions the index read from it, standing for the file as it
+     is then: a later `snapshot` of that path replaces them, so with a
+     language pack prefer a `snapshot` file with a `body`), `{ observe: { run: { extension,
      contribution, kind?, version?, outcome?, error?, days_ago?, wall_ms?,
      cpu_ms?, peak_bytes?, ai_calls?, scopes?, decisions?, live?, caused_by? } } }`
      (a contribution run, left unfinished with `live: true`; `caused_by:

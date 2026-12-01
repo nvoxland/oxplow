@@ -11,7 +11,8 @@ use serde::{Deserialize, Serialize};
 use specta::Type;
 
 use oxplow_domain::{
-    diff_trees, DomainError, FileChange, PageVisitId, StreamId, ThreadId, Timestamp, UsageEventId,
+    diff_trees, DeviceId, DomainError, FileChange, PageVisitId, StreamId, ThreadId, Timestamp,
+    UsageEventId,
 };
 
 use crate::database::Database;
@@ -19,7 +20,10 @@ use crate::database::{string_to_ts, ts_to_string};
 use crate::event_log_store::append_tx;
 use crate::page_ref_projections::finding_edges;
 use crate::snapshot_tree::{identities, manifest_hash, ContentHasher, SnapshotTree, TreeEntry};
-use oxplow_domain::events::schema::{SnapshotTaken, SnapshotTakenV3, VcsHeadMoved, VcsHeadMovedV3};
+use oxplow_domain::events::schema::{
+    SnapshotTaken, SnapshotTakenV3, StreamHeadTreeChanged, StreamHeadTreeChangedV1, VcsHeadMoved,
+    VcsHeadMovedV3,
+};
 use oxplow_domain::events::{Anchors, Envelope};
 use oxplow_domain::snapshot::SnapshotTrigger;
 use oxplow_domain::uri::build::{commit_uri, snapshot_uri, stream_uri};
@@ -55,34 +59,44 @@ impl SqlitePageVisitStore {
 #[async_trait]
 pub trait PageVisitStore: Send + Sync {
     /// A visit starts when its page is shown; its length is unknown until
-    /// it ends (`finish`), so `duration_ms` starts NULL.
+    /// it ends (`finish`), so `duration_ms` starts NULL. `device` is the
+    /// device it was opened on (none: a visit no device owns).
     async fn record(
         &self,
         page_kind: &str,
         page_id: &str,
         label: Option<&str>,
         thread_id: Option<&str>,
+        device: Option<&DeviceId>,
     ) -> Result<PageVisit, DomainError>;
     /// The visit (`pv12`) ended after `duration_ms` of being shown.
     async fn finish(&self, id: &str, duration_ms: i64) -> Result<(), DomainError>;
     /// Recent visits, optionally scoped to one thread. `None` returns
-    /// every visit across threads (the global view).
+    /// every visit across threads (the global view). With a `device`, the
+    /// visits made on it and the ones no device owns (from before devices);
+    /// with none, every device's.
     async fn list_recent(
         &self,
         limit: usize,
         thread_id: Option<&str>,
+        device: Option<&DeviceId>,
     ) -> Result<Vec<PageVisit>, DomainError>;
     /// Top visited (kind, id) tuples by visit count, optionally scoped to
-    /// one thread.
+    /// one thread, and to a `device` as `list_recent` is.
     async fn list_top(
         &self,
         limit: usize,
         thread_id: Option<&str>,
+        device: Option<&DeviceId>,
     ) -> Result<Vec<(String, String, i64)>, DomainError>;
     async fn forget_page(&self, page_kind: &str, page_id: &str) -> Result<(), DomainError>;
     /// Distinct (page_kind, page_id) tuples ordered by most recent visit
     /// — drives the "frequent" rail.
-    async fn list_frequent(&self, limit: usize) -> Result<Vec<PageVisit>, DomainError>;
+    async fn list_frequent(
+        &self,
+        limit: usize,
+        device: Option<&DeviceId>,
+    ) -> Result<Vec<PageVisit>, DomainError>;
 }
 
 #[async_trait]
@@ -93,7 +107,9 @@ impl PageVisitStore for SqlitePageVisitStore {
         page_id: &str,
         label: Option<&str>,
         thread_id: Option<&str>,
+        device: Option<&DeviceId>,
     ) -> Result<PageVisit, DomainError> {
+        let device = device.map(|d| d.as_str().to_string());
         let page_kind = page_kind.to_string();
         let page_id = page_id.to_string();
         let label = label.map(|s| s.to_string());
@@ -108,9 +124,16 @@ impl PageVisitStore for SqlitePageVisitStore {
                     .and_then(ThreadId::try_from_str)
                     .map(|t| t.value());
                 conn.execute(
-                    "INSERT INTO page_visit (page_kind, page_id, label, visited_at, thread_id)
-                     VALUES (?1, ?2, ?3, ?4, ?5)",
-                    params![page_kind, page_id, label, ts_to_string(now), thread_id_val],
+                    "INSERT INTO page_visit (page_kind, page_id, label, visited_at, thread_id, device_id)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                    params![
+                        page_kind,
+                        page_id,
+                        label,
+                        ts_to_string(now),
+                        thread_id_val,
+                        device
+                    ],
                 )?;
                 let id = PageVisitId::new(conn.last_insert_rowid()).to_string();
                 Ok(PageVisit {
@@ -144,8 +167,10 @@ impl PageVisitStore for SqlitePageVisitStore {
         &self,
         limit: usize,
         thread_id: Option<&str>,
+        device: Option<&DeviceId>,
     ) -> Result<Vec<PageVisit>, DomainError> {
         let thread_id = thread_id.map(|s| s.to_string());
+        let device = device.map(|d| d.as_str().to_string());
         self.db
             .call(move |conn| {
                 let mut stmt = if thread_id.is_some() {
@@ -153,12 +178,14 @@ impl PageVisitStore for SqlitePageVisitStore {
                         "SELECT id, page_kind, page_id, label, visited_at, duration_ms, thread_id
                          FROM page_visit
                          WHERE thread_id = ?2
+                           AND (?3 IS NULL OR device_id IS NULL OR device_id = ?3)
                          ORDER BY visited_at DESC LIMIT ?1",
                     )?
                 } else {
                     conn.prepare(
                         "SELECT id, page_kind, page_id, label, visited_at, duration_ms, thread_id
                          FROM page_visit
+                         WHERE (?2 IS NULL OR device_id IS NULL OR device_id = ?2)
                          ORDER BY visited_at DESC LIMIT ?1",
                     )?
                 };
@@ -195,12 +222,13 @@ impl PageVisitStore for SqlitePageVisitStore {
                     .map(|t| t.value())
                 {
                     let rows: rusqlite::Result<Vec<_>> = stmt
-                        .query_map(params![limit as i64, tid], map_row)?
+                        .query_map(params![limit as i64, tid, device], map_row)?
                         .collect();
                     rows
                 } else {
-                    let rows: rusqlite::Result<Vec<_>> =
-                        stmt.query_map(params![limit as i64], map_row)?.collect();
+                    let rows: rusqlite::Result<Vec<_>> = stmt
+                        .query_map(params![limit as i64, device], map_row)?
+                        .collect();
                     rows
                 }
             })
@@ -211,8 +239,10 @@ impl PageVisitStore for SqlitePageVisitStore {
         &self,
         limit: usize,
         thread_id: Option<&str>,
+        device: Option<&DeviceId>,
     ) -> Result<Vec<(String, String, i64)>, DomainError> {
         let thread_id = thread_id.map(|s| s.to_string());
+        let device = device.map(|d| d.as_str().to_string());
         self.db
             .call(move |conn| {
                 let map_row = |row: &rusqlite::Row<'_>| {
@@ -231,24 +261,27 @@ impl PageVisitStore for SqlitePageVisitStore {
                         "SELECT page_kind, page_id, COUNT(*) AS visits
                          FROM page_visit
                          WHERE thread_id = ?2
+                           AND (?3 IS NULL OR device_id IS NULL OR device_id = ?3)
                          GROUP BY page_kind, page_id
                          ORDER BY visits DESC
                          LIMIT ?1",
                     )?;
                     let rows: rusqlite::Result<Vec<_>> = stmt
-                        .query_map(params![limit as i64, tid], map_row)?
+                        .query_map(params![limit as i64, tid, device], map_row)?
                         .collect();
                     rows
                 } else {
                     let mut stmt = conn.prepare(
                         "SELECT page_kind, page_id, COUNT(*) AS visits
                          FROM page_visit
+                         WHERE (?2 IS NULL OR device_id IS NULL OR device_id = ?2)
                          GROUP BY page_kind, page_id
                          ORDER BY visits DESC
                          LIMIT ?1",
                     )?;
-                    let rows: rusqlite::Result<Vec<_>> =
-                        stmt.query_map(params![limit as i64], map_row)?.collect();
+                    let rows: rusqlite::Result<Vec<_>> = stmt
+                        .query_map(params![limit as i64, device], map_row)?
+                        .collect();
                     rows
                 }
             })
@@ -269,25 +302,33 @@ impl PageVisitStore for SqlitePageVisitStore {
             .await
     }
 
-    async fn list_frequent(&self, limit: usize) -> Result<Vec<PageVisit>, DomainError> {
+    async fn list_frequent(
+        &self,
+        limit: usize,
+        device: Option<&DeviceId>,
+    ) -> Result<Vec<PageVisit>, DomainError> {
+        let device = device.map(|d| d.as_str().to_string());
         self.db
             .call(move |conn| {
                 // Most-recent visit per page, ordered by visit count desc.
                 let mut stmt = conn.prepare(
                     "SELECT id, page_kind, page_id, label, visited_at, duration_ms, thread_id
                      FROM page_visit pv
-                     WHERE id = (
+                     WHERE (?2 IS NULL OR device_id IS NULL OR device_id = ?2)
+                       AND id = (
                          SELECT id FROM page_visit pv2
                          WHERE pv2.page_kind = pv.page_kind AND pv2.page_id = pv.page_id
+                           AND (?2 IS NULL OR pv2.device_id IS NULL OR pv2.device_id = ?2)
                          ORDER BY visited_at DESC LIMIT 1
                      )
                      ORDER BY (
                          SELECT COUNT(*) FROM page_visit pv3
                          WHERE pv3.page_kind = pv.page_kind AND pv3.page_id = pv.page_id
+                           AND (?2 IS NULL OR pv3.device_id IS NULL OR pv3.device_id = ?2)
                      ) DESC
                      LIMIT ?1",
                 )?;
-                let rows = stmt.query_map(params![limit as i64], |row| {
+                let rows = stmt.query_map(params![limit as i64, device], |row| {
                     let id = PageVisitId::new(row.get::<_, i64>(0)?).to_string();
                     let page_kind: String = row.get(1)?;
                     let page_id: String = row.get(2)?;
@@ -877,18 +918,25 @@ pub struct LatestStat {
     pub content_hash: Option<String>,
 }
 
+/// A path of a stream's HEAD part and the git object HEAD has there with
+/// its content hash (when known), or `None` for a path HEAD no longer has
+/// ([`SqliteSnapshotStore::set_head_tree`]).
+pub type HeadChange = (String, Option<(String, Option<String>)>);
+
 /// Paths bound per statement by [`SqliteSnapshotStore::latest_stat_for_paths`]
 /// (SQLite's variable limit is 999 in old builds, 32766 in new).
 const LATEST_STAT_BIND_CHUNK: usize = 500;
 
-/// The latest row (by id) of each path, for one stream (`?1`) and a
-/// condition on `s.path`. Both the outer row and the inner `MAX(id)` seek
-/// `idx_file_snapshot_stream_path`.
-const LATEST_STAT_SELECT: &str =
-    "SELECT s.path, s.blob_hash, s.size_bytes, s.mtime_ms, s.storage, s.content_hash
-     FROM file_snapshot s WHERE s.stream_id = ?1 AND";
-const LATEST_STAT_IS_LATEST: &str = "AND s.id = (SELECT MAX(i.id) FROM file_snapshot i
-       WHERE i.stream_id = s.stream_id AND i.path = s.path)";
+/// Each path's file in one stream (`?1`), read from `stream_file` so the
+/// cost follows the paths asked for, not the history: the log's latest row
+/// of the path, else the object its HEAD has there (a worktree stream
+/// records only what changed in it). Seeks the primary key.
+const LATEST_STAT_SELECT: &str = "SELECT s.path,
+            CASE WHEN s.file_snapshot_id IS NOT NULL THEN s.blob_hash ELSE s.head_oid END,
+            coalesce(s.size_bytes, 0), s.mtime_ms,
+            CASE WHEN s.file_snapshot_id IS NOT NULL THEN s.storage ELSE 'git' END,
+            CASE WHEN s.file_snapshot_id IS NOT NULL THEN s.content_hash ELSE s.head_content_hash END
+     FROM stream_file s WHERE s.stream_id = ?1";
 
 /// `?1` the stream, `?2..` the `n` paths.
 fn latest_stat_for_paths_sql(n: usize) -> String {
@@ -896,15 +944,13 @@ fn latest_stat_for_paths_sql(n: usize) -> String {
         .map(|i| format!("?{}", i + 2))
         .collect::<Vec<_>>()
         .join(",");
-    format!("{LATEST_STAT_SELECT} s.path IN ({marks}) {LATEST_STAT_IS_LATEST}")
+    format!("{LATEST_STAT_SELECT} AND s.path IN ({marks})")
 }
 
 /// `?1` the stream, `?2` the first path, `?3` the first path past the range.
-const LATEST_STAT_UNDER_SQL: &str =
-    "SELECT s.path, s.blob_hash, s.size_bytes, s.mtime_ms, s.storage, s.content_hash
-     FROM file_snapshot s WHERE s.stream_id = ?1 AND s.path >= ?2 AND s.path < ?3
-       AND s.id = (SELECT MAX(i.id) FROM file_snapshot i
-         WHERE i.stream_id = s.stream_id AND i.path = s.path)";
+fn latest_stat_under_sql() -> String {
+    format!("{LATEST_STAT_SELECT} AND s.path >= ?2 AND s.path < ?3")
+}
 
 /// A [`LatestStat`] row, as the lookups above select it.
 fn latest_stat_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<(String, LatestStat)> {
@@ -1291,10 +1337,32 @@ fn record_take_tx(
                 .flatten(),
             None => None,
         };
+        // A tombstone of a file the stream has from its HEAD part changes
+        // its current tree, though not its log's (a worktree's log never
+        // had the file).
+        let deletes_head_file = {
+            let mut st = tx
+                .prepare_cached(
+                    "SELECT EXISTS (SELECT 1 FROM stream_file
+                                     WHERE stream_id = ?1 AND path = ?2 AND head_oid IS NOT NULL)",
+                )
+                .map_err(map_sql_err)?;
+            let mut found = false;
+            for row in rows.iter().filter(|r| r.storage.is_deleted()) {
+                if st
+                    .query_row(params![take.stream_id.value(), row.path], |r| r.get(0))
+                    .map_err(map_sql_err)?
+                {
+                    found = true;
+                    break;
+                }
+            }
+            found
+        };
         match parent {
             // Same files as the parent (e.g. a change and its revert
             // landing in one take): no new snapshot. Its rows go with it.
-            Some(p) if parent_hash.as_deref() == Some(hash.as_str()) => {
+            Some(p) if parent_hash.as_deref() == Some(hash.as_str()) && !deletes_head_file => {
                 tx.execute("DELETE FROM snapshot WHERE id = ?1", params![sid])
                     .map_err(map_sql_err)?;
                 (p, true, 0)
@@ -2076,24 +2144,107 @@ impl SqliteSnapshotStore {
         self.set_git_content_hashes(hashed).await
     }
 
+    /// The content hash of each git object in `oids`: from the object map
+    /// (`git_blob_hash`, V99) when any stream or row had it hashed, else
+    /// hashed now, once, and kept there and on every git row with that
+    /// address ([`Self::set_git_content_hashes`]). An object the hasher
+    /// can't read (gone after a history rewrite), or one not known without
+    /// a hasher, is absent from the answer.
+    pub async fn git_content_hashes(
+        &self,
+        oids: Vec<String>,
+    ) -> Result<std::collections::HashMap<String, String>, DomainError> {
+        if oids.is_empty() {
+            return Ok(Default::default());
+        }
+        let asked = oids.clone();
+        let mut known: std::collections::HashMap<String, String> = self
+            .db
+            .read(move |tx| {
+                let mut st = tx
+                    .prepare_cached("SELECT content_hash FROM git_blob_hash WHERE oid = ?1")
+                    .map_err(crate::database::map_sql_err)?;
+                let mut known = std::collections::HashMap::new();
+                for oid in asked {
+                    let hash: Option<String> = st
+                        .query_row([&oid], |r| r.get(0))
+                        .optional()
+                        .map_err(crate::database::map_sql_err)?;
+                    if let Some(hash) = hash {
+                        known.insert(oid, hash);
+                    }
+                }
+                Ok(known)
+            })
+            .await?;
+        let missing: Vec<String> = oids
+            .into_iter()
+            .filter(|o| !known.contains_key(o))
+            .collect();
+        let Some(hasher) = self.content_hasher.clone() else {
+            return Ok(known);
+        };
+        if missing.is_empty() {
+            return Ok(known);
+        }
+        let hashed: Vec<(String, String)> = tokio::task::spawn_blocking(move || {
+            missing
+                .into_iter()
+                .filter_map(|oid| hasher(&oid).map(|h| (oid, h)))
+                .collect()
+        })
+        .await
+        .map_err(|e| DomainError::Storage(format!("content hash task: {e}")))?;
+        known.extend(hashed.iter().cloned());
+        self.set_git_content_hashes(hashed).await?;
+        Ok(known)
+    }
+
     /// Persist content hashes for git-backed rows, by OID. An OID names
     /// its bytes forever, so every row with that address gets the hash.
+    /// One statement for the whole set: `blob_hash` has no index, so a
+    /// statement per OID would read the log once per OID.
     async fn set_git_content_hashes(
         &self,
         hashed: Vec<(String, String)>,
     ) -> Result<(), DomainError> {
+        if hashed.is_empty() {
+            return Ok(());
+        }
+        let by_oid: std::collections::HashMap<String, String> = hashed.into_iter().collect();
+        let json = serde_json::to_string(&by_oid)
+            .map_err(|e| DomainError::Storage(format!("content hashes: {e}")))?;
         self.db
             .transaction(move |tx| {
-                let mut stmt = tx
-                    .prepare(
-                        "UPDATE file_snapshot SET content_hash = ?2
-                          WHERE storage = 'git' AND blob_hash = ?1 AND content_hash IS NULL",
-                    )
-                    .map_err(crate::database::map_sql_err)?;
-                for (oid, hash) in &hashed {
-                    stmt.execute(params![oid, hash])
-                        .map_err(crate::database::map_sql_err)?;
-                }
+                // The map materialized, so SQLite indexes it: json_each has
+                // no key lookup, and each unhashed git row would read it
+                // whole.
+                tx.execute(
+                    "INSERT OR IGNORE INTO git_blob_hash (oid, content_hash)
+                     SELECT key, value FROM json_each(?1)",
+                    params![json],
+                )
+                .map_err(crate::database::map_sql_err)?;
+                tx.execute(
+                    "WITH m(oid, hash) AS MATERIALIZED (SELECT key, value FROM json_each(?1))
+                     UPDATE file_snapshot SET content_hash = m.hash
+                       FROM m
+                      WHERE file_snapshot.storage = 'git'
+                        AND file_snapshot.content_hash IS NULL
+                        AND file_snapshot.blob_hash = m.oid",
+                    params![json],
+                )
+                .map_err(crate::database::map_sql_err)?;
+                // A HEAD part written before its object could be hashed.
+                tx.execute(
+                    "WITH m(oid, hash) AS MATERIALIZED (SELECT key, value FROM json_each(?1))
+                     UPDATE stream_file SET head_content_hash = m.hash
+                       FROM m
+                      WHERE stream_file.head_content_hash IS NULL
+                        AND stream_file.head_oid = m.oid",
+                    params![json],
+                )
+                .map_err(crate::database::map_sql_err)?;
                 Ok(())
             })
             .await
@@ -2284,35 +2435,8 @@ impl SqliteSnapshotStore {
     ) -> Result<std::collections::HashMap<String, LatestStat>, DomainError> {
         self.db
             .call(move |conn| {
-                let mut stmt = conn.prepare(
-                    "SELECT s.path, s.blob_hash, s.size_bytes, s.mtime_ms, s.storage, s.content_hash
-                     FROM file_snapshot s
-                     JOIN (
-                       SELECT path, MAX(id) AS max_id
-                       FROM file_snapshot WHERE stream_id = ?1 GROUP BY path
-                     ) m ON m.path = s.path AND m.max_id = s.id",
-                )?;
-                let rows = stmt.query_map(params![stream_id.value()], |row| {
-                    let path: String = row.get(0)?;
-                    let storage = SnapshotStorage::from_db_str(&row.get::<_, String>(4)?);
-                    let blob_hash: Option<String> = row.get(1)?;
-                    let content_hash: Option<String> =
-                        row.get::<_, Option<String>>(5)?.or_else(|| {
-                            (storage == SnapshotStorage::Oxplow)
-                                .then(|| blob_hash.clone())
-                                .flatten()
-                        });
-                    Ok((
-                        path,
-                        LatestStat {
-                            blob_hash,
-                            size_bytes: row.get(2)?,
-                            mtime_ms: row.get(3)?,
-                            storage,
-                            content_hash,
-                        },
-                    ))
-                })?;
+                let mut stmt = conn.prepare_cached(LATEST_STAT_SELECT)?;
+                let rows = stmt.query_map(params![stream_id.value()], latest_stat_row)?;
                 rows.collect::<rusqlite::Result<std::collections::HashMap<_, _>>>()
             })
             .await
@@ -2371,10 +2495,158 @@ impl SqliteSnapshotStore {
         let (low, high) = (format!("{dir}/"), format!("{dir}0"));
         self.db
             .call(move |conn| {
-                let mut stmt = conn.prepare_cached(LATEST_STAT_UNDER_SQL)?;
+                let mut stmt = conn.prepare_cached(&latest_stat_under_sql())?;
                 let rows =
                     stmt.query_map(params![stream_id.value(), low, high], latest_stat_row)?;
                 rows.collect::<rusqlite::Result<std::collections::HashMap<_, _>>>()
+            })
+            .await
+    }
+
+    /// The commit `stream`'s HEAD part is from; `None` when it has none.
+    pub async fn head_commit(&self, stream: StreamId) -> Result<Option<String>, DomainError> {
+        self.db
+            .read(move |tx| {
+                tx.query_row(
+                    "SELECT commit_oid FROM stream_file_head WHERE stream_id = ?1",
+                    [stream.value()],
+                    |r| r.get(0),
+                )
+                .optional()
+                .map_err(crate::database::map_sql_err)
+            })
+            .await
+    }
+
+    /// The commit `stream`'s HEAD part is from, and its files (path to git
+    /// object). `None` when it has none (the primary stream, whose log
+    /// holds every file; a worktree not yet reconciled).
+    pub async fn head_tree(
+        &self,
+        stream: StreamId,
+    ) -> Result<Option<(String, std::collections::HashMap<String, String>)>, DomainError> {
+        self.db
+            .read(move |tx| {
+                let commit: Option<String> = tx
+                    .query_row(
+                        "SELECT commit_oid FROM stream_file_head WHERE stream_id = ?1",
+                        [stream.value()],
+                        |r| r.get(0),
+                    )
+                    .optional()
+                    .map_err(crate::database::map_sql_err)?;
+                let Some(commit) = commit else {
+                    return Ok(None);
+                };
+                let mut st = tx
+                    .prepare_cached(
+                        "SELECT path, head_oid FROM stream_file
+                          WHERE stream_id = ?1 AND head_oid IS NOT NULL",
+                    )
+                    .map_err(crate::database::map_sql_err)?;
+                let files = st
+                    .query_map([stream.value()], |r| Ok((r.get(0)?, r.get(1)?)))
+                    .and_then(|rows| rows.collect())
+                    .map_err(crate::database::map_sql_err)?;
+                Ok(Some((commit, files)))
+            })
+            .await
+    }
+
+    /// Move `stream`'s HEAD part to `commit`: each change is a path and the
+    /// object HEAD now has there with its content hash, or `None` for a path
+    /// HEAD no longer has; paths not named keep theirs. Logs
+    /// `stream.head_tree_changed` when a path moved, in the same
+    /// transaction.
+    pub async fn set_head_tree(
+        &self,
+        stream: StreamId,
+        commit: String,
+        changes: Vec<HeadChange>,
+    ) -> Result<(), DomainError> {
+        let now = ts_to_string(Timestamp::now());
+        let vocabulary = self.vocabulary.clone();
+        self.db
+            .transaction(move |tx| {
+                let mut set = tx
+                    .prepare_cached(
+                        "INSERT INTO stream_file (stream_id, path, name, head_oid, head_content_hash)
+                         VALUES (?1, ?2, substr(?2, length(rtrim(?2, replace(?2, '/', ''))) + 1), ?3, ?4)
+                         ON CONFLICT (stream_id, path) DO UPDATE SET
+                             head_oid = excluded.head_oid,
+                             head_content_hash = excluded.head_content_hash",
+                    )
+                    .map_err(crate::database::map_sql_err)?;
+                let mut unset = tx
+                    .prepare_cached(
+                        "UPDATE stream_file SET head_oid = NULL, head_content_hash = NULL
+                          WHERE stream_id = ?1 AND path = ?2",
+                    )
+                    .map_err(crate::database::map_sql_err)?;
+                for (path, object) in &changes {
+                    match object {
+                        Some((oid, hash)) => set.execute(params![stream.value(), path, oid, hash]),
+                        None => unset.execute(params![stream.value(), path]),
+                    }
+                    .map_err(crate::database::map_sql_err)?;
+                }
+                tx.execute(
+                    "DELETE FROM stream_file
+                      WHERE stream_id = ?1 AND file_snapshot_id IS NULL AND head_oid IS NULL",
+                    [stream.value()],
+                )
+                .map_err(crate::database::map_sql_err)?;
+                tx.execute(
+                    "INSERT INTO stream_file_head (stream_id, commit_oid, updated_at) VALUES (?1, ?2, ?3)
+                     ON CONFLICT (stream_id) DO UPDATE SET
+                         commit_oid = excluded.commit_oid, updated_at = excluded.updated_at",
+                    params![stream.value(), commit, now],
+                )
+                .map_err(crate::database::map_sql_err)?;
+                if !changes.is_empty() {
+                    let env = Envelope::typed::<StreamHeadTreeChanged>(
+                        "system:tree-head",
+                        &StreamHeadTreeChangedV1 {
+                            stream: stream.to_string(),
+                            commit: commit.clone(),
+                            changed: changes.len() as u32,
+                        },
+                    )
+                    .with_anchors(Anchors {
+                        stream_id: Some(stream),
+                        ..Anchors::default()
+                    })
+                    .with_subject(vec![stream_uri(stream)]);
+                    append_tx(tx, &vocabulary.current(), &env)?;
+                }
+                Ok(())
+            })
+            .await
+    }
+
+    /// Drop `stream`'s HEAD part (archived, or no commit): its tree is what
+    /// it recorded.
+    pub async fn clear_head_tree(&self, stream: StreamId) -> Result<(), DomainError> {
+        self.db
+            .transaction(move |tx| {
+                tx.execute(
+                    "UPDATE stream_file SET head_oid = NULL, head_content_hash = NULL
+                      WHERE stream_id = ?1 AND head_oid IS NOT NULL",
+                    [stream.value()],
+                )
+                .map_err(crate::database::map_sql_err)?;
+                tx.execute(
+                    "DELETE FROM stream_file
+                      WHERE stream_id = ?1 AND file_snapshot_id IS NULL AND head_oid IS NULL",
+                    [stream.value()],
+                )
+                .map_err(crate::database::map_sql_err)?;
+                tx.execute(
+                    "DELETE FROM stream_file_head WHERE stream_id = ?1",
+                    [stream.value()],
+                )
+                .map_err(crate::database::map_sql_err)?;
+                Ok(())
             })
             .await
     }
@@ -2424,11 +2696,11 @@ impl SqliteSnapshotStore {
         self.db
             .call(move |conn| {
                 let mut stmt = conn.prepare(
-                    "SELECT DISTINCT blob_hash FROM file_snapshot
-                      WHERE blob_hash IS NOT NULL
-                        AND (captured_at >= ?1
-                             OR id IN (SELECT MAX(id) FROM file_snapshot
-                                        GROUP BY stream_id, path))",
+                    "SELECT blob_hash FROM file_snapshot
+                      WHERE blob_hash IS NOT NULL AND captured_at >= ?1
+                     UNION
+                     SELECT blob_hash FROM stream_file
+                      WHERE blob_hash IS NOT NULL",
                 )?;
                 let rows = stmt.query_map(params![cutoff_str], |row| row.get::<_, String>(0))?;
                 rows.collect::<rusqlite::Result<std::collections::HashSet<_>>>()
@@ -3114,6 +3386,250 @@ mod tests {
         assert_eq!(root["gone.txt"].storage, SnapshotStorage::Deleted);
     }
 
+    /// `(stream, path, storage, content hash, blob, row id, name:size:mtime:snapshot)`.
+    type LatestRow = (
+        i64,
+        String,
+        String,
+        Option<String>,
+        Option<String>,
+        i64,
+        String,
+    );
+
+    /// The log's latest row per (stream, path), as `stream_file`'s snapshot part must hold
+    /// it: `(stream, path, storage, content hash, blob, row id)`, sorted.
+    fn log_latest(db: &Database) -> Vec<LatestRow> {
+        let conn = db.conn().unwrap();
+        let mut stmt = conn
+            .prepare(
+                "SELECT f.stream_id, f.path, f.storage,
+                        coalesce(f.content_hash, CASE WHEN f.storage = 'oxplow' THEN f.blob_hash END),
+                        f.blob_hash, f.id,
+                        substr(f.path, length(rtrim(f.path, replace(f.path, '/', ''))) + 1)
+                          || ':' || f.size_bytes || ':' || coalesce(f.mtime_ms, '-')
+                          || ':' || coalesce(f.snapshot_id, '-')
+                 FROM file_snapshot f
+                 JOIN (SELECT stream_id, path, max(id) AS id FROM file_snapshot GROUP BY stream_id, path) m
+                   ON m.id = f.id
+                 ORDER BY 1, 2",
+            )
+            .unwrap();
+        stmt.query_map([], |r| {
+            Ok((
+                r.get(0)?,
+                r.get(1)?,
+                r.get(2)?,
+                r.get(3)?,
+                r.get(4)?,
+                r.get(5)?,
+                r.get(6)?,
+            ))
+        })
+        .unwrap()
+        .map(Result::unwrap)
+        .collect()
+    }
+
+    fn latest_table(db: &Database) -> Vec<LatestRow> {
+        let conn = db.conn().unwrap();
+        let mut stmt = conn
+            .prepare(
+                "SELECT stream_id, path, storage, content_hash, blob_hash, file_snapshot_id,
+                        name || ':' || size_bytes || ':' || coalesce(mtime_ms, '-')
+                          || ':' || coalesce(snapshot_id, '-')
+                 FROM stream_file WHERE file_snapshot_id IS NOT NULL ORDER BY 1, 2",
+            )
+            .unwrap();
+        stmt.query_map([], |r| {
+            Ok((
+                r.get(0)?,
+                r.get(1)?,
+                r.get(2)?,
+                r.get(3)?,
+                r.get(4)?,
+                r.get(5)?,
+                r.get(6)?,
+            ))
+        })
+        .unwrap()
+        .map(Result::unwrap)
+        .collect()
+    }
+
+    /// `stream_file`'s snapshot part is the log's latest row per (stream, path) whatever
+    /// writes the log — a take, a capture, a raw insert, a tombstone, a
+    /// git row's content hash filled in later, a row deleted — because the
+    /// log's own triggers keep it, so no writer can leave it behind.
+    #[tokio::test]
+    async fn the_latest_table_is_the_logs_latest_row_per_path() {
+        let db = Database::in_memory();
+        let paths = ["a.rs", "b.rs", "dir/c.ts", "dir/d.json"];
+        // A fixed pseudo-random walk over streams, paths and storages.
+        let mut x: u64 = 0x9e37_79b9_7f4a_7c15;
+        let mut next = |n: u64| {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            x % n
+        };
+        for snap in 1..=40_i64 {
+            let stream = 1 + next(3) as i64;
+            let mut rows = Vec::new();
+            for _ in 0..(1 + next(3)) {
+                let path = paths[next(paths.len() as u64) as usize];
+                let blob = format!("h{}", next(5));
+                let seeded = match next(4) {
+                    0 => seed(snap, stream, path, "deleted", None, None),
+                    1 => seed(
+                        snap,
+                        stream,
+                        path,
+                        "git",
+                        Some(Box::leak(blob.into_boxed_str())),
+                        None,
+                    ),
+                    _ => {
+                        let b: &'static str = Box::leak(blob.into_boxed_str());
+                        seed(snap, stream, path, "oxplow", Some(b), Some(b))
+                    }
+                };
+                rows.push(seeded);
+            }
+            seed_typed(&db, &rows).await;
+            assert_eq!(latest_table(&db), log_latest(&db), "after snapshot {snap}");
+        }
+        // A git row's content hash, filled in later, reaches it.
+        db.conn()
+            .unwrap()
+            .execute(
+                "UPDATE file_snapshot SET content_hash = 'filled' WHERE storage = 'git'",
+                [],
+            )
+            .unwrap();
+        assert_eq!(
+            latest_table(&db),
+            log_latest(&db),
+            "after a content-hash fill"
+        );
+        // A deleted row falls back to the path's row before it (or none).
+        db.conn()
+            .unwrap()
+            .execute(
+                "DELETE FROM file_snapshot WHERE id IN (SELECT max(id) FROM file_snapshot GROUP BY stream_id, path LIMIT 3)",
+                [],
+            )
+            .unwrap();
+        assert_eq!(
+            latest_table(&db),
+            log_latest(&db),
+            "after deleting latest rows"
+        );
+    }
+
+    /// A worktree stream's HEAD part is its file where it recorded nothing:
+    /// a snapshot row (a take, a tombstone) is the file over it, and the
+    /// HEAD part is the file again when that row goes. A HEAD that drops a
+    /// path drops it from the tree; a recorded path stays.
+    #[tokio::test]
+    async fn a_streams_head_part_is_its_file_where_it_recorded_nothing() {
+        let db = Database::in_memory();
+        seed_typed(&db, &[seed(1, 2, "a.rs", "oxplow", Some("x"), Some("x"))]).await;
+        let store = SqliteSnapshotStore::new(db.clone());
+        let s = StreamId::new(2);
+        let obj = |oid: &str, h: &str| Some((oid.to_string(), Some(h.to_string())));
+        store
+            .set_head_tree(
+                s,
+                "c1".into(),
+                vec![
+                    ("a.rs".into(), obj("o1", "h1")),
+                    ("b.rs".into(), obj("o2", "h2")),
+                    ("dir/c.rs".into(), obj("o3", "h3")),
+                ],
+            )
+            .await
+            .unwrap();
+        let (commit, files) = store.head_tree(s).await.unwrap().unwrap();
+        assert_eq!(commit, "c1");
+        assert_eq!(files.len(), 3);
+        assert_eq!(files["b.rs"], "o2");
+        let current = |db: Database| async move {
+            let conn = db.conn().unwrap();
+            let mut st = conn
+                .prepare("SELECT path, current_hash FROM stream_file WHERE stream_id = 2 AND present ORDER BY path")
+                .unwrap();
+            st.query_map([], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?))
+            })
+            .unwrap()
+            .map(Result::unwrap)
+            .collect::<Vec<_>>()
+        };
+        let pair = |p: &str, h: &str| (p.to_string(), Some(h.to_string()));
+        assert_eq!(
+            current(db.clone()).await,
+            vec![
+                pair("a.rs", "x"),
+                pair("b.rs", "h2"),
+                pair("dir/c.rs", "h3")
+            ],
+            "the recorded a.rs over HEAD's"
+        );
+        let stat = store.latest_stat_per_path(s).await.unwrap();
+        assert_eq!(stat["b.rs"].storage, SnapshotStorage::Git);
+        assert_eq!(stat["b.rs"].blob_hash.as_deref(), Some("o2"));
+        assert_eq!(stat["b.rs"].content_hash.as_deref(), Some("h2"));
+        assert_eq!(stat["a.rs"].content_hash.as_deref(), Some("x"));
+        // A tombstone hides HEAD's file; its row gone, HEAD's is back.
+        seed_typed(&db, &[seed(2, 2, "b.rs", "deleted", None, None)]).await;
+        assert_eq!(
+            current(db.clone()).await,
+            vec![pair("a.rs", "x"), pair("dir/c.rs", "h3")]
+        );
+        db.conn()
+            .unwrap()
+            .execute("DELETE FROM file_snapshot WHERE path = 'b.rs'", [])
+            .unwrap();
+        assert_eq!(
+            current(db.clone()).await,
+            vec![
+                pair("a.rs", "x"),
+                pair("b.rs", "h2"),
+                pair("dir/c.rs", "h3")
+            ]
+        );
+        // A new HEAD without a.rs and dir/c.rs: a.rs stays (recorded).
+        store
+            .set_head_tree(
+                s,
+                "c2".into(),
+                vec![("a.rs".into(), None), ("dir/c.rs".into(), None)],
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            current(db.clone()).await,
+            vec![pair("a.rs", "x"), pair("b.rs", "h2")]
+        );
+        let (commit, files) = store.head_tree(s).await.unwrap().unwrap();
+        assert_eq!((commit.as_str(), files.len()), ("c2", 1));
+        // Cleared: what the stream recorded, and nothing else.
+        store.clear_head_tree(s).await.unwrap();
+        assert!(store.head_tree(s).await.unwrap().is_none());
+        assert_eq!(current(db.clone()).await, vec![pair("a.rs", "x")]);
+        let rows: i64 = db
+            .conn()
+            .unwrap()
+            .query_row(
+                "SELECT count(*) FROM stream_file WHERE stream_id = 2",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(rows, 1, "a row with neither part goes");
+    }
+
     /// The plan text of `sql` with `args`, one line per step.
     async fn plan(store: &SqliteSnapshotStore, sql: String, args: Vec<String>) -> Vec<String> {
         store
@@ -3136,8 +3652,8 @@ mod tests {
             "expected a SEARCH:\n{text}"
         );
         assert!(
-            text.contains("idx_file_snapshot_stream_path"),
-            "expected idx_file_snapshot_stream_path:\n{text}"
+            text.contains("PRIMARY KEY (stream_id=?"),
+            "expected the latest table's (stream_id, path) key:\n{text}"
         );
         assert!(
             !plan.iter().any(|l| l.starts_with("SCAN")),
@@ -3146,7 +3662,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_latest_stat_lookups_seek_the_stream_path_index() {
+    async fn the_latest_stat_lookups_seek_the_latest_table() {
         let store = lookup_store().await;
         assert_seeks(
             &plan(
@@ -3159,7 +3675,7 @@ mod tests {
         assert_seeks(
             &plan(
                 &store,
-                LATEST_STAT_UNDER_SQL.to_string(),
+                latest_stat_under_sql(),
                 vec!["1".into(), "a/".into(), "a0".into()],
             )
             .await,
@@ -3546,6 +4062,9 @@ mod tests {
         assert_eq!(count(&db, "SELECT count(*) FROM snapshot"), 1);
         assert_eq!(count(&db, "SELECT count(*) FROM file_snapshot"), 1);
         assert_eq!(count(&db, "SELECT count(*) FROM snapshot_op"), 1);
+        // The dropped snapshot's rows went by cascade: the latest table
+        // is back to the base's row.
+        assert_eq!(latest_table(&db), log_latest(&db));
         // Nobody waits on these requests: no event either.
         assert_eq!(events(&db, "snapshot.taken").len(), 1);
         // Nor does a `git_refs` take that found nothing: a move of HEAD is
@@ -3584,6 +4103,101 @@ mod tests {
         assert_eq!(taken[1]["file_count"], 0);
     }
 
+    /// A git object is hashed once, whichever stream or row asks: the hash
+    /// goes into the object map, and a later ask answers from it.
+    #[tokio::test]
+    async fn a_git_object_is_hashed_once() {
+        let db = Database::in_memory();
+        let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counted = calls.clone();
+        let store = SqliteSnapshotStore::new(db.clone()).with_content_hasher(std::sync::Arc::new(
+            move |oid: &str| {
+                counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                Some(format!("h-{oid}"))
+            },
+        ));
+        let first = store
+            .git_content_hashes(vec!["o1".into(), "o2".into()])
+            .await
+            .unwrap();
+        assert_eq!(first["o1"], "h-o1");
+        let again = store
+            .git_content_hashes(vec!["o1".into(), "o3".into()])
+            .await
+            .unwrap();
+        assert_eq!(again.len(), 2);
+        assert_eq!(
+            calls.load(std::sync::atomic::Ordering::SeqCst),
+            3,
+            "o1 once"
+        );
+        assert_eq!(count(&db, "SELECT count(*) FROM git_blob_hash"), 3);
+    }
+
+    /// A HEAD file whose object couldn't be hashed when its HEAD part was
+    /// written gets its hash when the object is hashed later, so it is in
+    /// the stream's tree as a version.
+    #[tokio::test]
+    async fn a_head_files_hash_found_later_reaches_its_tree_row() {
+        let db = Database::in_memory();
+        seed_stream(&db, 2);
+        let store = SqliteSnapshotStore::new(db.clone())
+            .with_content_hasher(std::sync::Arc::new(|oid: &str| Some(format!("h-{oid}"))));
+        store
+            .set_head_tree(
+                StreamId::new(2),
+                "c1".into(),
+                vec![("a.rs".into(), Some(("o1".into(), None)))],
+            )
+            .await
+            .unwrap();
+        store.git_content_hashes(vec!["o1".into()]).await.unwrap();
+        assert_eq!(
+            count(
+                &db,
+                "SELECT count(*) FROM stream_file WHERE path = 'a.rs' AND current_hash = 'h-o1'"
+            ),
+            1
+        );
+    }
+
+    /// Moving a HEAD part logs `stream.head_tree_changed` with it, in its
+    /// transaction; a commit that moves no file logs none.
+    #[tokio::test]
+    async fn moving_a_head_part_logs_what_moved() {
+        let db = Database::in_memory();
+        seed_stream(&db, 2);
+        let store = SqliteSnapshotStore::new(db.clone());
+        let s = StreamId::new(2);
+        store
+            .set_head_tree(
+                s,
+                "c1".into(),
+                vec![("a.rs".into(), Some(("o1".into(), Some("h1".into()))))],
+            )
+            .await
+            .unwrap();
+        assert_eq!(store.head_commit(s).await.unwrap().as_deref(), Some("c1"));
+        store.set_head_tree(s, "c2".into(), vec![]).await.unwrap();
+        assert_eq!(store.head_commit(s).await.unwrap().as_deref(), Some("c2"));
+        assert_eq!(
+            count(
+                &db,
+                "SELECT count(*) FROM event_log WHERE type = 'stream.head_tree_changed'
+                   AND json_extract(payload, '$.commit') = 'c1'
+                   AND json_extract(payload, '$.changed') = 1"
+            ),
+            1
+        );
+        assert_eq!(
+            count(
+                &db,
+                "SELECT count(*) FROM event_log WHERE type = 'stream.head_tree_changed'"
+            ),
+            1
+        );
+    }
+
     #[tokio::test]
     async fn a_failed_take_leaves_no_snapshot_rows_op_or_event() {
         let db = Database::in_memory();
@@ -3598,7 +4212,13 @@ mod tests {
         );
         bad.rows[1].stream_id = StreamId::new(999);
         assert!(store.record_take(bad).await.is_err());
-        for table in ["snapshot", "file_snapshot", "snapshot_op", "event_log"] {
+        for table in [
+            "snapshot",
+            "file_snapshot",
+            "stream_file",
+            "snapshot_op",
+            "event_log",
+        ] {
             assert_eq!(
                 count(&db, &format!("SELECT count(*) FROM {table}")),
                 0,
@@ -3835,14 +4455,55 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_visit_lists_for_its_device_and_for_the_ones_no_device_owns() {
+        let store = SqlitePageVisitStore::new(Database::in_memory());
+        let (a, b) = (DeviceId::generate(), DeviceId::generate());
+        store
+            .record("task", "on-a", None, None, Some(&a))
+            .await
+            .unwrap();
+        store
+            .record("task", "on-b", None, None, Some(&b))
+            .await
+            .unwrap();
+        store.record("task", "old", None, None, None).await.unwrap();
+        let ids = |v: Vec<PageVisit>| {
+            let mut ids: Vec<_> = v.into_iter().map(|v| v.page_id).collect();
+            ids.sort();
+            ids
+        };
+        assert_eq!(
+            ids(store.list_recent(10, None, Some(&a)).await.unwrap()),
+            ["old", "on-a"]
+        );
+        assert_eq!(
+            ids(store.list_recent(10, None, Some(&b)).await.unwrap()),
+            ["old", "on-b"]
+        );
+        assert_eq!(
+            ids(store.list_recent(10, None, None).await.unwrap()),
+            ["old", "on-a", "on-b"],
+            "no device: every device's"
+        );
+        let top = store.list_top(10, None, Some(&a)).await.unwrap();
+        assert_eq!(top.len(), 2);
+        assert!(top.iter().all(|t| t.1 != "on-b"));
+        let frequent = store.list_frequent(10, Some(&b)).await.unwrap();
+        assert_eq!(ids(frequent), ["old", "on-b"]);
+    }
+
+    #[tokio::test]
     async fn page_visit_record_then_recent() {
         let store = SqlitePageVisitStore::new(Database::in_memory());
         store
-            .record("oxplow/knowledge", "abc", None, None)
+            .record("oxplow/knowledge", "abc", None, None, None)
             .await
             .unwrap();
-        store.record("task", "wi-1", None, None).await.unwrap();
-        let recent = store.list_recent(10, None).await.unwrap();
+        store
+            .record("task", "wi-1", None, None, None)
+            .await
+            .unwrap();
+        let recent = store.list_recent(10, None, None).await.unwrap();
         assert_eq!(recent.len(), 2);
         // newest first
         assert_eq!(recent[0].page_kind, "task");
@@ -3852,13 +4513,13 @@ mod tests {
     async fn page_visit_is_recorded_open_and_finishing_it_stores_how_long_it_lasted() {
         let store = SqlitePageVisitStore::new(Database::in_memory());
         let shown = store
-            .record("oxplow/knowledge", "a", None, None)
+            .record("oxplow/knowledge", "a", None, None, None)
             .await
             .unwrap();
-        let other = store.record("task", "b", None, None).await.unwrap();
+        let other = store.record("task", "b", None, None, None).await.unwrap();
         assert_eq!(shown.duration_ms, None, "a visit starts with no length");
         store.finish(&shown.id, 4200).await.unwrap();
-        let recent = store.list_recent(10, None).await.unwrap();
+        let recent = store.list_recent(10, None, None).await.unwrap();
         let length = |id: &str| recent.iter().find(|v| v.id == id).unwrap().duration_ms;
         assert_eq!(length(&shown.id), Some(4200));
         assert_eq!(length(&other.id), None, "only the visit named is finished");
@@ -3872,18 +4533,18 @@ mod tests {
     async fn page_visit_top_groups_correctly() {
         let store = SqlitePageVisitStore::new(Database::in_memory());
         store
-            .record("oxplow/knowledge", "a", None, None)
+            .record("oxplow/knowledge", "a", None, None, None)
             .await
             .unwrap();
         store
-            .record("oxplow/knowledge", "a", None, None)
+            .record("oxplow/knowledge", "a", None, None, None)
             .await
             .unwrap();
         store
-            .record("oxplow/knowledge", "b", None, None)
+            .record("oxplow/knowledge", "b", None, None, None)
             .await
             .unwrap();
-        let top = store.list_top(10, None).await.unwrap();
+        let top = store.list_top(10, None, None).await.unwrap();
         assert_eq!(top[0].1, "a");
         assert_eq!(top[0].2, 2);
     }
@@ -3892,15 +4553,15 @@ mod tests {
     async fn page_visit_forget_clears_only_target() {
         let store = SqlitePageVisitStore::new(Database::in_memory());
         store
-            .record("oxplow/knowledge", "a", None, None)
+            .record("oxplow/knowledge", "a", None, None, None)
             .await
             .unwrap();
         store
-            .record("oxplow/knowledge", "b", None, None)
+            .record("oxplow/knowledge", "b", None, None, None)
             .await
             .unwrap();
         store.forget_page("oxplow/knowledge", "a").await.unwrap();
-        let recent = store.list_recent(10, None).await.unwrap();
+        let recent = store.list_recent(10, None, None).await.unwrap();
         assert_eq!(recent.len(), 1);
         assert_eq!(recent[0].page_id, "b");
     }
@@ -3909,21 +4570,21 @@ mod tests {
     async fn page_visit_recent_filters_by_thread() {
         let store = SqlitePageVisitStore::new(Database::in_memory());
         store
-            .record("oxplow/knowledge", "a", None, Some("thr1"))
+            .record("oxplow/knowledge", "a", None, Some("thr1"), None)
             .await
             .unwrap();
         store
-            .record("oxplow/knowledge", "b", None, Some("thr2"))
+            .record("oxplow/knowledge", "b", None, Some("thr2"), None)
             .await
             .unwrap();
         store
-            .record("oxplow/knowledge", "c", None, None)
+            .record("oxplow/knowledge", "c", None, None, None)
             .await
             .unwrap();
-        let in_thread = store.list_recent(10, Some("thr1")).await.unwrap();
+        let in_thread = store.list_recent(10, Some("thr1"), None).await.unwrap();
         assert_eq!(in_thread.len(), 1);
         assert_eq!(in_thread[0].page_id, "a");
-        let global = store.list_recent(10, None).await.unwrap();
+        let global = store.list_recent(10, None, None).await.unwrap();
         assert_eq!(global.len(), 3);
     }
 
@@ -3931,22 +4592,22 @@ mod tests {
     async fn page_visit_top_filters_by_thread() {
         let store = SqlitePageVisitStore::new(Database::in_memory());
         store
-            .record("oxplow/knowledge", "a", None, Some("thr1"))
+            .record("oxplow/knowledge", "a", None, Some("thr1"), None)
             .await
             .unwrap();
         store
-            .record("oxplow/knowledge", "a", None, Some("thr1"))
+            .record("oxplow/knowledge", "a", None, Some("thr1"), None)
             .await
             .unwrap();
         store
-            .record("oxplow/knowledge", "a", None, Some("thr2"))
+            .record("oxplow/knowledge", "a", None, Some("thr2"), None)
             .await
             .unwrap();
         store
-            .record("oxplow/knowledge", "b", None, Some("thr1"))
+            .record("oxplow/knowledge", "b", None, Some("thr1"), None)
             .await
             .unwrap();
-        let in_thread = store.list_top(10, Some("thr1")).await.unwrap();
+        let in_thread = store.list_top(10, Some("thr1"), None).await.unwrap();
         // a appears twice in b-1, b once
         assert_eq!(in_thread[0].1, "a");
         assert_eq!(in_thread[0].2, 2);

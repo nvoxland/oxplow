@@ -60,7 +60,7 @@ over the things placed in each period.
   collectors, which in turn get no `files()`).
 
 ```python
-# .oxplow/extensions/project/collectors/todo.star — one per-file fact on repo.todo_count
+# .oxplow/extensions/oxplow-custom/collectors/todo.star — one per-file fact on repo.todo_count
 def transform(input):
     facts = []
     for f in files("**/*.rs"):
@@ -81,9 +81,9 @@ The `metrics:` spec `expression: "SUM(value)"` re-adds the per-file facts into t
 the parsed report is `input.report`.
 
 **C) exec (escape hatch)** — a program that prints the fact JSON to stdout:
-`runtime: exec`, `entry: collectors/bundle-size.sh` (in `.oxplow/extensions/project/`). Lower trust (it does
+`runtime: exec`, `entry: collectors/bundle-size.sh` (in `.oxplow/extensions/oxplow-custom/`). Lower trust (it does
 I/O) — tagged `exec:<id>`. Only a non-bundled extension's collectors (e.g. the project's
-`.oxplow/extensions/project/`) may be `exec` (a bundled extension's fact
+`.oxplow/extensions/oxplow-custom/`) may be `exec` (a bundled extension's fact
 collector is starlark or jaq), and it gets no
 `env` / `credentials` / `network`. Use it only when no in-process tier can
 compute it: the extension must declare `permissions: [process.run]`

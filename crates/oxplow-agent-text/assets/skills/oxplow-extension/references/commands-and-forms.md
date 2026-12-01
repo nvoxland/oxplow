@@ -1,7 +1,7 @@
 # Commands, custom components and forms
 
 - **A command on a URI's menus** (its page's Commands, a row's
-  right-click) says so in its own `ui`: `ui: { label, group?, about:
+  ☰) says so in its own `ui`: `ui: { label, group?, about:
   oxplow/task, input?: { uri: "{{uri}}" } }` (`about` is a resource
   name, `<namespace>/<name>`; `"{{uri.id}}"` binds the URI's key param, such as
   the id, alone). In a page's ☰ it sits at the top level among the page's
@@ -82,7 +82,8 @@
   Settings → Extensions) is a working example.
 - **`custom_components:`** (stable; not in a bundled extension) are web bundles a
   component node renders: `{ id, title?, description?, bundle?: components/<id>,
-  commands: [names] }`. The bundle (an `index.html`
+  commands: [names], size?: content | fill }`. `size` is the frame's height: `content` (the default) is as tall as
+  what the component draws, the page scrolls; `fill` is the page's height, the component scrolls itself. The bundle (an `index.html`
   and its files, at most 256 files / 5 MiB) runs sandboxed — no network,
   no storage, no token — and reaches oxplow only by asking the host to
   invoke one of its `commands` (a
@@ -99,7 +100,7 @@
   src="/component-lib/oxplow-component.js">` before its own plain script
   (no modules: a sandboxed frame can't load them), and the script calls
   `oxplow.connect().then((component) => …)` for `component.data` (each
-  loader's rows by name), `onUpdate(({ data, changed }) => …)`, `invoke`, `invokePoint` and `navigate`; it never
+  loader's rows by name), `onUpdate(({ data, changed }) => …)`, `invoke`, `invokePoint` and `navigate`; `component.reveal({ top, bottom })` (px from its top) scrolls the page so that part shows (the frame can't); it never
   fetches (a page loader feeds it). `$OXPLOW_BIN extension new
   component <name>` scaffolds a working one; `docs/guide/pages.md` has
   the reference; `dashboards.md` has an example. A component written in TypeScript or with a library is
@@ -168,7 +169,8 @@
   field's whole value) — `viz: board` with `group: { by, values }` drags
   cards between columns; `bulk: true` runs once per marked row; `key: f`
   runs on the cursor row. You run the command yourself; these are the
-  person's gestures.
+  person's gestures. A drag action runs only on a drop, so it can't also
+  be `primary`, `form`, `group`, `key` or `bulk`: the loader refuses it.
 - **An action point instead of a command** (`point: oxplow/task.move,
   context: { uri: "{{row.uri}}", stage: "{{option.value}}" }`): whichever
   command a store joined to the point (and accepts that item) runs, so the

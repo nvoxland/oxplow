@@ -1,4 +1,5 @@
 import { useAppPreference } from "../prefs/remembered.js";
+import { Menu as MenuGlyph } from "lucide-react";
 import { SettingsViz } from "./SettingsViz.js";
 import { useCollapsedSet, useDraft, type CollapsedSet } from "../tabs/useViewParam.js";
 import { Approvals } from "../kit/Approvals.js";
@@ -9,14 +10,21 @@ import { FormSourceContext, useFormSource, type FormSource } from "./formSource.
 import { useVizPages } from "./vizPages.js";
 import { VizActionRunnerContext, useVizActionRunner, type VizActionRunner } from "./vizActionRunner.js";
 import type { ActionOption, ActionOptions } from "./vizModel.js";
+import { inLaneOrder, laneLayout, parentsOf } from "./lanes.js";
+import { LaneCell, lanesWidth } from "./LaneCell.js";
 import { TabModal } from "../components/TabModal.js";
 import { InlinePromptStrip } from "../components/InlinePromptStrip.js";
 import type { FormStart } from "../tauri-bridge/generated/bindings.js";
 import type { Drop, PageAction as DeclaredPageAction } from "../tauri-bridge/generated/bindings.js";
 import { DailyBarChart } from "../components/Analytics/DailyBarChart.js";
 import { TrendChart } from "../components/charts/TrendChart.js";
+import { SpansViz } from "./SpansViz.js";
+import { HierarchyViz, type LeafAct } from "./HierarchyViz.js";
+import { WalkthroughViz } from "./WalkthroughViz.js";
+import { GraphViz } from "./GraphViz.js";
+import type { ChartMarks } from "../components/charts/chartMarks.js";
+import { rangeValue, resolveRange } from "../kit/rangePresets.js";
 import { Sparkline } from "../components/Sparkline.js";
-import { squarify } from "../components/charts/squarify.js";
 import { formatFullDateTime, formatMetricValue, formatMetricValueExact } from "../components/format.js";
 import { MarkdownViz } from "./MarkdownViz.js";
 import { Markdown } from "../components/Markdown/Markdown.js";
@@ -56,6 +64,7 @@ import {
   type RowNest,
   foldedAway,
   rowEmphasized,
+  rowRevealed,
   rowGroups,
   capGroups,
   rowRef,
@@ -68,7 +77,6 @@ import {
   markList,
   lazyTreeProblem,
   drawnTreeRows,
-  treemapItems,
   codeRows,
   mediaRows,
   diffRow, editorRow, embedRow,
@@ -96,11 +104,11 @@ import { CodeViz } from "./CodeViz.js";
 import { MediaViz } from "./MediaViz.js";
 import { DiffViz } from "./DiffViz.js";
 import { DataTable, type DataColumn, type RowProps } from "../kit/DataTable.js";
-import { iconFor } from "../icons.js";
 import { Facts } from "../kit/Facts.js";
 import { DelayedLoading } from "../kit/useDelayed.js";
 import { ItemsCell } from "./ItemsCell.js";
 import { MarksCell } from "./MarksCell.js";
+import { useCoarsePointer } from "../coarsePointer.js";
 import { SourceChip } from "../kit/SourceChip.js";
 import { DisclosureGlyph } from "../kit/Disclosure.js";
 import { OpenPageLink } from "../kit/OpenPageLink.js";
@@ -108,7 +116,7 @@ import { SectionsViz } from "./SectionsViz.js";
 import { Stat } from "../kit/Stat.js";
 import { recordOpError } from "../opErrors.js";
 import { showToast } from "../components/toastStore.js";
-import { skipSummary, actionAnchor, actionHelp, actionEnabled, actionOffered, formAlso, offeredWholePage, rowMenuAction, openAfterAction, performVizAction, promptField, rowRecord, truthyCell, type ActionTarget } from "./vizActions.js";
+import { skipSummary, actionAnchor, actionHelp, actionEnabled, actionOffered, formAlso, offeredWholePage, rowMenuAction, bulkOffers, openAfterAction, performVizAction, promptField, rowRecord, truthyCell, type ActionTarget } from "./vizActions.js";
 import { useActionAnchor, useRunner } from "../commands/RunnerContext.js";
 import { InlineError } from "../kit/InlineError.js";
 import { useHistoryState } from "../tabs/useHistoryState.js";
@@ -120,9 +128,12 @@ import {
   dropZone,
   keyAction,
   marksAfterClick,
+  movePlaces,
   rowKey,
   shownMarks,
+  siblingsOf,
   takesOnto,
+  takesSteps,
   withOrder,
   type DropAt,
 } from "./rowInteract.js";
@@ -302,15 +313,6 @@ function actionMenuItem(
   };
 }
 
-/** The bulk actions (`bulk: true`) the marked rows are offered: an action
- *  any of them is offered (`when`), run on those. */
-function bulkOffers(run: VizRun, marked: Record<string, SqlCell>[]): { action: DeclaredPageAction; rows: Record<string, SqlCell>[] }[] {
-  return run.config.actions
-    .filter((a) => a.bulk)
-    .map((action) => ({ action, rows: marked.filter((r) => actionOffered(action, r)) }))
-    .filter((o) => o.rows.length > 0);
-}
-
 /** While rows are marked: how many, the bulk actions, and Clear — in place
  *  of the viz's own buttons. */
 function MarksBar({ run, actions, marks, options }: { run: VizRun; actions: VizActionsState; marks: Marks; options: ActionOptions }) {
@@ -321,10 +323,10 @@ function MarksBar({ run, actions, marks, options }: { run: VizRun; actions: VizA
       <span data-testid="viz-marks-count" style={{ color: "var(--text-secondary)" }}>
         {marked.length} selected
       </span>
-      {bulkOffers(run, marked).map(({ action, rows }) => (
+      {bulkOffers(run.config.actions, marked).map(({ action, rows }) => (
         <BulkButton key={action.id} run={run} action={action} rows={rows} actions={actions} options={options[action.id] ?? null} />
       ))}
-      <button type="button" data-testid="viz-marks-clear" onClick={() => marks.set([], null)}>
+      <button type="button" data-testid="viz-marks-clear" style={{ minHeight: "var(--hit-min)" }} onClick={() => marks.set([], null)}>
         Clear
       </button>
     </div>
@@ -351,8 +353,6 @@ interface VizViewProps {
   /** For a `viz: custom` viz: its host's view, where the host shares
    *  one with its component (a replacement, a viz's own page). */
   componentView?: HostedView | null;
-  /** A `viz: custom` component's frame fits its content's height: a section of a document. */
-  fitCustom?: boolean;
   /** Set one of the viz's params (a row click on a column that
    *  `select`s it, with the row it picked); without it, rows are no
    *  picks. */
@@ -522,7 +522,7 @@ function BulkButton({ run, action, rows, actions, options }: { run: VizRun; acti
           ))}
         </select>
       ) : (
-        <button type="button" data-testid={`viz-bulk-${action.id}`} disabled={actions.busy !== null} title={actionHelp(action)} onClick={() => actions.runMany(action, rows)}>
+        <button type="button" data-testid={`viz-bulk-${action.id}`} style={{ minHeight: "var(--hit-min)" }} disabled={actions.busy !== null} title={actionHelp(action)} onClick={() => actions.runMany(action, rows)}>
           {actions.busy === action.id ? `${action.label}…` : action.label}
         </button>
       )}
@@ -562,7 +562,6 @@ function RowsBody({
   onCustomFailure,
   onCustomReady,
   componentView = null,
-  fitCustom = false,
   onSetParam,
   marks,
   tree = null,
@@ -572,6 +571,11 @@ function RowsBody({
   actionOptions = NO_OPTIONS,
 }: VizViewProps & { actions?: VizActionsState; marks?: Marks; tree?: LazyTree | null }) {
   const viz = run.config;
+  // A finger has no Cmd or Shift: Select in a row's menu marks it, and
+  // while rows are marked a tap marks or unmarks one (only where a bulk
+  // action can use the marks).
+  const coarse = useCoarsePointer();
+  const touchMarks = coarse && marks !== undefined && viz.actions.some((a) => a.bulk && !a.drag);
   // A list may cap each group instead (`group.compact` in a panel,
   // `group.grown` in a panel grown to the rail; a page caps nothing): its
   // groups end in "+N more", and the list itself isn't cut.
@@ -579,7 +583,9 @@ function RowsBody({
   const capsGroups = Object.keys(groupCaps).length > 0;
   // A tree caps the rows it shows, not the rows it has: folding frees rows.
   const capsShown = viz.viz === "tree" || capsGroups;
-  const limited = capsShown ? run.result : limitRows(run.result, maxRows);
+  // A `lanes` column draws each child before its parents.
+  const ordered = useMemo(() => inLaneOrder(run.config.columns, run.result), [run.config.columns, run.result]);
+  const limited = capsShown ? ordered : limitRows(ordered, maxRows);
   const past = run.result.rows.length - limited.rows.length;
   // The rows under a parent folded away (a `depth` viz: an epic's
   // children), kept in this step's history state like the groups'.
@@ -718,20 +724,26 @@ function RowsBody({
     const ref = c.link && raw !== null ? cellLinkRef(c.link, c.key, row, result.columns) : null;
     const mine = ref ? badges.filter((b) => b.ref === linkTargetId(ref)) : [];
     const body = ref ? (
-      <RouteLink to={ref} onNavigate={tabNavigate(ref, onOpenPage)} origin={origins.get(c.key)?.(row)} style={tone ? { ...linkStyle, color: tone } : linkStyle}>
+      // Every cell is in a row (or a detail) whose right-click is its menu.
+      <RouteLink to={ref} onNavigate={tabNavigate(ref, onOpenPage)} origin={origins.get(c.key)?.(row)} style={tone ? { ...linkStyle, color: tone } : linkStyle} inRowMenu>
         {text}
       </RouteLink>
     ) : (
       text
     );
     const opens = c.expand ? expanded.has(expansionKey(c, row)) : false;
-    if (!tone && !icon && mine.length === 0 && !c.expand) return body;
+    // Its `badges`: another column's labels, as pills at the cell's end:
+    // every row's text starts in one place, and a cut text can't hide them.
+    const pills = c.badgesIndex == null ? [] : (markList(row[c.badgesIndex] ?? null) ?? []);
+    if (!tone && !icon && mine.length === 0 && pills.length === 0 && !c.expand) return body;
     // The expand glyph leads the cell and stays on its first line: the
     // text wraps beside it, never under it.
     return (
       <span
         data-tone={tone ? String(toneName) : undefined}
-        style={{ display: "inline-flex", alignItems: "flex-start", gap: 4, maxWidth: "100%", color: tone ?? undefined }}
+        // With pills, the cell's whole width: the text from its start, the
+        // pills at its end.
+        style={{ display: pills.length > 0 ? "flex" : "inline-flex", alignItems: "flex-start", gap: 4, maxWidth: "100%", color: tone ?? undefined }}
       >
         {c.expand ? (
           <button
@@ -745,7 +757,24 @@ function RowsBody({
           </button>
         ) : null}
         {icon ? <VizIcon spec={icon} tone={tone} /> : null}
-        <span style={{ minWidth: 0 }}>{body}</span>
+        <span className="ox-cell-text" style={{ minWidth: 0 }}>
+          {body}
+        </span>
+        {pills.length > 0 ? (
+          <span className="ox-cell-badges">
+            {pills.map((p, i) => (
+              <span
+                key={`b${i}`}
+                data-testid="viz-cell-badge"
+                className="ox-badge ox-cell-badge"
+                title={p.hint ? `${p.text}: ${p.hint}` : p.text}
+                style={{ color: toneColor(p.tone ?? "accent") ?? toneColor("accent")! }}
+              >
+                {p.text}
+              </span>
+            ))}
+          </span>
+        ) : null}
         {mine.map((b, i) => (
           <RefBadge key={i} label={b.label} tone="label" color={safeColor(b.color) ?? undefined} title={`from ${b.extension}`} />
         ))}
@@ -774,6 +803,21 @@ function RowsBody({
     return refOffersFor(ref).then((entries) => [...base, ...refCommandMenuItems(entries)]);
   };
   const rowBase = (row: SqlCell[]): MenuItem[] => [
+    ...(marks && touchMarks
+      ? [
+          {
+            id: "viz.select",
+            label: shownMarks(marks.keys, drawnKeys).includes(rowKey(row)) ? "Unselect" : "Select",
+            enabled: true,
+            run: () => {
+              const shownNow = shownMarks(marks.keys, drawnKeys);
+              const next = marksAfterClick(shownNow, drawnKeys, drawnKeys.indexOf(rowKey(row)), null, { toggle: true, range: false });
+              marks.set(next.marks, next.anchor);
+            },
+          },
+        ]
+      : []),
+    ...(coarse ? touchMoveItems(row) : []),
     {
       id: "add-row-to-context",
       label: "Add to Context",
@@ -785,8 +829,39 @@ function RowsBody({
       .filter((a) => actionOffered(a, rowRecord(result.columns, row)))
       .map((a) => actionMenuItem(a, rowRecord(result.columns, row), actionOptions[a.id] ?? null, actions)),
   ];
+  // A finger cannot drag on iPad: the drops a drag would make, by menu
+  // (`movePlaces`), each where a drag action takes it. This row alone moves.
+  const touchMoveItems = (row: SqlCell[]): MenuItem[] => {
+    if (!actions || dragActions.length === 0) return [];
+    const record = recordOf(row);
+    const inGroup = drawn.filter((r) => sameGroup(r, row));
+    // In a `depth` list a step is among the row's siblings.
+    const list = viz.depth ? siblingsOf(inGroup, inGroup.indexOf(row), (r) => rowDepth(viz, result.columns, r)) : inGroup;
+    const others = (groups ?? []).map((g) => ({ key: g.key, label: g.label, value: g.value, rows: g.rows.filter((r) => r !== row).map(recordOf) }));
+    const runs = movePlaces(list.map(recordOf), list.indexOf(row), groupOf(row), others, onto).flatMap((m) => {
+      const at = withOrder(m.place, result.rows.map(recordOf), [record]);
+      const action = dragActionFor(dragActions, record, at);
+      const step = m.id === "up" || m.id === "down";
+      return action && (!step || takesSteps(action)) ? [{ ...m, run: () => actions.runDrops(action, [{ row: record, drop: at }]) }] : [];
+    });
+    const steps = runs.filter((m) => !m.id.startsWith("group:"));
+    const away = runs.filter((m) => m.id.startsWith("group:"));
+    return [
+      ...steps.map((m) => ({ id: `viz.move.${m.id}`, label: m.label, enabled: actions.busy === null, run: m.run })),
+      ...(away.length > 0
+        ? [{
+            id: "viz.move.to",
+            label: "Move To",
+            enabled: actions.busy === null,
+            submenu: away.map((m) => ({ id: `viz.move.${m.id}`, label: m.label, enabled: true, run: m.run })),
+          }]
+        : []),
+    ];
+  };
   // Every row of every row component: focusable, with its menu from a
-  // right-click or the keyboard (Menu key / Shift+F10).
+  // right-click or the keyboard (Menu key / Shift+F10). A table row also
+  // ends in a ☰ button that opens it (`rowMenu.button`), which a touch
+  // screen can reach; the other row components draw none.
   // A row that picks: a click (not on a link or control in it) or Enter
   // sets the param its column selects.
   // The row action a click or Enter runs: the viz's `primary`, where the row is offered it.
@@ -794,13 +869,8 @@ function RowsBody({
     const record = rowRecord(result.columns, row);
     return rowActions.find((a) => a.primary && actionOffered(a, record)) ?? null;
   };
-  const rowMenu: RowMenu = (row) => ({
+  const rowProps = (row: SqlCell[]): RowMenuProps => ({
     tabIndex: 0,
-    // In the capture phase: a link in the row opens its page in a new tab
-    // on its own right-click, and the row's menu is what a right-click on
-    // a row means, wherever on it.
-    onContextMenuCapture: (e) => ctxMenu.open(e, rowItems(row)),
-    onContextMenu: (e) => ctxMenu.open(e, rowItems(row)),
     onKeyDown: (e) => {
       if (picks && e.key === "Enter" && e.target === e.currentTarget) {
         e.preventDefault();
@@ -815,10 +885,20 @@ function RowsBody({
       }
       ctxMenu.openForKey(e, rowItems(row));
     },
+    onContextMenu: (e) => ctxMenu.open(e, rowItems(row)),
     // Cmd/Ctrl+click marks the row, Shift+click the range to it; a plain
     // click clears the marks, then picks or runs the primary action.
     onClick: (e: React.MouseEvent) => {
       const index = drawnKeys.indexOf(rowKey(row));
+      const onControl = (e.target as Element).closest("a, button, input, select, textarea") !== null;
+      // The marks still shown: a row whose cells changed (a bulk action ran
+      // on it) is gone from them, and with none left a tap is a tap.
+      const shownNow = marks ? shownMarks(marks.keys, drawnKeys) : [];
+      if (marks && touchMarks && shownNow.length > 0 && !onControl) {
+        const next = marksAfterClick(shownNow, drawnKeys, index, null, { toggle: true, range: false });
+        marks.set(next.marks, next.anchor);
+        return;
+      }
       if (marks && (e.metaKey || e.ctrlKey || e.shiftKey)) {
         e.preventDefault();
         const anchor = marks.anchor ?? clickedRef.current;
@@ -837,6 +917,26 @@ function RowsBody({
       if (primary) actions?.run(primary, rowRecord(result.columns, row));
     },
     ...(picks ? { "aria-selected": picks.selected(row) } : {}),
+  });
+  const rowMenu: RowMenu = Object.assign(rowProps, {
+    button: (row: SqlCell[]) => (
+      <button
+        type="button"
+        className="ox-icon-button ox-row-menu"
+        data-testid={`viz-row-menu-${result.rows.indexOf(row)}`}
+        title="Actions"
+        aria-label="Actions"
+        aria-haspopup="menu"
+        onClick={(e) => {
+          // The row's own click (pick, primary action) is not this one.
+          e.stopPropagation();
+          const rect = e.currentTarget.getBoundingClientRect();
+          ctxMenu.openAt({ x: rect.left, y: rect.bottom + 2 }, rowItems(row));
+        }}
+      >
+        <MenuGlyph size={14} aria-hidden />
+      </button>
+    ),
   });
   // A grouped list or table: its headings, each with its group's actions.
   const allGroups = rowGroups(viz, result);
@@ -999,28 +1099,6 @@ function RowsBody({
     heading,
     groupDrop,
     rowLook,
-    // A row whose click opens a form (its primary action's) shows it: an
-    // icon at its end, a pencil unless the action names one, its label the
-    // hover. A click that opens a page or runs at once needs none.
-    rowButton: (row) => {
-      const primary = actions ? primaryOf(row) : null;
-      if (!primary?.form) return null;
-      const Glyph = iconFor(primary.icon ?? "pencil") ?? iconFor("pencil")!;
-      const name = actionName(primary.label);
-      return (
-        <button
-          type="button"
-          className="ox-icon-button"
-          data-testid={`viz-row-button-${result.rows.indexOf(row)}`}
-          title={name}
-          aria-label={name}
-          disabled={actions!.busy !== null}
-          onClick={() => actions!.run(primary, rowRecord(result.columns, row))}
-        >
-          <Glyph size={14} aria-hidden />
-        </button>
-      );
-    },
     cursor: {
       // The list takes the keys itself: a row's own (Enter that picks, the
       // menu key) and a control's (an input in a cell) go first.
@@ -1068,7 +1146,7 @@ function RowsBody({
           const own = viz.actions.filter((a) => a.fact === key && offeredWholePage(a, result));
           return own.length > 0 ? own.map((a) => <PartButton key={a.id} action={a} run={run} actions={actions} />) : null;
         }}
-        {...{ run, result, viz, cols, cell, iconCell, first, compact, streamId, onOpenPage, rowMenu, rowsView, onCustomFailure, onCustomReady, componentView, fitCustom, onSetParam, isPage }}
+        {...{ run, result, viz, cols, cell, iconCell, first, compact, streamId, onOpenPage, rowMenu, rowsView, onCustomFailure, onCustomReady, componentView, onSetParam, isPage }}
         tree={treeNodesDrawn ? { nodes: treeNodesDrawn, open: tree?.open ?? null, cap: compact ? (maxRows ?? null) : null, onMore } : null}
       />
       {compact && past > 0 ? <MoreRow count={past} onMore={onMore} /> : null}
@@ -1126,9 +1204,6 @@ interface RowsView {
   /** A drop target for a whole group (a board column). */
   groupDrop(g: RowGroup): Record<string, unknown>;
   rowLook: RowLook;
-  /** A table row's button at its end, when its click opens a form: what
-   *  says the row is clickable and what it does. */
-  rowButton?(row: SqlCell[]): ReactNode;
   /** The keyboard cursor over the drawn rows (list and table). */
   cursor: {
     listProps: React.HTMLAttributes<HTMLElement>;
@@ -1199,14 +1274,21 @@ function GroupHeading({
   );
 }
 
-type RowMenu = (row: SqlCell[]) => {
+/** How wide a page's form grows. */
+export const FORM_WIDTH = "36rem";
+
+type RowMenuProps = {
   tabIndex: number;
-  onContextMenuCapture(e: React.MouseEvent): void;
-  onContextMenu(e: React.MouseEvent): void;
   onKeyDown(e: React.KeyboardEvent): void;
   onClick?(e: React.MouseEvent): void;
+  onContextMenu(e: React.MouseEvent): void;
   "aria-selected"?: boolean;
 };
+
+/** A row's props (focus, keys, click, right-click): every row component
+ *  spreads them. `button` is the ☰ that opens its menu, which only a table
+ *  row draws, at its end. */
+type RowMenu = ((row: SqlCell[]) => RowMenuProps) & { button(row: SqlCell[]): ReactNode };
 
 function Viz({
   run,
@@ -1224,7 +1306,6 @@ function Viz({
   onCustomFailure,
   onCustomReady,
   componentView,
-  fitCustom,
   tree,
   onSetParam,
   isPage,
@@ -1253,22 +1334,25 @@ function Viz({
   onCustomFailure?(reason: string): void;
   onCustomReady?(): void;
   componentView: HostedView | null;
-  fitCustom: boolean;
   isPage: boolean;
 }) {
   // A page file's `custom` viz is fed its page's loaders.
   const fed = useVizPages()?.componentData ?? null;
+  const nav = useOptionalPageNavigation();
   switch (viz.viz) {
-    case "bar":
+    case "bar": {
+      const bars = barRows(viz, result);
       return (
         <div data-testid="viz-bar">
-          <DailyBarChart rows={barRows(viz, result)} formatValue={(v) => formatMetricValue(v)} />
+          <DailyBarChart rows={bars} formatValue={(v) => formatMetricValue(v)} marks={chartMarks(run, onSetParam, bars)} />
         </div>
       );
+    }
     case "line":
-      return <LineViz run={{ ...run, result }} />;
+      return <LineViz run={{ ...run, result }} onSetParam={onSetParam} />;
     case "treemap":
-      return <TreemapViz run={{ ...run, result }} onOpenPage={onOpenPage} />;
+    case "flame":
+      return <HierarchyViz run={{ ...run, result }} kind={viz.viz} leaf={leafAct(run, onSetParam, onOpenPage, nav)} />;
     case "number":
       return <NumberViz value={first} compact={compact} />;
     case "markdown":
@@ -1286,6 +1370,19 @@ function Viz({
           cell={cell}
           rowMenu={rowMenu}
           rowLook={rowsView.rowLook}
+        />
+      );
+    case "spans":
+      return (
+        <SpansViz
+          run={{ ...run, result }}
+          marks={(spans) => chartMarks(run, onSetParam, spans)}
+          onOpen={(uri) => (nav?.openRef ?? openRefInWindow)(uri, {})}
+          onSelectRange={
+            viz.spans?.select_range && onSetParam
+              ? (from, to) => onSetParam(viz.spans!.select_range!, rangeValue({ from, to }, Date.now()))
+              : undefined
+          }
         />
       );
     case "timeline":
@@ -1320,6 +1417,10 @@ function Viz({
       return <Approvals thread={paramText(run.params.thread)} setting={paramText(run.params.setting)} />;
     case "hunks":
       return <HunksViz rows={hunkRows(viz, result)} streamId={streamId} rowMenu={rowMenu} />;
+    case "graph":
+      return <GraphViz run={{ ...run, result }} onSetParam={onSetParam} />;
+    case "walkthrough":
+      return <WalkthroughViz run={{ ...run, result }} streamId={streamId} onSetParam={onSetParam} onOpenPage={onOpenPage} isPage={isPage} />;
     case "code":
       return <CodeViz rows={codeRows(viz, result)} streamId={streamId} sync={viz.code?.sync ?? false} onOpenPage={onOpenPage} isPage={isPage} />;
     case "media":
@@ -1351,13 +1452,23 @@ function Viz({
           onFailure={onCustomFailure}
           onReady={onCustomReady}
           view={componentView}
-          fit={fitCustom}
           data={fed}
         />
       );
     case "table":
     default:
-      return <TableViz rows={result.rows} cols={cols} cell={cell} rowMenu={rowMenu} view={rowsView} header={!viz.hideHeader} />;
+      return (
+        <TableViz
+          rows={result.rows}
+          cols={cols}
+          cell={cell}
+          rowMenu={rowMenu}
+          view={rowsView}
+          header={!viz.hideHeader}
+          singleLine={viz.singleLine}
+          {...(viz.reveal ? { revealed: (row: SqlCell[]) => rowRevealed(viz, result.columns, row) } : {})}
+        />
+      );
   }
 }
 
@@ -1442,7 +1553,9 @@ function FormViz({ run, streamId }: { run: VizRun; streamId: string | null }) {
   if (!start || !schema) return null;
   const mode = run.config.form?.mode ?? "create";
   return (
-    <div data-testid="viz-form">
+    // A form reads down one column, never the page's whole width: a port or
+    // an address in a field as wide as a table is hard to read.
+    <div data-testid="viz-form" style={{ maxWidth: FORM_WIDTH }}>
       {form.pending ? (
         <CommandConfirm
           label={run.config.title}
@@ -1464,7 +1577,7 @@ function FormViz({ run, streamId }: { run: VizRun; streamId: string | null }) {
         serverErrors={form.serverErrors}
         schemaHelp={false}
         mode={mode}
-        submitLabel={mode === "edit" ? undefined : run.config.title}
+        submitLabel={mode === "edit" ? undefined : (run.config.form?.submit ?? run.config.title)}
         draft={draft}
         onDraft={setDraft}
         busy={form.busy}
@@ -1991,7 +2104,7 @@ function TimelineViz({
             <div style={{ fontSize: "var(--text-xs)", color: "var(--text-secondary)" }}>{e.at}</div>
             <div>
               {ref ? (
-                <RouteLink to={ref} style={linkStyle}>
+                <RouteLink to={ref} style={linkStyle} inRowMenu>
                   {e.label}
                 </RouteLink>
               ) : (
@@ -2011,7 +2124,13 @@ function TimelineViz({
 function DetailViz({ row, cols, cell, rowMenu, buttons }: { row: SqlCell[]; cols: DisplayColumn[]; cell: CellRenderer; rowMenu: RowMenu; buttons: (key: string) => ReactNode }) {
   const value = (c: DisplayColumn) => ((row[c.index] ?? null) === null ? <span className="ox-faint">(none)</span> : cell(row, c));
   const drawn = cols.filter((c) => c.whenIndex === null || truthyCell(row[c.whenIndex]));
-  return <Facts testId="viz-detail" facts={drawn.map((c) => ({ key: c.key, label: c.label, value: value(c), actions: buttons(c.key) }))} {...rowMenu(row)} />;
+  return (
+    <div style={{ display: "flex", alignItems: "flex-start", gap: 8 }}>
+      <div style={{ flex: 1, minWidth: 0 }}>
+        <Facts testId="viz-detail" facts={drawn.map((c) => ({ key: c.key, label: c.label, value: value(c), actions: buttons(c.key) }))} {...rowMenu(row)} />
+      </div>
+    </div>
+  );
 }
 
 const STEP_MARK: Record<StepStatus, { mark: string; color: string; label: string }> = {
@@ -2056,18 +2175,20 @@ function HunksViz({ rows, streamId, rowMenu }: { rows: ReturnType<typeof hunkRow
     <div data-testid="viz-hunks">
       {rows.map((r, i) => (
         <section key={i} data-testid={`viz-hunk-${i}`} style={{ borderBottom: "1px solid var(--border-subtle)" }} {...rowMenu(r.row)}>
-          <button
-            type="button"
-            aria-expanded={open === i}
-            onClick={() => setOpen((o) => (o === i ? null : i))}
-            style={{ ...disclosureStyle, width: "100%", textAlign: "left", padding: "6px 0", display: "flex", gap: 6 }}
-          >
-            <DisclosureGlyph open={open === i} />
-            <span style={{ fontFamily: "var(--font-mono)" }}>{r.path}</span>
-            <span style={{ color: "var(--text-secondary)" }}>
-              {r.from} → {r.to}
-            </span>
-          </button>
+          <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+            <button
+              type="button"
+              aria-expanded={open === i}
+              onClick={() => setOpen((o) => (o === i ? null : i))}
+              style={{ ...disclosureStyle, flex: 1, textAlign: "left", padding: "6px 0", display: "flex", gap: 6 }}
+            >
+              <DisclosureGlyph open={open === i} />
+              <span style={{ fontFamily: "var(--font-mono)" }}>{r.path}</span>
+              <span style={{ color: "var(--text-secondary)" }}>
+                {r.from} → {r.to}
+              </span>
+            </button>
+          </div>
           {open === i ? (
             <div style={{ height: 360 }}>
               <DiffPane
@@ -2084,100 +2205,64 @@ function HunksViz({ rows, streamId, rowMenu }: { rows: ReturnType<typeof hunkRow
 }
 
 
-function LineViz({ run }: { run: VizRun }) {
+/** A chart's marks as row picks: each mark (of `marks`, each holding its
+ *  row) picks its row the way a table row does (its column's `select`);
+ *  none when nothing on the viz selects. */
+function chartMarks(run: VizRun, onSetParam: VizViewProps["onSetParam"], marks: readonly { row: SqlCell[] }[]): ChartMarks | undefined {
+  const picks = rowPicks(run, onSetParam);
+  if (!picks) return undefined;
+  return { pick: (i) => picks.pick(marks[i]!.row), selected: (i) => picks.selected(marks[i]!.row) };
+}
+
+function LineViz({ run, onSetParam }: { run: VizRun; onSetParam: VizViewProps["onSetParam"] }) {
   const series = lineSeries(run.config, run.result);
+  // A drag across the chart sets its `select_range` param to the span.
+  const rangeParam = run.config.chart?.select_range ?? null;
+  const onSelectRange = rangeParam && onSetParam ? (from: number, to: number) => onSetParam(rangeParam, rangeValue({ from, to }, Date.now())) : undefined;
+  // The window the param holds, read as the rail's range control reads it.
+  const held = rangeParam ? run.params[rangeParam] : null;
+  const shade = typeof held === "string" && held !== "" ? resolveRange(held, Date.now()) : null;
   return (
     <div data-testid="viz-line">
       {series.map((s) => (
         <div key={s.name} data-testid="viz-line-series" style={{ marginBottom: 12 }}>
           {s.name ? <div style={{ fontSize: "var(--text-xs)", color: "var(--text-secondary)" }}>{s.name}</div> : null}
-          <TrendChart points={s.points} target={s.target} width={640} height={180} />
+          <TrendChart
+            points={s.points}
+            target={s.target}
+            width={640}
+            height={180}
+            onSelectRange={onSelectRange}
+            shade={shade}
+            marks={chartMarks(run, onSetParam, s.points)}
+          />
         </div>
       ))}
     </div>
   );
 }
 
-const TREEMAP_W = 800;
-const TREEMAP_H = 280;
-/** Group colours: the `--chart-*` series tokens (index.html). */
-const TREEMAP_PALETTE = Array.from({ length: 8 }, (_, i) => `var(--chart-${i + 1})`);
-
-/** Two-level squarified treemap: groups first (by total size), then
- *  items inside each group. A tile follows the viz's first column link. */
-function TreemapViz({ run, onOpenPage }: { run: VizRun; onOpenPage?(ref: TabRef): void }) {
-  const nav = useOptionalPageNavigation();
-  const items = treemapItems(run.config, run.result);
-  const groups = new Map<string, typeof items>();
-  for (const it of items) {
-    const g = it.group ?? "";
-    groups.set(g, [...(groups.get(g) ?? []), it]);
-  }
-  const groupNames = [...groups.keys()];
-  const color = (g: string) => TREEMAP_PALETTE[groupNames.indexOf(g) % TREEMAP_PALETTE.length]!;
-  const groupRects = squarify(
-    groupNames.map((g) => ({ value: groups.get(g)!.reduce((n, i) => n + i.size, 0), payload: g })),
-    0,
-    0,
-    TREEMAP_W,
-    TREEMAP_H,
-  );
+/** What a treemap's or flame graph's leaf does: pick its row when a column
+ *  selects, else follow the viz's first column link. */
+function leafAct(
+  run: VizRun,
+  onSetParam: VizViewProps["onSetParam"],
+  onOpenPage: ((ref: TabRef) => void) | undefined,
+  nav: ReturnType<typeof useOptionalPageNavigation>,
+): LeafAct {
+  const picks = rowPicks(run, onSetParam);
   const linkCol = run.config.columns.find((c) => c.link);
-  const open = (row: SqlCell[]) => {
-    if (!linkCol?.link) return;
-    const ref = cellLinkRef(linkCol.link, linkCol.key, row, run.result.columns);
-    if (typeof ref === "string") (nav?.openRef ?? openRefInWindow)(ref, {});
-    else if (ref) onOpenPage?.(ref);
+  if (picks) return { act: picks.pick, selected: picks.selected, live: true };
+  return {
+    act: (row) => {
+      if (!linkCol?.link) return;
+      const ref = cellLinkRef(linkCol.link, linkCol.key, row, run.result.columns);
+      if (typeof ref === "string") (nav?.openRef ?? openRefInWindow)(ref, {});
+      else if (ref) onOpenPage?.(ref);
+    },
+    selected: () => false,
+    live: !!linkCol?.link,
   };
-  return (
-    <div data-testid="viz-treemap">
-      <svg viewBox={`0 0 ${TREEMAP_W} ${TREEMAP_H}`} style={{ width: "100%", maxWidth: TREEMAP_W }}>
-        {groupRects.flatMap((g) =>
-          squarify(
-            groups.get(g.payload)!.map((it) => ({ value: it.size, payload: it })),
-            g.x,
-            g.y,
-            g.w,
-            g.h,
-          ).map((t, i) => (
-            <g
-              key={`${g.payload}-${i}`}
-              data-testid="viz-treemap-tile"
-              onClick={() => open(t.payload.row)}
-              style={{ cursor: linkCol ? "pointer" : "default" }}
-            >
-              <title>{`${t.payload.label}: ${formatMetricValue(t.payload.size)}${t.payload.group ? ` (${t.payload.group})` : ""}`}</title>
-              <rect
-                x={t.x}
-                y={t.y}
-                width={t.w}
-                height={t.h}
-                fill={color(g.payload)}
-                stroke="var(--surface-app)"
-                strokeWidth={1}
-                opacity={0.85}
-              />
-              {t.w > 60 && t.h > 16 ? (
-                <text x={t.x + 4} y={t.y + 13} fontSize={11} fill="var(--chart-label)" style={{ pointerEvents: "none" }}>
-                  {t.payload.label.length > t.w / 7 ? `${t.payload.label.slice(0, Math.floor(t.w / 7) - 1)}…` : t.payload.label}
-                </text>
-              ) : null}
-            </g>
-          )),
-        )}
-      </svg>
-      {groupNames.length > 1 || groupNames[0] ? (
-        <div style={{ display: "flex", gap: 12, flexWrap: "wrap", fontSize: "var(--text-xs)", color: "var(--text-secondary)" }}>
-          {groupNames.map((g) => (
-            <span key={g}>
-              <span style={{ display: "inline-block", width: 10, height: 10, background: color(g), marginRight: 4 }} />
-              {g || "—"}
-            </span>
-          ))}
-        </div>
-      ) : null}
-    </div>
-  );
 }
 
 function NumberViz({ value, compact }: { value: SqlCell; compact: boolean }) {
@@ -2204,6 +2289,10 @@ interface RowsVizProps {
   view?: RowsView;
   /** A table's header row; on unless the viz says `hide_header`. */
   header?: boolean;
+  /** The row `reveal` names, brought into view when it is drawn. */
+  revealed?: (row: SqlCell[]) => boolean;
+  /** A table's rows each on one line, a long cell cut (`single_line`). */
+  singleLine?: boolean;
 }
 
 /** The rows in drawing order, each with its index in the result (its
@@ -2359,26 +2448,59 @@ function BoardViz({ rows, cols, cell, rowMenu, view }: RowsVizProps) {
   );
 }
 
-function TableViz({ rows, cols, cell, rowMenu, view, header }: RowsVizProps) {
+function TableViz({ rows, cols, cell, rowMenu, view, header, revealed, singleLine = false }: RowsVizProps) {
   // Each row with its index in the result: its test id.
   type Row = [SqlCell[], number];
-  const columns: DataColumn<Row>[] = cols.map((c) => ({
-    key: c.key,
-    label: c.label,
-    width: c.width ?? undefined,
-    wrap: columnWrap(
-      c.format,
-      c.unitIndex !== null,
-      rows.map((row) => formatCell(row[c.index] ?? null, c.unitIndex === null ? undefined : (row[c.unitIndex] ?? null), c.format)),
-    ),
-    render: ([row]) => cell(row, c),
-  }));
-  // Rows whose click opens a form end in its button.
-  if (view?.rowButton && rows.some((row) => view.rowButton!(row) !== null)) {
-    columns.push({ key: "__row-button", label: "", width: 40, truncate: false, wrap: "nowrap", render: ([row]) => view.rowButton!(row) });
-  }
+  // A `lanes` column: the graph the drawn rows form, in their order.
+  const lanesCol = cols.find((c) => c.format === "lanes") ?? null;
+  const lanes = useMemo(() => {
+    if (lanesCol === null) return null;
+    const { rows: laid, width } = laneLayout(
+      rows.map((row) => ({ id: String(row[lanesCol.index] ?? ""), parents: parentsOf(lanesCol.parentsIndex == null ? undefined : row[lanesCol.parentsIndex]) })),
+    );
+    return { byRow: new Map(rows.map((row, i) => [row, laid[i]!])), width };
+  }, [rows, lanesCol]);
+  const columns: DataColumn<Row>[] = cols.map((c) =>
+    c === lanesCol && lanes
+      ? {
+          key: c.key,
+          label: "",
+          width: lanesWidth(lanes.width),
+          wrap: "nowrap",
+          render: ([row]) => {
+            const laid = lanes.byRow.get(row);
+            return laid ? <LaneCell row={laid} width={lanes.width} /> : null;
+          },
+        }
+      : {
+          key: c.key,
+          label: c.label,
+          width: c.width ?? undefined,
+          wrap: columnWrap(
+            c.format,
+            c.unitIndex !== null,
+            rows.map((row) => formatCell(row[c.index] ?? null, c.unitIndex === null ? undefined : (row[c.unitIndex] ?? null), c.format)),
+          ),
+          render: ([row]) => cell(row, c),
+        },
+  );
+  // One line per row: every cell cut to its column, its whole text on hover.
+  if (singleLine) for (const c of columns) Object.assign(c, { wrap: "nowrap", truncate: true });
+  // The `reveal` row comes into view when it is first drawn.
+  const tableRef = useRef<HTMLDivElement | null>(null);
+  const revealedRow = revealed ? rows.find((row) => revealed(row)) : undefined;
+  const revealedAt = revealedRow === undefined ? null : rows.indexOf(revealedRow);
+  useEffect(() => {
+    if (revealedAt === null) return;
+    const el = tableRef.current?.querySelector<HTMLElement>('[data-reveal="true"]');
+    el?.scrollIntoView?.({ block: "nearest" });
+  }, [revealedAt]);
+  // Every row ends in its menu's button.
+  // The ☰'s box plus room: 36px with a mouse, a finger's size on touch.
+  columns.push({ key: "__row-menu", label: "", width: "calc(var(--hit-min) + 12px)", truncate: false, wrap: "nowrap", render: ([row]) => rowMenu.button(row) });
   const parts = sections(rows, view);
   return (
+    <div ref={tableRef} style={{ display: "contents" }}>
     <DataTable<Row>
       testId="viz-table"
       header={header}
@@ -2402,17 +2524,21 @@ function TableViz({ rows, cols, cell, rowMenu, view, header }: RowsVizProps) {
             undefined,
           ...rowMenu(row),
           ...(look.props as RowProps),
+          ...(revealed?.(row) ? { "data-reveal": "true" } : {}),
         };
       }}
-      cellStyle={([row], _c, j) => {
+      cellStyle={([row], c, j) => {
         const look = j === 0 ? (view?.rowLook(row) ?? noLook) : noLook;
         const style = {
+          // The lanes run the row's full height: no padding, the lines placed in it.
+          ...(lanesCol !== null && c.key === lanesCol.key ? { padding: 0, position: "relative" as const } : {}),
           ...(look.indent ? { paddingLeft: `calc(var(--space-2) + ${look.indent}px)` } : {}),
           ...(look.edge ? { borderLeft: `3px solid ${look.edge}` } : {}),
         };
         return Object.keys(style).length > 0 ? style : undefined;
       }}
     />
+    </div>
   );
 }
 
@@ -2447,7 +2573,7 @@ const groupHeadingStyle: CSSProperties = {
   alignItems: "center",
   gap: 6,
   padding: "10px 0 4px",
-  fontSize: 11,
+  fontSize: "var(--text-xs)",
   fontWeight: 600,
   color: "var(--text-secondary)",
   textTransform: "uppercase",
@@ -2460,7 +2586,7 @@ const groupActionStyle: CSSProperties = {
   color: "var(--text-muted)",
   cursor: "pointer",
   font: "inherit",
-  fontSize: 12,
+  fontSize: "var(--text-xs)",
   textTransform: "none",
 };
 const linkStyle: CSSProperties = {

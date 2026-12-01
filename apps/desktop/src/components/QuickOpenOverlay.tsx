@@ -6,10 +6,7 @@ import type { CSSProperties } from "react";
 import { useResources } from "../resources.js";
 import { formatShortcut } from "../keybindings.js";
 import { useListNav } from "../kit/index.js";
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { NO_READS, useRerunOnChange } from "../viz/rerun.js";
-import { readWorkspaceIndex, type WorkspaceIndexedFile } from "../workspaceFiles.js";
-import type { Reads } from "../tauri-bridge/generated/bindings.js";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useExtensions } from "../extensionsStore.js";
 import {
   listRecentPageVisits,
@@ -20,6 +17,7 @@ import {
 } from "../api.js";
 import {
   buildLauncherTree,
+  toggleSection as nextOpenSection,
   buildQuickOpenResults,
   buildRecentEntries,
   searchableCommands,
@@ -33,7 +31,6 @@ import {
 import { kindForTabId, PageKindIcon, pageKindLabel } from "../pageKinds.js";
 import type { TabRef } from "../tabs/tabState.js";
 import { RAIL_HISTORY_EXCLUDE_KINDS } from "./RailHud/history.js";
-import type { PageCategory } from "./RailHud/sections.js";
 import { launcherDirectory, useLauncherCounts } from "./extensionLauncher.js";
 
 interface Props {
@@ -63,18 +60,10 @@ type Result = QuickOpenResult;
  *  results (while searching). */
 type Row = LauncherNavRow;
 
-// Below this query length the launcher filters only the in-memory
-// pages/commands/files (fast, client-side) and skips the backend BM25
-// round-trip — a single character isn't a meaningful content search and
-// firing one per keystroke is pure noise.
-const MIN_BODY_QUERY_LEN = 2;
-
-// Over-fetch the project-wide body search. The search is project-wide
-// (searchSite(q, null)) but buildQuickOpenResults discards other streams'
-// FILE hits client-side; at the default limit of 50 those discarded hits
-// could eat the budget and starve current-stream results that rank below
-// 50. A larger ceiling leaves headroom after the client-side filter.
-const BODY_SEARCH_LIMIT = 200;
+// How many ranked results one search shows.
+const SEARCH_LIMIT = 100;
+// How long typing pauses before the search runs.
+const SEARCH_DEBOUNCE_MS = 60;
 
 // Recent visits to load for the "Recent" section (10 most recent pages).
 const RECENT_LIMIT = 10;
@@ -86,17 +75,17 @@ const rowA11y = ({ onMouseEnter: _hover, ...rest }: ReturnType<ReturnType<typeof
 
 export function QuickOpenOverlay({ open, initialQuery, stream, threadId, selectedFilePath, offers, onClose, onOpenFile, onOpenPage, onOpenSearchHit }: Props) {
   const [query, setQuery] = useState("");
-  const [files, setFiles] = useState<WorkspaceIndexedFile[]>([]);
   const [siteHits, setSiteHits] = useState<SearchHit[]>([]);
   // A hit of an extension's ref kind is drawn with that kind's icon and
   // label: redraw when the kinds change.
   useResources();
   const [recentEntries, setRecentEntries] = useState<LauncherPageEntry[]>([]);
-  const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [expandedList, setExpandedList] = useAppPreference<PageCategory[]>("quickOpen.expandedCategories", []);
-  const expandedCategories = useMemo(() => new Set(expandedList), [expandedList]);
-  const [recentCollapsed, setRecentCollapsed] = useAppPreference<boolean>("quickOpen.recentCollapsed", false);
+  // The query the search last answered: "No matches." only once it has.
+  const [answered, setAnswered] = useState<string | null>(null);
+  // The one section of the empty launcher that is open (Recent at first):
+  // opening another closes it.
+  const [openSection, setOpenSection] = useAppPreference<LauncherSection | null>("quickOpen.openSection", "Recent");
   const [panelCoords, setPanelCoords] = useState<CSSProperties>(centeredFallbackCoords);
   const inputRef = useRef<HTMLInputElement>(null);
   const panelRef = useRef<HTMLDivElement>(null);
@@ -136,20 +125,10 @@ export function QuickOpenOverlay({ open, initialQuery, stream, threadId, selecte
     };
   }, [open]);
 
-  function toggleCategory(category: PageCategory) {
-    setExpandedList(
-      expandedCategories.has(category) ? expandedList.filter((c) => c !== category) : [...expandedList, category],
-    );
-  }
-
-  /** Toggle any launcher section header — the static categories via the
-   *  expanded-set, "Recent" via its own default-expanded collapse flag. */
+  /** Toggle a launcher section header: it opens, closing the one that was
+   *  open, or closes when it was the open one. */
   function toggleSection(section: LauncherSection) {
-    if (section === "Recent") {
-      setRecentCollapsed(!recentCollapsed);
-      return;
-    }
-    toggleCategory(section);
+    setOpenSection(nextOpenSection(openSection, section));
   }
 
   // A fresh query each time it opens — only then: the stream finishing
@@ -164,64 +143,34 @@ export function QuickOpenOverlay({ open, initialQuery, stream, threadId, selecte
     if (open && stream) inputRef.current?.focus();
   }, [open, stream?.id]);
 
-  // The stream's files (`v_file`, a walk of the tree): read once
-  // when it opens, and again when what the read read changes.
-  const [fileReads, setFileReads] = useState<Reads>(NO_READS);
-  const loadFiles = useCallback(() => {
-    if (!open || !stream) return;
-    setLoading(true);
-    setError(null);
-    const streamId = stream.id;
-    readWorkspaceIndex(streamId)
-      .then((result) => {
-        if (streamRef.current !== streamId) return;
-        setFiles(result.files);
-        setFileReads(result.reads);
-      })
-      .catch((e) => {
-        if (streamRef.current !== streamId) return;
-        setError(String(e));
-      })
-      .finally(() => {
-        if (streamRef.current !== streamId) return;
-        setLoading(false);
-      });
-  }, [open, stream?.id]);
-  const streamRef = useRef(stream?.id ?? null);
-  streamRef.current = open ? stream?.id ?? null : null;
-  useEffect(() => {
-    setFileReads(NO_READS);
-    loadFiles();
-  }, [loadFiles]);
-  useRerunOnChange(open ? fileReads : NO_READS, loadFiles);
-
-  // Body search (unified BM25 index: knowledge/task/note/file
-  // contents), debounced. This is what makes a multi-word phrase like
-  // "workspace isolation" surface the knowledge page it appears in — the
-  // filename fuzzy-match alone can never see bodies.
+  // The one search: the backend ranks pages, commands, this stream's
+  // files, tasks, knowledge and every other searchable kind on one scale
+  // (`search_rank`), by name and by contents; the launcher keeps its
+  // order. Files are this stream's (`stream.id`); tasks and knowledge
+  // belong to the project.
   useEffect(() => {
     if (!open || !stream) return;
     const q = query.trim();
-    // Skip the backend round-trip on a too-short query (a single char is
-    // noise); the in-memory pages/commands/files still filter live.
-    if (q.length < MIN_BODY_QUERY_LEN) {
+    if (!q) {
       setSiteHits([]);
+      setError(null);
       return;
     }
     let cancelled = false;
     const timer = setTimeout(() => {
-      // Project-wide (null): the launcher is the single discovery surface,
-      // so cross-stream tasks/knowledge pages/notes are findable. File hits
-      // are re-scoped to the current stream client-side in
-      // buildQuickOpenResults (another worktree's files aren't openable here).
-      searchSite(q, null, null, BODY_SEARCH_LIMIT)
+      searchSite(q, stream.id, null, SEARCH_LIMIT)
         .then((rows) => {
-          if (!cancelled) setSiteHits(rows);
+          if (cancelled) return;
+          setSiteHits(rows);
+          setAnswered(q);
+          setError(null);
         })
-        .catch(() => {
-          if (!cancelled) setSiteHits([]);
+        .catch((e) => {
+          if (cancelled) return;
+          setSiteHits([]);
+          setError(String(e));
         });
-    }, 150);
+    }, SEARCH_DEBOUNCE_MS);
     return () => {
       cancelled = true;
       clearTimeout(timer);
@@ -271,31 +220,20 @@ export function QuickOpenOverlay({ open, initialQuery, stream, threadId, selecte
   const commands = useMemo(() => searchableCommands(offers), [offers]);
 
   // Empty input = launcher mode (pages only, grouped by category in the
-  // render below). With a query: exact matches first, then pages →
-  // commands → files → body hits. The ordering + stream scoping + cap
-  // accounting live in a pure helper so they're unit-testable.
-  const build = useMemo(
-    () => buildQuickOpenResults({ query, pages: exts === null ? null : pages, commands, files, siteHits, currentStreamId: stream?.id ?? null }),
-    [exts, pages, commands, files, siteHits, query, stream?.id],
+  // render below). With a query: the backend's ranked hits, in its order,
+  // each drawn as its kind's row (a pure helper, unit-testable).
+  const results: Result[] = useMemo(
+    () => buildQuickOpenResults({ query, pages: exts === null ? null : pages, commands, siteHits }),
+    [exts, pages, commands, siteHits, query],
   );
-  const results: Result[] = build.results;
-  const truncated = build.truncated;
   const launcherMode = query.trim() === "";
-
-  // Effective expanded sections: the persisted static categories, plus
-  // "Recent" unless the user has explicitly collapsed it (default open).
-  const expandedSections = useMemo<Set<LauncherSection>>(() => {
-    const set = new Set<LauncherSection>(expandedCategories);
-    if (!recentCollapsed) set.add("Recent");
-    return set;
-  }, [expandedCategories, recentCollapsed]);
 
   // Navigable rows: the collapsible section tree in launcher mode, the
   // flat ranked list while searching. One array drives both the keyboard
   // cursor and the render so they can't drift apart.
   const rows = useMemo<Row[]>(
-    () => (launcherMode ? buildLauncherTree(recentEntries, pages, expandedSections) : results),
-    [launcherMode, recentEntries, pages, expandedSections, results],
+    () => (launcherMode ? buildLauncherTree(recentEntries, pages, openSection) : results),
+    [launcherMode, recentEntries, pages, openSection, results],
   );
 
   // The one list contract: ↑/↓/Enter/Escape (kit `useListNav`), a cursor
@@ -311,6 +249,17 @@ export function QuickOpenOverlay({ open, initialQuery, stream, threadId, selecte
     id: "quick-open",
   });
   const { cursor: selectedIndex, setCursor: setSelectedIndex } = nav;
+  // The rows showing answer an earlier query while the search for what
+  // was typed runs: Enter then waits for its answer and takes its first
+  // row, never a row of the earlier query.
+  const stale = !launcherMode && answered !== query.trim();
+  const [pickWhenAnswered, setPickWhenAnswered] = useState(false);
+  useEffect(() => {
+    if (!pickWhenAnswered || stale) return;
+    setPickWhenAnswered(false);
+    const row = rows[0];
+    if (row) confirm(row);
+  }, [pickWhenAnswered, stale, rows]);
   // A fresh query each time it opens starts at the first row.
   useEffect(() => {
     if (open) setSelectedIndex(0);
@@ -341,7 +290,7 @@ export function QuickOpenOverlay({ open, initialQuery, stream, threadId, selecte
       // restoration the command performs.
       setTimeout(result.entry.run, 0);
       return;
-    } else if (result.kind === "file") onOpenFile(result.file.path);
+    } else if (result.kind === "file") onOpenFile(result.path);
     else onOpenSearchHit(result.hit);
     onClose();
   }
@@ -382,7 +331,10 @@ export function QuickOpenOverlay({ open, initialQuery, stream, threadId, selecte
           }}
           {...nav.inputProps}
           onKeyDown={(event) => {
-            if (event.key === "Tab") {
+            if (event.key === "Enter" && stale) {
+              event.preventDefault();
+              setPickWhenAnswered(true);
+            } else if (event.key === "Tab") {
               // Section jump: launcher mode hops header-to-header, search
               // mode hops between result groups (page→command→file→hit).
               event.preventDefault();
@@ -402,11 +354,10 @@ export function QuickOpenOverlay({ open, initialQuery, stream, threadId, selecte
         />
         <div style={metaStyle}>
           <span>{stream.title}</span>
-          <span>{loading ? "Indexing files…" : `${pages.length} pages · ${files.length} files`}</span>
         </div>
         {error ? <div style={errorStyle}>{error}</div> : null}
         <div ref={resultsRef} style={resultsStyle}>
-          {rows.length === 0 && !loading ? (
+          {rows.length === 0 && query.trim() !== "" && answered === query.trim() ? (
             <div style={emptyStyle}>No matches.</div>
           ) : (
             rows.map((result, index) => {
@@ -460,7 +411,6 @@ export function QuickOpenOverlay({ open, initialQuery, stream, threadId, selecte
                     {result.entry.badge ? (
                       <span style={badgeStyle}>{result.entry.badge}</span>
                     ) : null}
-                    <span style={{ color: "var(--muted)", fontSize: 11 }}>page</span>
                   </button>
                 );
               }
@@ -477,18 +427,17 @@ export function QuickOpenOverlay({ open, initialQuery, stream, threadId, selecte
                       background: active ? "var(--accent-soft-bg)" : "transparent",
                     }}
                   >
-                    <span style={{ width: 18, display: "inline-flex", justifyContent: "center", color: "var(--muted)", fontSize: 11 }}>
+                    <span style={{ width: 18, display: "inline-flex", justifyContent: "center", color: "var(--muted)", fontSize: "var(--text-xs)" }}>
                       ⌘
                     </span>
-                    <span style={{ flexShrink: 0, color: "var(--muted)", fontSize: 11 }}>{result.entry.group}</span>
-                    <span style={{ color: "var(--muted)", fontSize: 11 }}>›</span>
+                    <span style={{ flexShrink: 0, color: "var(--muted)", fontSize: "var(--text-xs)" }}>{result.entry.group}</span>
+                    <span style={{ color: "var(--muted)", fontSize: "var(--text-xs)" }}>›</span>
                     <span style={{ flex: 1, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
                       {result.entry.label}
                     </span>
                     {result.entry.shortcut ? (
-                      <span style={{ color: "var(--muted)", fontSize: 11, fontFamily: "ui-monospace, monospace" }}>{formatShortcut(result.entry.shortcut)}</span>
+                      <span style={{ color: "var(--muted)", fontSize: "var(--text-xs)", fontFamily: "ui-monospace, monospace" }}>{formatShortcut(result.entry.shortcut)}</span>
                     ) : null}
-                    <span style={{ color: "var(--muted)", fontSize: 11 }}>command</span>
                   </button>
                 );
               }
@@ -505,13 +454,14 @@ export function QuickOpenOverlay({ open, initialQuery, stream, threadId, selecte
                       background: active ? "var(--accent-soft-bg)" : "transparent",
                     }}
                   >
-                    <span style={{ width: 18, display: "inline-flex", justifyContent: "center" }}>
+                    {/* The icon says what it is; its word is the hover text. */}
+                    <span title={pageKindLabel(shortResource(result.hit.resource))} style={{ width: 18, display: "inline-flex", justifyContent: "center" }}>
                       <PageKindIcon kind={shortResource(result.hit.resource)} size={14} style={{ color: "var(--text-secondary)" }} />
                     </span>
                     <span style={{ flexShrink: 0, maxWidth: "40%", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
                       {result.hit.title || result.hit.uri}
                     </span>
-                    <span style={{ flex: 1, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", color: "var(--muted)", fontSize: 11 }}>
+                    <span style={{ flex: 1, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", color: "var(--muted)", fontSize: "var(--text-xs)" }}>
                       {snippetParts(result.hit.snippet).map((part, i) =>
                         part.hit ? (
                           <strong key={i} style={{ color: "var(--text-primary)", fontWeight: 600 }}>
@@ -522,59 +472,46 @@ export function QuickOpenOverlay({ open, initialQuery, stream, threadId, selecte
                         ),
                       )}
                     </span>
-                    <span style={{ color: "var(--muted)", fontSize: 11 }}>{pageKindLabel(shortResource(result.hit.resource))}</span>
                   </button>
                 );
               }
               return (
                 <button type="button"
-                  key={fileUri(result.file.path)}
+                  key={fileUri(result.path)}
                   data-row-index={index}
                     {...rowA11y(nav.optionProps(index))}
                   onClick={() => confirm(result)}
                   style={{
                     ...resultStyle,
                     background: active ? "var(--accent-soft-bg)" : "transparent",
-                    color: result.file.path === selectedFilePath ? "var(--accent)" : "var(--fg)",
+                    color: result.path === selectedFilePath ? "var(--accent)" : "var(--fg)",
                   }}
                 >
                   <span style={{ width: 18, display: "inline-flex", justifyContent: "center" }}>
                     <PageKindIcon kind="file" size={14} style={{ color: "var(--text-secondary)" }} />
                   </span>
-                  <FilePath path={result.file.path} />
-                  <span style={{ color: "var(--muted)", fontSize: 11 }}>{shortStatus(result.file.status)}</span>
+                  <FilePath path={result.path} />
+                  {result.snippet ? (
+                    <span style={{ flex: 1, minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", color: "var(--muted)", fontSize: "var(--text-xs)" }}>
+                      {snippetParts(result.snippet).map((part, i) =>
+                        part.hit ? (
+                          <strong key={i} style={{ color: "var(--text-primary)", fontWeight: 600 }}>
+                            {part.text}
+                          </strong>
+                        ) : (
+                          part.text
+                        ),
+                      )}
+                    </span>
+                  ) : null}
                 </button>
               );
             })
           )}
-          {truncated > 0 ? (
-            <div style={moreStyle} data-testid="launcher-more">
-              +{truncated} more — refine your search
-            </div>
-          ) : null}
         </div>
       </div>
     </div>
   );
-}
-
-function shortStatus(status: WorkspaceIndexedFile["status"]): string {
-  switch (status) {
-    case "modified":
-      return "M";
-    case "added":
-      return "A";
-    case "deleted":
-      return "D";
-    case "renamed":
-      return "R";
-    case "untracked":
-      return "U";
-    case "conflicted":
-      return "C";
-    default:
-      return "";
-  }
 }
 
 // Transparent full-screen layer: it captures the outside-click that
@@ -622,7 +559,7 @@ const metaStyle: CSSProperties = {
   justifyContent: "space-between",
   gap: 12,
   color: "var(--muted)",
-  fontSize: 11,
+  fontSize: "var(--text-xs)",
 };
 
 const errorStyle: CSSProperties = {
@@ -658,15 +595,6 @@ const emptyStyle: CSSProperties = {
   fontSize: "var(--text-xs)",
 };
 
-// Non-selectable footer shown when a section hit its row cap — a missing
-// result then reads as "narrow the query," not "not found."
-const moreStyle: CSSProperties = {
-  color: "var(--muted)",
-  padding: "6px 10px",
-  fontSize: 11,
-  fontStyle: "italic",
-};
-
 const categoryRowStyle: CSSProperties = {
   display: "flex",
   alignItems: "center",
@@ -679,26 +607,28 @@ const categoryRowStyle: CSSProperties = {
   fontFamily: "inherit",
   textAlign: "left",
   color: "var(--text-secondary)",
-  fontSize: 11,
+  fontSize: "var(--text-xs)",
   textTransform: "uppercase",
   letterSpacing: "0.06em",
 };
 
 const badgeStyle: CSSProperties = {
-  fontSize: 10,
+  fontSize: "var(--text-xs)",
   color: "var(--text-secondary)",
   background: "var(--surface-tab-inactive)",
   padding: "1px 6px",
   borderRadius: 999,
 };
 
-/** A path that, when too long, loses the middle of its folders and keeps the file name. */
+/** A path that, when too long, loses its folders first, then the end of its file name: never drawn past its box. */
 function FilePath({ path }: { path: string }) {
   const cut = path.lastIndexOf("/") + 1;
   return (
-    <span style={{ flex: 1, minWidth: 0, display: "flex" }} title={path}>
+    <span style={{ flex: 1, minWidth: 0, display: "flex", overflow: "hidden" }} title={path}>
       <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", minWidth: 0 }}>{path.slice(0, cut)}</span>
-      <span style={{ flexShrink: 0, whiteSpace: "nowrap" }}>{path.slice(cut)}</span>
+      {/* The folders go first; a name longer than the room is cut too,
+          never drawn over what follows it. */}
+      <span style={{ flexShrink: 0, maxWidth: "100%", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{path.slice(cut)}</span>
     </span>
   );
 }

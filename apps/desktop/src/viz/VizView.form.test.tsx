@@ -131,6 +131,10 @@ const viz: VizConfig = {
   tree: null,
   tile: null,
   timeline: null,
+  spans: null,
+  hierarchy: null,
+  walkthrough: null,
+  graph: null,
   steps: null,
   hunks: null,
   form: null,
@@ -161,7 +165,7 @@ const run: VizRun = {
 test("a form action opens its form in a slideover and runs what the person filled in", async () => {
   actionCommand = UPDATE_WIDE;
   const view = render(<VizView run={run} onOpenPage={() => {}} />);
-  fireEvent.contextMenu(view.getByTestId("viz-row-0"));
+  fireEvent.click(view.getByTestId("viz-row-menu-0"));
   fireEvent.click(view.getByTestId("menu-item-viz-action-retitle"));
   // It opened a form instead of running: a slideover, its form being two fields.
   const slideover = await waitFor(() => view.getByTestId("viz-action-form"));
@@ -178,14 +182,14 @@ test("a form action opens its form in a slideover and runs what the person fille
   expect(runs[0].input).toEqual({ uri: "oxplow:oxplow/task?id=tsk1&provider=oxtask", title: "New" });
   expect(runs[0].row).toEqual({ uri: "oxplow:oxplow/task?id=tsk1&provider=oxtask", title: "Old" });
   // Success closes it.
-  await waitFor(() => expect(view.queryByTestId("viz-action-form")).toBeNull());
+  await waitFor(() => expect(view.queryByTestId("viz-action-form") === null).toBe(true));
 });
 
 test("an invalid field's message shows under it, and the form stays open", async () => {
   invalidField = "/title";
   actionCommand = UPDATE_WIDE;
   const view = render(<VizView run={run} onOpenPage={() => {}} />);
-  fireEvent.contextMenu(view.getByTestId("viz-row-0"));
+  fireEvent.click(view.getByTestId("viz-row-menu-0"));
   fireEvent.click(view.getByTestId("menu-item-viz-action-retitle"));
   await waitFor(() => view.getByTestId("viz-action-form-fields-title"));
   fireEvent.change(view.getByTestId("viz-action-form-fields-title"), { target: { value: "" } });
@@ -197,7 +201,7 @@ test("an invalid field's message shows under it, and the form stays open", async
 
 /** Press the row's Retitle… and wait for whatever form shape opens. */
 async function pressRetitle(view: ReturnType<typeof render>) {
-  fireEvent.contextMenu(view.getByTestId("viz-row-0"));
+  fireEvent.click(view.getByTestId("viz-row-menu-0"));
   fireEvent.click(view.getByTestId("menu-item-viz-action-retitle"));
   return waitFor(() => view.getByTestId("viz-action-form"));
 }
@@ -226,7 +230,7 @@ test("a form action whose form is one text field opens a prompt strip, not a sli
   await waitFor(() => expect(runs).toHaveLength(1));
   expect(runs[0].input).toEqual({ title: "New" });
   expect(runs[0].row).toEqual({ uri: "oxplow:oxplow/task?id=tsk1&provider=oxtask", title: "Old" });
-  await waitFor(() => expect(view.queryByTestId("viz-action-form")).toBeNull());
+  await waitFor(() => expect(view.queryByTestId("viz-action-form") === null).toBe(true));
 });
 
 // A form over something that exists submits with the page's own word for
@@ -234,7 +238,7 @@ test("a form action whose form is one text field opens a prompt strip, not a sli
 test("a form action's `submit` labels its button", async () => {
   const saved = { ...run, config: { ...viz, actions: [{ ...viz.actions[0], label: "Edit…", submit: "Save" }] } } as unknown as VizRun;
   const view = render(<VizView run={saved} onOpenPage={() => {}} />);
-  fireEvent.contextMenu(view.getByTestId("viz-row-0"));
+  fireEvent.click(view.getByTestId("viz-row-menu-0"));
   fireEvent.click(view.getByTestId("menu-item-viz-action-retitle"));
   await waitFor(() => view.getByTestId("viz-action-form"));
   expect(view.getByTestId("viz-action-form-fields-submit").textContent).toBe("Save");
@@ -244,7 +248,7 @@ test("Escape closes the strip and runs nothing", async () => {
   const view = render(<VizView run={run} onOpenPage={() => {}} />);
   await pressRetitle(view);
   fireEvent.keyDown(view.getByTestId("viz-action-form-fields-title"), { key: "Escape" });
-  await waitFor(() => expect(view.queryByTestId("viz-action-form")).toBeNull());
+  await waitFor(() => expect(view.queryByTestId("viz-action-form") === null).toBe(true));
   expect(runs).toEqual([]);
 });
 
@@ -535,10 +539,10 @@ test("Cancel and Escape close the form and run nothing", async () => {
   const view = render(<VizView run={run} onOpenPage={() => {}} />);
   await pressRetitle(view);
   fireEvent.click(view.getByTestId("viz-action-form-fields-cancel"));
-  await waitFor(() => expect(view.queryByTestId("viz-action-form")).toBeNull());
+  await waitFor(() => expect(view.queryByTestId("viz-action-form") === null).toBe(true));
   await pressRetitle(view);
   fireEvent.keyDown(view.getByTestId("viz-action-form-fields-title"), { key: "Escape" });
-  await waitFor(() => expect(view.queryByTestId("viz-action-form")).toBeNull());
+  await waitFor(() => expect(view.queryByTestId("viz-action-form") === null).toBe(true));
   expect(runs).toEqual([]);
 });
 
@@ -613,7 +617,7 @@ const withAlso = (when: string | null): VizRun =>
 
 test("an action `also` names is a button in the form, run on its row, and not in the row's menu", async () => {
   const view = render(<VizView run={withAlso(null)} onOpenPage={() => {}} />);
-  fireEvent.contextMenu(view.getByTestId("viz-row-0"));
+  fireEvent.click(view.getByTestId("viz-row-menu-0"));
   expect(view.queryByTestId("menu-item-viz-action-remove")).toBeNull();
   fireEvent.click(view.getByTestId("menu-item-viz-action-retitle"));
   // One editable field, yet a slideover: the strip has no room for Remove.
@@ -622,7 +626,7 @@ test("an action `also` names is a button in the form, run on its row, and not in
   fireEvent.click(view.getByTestId("viz-action-form-also-remove"));
   await waitFor(() => expect(runs).toHaveLength(1));
   expect(runs[0]).toMatchObject({ action: "remove", row: { uri: "u1", title: "Old", removable: 1 }, confirmed: false });
-  await waitFor(() => expect(view.queryByTestId("viz-action-form")).toBeNull());
+  await waitFor(() => expect(view.queryByTestId("viz-action-form") === null).toBe(true));
 });
 
 test("a form's `also` button shows only where its `when` offers it", async () => {
@@ -635,24 +639,13 @@ test("a form's `also` button shows only where its `when` offers it", async () =>
   expect(offered.getByTestId("viz-action-form-also-remove").textContent).toBe("Remove");
 });
 
-// A row whose click opens a form says so: an icon button at the row's end
-// (a pencil, unless the action names its own icon), the primary action's
-// label without its `…` its hover and name, that opens the same form. A
-// primary action that runs at once (or a viz with none) draws no button.
-test("a table row whose primary action is a form has a button at its end that opens it", async () => {
+// A row whose click opens a form draws no button of its own: the click on
+// the row opens it, and its ☰ holds the same action.
+test("a table row whose primary action is a form opens it on a click and has no button but its menu", async () => {
   const primaryForm = { ...run, config: { ...viz, actions: [{ ...viz.actions[0], primary: true }] } } as unknown as VizRun;
   const view = render(<VizView run={primaryForm} onOpenPage={() => {}} />);
-  const button = view.getByTestId("viz-row-button-0");
-  expect(button.getAttribute("aria-label")).toBe("Retitle");
-  expect(button.getAttribute("title")).toBe("Retitle");
-  expect(button.querySelector("svg")).not.toBeNull();
-  fireEvent.click(button);
+  expect(view.queryByTestId("viz-row-button-0")).toBeNull();
+  expect(view.getByTestId("viz-row-0").querySelectorAll("button")).toHaveLength(1);
+  fireEvent.click(view.getByTestId("viz-row-0").querySelector("td")!);
   await waitFor(() => view.getByTestId("viz-action-form"));
-  cleanup();
-  const runsAtOnce = { ...run, config: { ...viz, actions: [{ ...viz.actions[0], primary: true, form: false }] } } as unknown as VizRun;
-  const plain = render(<VizView run={runsAtOnce} onOpenPage={() => {}} />);
-  expect(plain.queryByTestId("viz-row-button-0")).toBeNull();
-  cleanup();
-  const none = render(<VizView run={run} onOpenPage={() => {}} />);
-  expect(none.queryByTestId("viz-row-button-0")).toBeNull();
 });

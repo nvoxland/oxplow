@@ -83,7 +83,7 @@ loaders:
       \ 'success' END AS tone,\n       1 AS can_choose, 0 AS is_default, choices.project_choice, choices.local_choice\nFROM\
       \ p LEFT JOIN choices ON choices.capability = p.capability WHERE p.available = 1\nUNION ALL\nSELECT d.capability, d.capability_title,\
       \ '', 'The default', NULL, NULL, NULL,\n       'Inherits the choice from the next level.', NULL, 0, 1, NULL, NULL\n\
-      FROM (SELECT DISTINCT capability, capability_title FROM p) d\nORDER BY 1, 11 DESC, 4\n"
+      FROM (SELECT DISTINCT capability, capability_title FROM v_capability_provider WHERE choosable = 1) d\nORDER BY 1, 11 DESC, 4\n"
   knowledge_stores:
     sql: 'SELECT s.store, s.extension, s.extension AS title
 

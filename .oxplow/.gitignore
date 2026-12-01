@@ -3,5 +3,5 @@
 !project.yaml
 !extensions/
 extensions/*
-!extensions/project/
-!extensions/project/**
+!extensions/oxplow-custom/
+!extensions/oxplow-custom/**

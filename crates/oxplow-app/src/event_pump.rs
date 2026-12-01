@@ -68,7 +68,6 @@ pub const CORE_CONSUMERS: &[&str] = &[
     "config.metrics",
     "config.providers",
     "config.scripts",
-    "config.workspace_filter",
     "extension_datasets.entities",
     "metrics.entity_states",
     "record.file_reads",
@@ -80,6 +79,7 @@ pub const CORE_CONSUMERS: &[&str] = &[
     "token_usage.otlp",
     "token_usage.turns",
     "tool_call.project",
+    "tree.head",
     "ui.push",
 ];
 

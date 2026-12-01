@@ -1,0 +1,68 @@
+title: Request timeline
+description: "A request's turns, tool calls, subagents, runs and test runs on one time axis."
+params:
+- name: request
+loaders:
+  # The request's turns, by the indexed `request_id` (`req3` is 3).
+  turns:
+    sql: |
+      SELECT t.id, t.started_at, t.ended_at, t.prompt, t.uri
+      FROM v_agent_turn t
+      WHERE t.request_id = CAST(substr(:request, 4) AS INTEGER) AND :request LIKE 'req%'
+  # Each large dataset is filtered by the turns as a scalar list, never
+  # joined from them (loaders.md "Budgets").
+  calls:
+    sql: |
+      SELECT id, turn_id, agent_session_id, subagent_id, subagent_kind, tool, path, kind, ok,
+             started_at, ended_at, at
+      FROM v_tool_call WHERE turn_id IN (SELECT id FROM turns)
+  spans:
+    sql: |
+      SELECT 't' || id AS id, NULL AS parent, 'Agent' AS lane, 'turn' AS kind,
+             started_at AS start, ended_at AS finish,
+             coalesce(nullif(substr(prompt, 1, 80), ''), 'Turn') AS label, 'muted' AS tone, uri
+      FROM turns
+      UNION ALL
+      -- A call's start is missing when the harness reports only its end:
+      -- it is a moment then, at the time it was seen.
+      SELECT 'c' || id,
+             CASE WHEN subagent_id IS NULL THEN 't' || turn_id
+                  ELSE 's' || agent_session_id || ':' || subagent_id END,
+             CASE WHEN subagent_id IS NULL THEN 'Agent' ELSE 'Subagents' END,
+             kind, coalesce(started_at, at),
+             CASE WHEN started_at IS NULL THEN NULL ELSE ended_at END,
+             tool || coalesce(' ' || path, ''),
+             CASE WHEN ok = 0 THEN 'danger' ELSE kind END, NULL
+      FROM calls
+      UNION ALL
+      -- A subagent spans its calls: from its first call's start to its
+      -- last call's end (its own start and finish events are often missing).
+      SELECT 's' || agent_session_id || ':' || subagent_id, NULL, 'Subagents', 'subagent',
+             min(coalesce(started_at, at)), max(coalesce(ended_at, at)),
+             coalesce(max(subagent_kind), 'Subagent'), 'muted', NULL
+      FROM calls WHERE subagent_id IS NOT NULL
+      GROUP BY agent_session_id, subagent_id
+      UNION ALL
+      SELECT 'r' || r.run_id, NULL, 'Oxplow', r.kind, r.started_at, r.finished_at,
+             r.extension || ' ' || r.contribution,
+             CASE WHEN r.outcome IN ('failed', 'error') THEN 'danger' ELSE 'accent' END, r.uri
+      FROM v_contribution_run r
+      WHERE r.turn_id IN (SELECT id FROM turns) AND r.parent_run_id IS NULL
+      UNION ALL
+      -- A test run is recorded when it ends, with how long it took; one
+      -- with no duration is a moment when it ended.
+      SELECT 'x' || x.id, NULL, 'Tests', 'test',
+             CASE WHEN x.duration_ms IS NULL THEN x.captured_at
+                  ELSE strftime('%Y-%m-%dT%H:%M:%fZ', julianday(x.captured_at) - x.duration_ms / 86400000.0) END,
+             CASE WHEN x.duration_ms IS NULL THEN NULL ELSE x.captured_at END,
+             coalesce(x.command, 'Test run') || ' · ' || coalesce(x.passed, 0) || ' passed, ' || coalesce(x.failed, 0) || ' failed',
+             CASE WHEN coalesce(x.failed, 0) > 0 THEN 'danger' ELSE 'success' END, NULL
+      FROM v_test_run x WHERE x.turn_id IN (SELECT id FROM turns)
+view:
+  stack:
+  - id: spans
+    title: Timeline
+    viz: spans
+    from: spans
+    spans: { id: id, parent: parent, lane: lane, start: start, end: finish, label: label, tone: tone, uri: uri }
+    empty: No request by that id, or it has no turns yet.

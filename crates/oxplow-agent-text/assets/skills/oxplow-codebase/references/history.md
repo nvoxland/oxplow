@@ -3,8 +3,9 @@
 Quick answers about the repository's history, one page each, read with
 `oxplow_run_page { page, params }`:
 
-- `file-history { path, limit }` — the commits touching one file on the
-  stream's branch alone (the page names the branch).
+- `git-history { path, limit }` — the commits touching a file, or any
+  file under a folder, on the stream's branch alone, each with the path's
+  lines added and removed (`q`, `author` and `branch` narrow it further).
 - `recent-commits { limit }` — the latest on the stream's branch alone.
 - `snapshots { stream?, limit }` — snapshots with parent, trigger and
   whether they went over their time budget (every stream's when none is named).
@@ -37,7 +38,8 @@ compared with the default branch. A side is any revision git resolves
 - `v_vcs_workspace` — the repository's working copies (git worktrees):
   `path`, `branch`, `head`, `is_main`, and the `stream_id` working in
   each. One no stream uses (`NOT is_main AND stream_id IS NULL`) is what
-  a new stream can adopt.
+  a new stream can adopt; those also carry their head commit's `subject`
+  and `committed_at` and how many files they have `changes` in.
 - `v_snapshot_op` — the log of snapshots a stream took (why each ran, its
   parent, how long it took): what the `snapshots` page reads.
 

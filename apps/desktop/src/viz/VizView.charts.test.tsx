@@ -22,6 +22,10 @@ const base: VizConfig = {
   tree: null,
   tile: null,
   timeline: null,
+  spans: null,
+  hierarchy: null,
+  walkthrough: null,
+  graph: null,
   steps: null,
   hunks: null,
   form: null,
@@ -32,7 +36,7 @@ const base: VizConfig = {
   alert: null,
   origin: { extension: "", source: null, running: "", deployment: null, bundled: false },
 };
-const chart = { x: null, y: null, series: null, label: null, size: null, group: null };
+const chart = { x: null, y: null, series: null };
 const run = (viz: Partial<VizConfig>, columns: string[], rows: (string | number)[][]): VizRun => ({
   config: { ...base, ...viz },
   params: {},
@@ -74,7 +78,7 @@ test("treemap viz nodes draw a tile per positive item and link through the viz's
       run={run(
         {
           viz: "treemap",
-          chart: { ...chart, label: "path", size: "churn", group: "area" },
+          hierarchy: { path: "path", size: "churn", color: "area" },
           columns: [{ key: "path", label: null, link: { kind: "file", from: null, line: null } }],
         },
         ["path", "churn", "area"],
@@ -126,7 +130,8 @@ test("a tree row shows its `value` and `count` beside its label: one line, the w
 
 test("a table with `hide_header` draws its rows and no header row", () => {
   const shown = render(<VizView run={run({ viz: "table" }, ["id"], [[1]])} onOpenPage={() => {}} />);
-  expect(shown.queryAllByRole("columnheader")).toHaveLength(1);
+  // Its one column, and the column of its rows' ☰.
+  expect(shown.queryAllByRole("columnheader")).toHaveLength(2);
   cleanup();
   const hidden = render(<VizView run={run({ viz: "table", hideHeader: true }, ["id"], [[1]])} onOpenPage={() => {}} />);
   expect(hidden.queryAllByRole("columnheader")).toHaveLength(0);
@@ -266,4 +271,426 @@ test("a tree's closed branches are the step's history state", () => {
   expect(container.querySelectorAll('[data-testid="viz-tree-node"]').length).toBe(1);
   fireEvent.click(getByLabelText("Expand"));
   expect(states).toEqual([{ "viz-tree.closed": [] }]);
+});
+
+// A chart mark is a row: a column's `select` makes a click on a mark pick
+// its row, as a click on a table row does, and the picked mark is drawn
+// selected.
+const picking = { key: "day", select: "day_pick" } as never;
+
+test("a bar picks its row when a column selects, and the picked bar is drawn selected", () => {
+  const picked: [string, unknown][] = [];
+  const r = run({ viz: "bar", chart: { ...chart, x: "day", y: "n" }, columns: [picking] }, ["day", "n"], [["mon", 3], ["tue", 5]]);
+  const { container } = render(
+    <VizView run={{ ...r, params: { day_pick: "tue" } }} onOpenPage={() => {}} onSetParam={(n, v) => picked.push([n, v])} />,
+  );
+  const bars = container.querySelectorAll('[data-testid="viz-bar-mark"]');
+  expect(bars.length).toBe(2);
+  expect(bars[0]!.getAttribute("aria-selected")).toBe("false");
+  expect(bars[1]!.getAttribute("aria-selected")).toBe("true");
+  fireEvent.click(bars[0]!);
+  expect(picked).toEqual([["day_pick", "mon"]]);
+});
+
+test("a bar with nothing to pick is not a control", () => {
+  const { container } = render(
+    <VizView run={run({ viz: "bar", chart: { ...chart, x: "day", y: "n" } }, ["day", "n"], [["mon", 3]])} onOpenPage={() => {}} />,
+  );
+  expect(container.querySelector('[data-testid="viz-bar-mark"]')!.getAttribute("role")).toBeNull();
+});
+
+test("a treemap tile picks its row when a column selects, before its link", () => {
+  const picked: [string, unknown][] = [];
+  const opened: string[] = [];
+  const r = run(
+    {
+      viz: "treemap",
+      hierarchy: { id: "path", size: "churn" },
+      columns: [{ key: "path", label: null, link: { kind: "file", from: null, line: null }, select: "file" }] as never,
+    },
+    ["path", "churn"],
+    [
+      ["a.rs", 5],
+      ["b.rs", 2],
+    ],
+  );
+  const { container } = render(
+    <VizView run={{ ...r, params: { file: "b.rs" } }} onOpenPage={(ref) => opened.push(ref.id)} onSetParam={(n, v) => picked.push([n, v])} />,
+  );
+  const tiles = container.querySelectorAll('[data-testid="viz-treemap-tile"]');
+  expect(tiles[0]!.getAttribute("aria-selected")).toBe("false");
+  expect(tiles[1]!.getAttribute("aria-selected")).toBe("true");
+  fireEvent.click(tiles[0]!);
+  expect(picked).toEqual([["file", "a.rs"]]);
+  expect(opened).toEqual([]);
+});
+
+const lineRows = [
+  ["2026-11-01T00:00:00Z", 1, "a"],
+  ["2026-11-02T00:00:00Z", 4, "b"],
+  ["2026-11-03T00:00:00Z", 2, "c"],
+];
+
+test("a line point picks its row when a column selects, and the picked point is drawn", () => {
+  const picked: [string, unknown][] = [];
+  const r = run(
+    { viz: "line", chart: { ...chart, x: "t", y: "v" }, columns: [{ key: "id", select: "point" }] as never },
+    ["t", "v", "id"],
+    lineRows,
+  );
+  const { container } = render(
+    <VizView run={{ ...r, params: { point: "b" } }} onOpenPage={() => {}} onSetParam={(n, v) => picked.push([n, v])} />,
+  );
+  const points = container.querySelectorAll('[data-testid="trend-point"]');
+  expect(points.length).toBe(3);
+  expect(points[1]!.getAttribute("aria-selected")).toBe("true");
+  fireEvent.click(points[2]!);
+  expect(picked).toEqual([["point", "c"]]);
+});
+
+/** The chart's svg as if drawn 760 px wide at the page's left edge. */
+function sized(svg: Element) {
+  (svg as SVGElement).getBoundingClientRect = () => ({ left: 0, top: 0, width: 760, height: 220, right: 760, bottom: 220, x: 0, y: 0, toJSON() {} }) as DOMRect;
+}
+
+test("dragging across a line chart with `select_range` sets its date_range param to the span", () => {
+  const picked: [string, unknown][] = [];
+  const r = run(
+    {
+      viz: "line",
+      chart: { ...chart, x: "t", y: "v", select_range: "span" },
+      params: [{ name: "span", type: "date_range", role: "filter" }] as never,
+    },
+    ["t", "v", "id"],
+    lineRows,
+  );
+  const { container } = render(<VizView run={r} onOpenPage={() => {}} onSetParam={(n, v) => picked.push([n, v])} />);
+  const svg = container.querySelector('[data-testid="viz-line"] svg')!;
+  sized(svg);
+  fireEvent.pointerDown(svg, { clientX: 100, pointerId: 1 });
+  fireEvent.pointerMove(svg, { clientX: 400, pointerId: 1 });
+  fireEvent.pointerUp(svg, { clientX: 400, pointerId: 1 });
+  expect(picked.length).toBe(1);
+  const [name, value] = picked[0]!;
+  expect(name).toBe("span");
+  const [from, to] = String(value).split("..");
+  expect(Date.parse(from!)).toBeGreaterThan(Date.parse("2026-11-01T00:00:00Z"));
+  expect(Date.parse(to!)).toBeLessThan(Date.parse("2026-11-03T00:00:00Z"));
+  expect(Date.parse(from!)).toBeLessThan(Date.parse(to!));
+});
+
+test("a line chart shades the span its `select_range` param holds", () => {
+  const r = run(
+    {
+      viz: "line",
+      chart: { ...chart, x: "t", y: "v", select_range: "span" },
+      params: [{ name: "span", type: "date_range", role: "filter" }] as never,
+    },
+    ["t", "v", "id"],
+    lineRows,
+  );
+  const shaded = render(
+    <VizView run={{ ...r, params: { span: "2026-11-01T12:00:00Z..2026-11-02T12:00:00Z" } }} onOpenPage={() => {}} onSetParam={() => {}} />,
+  );
+  expect(shaded.container.querySelector('[data-testid="trend-range"]')).not.toBeNull();
+});
+
+test("a chart's marks are one tab stop: the picked mark (else the first) takes focus, the arrows move it", () => {
+  const r = run({ viz: "bar", chart: { ...chart, x: "day", y: "n" }, columns: [picking] }, ["day", "n"], [["mon", 3], ["tue", 5], ["wed", 1]]);
+  const { container } = render(<VizView run={{ ...r, params: { day_pick: "tue" } }} onOpenPage={() => {}} onSetParam={() => {}} />);
+  expect(container.querySelector('[data-testid="viz-bar"] [role="listbox"]')).not.toBeNull();
+  const bars = [...container.querySelectorAll<HTMLElement>('[data-testid="viz-bar-mark"]')];
+  expect(bars.map((b) => b.getAttribute("role"))).toEqual(["option", "option", "option"]);
+  expect(bars.map((b) => b.tabIndex)).toEqual([-1, 0, -1]);
+  bars[1]!.focus();
+  fireEvent.keyDown(bars[1]!, { key: "ArrowRight" });
+  expect(document.activeElement).toBe(bars[2]!);
+  fireEvent.keyDown(bars[2]!, { key: "ArrowLeft" });
+  expect(document.activeElement).toBe(bars[1]!);
+});
+
+test("a drag that starts on a line's point sets the range and picks nothing", () => {
+  const picked: [string, unknown][] = [];
+  const r = run(
+    {
+      viz: "line",
+      chart: { ...chart, x: "t", y: "v", select_range: "span" },
+      params: [{ name: "span", type: "date_range", role: "filter" }] as never,
+      columns: [{ key: "id", select: "point" }] as never,
+    },
+    ["t", "v", "id"],
+    lineRows,
+  );
+  const { container } = render(<VizView run={r} onOpenPage={() => {}} onSetParam={(n, v) => picked.push([n, v])} />);
+  const svg = container.querySelector('[data-testid="viz-line"] svg')!;
+  sized(svg);
+  const point = container.querySelectorAll('[data-testid="trend-point"]')[0]!;
+  fireEvent.pointerDown(point, { clientX: 100, pointerId: 1 });
+  fireEvent.pointerMove(svg, { clientX: 400, pointerId: 1 });
+  fireEvent.pointerUp(svg, { clientX: 400, pointerId: 1 });
+  fireEvent.click(point);
+  expect(picked.map(([n]) => n)).toEqual(["span"]);
+});
+
+test("a line chart shades the window a preset names, as the rail's range does", () => {
+  const now = Date.now();
+  const rows = [
+    [new Date(now - 20 * 86_400_000).toISOString(), 1, "a"],
+    [new Date(now - 1 * 86_400_000).toISOString(), 2, "b"],
+  ];
+  const r = run(
+    { viz: "line", chart: { ...chart, x: "t", y: "v", select_range: "span" }, params: [{ name: "span", type: "date_range", role: "filter" }] as never },
+    ["t", "v", "id"],
+    rows,
+  );
+  const { container } = render(<VizView run={{ ...r, params: { span: "7d" } }} onOpenPage={() => {}} onSetParam={() => {}} />);
+  expect(container.querySelector('[data-testid="trend-range"]')).not.toBeNull();
+});
+
+const spanBlock = { start: "s", end: "e", label: "l", lane: "lane", id: null, parent: null, tone: null, uri: null, select_range: null };
+const spanRows = [
+  ["agent", "2026-11-01T10:00:00Z", "2026-11-01T10:05:00Z", "turn 1", "t1"],
+  ["tests", "2026-11-01T10:02:00Z", null, "cargo test", "x1"],
+];
+
+test("a spans viz draws a lane per subject, a bar per span and a marker for a moment", () => {
+  const { container } = render(
+    <VizView run={run({ viz: "spans", spans: spanBlock } as never, ["lane", "s", "e", "l", "id"], spanRows)} onOpenPage={() => {}} />,
+  );
+  expect([...container.querySelectorAll('[data-testid="viz-spans-lane"]')].map((l) => l.textContent)).toEqual(["agent", "tests"]);
+  const marks = container.querySelectorAll('[data-testid="viz-spans-mark"]');
+  expect(marks.length).toBe(2);
+  expect(marks[0]!.querySelector("rect")).not.toBeNull();
+  expect(marks[1]!.getAttribute("data-moment")).toBe("true");
+  expect(marks[0]!.querySelector("title")!.textContent).toContain("turn 1");
+  expect(marks[0]!.querySelector("title")!.textContent).toContain("5m");
+  for (const el of container.querySelectorAll('[data-testid="viz-spans"] rect, [data-testid="viz-spans"] path, [data-testid="viz-spans"] text')) {
+    for (const attr of ["fill", "stroke"]) {
+      const v = el.getAttribute(attr);
+      if (v !== null && v !== "none" && v !== "transparent") expect(v).toMatch(/^var\(--[a-z0-9-]+\)$/);
+    }
+  }
+});
+
+test("a span picks its row when a column selects", () => {
+  const picked: [string, unknown][] = [];
+  const r = run({ viz: "spans", spans: spanBlock, columns: [{ key: "id", select: "span_id" }] } as never, ["lane", "s", "e", "l", "id"], spanRows);
+  const { container } = render(<VizView run={{ ...r, params: { span_id: "x1" } }} onOpenPage={() => {}} onSetParam={(n, v) => picked.push([n, v])} />);
+  const marks = container.querySelectorAll('[data-testid="viz-spans-mark"]');
+  expect(marks[1]!.getAttribute("aria-selected")).toBe("true");
+  fireEvent.click(marks[0]!);
+  expect(picked).toEqual([["span_id", "t1"]]);
+});
+
+test("a span opens its `uri` when nothing selects", () => {
+  const opened: string[] = [];
+  const nav = { openRef: (ref: string) => opened.push(ref) } as unknown as PageNavigation;
+  const { container } = render(
+    <PageNavigationContext.Provider value={nav}>
+      <VizView
+        run={run({ viz: "spans", spans: { ...spanBlock, uri: "u" } } as never, ["lane", "s", "e", "l", "u"], [["a", "2026-11-01T10:00:00Z", "2026-11-01T10:01:00Z", "x", "oxplow:oxplow/turn?id=trn1"]])}
+        onOpenPage={() => {}}
+      />
+    </PageNavigationContext.Provider>,
+  );
+  fireEvent.click(container.querySelector('[data-testid="viz-spans-mark"]')!);
+  expect(opened).toEqual(["oxplow:oxplow/turn?id=trn1"]);
+});
+
+test("a spans viz says how many rows it couldn't place", () => {
+  const { container } = render(
+    <VizView run={run({ viz: "spans", spans: spanBlock } as never, ["lane", "s", "e", "l", "id"], [...spanRows, ["agent", null, null, "lost", "z"]])} onOpenPage={() => {}} />,
+  );
+  expect(container.querySelector('[data-testid="viz-spans-note"]')!.textContent).toContain("1 row has no start");
+});
+
+test("dragging across the time axis zooms in, and Reset shows the whole span again", () => {
+  const { container, getByText } = render(
+    <VizView run={run({ viz: "spans", spans: spanBlock } as never, ["lane", "s", "e", "l", "id"], spanRows)} onOpenPage={() => {}} />,
+  );
+  const axis = container.querySelector('[data-testid="viz-spans-axis"]')!;
+  const svg = container.querySelector('[data-testid="viz-spans"] svg')!;
+  sized(svg);
+  const before = container.querySelector('[data-testid="viz-spans-axis"] text')!.textContent;
+  fireEvent.pointerDown(axis, { clientX: 300, pointerId: 1 });
+  fireEvent.pointerMove(axis, { clientX: 500, pointerId: 1 });
+  fireEvent.pointerUp(axis, { clientX: 500, pointerId: 1 });
+  expect(container.querySelector('[data-testid="viz-spans-axis"] text')!.textContent).not.toBe(before);
+  fireEvent.click(getByText("Show all"));
+  expect(container.querySelector('[data-testid="viz-spans-axis"] text')!.textContent).toBe(before);
+});
+
+test("zoomed past the first span, a span that is drawn takes the tab stop", () => {
+  const r = run({ viz: "spans", spans: spanBlock, columns: [{ key: "id", select: "span_id" }] } as never, ["lane", "s", "e", "l", "id"], spanRows);
+  const { container } = render(<VizView run={r} onOpenPage={() => {}} onSetParam={() => {}} />);
+  const svg = container.querySelector('[data-testid="viz-spans"] svg')!;
+  sized(svg);
+  const axis = container.querySelector('[data-testid="viz-spans-axis"]')!;
+  // The axis runs 128..792 of 800: zoom to its last third, past turn 1's start.
+  fireEvent.pointerDown(axis, { clientX: 600, pointerId: 1 });
+  fireEvent.pointerMove(axis, { clientX: 790, pointerId: 1 });
+  fireEvent.pointerUp(axis, { clientX: 790, pointerId: 1 });
+  const stops = [...container.querySelectorAll<SVGElement>('[data-testid="viz-spans-mark"]')].filter((m) => m.getAttribute("tabindex") === "0");
+  expect(stops.length).toBe(1);
+});
+
+test("spans that open a `uri` are a list the keyboard walks, Enter opening one", () => {
+  const opened: string[] = [];
+  const nav = { openRef: (ref: string) => opened.push(ref) } as unknown as PageNavigation;
+  const { container } = render(
+    <PageNavigationContext.Provider value={nav}>
+      <VizView
+        run={run({ viz: "spans", spans: { ...spanBlock, uri: "u" } } as never, ["lane", "s", "e", "l", "u"], [["a", "2026-11-01T10:00:00Z", "2026-11-01T10:01:00Z", "x", "oxplow:oxplow/turn?id=trn1"]])}
+        onOpenPage={() => {}}
+      />
+    </PageNavigationContext.Provider>,
+  );
+  const mark = container.querySelector<SVGElement>('[data-testid="viz-spans-mark"]')!;
+  expect(mark.getAttribute("role")).toBe("option");
+  fireEvent.keyDown(mark, { key: "Enter" });
+  expect(opened).toEqual(["oxplow:oxplow/turn?id=trn1"]);
+});
+
+test("a first click on a span after a zoom picks it", () => {
+  const picked: [string, unknown][] = [];
+  const r = run({ viz: "spans", spans: spanBlock, columns: [{ key: "id", select: "span_id" }] } as never, ["lane", "s", "e", "l", "id"], spanRows);
+  const { container } = render(<VizView run={r} onOpenPage={() => {}} onSetParam={(n, v) => picked.push([n, v])} />);
+  const svg = container.querySelector('[data-testid="viz-spans"] svg')!;
+  sized(svg);
+  const axis = container.querySelector('[data-testid="viz-spans-axis"]')!;
+  fireEvent.pointerDown(axis, { clientX: 130, pointerId: 1 });
+  fireEvent.pointerMove(axis, { clientX: 700, pointerId: 1 });
+  fireEvent.pointerUp(axis, { clientX: 700, pointerId: 1 });
+  fireEvent.click(container.querySelector('[data-testid="viz-spans-mark"]')!);
+  expect(picked.length).toBe(1);
+});
+
+const files = [
+  ["src/viz/a.ts", 30, 9],
+  ["src/viz/b.ts", 10, 1],
+  ["src/app.ts", 20, 5],
+  ["docs/x.md", 5, 0],
+];
+
+test("a treemap over paths drills into a folder, and its breadcrumbs and Escape go back out", () => {
+  const { container, getByRole } = render(
+    <VizView run={run({ viz: "treemap", hierarchy: { path: "p", size: "n", color: "churn" } } as never, ["p", "n", "churn"], files)} onOpenPage={() => {}} />,
+  );
+  const labels = () => [...container.querySelectorAll('[data-testid="viz-treemap-tile"] text')].map((t) => t.textContent);
+  expect(labels()).toContain("src");
+  const src = [...container.querySelectorAll('[data-testid="viz-treemap-tile"]')].find((t) => t.querySelector("text")?.textContent === "src")!;
+  expect(src.getAttribute("data-drills")).toBe("true");
+  fireEvent.click(src);
+  expect(container.querySelector('[data-testid="viz-hierarchy-crumbs"]')!.textContent).toContain("src");
+  expect(labels()).toContain("viz");
+  expect(labels()).not.toContain("docs");
+  fireEvent.keyDown(container.querySelector('[data-testid="viz-treemap"]')!, { key: "Escape" });
+  expect(labels()).toContain("docs");
+  fireEvent.click(src);
+  fireEvent.click(getByRole("button", { name: "All" }));
+  expect(labels()).toContain("docs");
+});
+
+test("a numeric colour draws on the sequential scale, with a legend", () => {
+  const { container } = render(
+    <VizView run={run({ viz: "treemap", hierarchy: { path: "p", size: "n", color: "churn" } } as never, ["p", "n", "churn"], files)} onOpenPage={() => {}} />,
+  );
+  const fills = [...container.querySelectorAll('[data-testid="viz-treemap-tile"] rect')].map((r) => r.getAttribute("fill"));
+  expect(fills.some((f) => f?.startsWith("var(--chart-seq-"))).toBe(true);
+  expect(container.textContent).toContain("churn:");
+});
+
+test("a flame graph draws a bar per node a level below its parent, zooms into one, and dims what a search misses", () => {
+  const rows = [
+    ["t", null, "turn", 100],
+    ["a", "t", "Read", 30],
+    ["b", "t", "Edit", 20],
+  ];
+  const { container, getByRole } = render(
+    <VizView run={run({ viz: "flame", hierarchy: { id: "id", parent: "up", label: "l", size: "ms" } } as never, ["id", "up", "l", "ms"], rows)} onOpenPage={() => {}} />,
+  );
+  const bars = () => [...container.querySelectorAll('[data-testid="viz-flame-bar"]')];
+  expect(bars().length).toBe(3);
+  const y = (label: string) => Number(bars().find((b) => b.querySelector("text")?.textContent === label)!.querySelector("rect")!.getAttribute("y"));
+  expect(y("Read")).toBeGreaterThan(y("turn"));
+  fireEvent.change(getByRole("searchbox", { name: "Find" }), { target: { value: "edit" } });
+  expect(bars().filter((b) => b.getAttribute("data-match") === "true").length).toBe(1);
+  fireEvent.click(bars().find((b) => b.querySelector("text")?.textContent === "turn")!);
+  expect(container.querySelector('[data-testid="viz-hierarchy-crumbs"]')!.textContent).toContain("turn");
+});
+
+test("a flame graph's leaf picks its row when a column selects", () => {
+  const picked: [string, unknown][] = [];
+  const rows = [
+    ["t", null, "turn", 100],
+    ["a", "t", "Read", 30],
+  ];
+  const r = run({ viz: "flame", hierarchy: { id: "id", parent: "up", label: "l", size: "ms" }, columns: [{ key: "id", select: "call" }] } as never, ["id", "up", "l", "ms"], rows);
+  const { container } = render(<VizView run={{ ...r, params: { call: "a" } }} onOpenPage={() => {}} onSetParam={(n, v) => picked.push([n, v])} />);
+  const read = [...container.querySelectorAll('[data-testid="viz-flame-bar"]')].find((b) => b.querySelector("text")?.textContent === "Read")!;
+  expect(read.getAttribute("aria-selected")).toBe("true");
+  fireEvent.click(read);
+  expect(picked).toEqual([["call", "a"]]);
+});
+
+test("a drilled-in treemap stays on its folder when the rows come back in another order", () => {
+  const cfg = { viz: "treemap", hierarchy: { path: "p", size: "n" } } as never;
+  const view = render(<VizView run={run(cfg, ["p", "n"], files.map(([p, n]) => [p, n] as (string | number)[]))} onOpenPage={() => {}} />);
+  const src = [...view.container.querySelectorAll('[data-testid="viz-treemap-tile"]')].find((t) => t.querySelector("text")?.textContent === "src")!;
+  fireEvent.click(src);
+  view.rerender(<VizView run={run(cfg, ["p", "n"], [...files].reverse().map(([p, n]) => [p, n] as (string | number)[]))} onOpenPage={() => {}} />);
+  expect(view.container.querySelector('[data-testid="viz-hierarchy-crumbs"]')!.textContent).toBe("All › src");
+});
+
+test("the tab stop is a tile that does something, and Escape inside the view goes back out a level", () => {
+  // `README.md` is the largest and a leaf with nothing to do.
+  const rows = [["README.md", 50], ["src/a.rs", 10], ["src/b.rs", 5]];
+  const { container } = render(<VizView run={run({ viz: "treemap", hierarchy: { path: "p", size: "n" } } as never, ["p", "n"], rows)} onOpenPage={() => {}} />);
+  const stops = [...container.querySelectorAll<SVGElement>('[data-testid="viz-treemap-tile"]')].filter((t) => t.getAttribute("tabindex") === "0");
+  expect(stops.length).toBe(1);
+  expect(stops[0]!.getAttribute("data-drills")).toBe("true");
+  fireEvent.keyDown(stops[0]!, { key: "Enter" });
+  expect(container.querySelector('[data-testid="viz-hierarchy-crumbs"]')!.textContent).toContain("src");
+  // Escape elsewhere on the page leaves the view alone.
+  fireEvent.keyDown(document.body, { key: "Escape" });
+  expect(container.querySelector('[data-testid="viz-hierarchy-crumbs"]')!.textContent).toContain("src");
+  fireEvent.keyDown(container.querySelector('[data-testid="viz-treemap"]')!, { key: "Escape" });
+  expect(container.querySelector('[data-testid="viz-hierarchy-crumbs"]')!.textContent).toBe("All");
+});
+
+const graphBlock = { source: "s", target: "t", label: null, weight: null, certainty: "c", source_group: null, target_group: null, select: null };
+const graphRows = [
+  ["app", "db", "exact"],
+  ["app", "domain", "exact"],
+  ["db", "domain", "name"],
+  ["cli", "app", "exact"],
+];
+
+test("a graph draws a node per end and an edge per row, an approximate one dashed", () => {
+  const { container } = render(<VizView run={run({ viz: "graph", graph: graphBlock } as never, ["s", "t", "c"], graphRows)} onOpenPage={() => {}} />);
+  expect(container.querySelectorAll('[data-testid="viz-graph-node"]').length).toBe(4);
+  const edges = [...container.querySelectorAll('[data-testid="viz-graph-edge"]')];
+  expect(edges.length).toBe(4);
+  expect(edges.filter((e) => e.getAttribute("stroke-dasharray")).length).toBe(1);
+  for (const el of container.querySelectorAll('[data-testid="viz-graph"] rect, [data-testid="viz-graph"] path, [data-testid="viz-graph"] text')) {
+    for (const attr of ["fill", "stroke"]) {
+      const v = el.getAttribute(attr);
+      if (v !== null && v !== "none" && v !== "transparent") expect(v).toMatch(/^var\(--[a-z0-9-]+\)$/);
+    }
+  }
+});
+
+test("a node click focuses its neighbours, sets the select param, and Show all undoes the focus", () => {
+  const picked: [string, unknown][] = [];
+  const r = run({ viz: "graph", graph: { ...graphBlock, select: "node" }, params: [{ name: "node" }] } as never, ["s", "t", "c"], graphRows);
+  const { container, getByRole } = render(<VizView run={r} onOpenPage={() => {}} onSetParam={(n, v) => picked.push([n, v])} />);
+  const node = (id: string) => container.querySelector(`[data-testid="viz-graph-node"][data-node="${id}"]`)!;
+  fireEvent.click(node("db"));
+  expect(picked).toEqual([["node", "db"]]);
+  // db's neighbours stay; cli, two hops away, is dimmed.
+  expect(node("app").getAttribute("data-dim")).toBeNull();
+  expect(node("domain").getAttribute("data-dim")).toBeNull();
+  expect(node("cli").getAttribute("data-dim")).toBe("true");
+  fireEvent.click(getByRole("button", { name: "Show all" }));
+  expect(node("cli").getAttribute("data-dim")).toBeNull();
 });

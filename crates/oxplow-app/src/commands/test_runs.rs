@@ -125,7 +125,7 @@ mod tests {
         };
         let out = sync(
             agent.clone(),
-            json!({ "collector": "project/tests.coverage" }),
+            json!({ "collector": "oxplow_custom/tests.coverage" }),
         )
         .await
         .unwrap();
@@ -140,14 +140,14 @@ mod tests {
 
         let err = sync(
             Actor::Human,
-            json!({ "collector": "project/tests.coverage" }),
+            json!({ "collector": "oxplow_custom/tests.coverage" }),
         )
         .await
         .unwrap_err();
         assert!(matches!(err, CommandError::Invalid { .. }), "{err:?}");
         let err = sync(
             agent,
-            json!({ "collector": "project/other", "thread": "thr1" }),
+            json!({ "collector": "oxplow_custom/other", "thread": "thr1" }),
         )
         .await
         .unwrap_err();

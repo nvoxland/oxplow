@@ -41,12 +41,13 @@ shows a draft page over the project's real data: a look, not a test.
 - `references/page-format.md`: manifest, metadata, params, answers. Start here.
 - `references/loaders.md`: `loaders:`: sql, command, page, rows.
 - `references/view-nodes.md`: `view:`: layout, viz, columns, actions, embed.
+- `references/explainers.md`: pages that explain code from data.
 - `references/recipes.md`: page, form, dashboard, slot mount, review, language.
 - `references/dashboards.md`: pages of embeds; Pin.
 - `references/markdown-blocks.md`: `oxplow-page` blocks, `show_page`.
-- `references/testing.md`: fixtures (`given` → `when` → `expect`, `steps`, `ui`), check, answers.
+- `references/testing.md`: fixtures, check, answers.
 - `references/development-cycle.md`: source, drafts, deploy, held ones.
-- `references/ui-contributions.md`: slots, panels, renderers, decorators, replacements.
+- `references/ui-contributions.md`: slots, panels, renderers, decorators.
 - `references/scaffolding.md`: the kinds `extension new` makes.
 - `references/semantic-layer.md`: finding data, URIs in SQL, datasets.
 - `references/commands-and-forms.md`: commands, forms, components.

@@ -14,8 +14,16 @@ SELECT t.stream_id,
        max(CASE WHEN t.measure_key = 'oxplow.fn_length' THEN t.value END) AS length,
        max(CASE WHEN t.measure_key = 'oxplow.parameter_count' THEN t.value END) AS parameters,
        max(t.captured_at) AS captured_at
+  -- From each fact to its symbol by uri, in this order: the definitions of
+  -- that uri, their version, and the stream's current tree naming the
+  -- version (what `v_symbol` joins, for live streams). Left to itself
+  -- SQLite (no statistics) reads the stream's whole tree per fact.
   FROM ref('tree_fact') t
-  JOIN ref('symbol') s ON s.stream_id = t.stream_id AND s.uri = t.subject
+  CROSS JOIN source('code_def') s ON s.uri = t.subject
+  CROSS JOIN source('code_file') c ON c.id = s.file
+  CROSS JOIN source('streams') st ON st.id = t.stream_id AND st.archived_at IS NULL
+  CROSS JOIN source('stream_file') l
+    ON l.stream_id = t.stream_id AND l.path = c.path AND l.current_hash = c.content_hash
  WHERE t.subject_kind = 'oxplow/symbol'
    AND t.measure_key IN ('oxplow.complexity', 'oxplow.fn_length', 'oxplow.parameter_count')
  GROUP BY t.stream_id, t.subject

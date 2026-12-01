@@ -1,5 +1,5 @@
 import { expect, test } from "../../support/fixtures.js";
-import { open, shown } from "../../support/ui.js";
+import { open, shown, streamEntries } from "../../support/ui.js";
 
 test("Settings links to category forms and operational tools", async ({ page, daemon }) => {
   await open(page, daemon, "oxplow:oxplow/page?page=settings");
@@ -43,25 +43,26 @@ test("a hidden Global override can be edited and inherited after Project reset",
   await expect(setting.getByText(/Source: All my projects/)).toBeVisible();
 });
 
-// New Stream is the foundation's form over `oxplow.stream.create`: a source
-// shows only its own fields, and the page gives way to the stream made. On
-// a daemon of its own: a second stream is the window's stream afterwards, and
-// a spec after this one on the worker's daemon would list its worktree, not
-// the project's.
+// New Stream is the foundation's three tabs over `oxplow.stream.create`, one
+// per way to start; the page gives way to the stream made. On a daemon of its
+// own: a second stream is the window's stream afterwards, and a spec after
+// this one on the worker's daemon would list its worktree, not the project's.
 test("New Stream forks a branch into a stream and gives way to it", async ({ page, daemon }) => {
   await open(page, daemon, "oxplow:oxplow/page?page=new-stream");
-  const form = shown(page).getByTestId("viz-form");
-  await expect(form.getByTestId("viz-form-fields-existing_branch")).toBeVisible();
-  await expect(form.getByTestId("viz-form-fields-new_branch")).toHaveCount(0);
-  await form.getByTestId("viz-form-fields-source").selectOption("new");
-  await expect(form.getByTestId("viz-form-fields-existing_branch")).toHaveCount(0);
-  await form.getByTestId("viz-form-fields-title").fill("Side Work");
+  const host = shown(page).getByTestId("page-host");
+  const tabs = host.getByRole("tablist", { name: "Start from" });
+  // New branch is first: a branch name and where it starts, no stream name.
+  await expect(tabs.getByRole("tab", { name: "New Branch", exact: true })).toHaveAttribute("aria-selected", "true");
+  await expect(tabs.getByRole("tab")).toHaveText(["New Branch", "From Worktree", "From Branch"]);
+  const form = host.getByTestId("node-new").getByTestId("viz-form");
+  await expect(form.getByTestId("viz-form-fields-title")).toHaveCount(0);
+  // Nothing beside the page: no Details rail.
+  await expect(shown(page).getByTestId("page-rail-selection")).toHaveCount(0);
   await form.getByTestId("viz-form-fields-new_branch").fill("side-work");
-  await form.getByRole("button", { name: "New Stream" }).click();
-  await expect(page.locator('[data-testid^="navigator-strip-stream-"]')).toHaveCount(2);
+  await form.getByRole("button", { name: "Create Stream" }).click();
+  await expect(streamEntries(page)).toHaveCount(2);
   // The new stream's own first page is a form too (New Session), so only this
-  // form's own fields say it gave way.
-  await expect(form.getByTestId("viz-form-fields-new_branch")).toHaveCount(0);
-  await expect(form.getByTestId("viz-form-fields-source")).toHaveCount(0);
-  await expect(form.getByRole("button", { name: "Start a new session" })).toBeVisible();
+  // page's own tabs say it gave way.
+  await expect(shown(page).getByRole("tablist", { name: "Start from" })).toHaveCount(0);
+  await expect(shown(page).getByRole("button", { name: "Start a new session" }).first()).toBeVisible();
 });

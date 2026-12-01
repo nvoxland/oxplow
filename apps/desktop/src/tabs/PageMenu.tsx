@@ -2,7 +2,7 @@
 /// page can be acted on with (`pageMenuItems.ts` says what, in which order).
 /// Its items run, open a submenu, or open a panel under the button
 /// (Backlinks, Outbound, Pin to Dashboard). Hidden when it would be empty.
-import type { CSSProperties, MutableRefObject, ReactNode } from "react";
+import type { CSSProperties, ReactNode } from "react";
 import { useRef, useState } from "react";
 import { Menu } from "lucide-react";
 
@@ -15,6 +15,9 @@ import type { CommandEntry } from "../components/quickOpenResults.js";
 import { usePopoverDismiss } from "../components/usePopoverDismiss.js";
 import type { PageAction } from "../kit/actions.js";
 import type { MenuItem, MenuPosition } from "../menu.js";
+import { personCommands } from "../personCommands.js";
+import { useTerminalLive } from "../terminal/useTerminalSession.js";
+import { identityOf, isUriOfType } from "../uri/uri.js";
 import { pageMenuItems, type OpenWithProps, type PagePanel } from "./pageMenuItems.js";
 import type { TabRef } from "./tabState.js";
 import { gitItemFor } from "../gitMenu.js";
@@ -32,16 +35,15 @@ export interface PageMenuProps {
   outbound?: { count: number; body: ReactNode };
   pin?: { tile: PagePin; onOpenPage(ref: TabRef): void; disabledReason?: string | null };
   buttonStyle: CSSProperties;
-  /** Where the page's chrome reaches the menu to open it elsewhere (a
-   *  right-click on the page's body opens it at the pointer). */
-  openAtRef?: MutableRefObject<((position: MenuPosition) => void) | null>;
 }
 
 /** The widest the menu is, px; it opens leftward from the button. */
 const MENU_WIDTH = 240;
 
-export function PageMenu({ actions, ask, label, openWith, seeAlso, backlinks, outbound, pin, buttonStyle, openAtRef }: PageMenuProps) {
+export function PageMenu({ actions, ask, label, openWith, seeAlso, backlinks, outbound, pin, buttonStyle }: PageMenuProps) {
   const offersFor = useRefOffers();
+  const terminalUri = ask && isUriOfType(ask.ref, "oxplow/agent_session") ? identityOf(ask.ref) : null;
+  const terminalLive = useTerminalLive(terminalUri);
   const [at, setAt] = useState<MenuPosition | null>(null);
   // The commands about the page's ref that apply now: asked when the menu
   // opens (the page's state may have changed since it last did).
@@ -60,7 +62,13 @@ export function PageMenu({ actions, ask, label, openWith, seeAlso, backlinks, ou
     ? mergeGroupOffers([own, git].filter((i): i is MenuItem => i !== null), offers)
     : { items: [], rest: offers };
   const items = pageMenuItems({
-    actions,
+    actions: terminalUri && terminalLive
+      ? [...(actions ?? []), {
+          id: "agent_terminal.restart",
+          label: "Restart Terminal",
+          run: () => void personCommands.run("Restart Terminal", "oxplow.agent_terminal.restart", { uri: terminalUri }),
+        }]
+      : actions,
     context: ask
       ? { add: () => void addToContext({ uri: ask.ref, label }) }
       : undefined,
@@ -83,7 +91,6 @@ export function PageMenu({ actions, ask, label, openWith, seeAlso, backlinks, ou
     }
     setAt(position);
   };
-  if (openAtRef) openAtRef.current = items.length === 0 ? null : (position) => void openAt(position);
   if (items.length === 0) return null;
 
   const toggle = async () => {

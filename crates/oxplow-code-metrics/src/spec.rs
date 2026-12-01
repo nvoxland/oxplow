@@ -89,6 +89,24 @@ pub enum ImportStrategy {
     CsharpUsing,
 }
 
+/// How an import's module names a file of the workspace (`oxplow-code-deps`
+/// `resolve::candidates`): what a pack says its imports mean.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ImportResolve {
+    /// `./x` and `../x` are files beside the importer (with the
+    /// language's extensions, or a folder's `index`); anything else is a
+    /// package outside the workspace.
+    RelativeFile,
+    /// `crate::a::b` is a module file under the crate's `src/`, `self::`
+    /// and `super::` from the importer's module, another crate its
+    /// `src/lib.rs`; `std`, `core` and `alloc` are outside.
+    RustModule,
+    /// `a.b` is `a/b.py` or the package `a/b/__init__.py`; leading dots
+    /// start from the importer's folder.
+    DottedPath,
+}
+
 /// How a top-level item's identity is computed for a structural merge
 /// (`oxplow-git`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -185,6 +203,8 @@ struct VisibilityFile {
 #[serde(deny_unknown_fields)]
 struct ImportsFile {
     strategy: ImportStrategy,
+    #[serde(default)]
+    resolve: Option<ImportResolve>,
 }
 
 /// `analysis.yaml`.
@@ -228,6 +248,8 @@ pub struct LanguageSpec {
     pub visibility: VisibilityStrategy,
     pub doc: DocStrategy,
     pub imports: Option<ImportStrategy>,
+    /// How its imports resolve to workspace files; none: they aren't.
+    pub import_resolve: Option<ImportResolve>,
     pub duplication: Duplication,
     pub merge: Option<MergeSpec>,
 }
@@ -255,6 +277,7 @@ impl LanguageSpec {
             forms: f.forms,
             visibility: f.visibility.strategy,
             doc: f.doc,
+            import_resolve: f.imports.as_ref().and_then(|i| i.resolve),
             imports: f.imports.map(|i| i.strategy),
             duplication: f.duplication,
             merge: f.merge,

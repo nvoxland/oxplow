@@ -828,14 +828,8 @@ mod tests {
         check("a folder moved", &["dir", "elsewhere"]).await;
         std::fs::rename(root.join("elsewhere"), root.join("dir")).unwrap();
         check("a folder moved back", &["dir", "elsewhere"]).await;
-        svc.config.write().unwrap().generated.exclude = vec!["new".into()];
-        check("what generated excludes", &["new/deep/new.txt"]).await;
-        // Lifting it, a rescan makes the whole list again.
-        svc.config.write().unwrap().generated = Default::default();
-        refresh_files(svc, target()).await.unwrap();
-        write("ignored.txt", "y\n");
-        svc.config.write().unwrap().generated.include = vec!["ignored.txt".into()];
-        check("what generated includes", &["ignored.txt"]).await;
+        svc.generated.set(["new/**".to_string()]);
+        check("what a generated kind names", &["new/deep/new.txt"]).await;
     }
 
     /// The whole list is made when a partial one couldn't be trusted.

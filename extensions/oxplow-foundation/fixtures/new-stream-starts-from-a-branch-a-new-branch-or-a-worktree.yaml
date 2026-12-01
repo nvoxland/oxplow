@@ -1,0 +1,51 @@
+# New Stream is three tabs, one per way to start: New Branch (first), then
+# From Worktree, then From Branch. New Branch asks only for the branch and where it
+# starts: the stream is named for the branch. Branch lists the branches a
+# new stream can be on (local ones no stream has out, remote ones with no
+# local copy as `origin/<name>`), one line each with its last commit; a
+# click on one opens Create Stream for it, its name the branch's.
+given:
+  - observe: { turn: { prompt: base, write: { path: base.txt, body: "x\n" } } }
+  - { command: oxplow.vcs.stage, input: { stream: str1, paths: [base.txt] } }
+  - { command: oxplow.vcs.commit, input: { stream: str1, message: base }, bind: base }
+  - { command: oxplow.vcs.checkout_branch, input: { stream: str1, name: feat, create: true } }
+  - { command: oxplow.vcs.checkout_branch, input: { stream: str1, name: main, create: false } }
+  - observe:
+      refs:
+        branches:
+          - { name: main, head: $base.rev, stream: 1, default: true, subject: base, committed_at: "2026-11-20T10:00:00Z" }
+          - { name: feat, head: $base.rev, upstream: origin/feat, ahead: 2, behind: 1, subject: base, committed_at: "2026-11-21T10:00:00Z" }
+          - { name: feat, kind: remote, remote: origin, head: $base.rev, subject: base }
+          - { name: theirs, kind: remote, remote: origin, head: $base.rev, subject: their work, committed_at: "2026-11-22T10:00:00Z" }
+when: { page: new-stream }
+expect:
+  nodes:
+    - { id: start, kind: switch }
+  loaders:
+    new_form: { rows: [{ source: new, start_point: main, new_branch: null }] }
+  text:
+    contains: "Tabs, picked by `tab`: **New Branch** (`new`, shown), From Worktree (`worktree`), From Branch (`branch`)"
+steps:
+  # What a new branch can start from: branches, remote branches and tags.
+  - when: { query: "oxplow/new-stream#start_points" }
+    expect:
+      rows:
+        - { value: main, group: Branches }
+        - { value: feat, group: Branches }
+        - { value: origin/feat, group: Remote branches }
+        - { value: origin/theirs, group: Remote branches }
+  # The stream takes the new branch's name.
+  - submit: { node: new, input: { new_branch: fresh, start_point: main } }
+    expect: { ok: true }
+  - when: { page: new-stream, params: { tab: branch } }
+    expect:
+      loaders:
+        branches:
+          rows:
+            - { value: origin/theirs, branch: theirs, place: origin, subject: their work, note: Makes a local branch that tracks it }
+            - { value: feat, branch: feat, place: Local, subject: base, sync: ↑2 ↓1, note: null }
+  # Worktree: the working copies no stream uses; here every one has a stream.
+  - when: { page: new-stream, params: { tab: worktree } }
+    expect:
+      loaders:
+        worktrees: { rows: [] }

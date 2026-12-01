@@ -20,7 +20,7 @@
     "lint:docs": "python3 scripts/check-docs-portable.py",
     "clean:target": "sh scripts/sweep-target.sh --now",
     "type:coverage": "type-coverage -p apps/desktop/tsconfig.json --json-output > target/type-coverage.json",
-    "build:dev": "bash apps/desktop/src-tauri/scripts/stage-sidecars.sh debug && bun run --cwd apps/desktop build && cargo build -p oxplow-desktop",
+    "build:dev": "bash apps/desktop/src-tauri/scripts/stage-sidecars.sh debug && bun run --cwd apps/desktop build && cargo build -p oxplow-desktop && bash scripts/sign-dev.sh target/debug/oxplow net.voxland.oxplow",
     "run:dev": "sh scripts/run-dev.sh",
     "tauri:build": "bun run --cwd apps/desktop tauri build",
     "tauri:build:app": "bun run --cwd apps/desktop tauri build --bundles app",
@@ -30,9 +30,9 @@
     "e2e:flakes": "sh scripts/e2e-flakes.sh"
   },
   "devDependencies": {
-    "@playwright/test": "1.63.0",
-    "@types/node": "^22.20.4",
-    "type-coverage": "^2.30.1",
+    "@playwright/test": "1.65.1",
+    "@types/node": "^22.20.7",
+    "type-coverage": "^2.31.2",
     "typescript": "^6.0.3"
   }
 }

@@ -1,0 +1,25 @@
+# The Changes page frames a snapshot from the take before it to itself, and a
+# range picked by hand as the two points chosen; each one's changed files come
+# from the range's change, and the header names both ends.
+given:
+  - observe: { snapshot: { trigger: startup, branch: main, files: [{ path: a.txt, hash: h1 }] } }
+  - observe: { snapshot: { trigger: turn_end, branch: main, files: [{ path: a.txt, hash: h2 }, { path: b.txt, hash: h1 }] } }
+  - observe: { change: { kind: range, target: "snap:1..snap:2", files: [{ path: a.txt, status: modified }, { path: b.txt, status: added }] } }
+when: { page: diff-view, params: { uri: "oxplow:oxplow/snapshot?id=2", stream_id: 1 } }
+expect:
+  loaders:
+    row: { rows: [{ subject: snapshot, start_rev: "snap:1", end_rev: "snap:2", in_progress: 0 }] }
+    header: { rows: [{ what: Snapshot, from_label: $any, to_label: $any }] }
+    files: { rows: [{ path: a.txt, status: modified, base_revision: $any, head_revision: $any }, { path: b.txt, status: added }] }
+steps:
+  - params: { uri: "", start: "snap:1", end: "snap:2", stream_id: 1 }
+    expect:
+      loaders:
+        row: { rows: [{ subject: range, start_rev: "snap:1", end_rev: "snap:2" }] }
+        header: { rows: [{ what: Comparison }] }
+        files: { rows: [{ path: a.txt }, { path: b.txt }] }
+  - params: { uri: "", start: "none", end: working, stream_id: 1 }
+    expect:
+      loaders:
+        row: { rows: [{ subject: range, start_rev: "", end_rev: working, in_progress: 1 }] }
+        header: { rows: [{ what: Comparison, from_label: (initial), to_label: working tree }] }

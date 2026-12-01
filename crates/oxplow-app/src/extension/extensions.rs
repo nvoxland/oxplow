@@ -3670,9 +3670,38 @@ pub(crate) fn shape_problem(cfg: &VizConfig, components: &[String]) -> Option<St
     if chart.targets.is_some() && cfg.viz != Viz::Line {
         return Some("chart: `targets` draws target lines on viz `line` only".to_string());
     }
+    if chart.select_range.is_some() && cfg.viz != Viz::Line {
+        return Some("chart: `select_range` is for viz `line` only".to_string());
+    }
+    let spans = cfg.spans.clone().unwrap_or_default();
+    for (block, name) in [
+        ("chart", &chart.select_range),
+        ("spans", &spans.select_range),
+    ] {
+        if let Some(problem) = name
+            .as_deref()
+            .and_then(|n| select_range_problem(cfg, block, n))
+        {
+            return Some(problem);
+        }
+    }
     match cfg.viz {
         Viz::Bar | Viz::Line => need("chart", &[("x", &chart.x), ("y", &chart.y)]),
-        Viz::Treemap => need("chart", &[("label", &chart.label), ("size", &chart.size)]),
+        Viz::Treemap | Viz::Flame => {
+            let h = cfg.hierarchy.clone().unwrap_or_default();
+            need("hierarchy", &[("size", &h.size)]).or_else(|| match (&h.path, &h.id, &h.parent) {
+                (Some(_), Some(_), _) | (Some(_), _, Some(_)) => {
+                    Some("`hierarchy` nests by `path` or by `id`, not both".to_string())
+                }
+                (None, None, Some(_)) => Some(
+                    "`hierarchy.parent` names the parent's `id`: give `hierarchy.id` too".to_string(),
+                ),
+                (None, None, None) => Some(
+                    "`hierarchy` nests by `path`, or by `id` and `parent`: give one".to_string(),
+                ),
+                _ => None,
+            })
+        }
         Viz::Tree => {
             let t = cfg.tree.clone().unwrap_or_default();
             // Over paths, the path is the id, the parent and the label.
@@ -3691,6 +3720,32 @@ pub(crate) fn shape_problem(cfg: &VizConfig, components: &[String]) -> Option<St
         Viz::Timeline => {
             let t = cfg.timeline.clone().unwrap_or_default();
             need("timeline", &[("at", &t.at), ("label", &t.label)])
+        }
+        Viz::Spans => need("spans", &[("start", &spans.start), ("label", &spans.label)])
+            .or_else(|| {
+                (spans.parent.is_some() && spans.id.is_none()).then(|| {
+                    "`spans.parent` names the parent's `id`: give `spans.id` too".to_string()
+                })
+            }),
+        Viz::Graph => {
+            let g = cfg.graph.clone().unwrap_or_default();
+            need("graph", &[("source", &g.source), ("target", &g.target)]).or_else(|| {
+                g.select
+                    .as_deref()
+                    .filter(|s| !cfg.params.iter().any(|p| p.name == *s))
+                    .map(|s| format!("`graph.select: {s}` names a param the viz doesn't declare"))
+            })
+        }
+        Viz::Walkthrough => {
+            let w = cfg.walkthrough.clone().unwrap_or_default();
+            need("walkthrough", &[("title", &w.title)]).or_else(|| {
+                w.step
+                    .as_deref()
+                    .filter(|s| !cfg.params.iter().any(|p| p.name == *s))
+                    .map(|s| {
+                        format!("`walkthrough.step: {s}` names a param the viz doesn't declare")
+                    })
+            })
         }
         Viz::Steps => {
             let s = cfg.steps.clone().unwrap_or_default();
@@ -3818,6 +3873,20 @@ fn markdown_problem(cfg: &VizConfig) -> Option<String> {
 }
 
 /// A column that highlights a param the viz doesn't declare.
+/// A `select_range: <name>` in `block` that names no `date_range` param
+/// of the viz: a drag across the chart sets that param to `<from>..<to>`.
+fn select_range_problem(cfg: &VizConfig, block: &str, name: &str) -> Option<String> {
+    match cfg.params.iter().find(|p| p.name == name) {
+        None => Some(format!(
+            "{block}: `select_range: {name}` names a param the viz doesn't declare"
+        )),
+        Some(p) if p.kind != Some(crate::pages::spec::ParamType::DateRange) => Some(format!(
+            "{block}: `select_range: {name}` names a param that isn't a `date_range`"
+        )),
+        Some(_) => None,
+    }
+}
+
 fn highlight_problem(cfg: &VizConfig) -> Option<String> {
     cfg.columns.iter().find_map(|c| {
         [("highlight", &c.highlight), ("select", &c.select)]
@@ -3868,6 +3937,48 @@ fn row_style_problem(cfg: &VizConfig) -> Option<String> {
         return Some(format!(
             "`emphasis` is only for `list`, `table` and `tree`, not `{viz}`"
         ));
+    }
+    if cfg.reveal.is_some() && !rows {
+        return Some(format!(
+            "`reveal` is only for `list` and `table`, not `{viz}`"
+        ));
+    }
+    if cfg.single_line && cfg.viz != Viz::Table {
+        return Some(format!("`single_line` is only for `table`, not `{viz}`"));
+    }
+    if cfg.chartable && cfg.viz != Viz::Table {
+        return Some(format!("`chartable` is only for `table`, not `{viz}`"));
+    }
+    lanes_problem(cfg, &viz)
+}
+
+/// A `lanes` column and its `parents` go together, on a `table` that draws
+/// its rows in the order given (a list has no column cells to line up).
+fn lanes_problem(cfg: &VizConfig, viz: &str) -> Option<String> {
+    use crate::pages::spec::ColumnFormat;
+    for c in &cfg.columns {
+        let lanes = c.format == Some(ColumnFormat::Lanes);
+        if lanes && c.parents.is_none() {
+            return Some(format!(
+                "column `{}`: `format: lanes` needs `parents: <column>`",
+                c.key
+            ));
+        }
+        if !lanes && c.parents.is_some() {
+            return Some(format!(
+                "column `{}`: `parents` is for a `format: lanes` column",
+                c.key
+            ));
+        }
+        if lanes && cfg.viz != Viz::Table {
+            return Some(format!("`format: lanes` is only for `table`, not `{viz}`"));
+        }
+        if lanes && (cfg.group.is_some() || cfg.depth.is_some()) {
+            return Some(
+                "`format: lanes` draws the rows in their order: not with `group` or `depth`"
+                    .to_string(),
+            );
+        }
     }
     None
 }
@@ -4365,6 +4476,10 @@ fn check_components(
                 ("chart", l.chart.is_some()),
                 ("tree", l.tree.is_some()),
                 ("timeline", l.timeline.is_some()),
+                ("spans", l.spans.is_some()),
+                ("hierarchy", l.hierarchy.is_some()),
+                ("walkthrough", l.walkthrough.is_some()),
+                ("graph", l.graph.is_some()),
                 ("steps", l.steps.is_some()),
                 ("sections", l.sections.is_some()),
                 ("hunks", l.hunks.is_some()),
@@ -4946,6 +5061,8 @@ fn viz_column_problems(cfg: &VizConfig, cols: &[String]) -> Vec<String> {
         keys.extend(c.unit.iter());
         keys.extend(c.icon.iter());
         keys.extend(c.tone.iter());
+        keys.extend(c.badges.iter());
+        keys.extend(c.parents.iter());
         if let Some(link) = c.link.as_ref() {
             keys.extend(link.from.iter());
             keys.extend(link.line.iter());
@@ -5052,6 +5169,42 @@ pub fn scaffold_manifest(m: &ManifestScaffold<'_>) -> String {
 
 #[cfg(test)]
 mod tests {
+    /// A `lanes` column's `parents`, a column's `badges` and a `reveal`
+    /// column must be in the loader's result, as any column a viz names.
+    #[test]
+    fn a_lanes_columns_parents_badges_and_reveal_are_result_columns() {
+        let page = crate::pages::schema::parse_page(
+            "acme",
+            "acme",
+            "p",
+            "pages/p.yaml",
+            "title: T\nloaders:\n  q: { rows: [{ id: a }] }\nview:\n  viz: table\n  from: q\n  reveal: shown\n  columns:\n    - { key: id, format: lanes, parents: parents, badges: refs }\n",
+            crate::pages::schema::PageKind::Page,
+        )
+        .unwrap();
+        let crate::pages::schema::NodeKind::Viz { config, .. } = &page.view.kind else {
+            panic!("a viz");
+        };
+        let problems = viz_column_problems(config, &["id".to_string()]);
+        assert!(
+            problems
+                .iter()
+                .any(|p| p.starts_with("column `parents` isn't in the query result")),
+            "{problems:?}"
+        );
+        assert!(
+            problems
+                .iter()
+                .any(|p| p.starts_with("column `refs` isn't in the query result")),
+            "{problems:?}"
+        );
+        assert!(
+            problems
+                .iter()
+                .any(|p| p.starts_with("reveal column `shown` isn't in the query result")),
+            "{problems:?}"
+        );
+    }
 
     /// A Settings category id is one namespace's: the first by name keeps
     /// it; a later one's declaration of it is dropped, with a load error.
@@ -5752,6 +5905,8 @@ mod tests {
         for (actions, grouped, says) in [
             (vec!["{ id: a, label: A, command: x.y.z, drag: true, form: true }"], true, "a drag action can't be a form"),
             (vec!["{ id: a, label: A, command: x.y.z, drag: true, primary: true }"], true, "a drag action can't be `primary`"),
+            (vec!["{ id: a, label: A, command: x.y.z, drag: true, key: f }"], true, "a drag action can't have a `key`"),
+            (vec!["{ id: a, label: A, command: x.y.z, drag: true, bulk: true }"], true, "a drag action can't be `bulk`"),
             (vec!["{ id: a, label: A, command: x.y.z, row: true, input: { b: '{{before.uri}}' } }"], true, "`{{before.uri}}` needs `drag: true`"),
             (vec!["{ id: a, label: A, command: x.y.z, row: true, input: { o: '{{order.uri}}' } }"], true, "`{{order.uri}}` needs `drag: true`"),
             (vec!["{ id: a, label: A, command: x.y.z, drag: true, input: { g: '{{group.value}}' } }"], false, "`{{group.value}}` needs the viz to have a `group`"),
@@ -6541,6 +6696,7 @@ view:
         let here = || ViewContext {
             stream_id: Some(2),
             thread_id: Some(5),
+            device_id: None,
             active: None,
         };
         let run = run_page(&svc, "review/mine", BTreeMap::new(), here())
@@ -6576,18 +6732,37 @@ view:
         let expect = ViewContext {
             stream_id: Some(thread.stream_id.value()),
             thread_id: Some(f.thread.value()),
+            device_id: None,
             active: Some(
                 f.svc
                     .capabilities
                     .snapshot(&crate::config_service::read_config(&f.svc.config)),
             ),
         };
-        assert_eq!(view_context(&f.svc, None, None).await, expect);
-        assert_eq!(view_context(&f.svc, None, Some(f.thread)).await, expect);
+        assert_eq!(view_context(&f.svc, None, None, None).await, expect);
         assert_eq!(
-            view_context(&f.svc, Some(thread.stream_id), None).await,
+            view_context(&f.svc, None, None, Some(f.thread)).await,
             expect
         );
+        assert_eq!(
+            view_context(&f.svc, None, Some(thread.stream_id), None).await,
+            expect
+        );
+    }
+
+    /// The viewing device rides in the context, as the `device_id` param.
+    #[tokio::test]
+    async fn view_context_carries_the_viewing_device() {
+        let f = crate::test_fixtures::services_with_thread().await;
+        let device = oxplow_domain::DeviceId::generate();
+        let ctx = view_context(&f.svc, Some(&device), None, None).await;
+        assert_eq!(ctx.device_id.as_deref(), Some(device.as_str()));
+        assert_eq!(
+            ctx.value("device_id"),
+            Some(SqlCell::Text(device.as_str().to_string()))
+        );
+        assert!(ViewContext::supplies("device_id"));
+        assert_eq!(view_context(&f.svc, None, None, None).await.device_id, None);
     }
 
     /// A misspelt param is refused, naming it; a loader whose query fails
@@ -7213,6 +7388,7 @@ commands:
                 "knowledge_ref",
                 "knowledge_touch",
                 "request_link",
+                "review_change_name",
                 "review_check",
                 "review_signal",
                 "review_signal_api",
@@ -7954,7 +8130,7 @@ commands:
                     &viz_page(
                         "",
                         "SELECT 'p' AS path, 3 AS churn, 'core' AS area",
-                        "viz: treemap\nchart: { label: path, size: churn, group: area }\n",
+                        "viz: treemap\nhierarchy: { path: path, size: churn, color: area }\n",
                     ),
                 ),
                 ("nobar", &viz_page("", "SELECT 1", "viz: bar\n")),
@@ -7978,7 +8154,13 @@ commands:
             Some("s")
         );
         assert_eq!(
-            viz("map").unwrap().chart.as_ref().unwrap().group.as_deref(),
+            viz("map")
+                .unwrap()
+                .hierarchy
+                .as_ref()
+                .unwrap()
+                .color
+                .as_deref(),
             Some("area")
         );
         assert!(viz("nobar").is_none());
@@ -8779,6 +8961,330 @@ commands:
         );
     }
 
+    /// `select_range` names the `date_range` param a drag across a `line`
+    /// chart sets; on another viz, or naming a param the viz doesn't
+    /// declare or one that isn't a `date_range`, it is refused.
+    #[test]
+    fn chart_select_range_names_a_date_range_param_of_a_line() {
+        let range =
+            "params: [{ name: span, type: date_range, role: filter }, { name: q, role: filter }]\n";
+        let (_d, ext) = load_x(
+            &[
+                (
+                    "trend",
+                    &viz_page(
+                        range,
+                        "SELECT 1 AS at, 2 AS v, :span AS s, :q AS q",
+                        "viz: line\nchart: { x: at, y: v, select_range: span }\n",
+                    ),
+                ),
+                (
+                    "bars",
+                    &viz_page(
+                        range,
+                        "SELECT 1 AS at, 2 AS v, :span AS s, :q AS q",
+                        "viz: bar\nchart: { x: at, y: v, select_range: span }\n",
+                    ),
+                ),
+                (
+                    "undeclared",
+                    &viz_page(
+                        range,
+                        "SELECT 1 AS at, 2 AS v, :span AS s, :q AS q",
+                        "viz: line\nchart: { x: at, y: v, select_range: when }\n",
+                    ),
+                ),
+                (
+                    "text",
+                    &viz_page(
+                        range,
+                        "SELECT 1 AS at, 2 AS v, :span AS s, :q AS q",
+                        "viz: line\nchart: { x: at, y: v, select_range: q }\n",
+                    ),
+                ),
+            ],
+            "",
+        );
+        let trend =
+            node(&ext, "trend").unwrap_or_else(|| panic!("trend didn't load: {:?}", ext.errors));
+        assert_eq!(
+            trend.chart.as_ref().unwrap().select_range.as_deref(),
+            Some("span")
+        );
+        let errs = shown_errors(&ext);
+        for (slug, says) in [
+            ("bars", "`select_range` is for viz `line` only"),
+            (
+                "undeclared",
+                "`select_range: when` names a param the viz doesn't declare",
+            ),
+            (
+                "text",
+                "`select_range: q` names a param that isn't a `date_range`",
+            ),
+        ] {
+            assert!(page_of(&ext, slug).is_none(), "{slug} loaded");
+            assert!(
+                errs.lines()
+                    .any(|e| e.contains(&format!("{slug}.yaml")) && e.contains(says)),
+                "{slug}: {errs}"
+            );
+        }
+    }
+
+    /// A `graph` needs a source and a target column; its `select` names a
+    /// param of the viz.
+    #[test]
+    fn a_graph_needs_its_ends_and_its_select_names_a_param() {
+        let params = "params: [{ name: node }]\n";
+        let sql = "SELECT 'a' AS s, 'b' AS t, :node AS n";
+        let (_d, ext) = load_x(
+            &[
+                (
+                    "ok",
+                    &viz_page(
+                        params,
+                        sql,
+                        "viz: graph\ngraph: { source: s, target: t, select: node }\n",
+                    ),
+                ),
+                (
+                    "noend",
+                    &viz_page(params, sql, "viz: graph\ngraph: { source: s }\n"),
+                ),
+                (
+                    "nopick",
+                    &viz_page(
+                        params,
+                        sql,
+                        "viz: graph\ngraph: { source: s, target: t, select: where }\n",
+                    ),
+                ),
+            ],
+            "",
+        );
+        node(&ext, "ok").unwrap_or_else(|| panic!("ok didn't load: {:?}", ext.errors));
+        let errs = shown_errors(&ext);
+        for (slug, says) in [
+            ("noend", "viz `graph` needs `graph: { target: <column> }`"),
+            (
+                "nopick",
+                "`graph.select: where` names a param the viz doesn't declare",
+            ),
+        ] {
+            assert!(page_of(&ext, slug).is_none(), "{slug} loaded");
+            assert!(
+                errs.lines()
+                    .any(|e| e.contains(&format!("{slug}.yaml")) && e.contains(says)),
+                "{slug}: {errs}"
+            );
+        }
+    }
+
+    /// A `walkthrough` needs a step `title`; its `step` names a param of
+    /// the page; a loader's `anchors` loads.
+    #[test]
+    fn a_walkthrough_needs_a_title_and_its_step_names_a_param() {
+        let params = "params: [{ name: at, role: view, default: '0' }]\n";
+        let sql = "SELECT 'Enter' AS t, 'It starts here.' AS b, :at AS s";
+        let (_d, ext) = load_x(
+            &[
+                (
+                    "ok",
+                    &viz_page(
+                        params,
+                        sql,
+                        "viz: walkthrough\nwalkthrough: { title: t, body: b, step: at }\n",
+                    ),
+                ),
+                (
+                    "notitle",
+                    &viz_page(params, sql, "viz: walkthrough\nwalkthrough: { body: b }\n"),
+                ),
+                (
+                    "nostep",
+                    &viz_page(
+                        params,
+                        sql,
+                        "viz: walkthrough\nwalkthrough: { title: t, step: where }\n",
+                    ),
+                ),
+                (
+                    "anchored",
+                    "title: Anchored\nloaders:\n  notes:\n    anchors: a\n    sql: \"SELECT 'oxplow:oxplow/symbol?path=x.rs&symbol=run' AS a, 'n' AS note\"\nview:\n  id: notes\n  title: Notes\n  viz: table\n  from: notes\n  columns: [{ key: note }, { key: anchor_state }]\n",
+                ),
+            ],
+            "",
+        );
+        node(&ext, "ok").unwrap_or_else(|| panic!("ok didn't load: {:?}", ext.errors));
+        // A column the loader's `anchors:` adds checks like its own.
+        assert!(
+            page_of(&ext, "anchored").is_some(),
+            "{}",
+            shown_errors(&ext)
+        );
+        let errs = shown_errors(&ext);
+        for (slug, says) in [
+            (
+                "notitle",
+                "viz `walkthrough` needs `walkthrough: { title: <column> }`",
+            ),
+            (
+                "nostep",
+                "`walkthrough.step: where` names a param the viz doesn't declare",
+            ),
+        ] {
+            assert!(page_of(&ext, slug).is_none(), "{slug} loaded");
+            assert!(
+                errs.lines()
+                    .any(|e| e.contains(&format!("{slug}.yaml")) && e.contains(says)),
+                "{slug}: {errs}"
+            );
+        }
+    }
+
+    /// A `treemap` or `flame` reads a `hierarchy`: a size, and either a
+    /// path or an id (a `parent` needs the `id`, a path needs neither).
+    #[test]
+    fn a_hierarchy_needs_a_size_and_a_path_or_an_id() {
+        let sql = "SELECT 'a/b' AS p, 'b' AS id, 'a' AS up, 3 AS n, 1 AS c";
+        let (_d, ext) = load_x(
+            &[
+                (
+                    "paths",
+                    &viz_page(
+                        "",
+                        sql,
+                        "viz: treemap\nhierarchy: { path: p, size: n, color: c }\n",
+                    ),
+                ),
+                (
+                    "ids",
+                    &viz_page(
+                        "",
+                        sql,
+                        "viz: flame\nhierarchy: { id: id, parent: up, size: n }\n",
+                    ),
+                ),
+                (
+                    "nosize",
+                    &viz_page("", sql, "viz: flame\nhierarchy: { path: p }\n"),
+                ),
+                (
+                    "noroot",
+                    &viz_page("", sql, "viz: treemap\nhierarchy: { size: n }\n"),
+                ),
+                (
+                    "both",
+                    &viz_page(
+                        "",
+                        sql,
+                        "viz: treemap\nhierarchy: { path: p, id: id, size: n }\n",
+                    ),
+                ),
+                (
+                    "orphan",
+                    &viz_page(
+                        "",
+                        sql,
+                        "viz: treemap\nhierarchy: { parent: up, size: n }\n",
+                    ),
+                ),
+                (
+                    "oldchart",
+                    &viz_page("", sql, "viz: treemap\nchart: { label: p, size: n }\n"),
+                ),
+            ],
+            "",
+        );
+        for slug in ["paths", "ids"] {
+            node(&ext, slug).unwrap_or_else(|| panic!("{slug} didn't load: {:?}", ext.errors));
+        }
+        let errs = shown_errors(&ext);
+        for (slug, says) in [
+            (
+                "nosize",
+                "viz `flame` needs `hierarchy: { size: <column> }`",
+            ),
+            (
+                "noroot",
+                "`hierarchy` nests by `path`, or by `id` and `parent`: give one",
+            ),
+            ("both", "`hierarchy` nests by `path` or by `id`, not both"),
+            (
+                "orphan",
+                "`hierarchy.parent` names the parent's `id`: give `hierarchy.id` too",
+            ),
+            ("oldchart", "unknown field `label`"),
+        ] {
+            assert!(page_of(&ext, slug).is_none(), "{slug} loaded");
+            assert!(
+                errs.lines()
+                    .any(|e| e.contains(&format!("{slug}.yaml")) && e.contains(says)),
+                "{slug}: {errs}"
+            );
+        }
+    }
+
+    /// A `spans` viz needs a start and a label; a `parent` needs the `id`
+    /// it points at; `select_range` names a `date_range` param as on a line.
+    #[test]
+    fn spans_need_a_start_and_label_and_a_parent_needs_an_id() {
+        let params = "params: [{ name: span, type: date_range, role: filter }]\n";
+        let sql = "SELECT 1 AS id, NULL AS up, 'a' AS lane, '2026-11-01T00:00:00Z' AS s, '2026-11-01T00:01:00Z' AS e, 'x' AS l, :span AS w";
+        let (_d, ext) = load_x(
+            &[
+                (
+                    "ok",
+                    &viz_page(
+                        params,
+                        sql,
+                        "viz: spans\nspans: { id: id, parent: up, lane: lane, start: s, end: e, label: l, select_range: span }\n",
+                    ),
+                ),
+                ("nostart", &viz_page(params, sql, "viz: spans\nspans: { label: l }\n")),
+                (
+                    "orphan",
+                    &viz_page(params, sql, "viz: spans\nspans: { start: s, label: l, parent: up }\n"),
+                ),
+                (
+                    "range",
+                    &viz_page(params, sql, "viz: spans\nspans: { start: s, label: l, select_range: nope }\n"),
+                ),
+            ],
+            "",
+        );
+        let ok = node(&ext, "ok").unwrap_or_else(|| panic!("ok didn't load: {:?}", ext.errors));
+        let spans = ok.spans.as_ref().unwrap();
+        assert_eq!(
+            (
+                spans.start.as_deref(),
+                spans.parent.as_deref(),
+                spans.select_range.as_deref()
+            ),
+            (Some("s"), Some("up"), Some("span"))
+        );
+        let errs = shown_errors(&ext);
+        for (slug, says) in [
+            ("nostart", "viz `spans` needs `spans: { start: <column> }`"),
+            (
+                "orphan",
+                "`spans.parent` names the parent's `id`: give `spans.id` too",
+            ),
+            (
+                "range",
+                "`select_range: nope` names a param the viz doesn't declare",
+            ),
+        ] {
+            assert!(page_of(&ext, slug).is_none(), "{slug} loaded");
+            assert!(
+                errs.lines()
+                    .any(|e| e.contains(&format!("{slug}.yaml")) && e.contains(says)),
+                "{slug}: {errs}"
+            );
+        }
+    }
+
     /// A param a column selects is a selection, on the page and on the
     /// node whose rows set it; one that says `role: filter` is a filter;
     /// every other param names the resource, and says no role.
@@ -9375,7 +9881,7 @@ commands:
         let repo = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         let ext = project_extensions(&repo)
             .into_iter()
-            .find(|e| e.name == "project")
+            .find(|e| e.name == oxplow_config::collectors::PROJECT_EXTENSION)
             .expect("the repo's own extension");
         assert_eq!(ext.errors, Vec::<Diagnostic>::new());
         assert!(ext.is_own());
@@ -9947,6 +10453,12 @@ commands:
                 ("h", &viz_page("", "SELECT 1 AS g", "viz: table\ngroup: { by: g, compact: { Ready: 2 } }\n")),
                 // A coloured edge is a list's or a table's row.
                 ("i", &viz_page("", "SELECT 1 AS id, NULL AS p, 'x' AS l", "viz: tree\ntree: { id: id, parent: p, label: l }\nedge: l\n")),
+                // One line per row is a table's: its cells cut to one line.
+                ("j", &viz_page("", "SELECT 1 AS id", "viz: list\nsingle_line: true\n")),
+                ("k", &viz_page("", "SELECT 1 AS id", "viz: table\nsingle_line: true\n")),
+                // Only a table offers "Show as": a list's rows are not a chart's.
+                ("l", &viz_page("", "SELECT 1 AS id", "viz: list\nchartable: true\n")),
+                ("m", &viz_page("", "SELECT 1 AS id", "viz: table\nchartable: true\n")),
             ],
             "",
         );
@@ -9975,6 +10487,16 @@ commands:
         assert_eq!(a.columns[0].tone.as_deref(), Some("hue"));
         assert_eq!(a.actions[0].group.as_deref(), Some("Ready"));
         assert!(node(&ext, "t").is_some(), "a tree may emphasize");
+        assert!(
+            node(&ext, "k")
+                .expect("a single-line table loads")
+                .single_line
+        );
+        assert!(node(&ext, "m").expect("a chartable table loads").chartable);
+        assert!(
+            !node(&ext, "k").unwrap().chartable,
+            "a table is not chartable unless it says so"
+        );
         for (slug, needle) in [
             ("b", "`group` is only for `list`, `table` and `board`"),
             ("c", "missing field `by`"),
@@ -9984,6 +10506,8 @@ commands:
             ("g", "`emphasis` is only for `list`, `table` and `tree`"),
             ("h", "`group.compact` and `group.grown` are only for `list`"),
             ("i", "`edge` is only for `list` and `table`"),
+            ("j", "`single_line` is only for `table`"),
+            ("l", "`chartable` is only for `table`"),
         ] {
             assert!(page_of(&ext, slug).is_none(), "{slug} should fail");
             assert!(

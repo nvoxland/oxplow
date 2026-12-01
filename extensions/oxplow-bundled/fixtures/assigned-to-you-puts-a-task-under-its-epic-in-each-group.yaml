@@ -1,0 +1,23 @@
+# A task of an epic follows the epic's header line, once per group: the
+# epic shows under In progress for its started child and under Up next for
+# its waiting one, each at its first child's place in the queue.
+requires: [oxtask]
+given:
+  - { command: oxtask.task.create, input: { title: Epic, stage: ready } }
+  - { command: oxtask.task.create, input: { title: Waiting child, stage: ready, parent: tsk1 } }
+  - { command: oxplow.tasks.assign, input: { uri: "oxplow:oxplow/task?id=tsk2&provider=oxtask", to: "oxplow:oxplow/person" } }
+  - { command: oxtask.task.create, input: { title: Alone, stage: ready } }
+  - { command: oxplow.tasks.assign, input: { uri: "oxplow:oxplow/task?id=tsk3&provider=oxtask", to: "oxplow:oxplow/person" } }
+  - { command: oxtask.task.create, input: { title: Started child, stage: ready, parent: tsk1 } }
+  - { command: oxplow.tasks.assign, input: { uri: "oxplow:oxplow/task?id=tsk4&provider=oxtask", to: "oxplow:oxplow/person" } }
+  - { command: oxtask.task.move, input: { id: tsk4, stage: in_progress } }
+when: { page: oxplow/assigned-to-you }
+expect:
+  loaders:
+    lines:
+      rows:
+        - { grp: In progress, title: Epic, icon: epic, depth: 0 }
+        - { grp: In progress, title: Started child, depth: 1 }
+        - { grp: Up next, title: Epic, icon: epic, depth: 0 }
+        - { grp: Up next, title: Waiting child, depth: 1 }
+        - { grp: Up next, title: Alone, depth: 0 }

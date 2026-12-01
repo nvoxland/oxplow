@@ -12,7 +12,7 @@ use std::sync::Arc;
 
 use oxplow_db::stream_store::{get_tx, upsert_tx};
 use oxplow_domain::uri::build::stream_uri;
-use oxplow_domain::{CommandCall, CommandError, Confirm, Stream, StreamId, Timestamp};
+use oxplow_domain::{CommandCall, CommandError, Confirm, Stream, StreamId, StreamKind, Timestamp};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -40,8 +40,11 @@ pub enum StreamSource {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct CreateInput {
-    /// The stream's name; its worktree's folder is made from it.
-    pub title: String,
+    /// The stream's name; its worktree's folder is made from it. Left out,
+    /// it is named for what it starts from: its branch (a remote one without
+    /// its remote), its new branch, or its worktree's folder.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
     /// Where its worktree comes from: `existing` (a branch that exists),
     /// `new` (a new branch forked from a start point) or `worktree` (one
     /// already on disk, adopted as it is: a person's).
@@ -116,6 +119,9 @@ fn session(e: oxplow_session::SessionError) -> CommandError {
     use oxplow_session::SessionError as E;
     match e {
         E::DuplicateWorktreeSlug(_) => invalid("/title", e.to_string()),
+        E::NoSuchBranch(_) | E::BranchInUse { .. } => invalid("/existing_branch", e.to_string()),
+        E::BranchExists(_) | E::BadBranchName(_) => invalid("/new_branch", e.to_string()),
+        E::UnknownRevision(_) => invalid("/start_point", e.to_string()),
         E::Storage(oxplow_domain::DomainError::NotFound) => invalid("/stream", "no such stream"),
         other => CommandError::Failed {
             message: other.to_string(),
@@ -176,8 +182,9 @@ fn slug_of(title: &str) -> String {
 }
 
 /// `stream.create { title, source, … }` — a stream on a worktree: of an
-/// existing branch, of a new one forked from a start point, or adopted
-/// from disk. Each source names the fields it needs. The worktree's folder
+/// existing branch (local, or remote-tracking as `origin/foo`; one already
+/// in a working copy no stream uses adopts that copy), of a new one forked
+/// from any revision, or adopted from disk. Each source names the fields it needs. The worktree's folder
 /// comes from the title. Anyone's: agents set up parallel work too.
 /// It reaches the VCS and starts the stream's capture service.
 pub fn create_op(deps: StreamDeps) -> Op {
@@ -203,33 +210,52 @@ pub fn create_op(deps: StreamDeps) -> Op {
                             )
                         })
                 };
-                let title = input.title.trim().to_string();
-                if title.is_empty() {
-                    return Err(invalid("/title", "a stream needs a name"));
-                }
+                let given = input
+                    .title
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|t| !t.is_empty())
+                    .map(str::to_string);
                 let stream = match input.source {
                     StreamSource::Existing => {
                         let branch = need(&input.existing_branch, "existing_branch")?;
+                        let title = match given {
+                            Some(t) => t,
+                            None => {
+                                deps.streams
+                                    .branch_to_check_out(&branch)
+                                    .await
+                                    .map_err(session)?
+                                    .0
+                            }
+                        };
                         deps.streams
-                            .create_worktree(&slug_of(&title), title, branch.clone(), branch)
+                            .create_on_branch(&slug_of(&title), title, &branch)
                             .await
                     }
                     StreamSource::New => {
                         let branch = need(&input.new_branch, "new_branch")?;
                         let from = need(&input.start_point, "start_point")?;
+                        let title = given.unwrap_or_else(|| branch.clone());
                         deps.streams
-                            .create_worktree(&slug_of(&title), title, branch, from)
+                            .create_on_new_branch(&slug_of(&title), title, &branch, &from)
                             .await
                     }
                     StreamSource::Worktree => {
-                        let path = need(&input.worktree, "worktree")?;
-                        deps.streams
-                            .adopt_worktree(std::path::PathBuf::from(path), title)
-                            .await
+                        let path = std::path::PathBuf::from(need(&input.worktree, "worktree")?);
+                        let title = given.unwrap_or_else(|| {
+                            path.file_name()
+                                .map(|n| n.to_string_lossy().into_owned())
+                                .unwrap_or_else(|| path.to_string_lossy().into_owned())
+                        });
+                        deps.streams.adopt_worktree(path, title).await
                     }
                 }
                 .map_err(session)?;
                 start_capture(&deps, &stream);
+                // No ref moved, but a branch now has a stream: the branch
+                // list (`v_branch.stream_id`) is read again.
+                deps.ref_moves.moved(stream.id);
                 Ok(result(&stream))
             })
         })),
@@ -342,6 +368,13 @@ pub fn archive_op(deps: StreamDeps) -> Op {
                     .archive_stream(&id, input.delete_worktree)
                     .await
                     .map_err(session)?;
+                // Its branch has no stream now: the branch list, the
+                // repository's, is read again. Said of the primary: what
+                // follows a stream's moves must never look for this one.
+                let streams = deps.streams.list_streams().await.unwrap_or_default();
+                if let Some(primary) = streams.iter().find(|s| s.kind == StreamKind::Primary) {
+                    deps.ref_moves.moved(primary.id);
+                }
                 // Its files leave the search index; nothing routes to it.
                 if let Err(e) = deps.search.purge_stream_files(&id.to_string()).await {
                     tracing::warn!(error = %e, stream = %id, "purging an archived stream's search rows failed");
@@ -619,6 +652,398 @@ mod tests {
         assert_eq!(made.branch_source, "feature");
     }
 
+    fn git(dir: &std::path::Path, args: &[&str]) -> String {
+        let out = std::process::Command::new("git")
+            .args(args)
+            .current_dir(dir)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "git {args:?}: {out:?}");
+        String::from_utf8(out.stdout).unwrap().trim().to_string()
+    }
+
+    async fn create(fx: &ThreadFixture, input: serde_json::Value) -> Result<Stream, CommandError> {
+        fx.svc
+            .commands
+            .run(&Actor::Human, CREATE, input, false)
+            .await
+            .map(|out| serde_json::from_value::<Stream>(out.result).unwrap())
+    }
+
+    fn refused_at(result: Result<Stream, CommandError>, field: &str) -> String {
+        match result {
+            Err(CommandError::Invalid {
+                field: Some(f),
+                message,
+            }) if f == field => message,
+            other => panic!("expected a refusal at {field}: {other:?}"),
+        }
+    }
+
+    /// A remote-tracking branch with no local copy starts a stream on a
+    /// local branch of its name that tracks it, never on a local branch
+    /// named `origin/…`.
+    #[tokio::test]
+    async fn a_remote_branch_starts_a_stream_on_a_local_branch_that_tracks_it() {
+        let fx = services_with_thread().await;
+        let root = fx.svc.layout.project_dir.clone();
+        let origin = tempfile::tempdir().unwrap();
+        git(origin.path(), &["init", "-q", "--bare"]);
+        git(
+            &root,
+            &["remote", "add", "origin", origin.path().to_str().unwrap()],
+        );
+        git(
+            &root,
+            &["push", "-q", "origin", "HEAD:refs/heads/remote-only"],
+        );
+        git(&root, &["fetch", "-q", "origin"]);
+        let made = create(
+            &fx,
+            json!({ "title": "Remote only", "source": "existing", "existing_branch": "origin/remote-only" }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(made.branch, "remote-only");
+        assert_eq!(
+            git(
+                &root,
+                &["rev-parse", "--abbrev-ref", "remote-only@{upstream}"]
+            ),
+            "origin/remote-only"
+        );
+        // A new branch started from a remote branch is new work: it tracks
+        // nothing, whatever git's autoSetupMerge would do.
+        create(
+            &fx,
+            json!({ "title": "Side", "source": "new", "new_branch": "side", "start_point": "origin/remote-only" }),
+        )
+        .await
+        .unwrap();
+        let upstream = std::process::Command::new("git")
+            .args(["rev-parse", "--abbrev-ref", "side@{upstream}"])
+            .current_dir(&root)
+            .output()
+            .unwrap();
+        assert!(!upstream.status.success(), "{upstream:?}");
+
+        // A remote whose name has a `/`: its branch `forked` is checked out
+        // as `forked`, not `fork/forked`.
+        git(
+            &root,
+            &[
+                "remote",
+                "add",
+                "team/fork",
+                origin.path().to_str().unwrap(),
+            ],
+        );
+        git(
+            &root,
+            &["push", "-q", "team/fork", "HEAD:refs/heads/forked"],
+        );
+        git(&root, &["fetch", "-q", "team/fork"]);
+        let made = create(
+            &fx,
+            json!({ "title": "Forked", "source": "existing", "existing_branch": "team/fork/forked" }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(made.branch, "forked");
+        assert_eq!(
+            git(&root, &["rev-parse", "--abbrev-ref", "forked@{upstream}"]),
+            "team/fork/forked"
+        );
+
+        // A remote's HEAD points at a branch and is none: refused at the
+        // field, before git runs.
+        git(
+            &root,
+            &[
+                "symbolic-ref",
+                "refs/remotes/origin/HEAD",
+                "refs/remotes/origin/remote-only",
+            ],
+        );
+        let message = refused_at(
+            create(
+                &fx,
+                json!({ "title": "Head", "source": "existing", "existing_branch": "origin/HEAD" }),
+            )
+            .await,
+            "/existing_branch",
+        );
+        assert!(message.contains("origin/HEAD"), "{message}");
+    }
+
+    /// A branch git still lists in a working copy whose folder is gone: the
+    /// stale record is pruned and the stream gets a new working copy, never
+    /// one on a folder that isn't there.
+    #[tokio::test]
+    async fn a_branch_in_a_deleted_worktree_gets_a_new_one() {
+        let fx = services_with_thread().await;
+        let root = fx.svc.layout.project_dir.clone();
+        let gone = root.join(format!(
+            "../{}-gone",
+            root.file_name().unwrap().to_string_lossy()
+        ));
+        git(
+            &root,
+            &[
+                "worktree",
+                "add",
+                "-q",
+                "-b",
+                "gone",
+                gone.to_str().unwrap(),
+            ],
+        );
+        std::fs::remove_dir_all(&gone).unwrap();
+        let made = create(
+            &fx,
+            json!({ "title": "Back again", "source": "existing", "existing_branch": "gone" }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(made.branch, "gone");
+        assert!(
+            std::path::Path::new(&made.worktree_path).exists(),
+            "{}",
+            made.worktree_path
+        );
+        assert!(
+            made.worktree_path.ends_with("-back-again"),
+            "{}",
+            made.worktree_path
+        );
+    }
+
+    /// A name whose folder another stream already has is refused at the
+    /// name, never answered with that other stream.
+    #[tokio::test]
+    async fn a_name_whose_folder_a_stream_has_is_refused() {
+        let fx = services_with_thread().await;
+        let main = main_branch(&fx).await;
+        create(
+            &fx,
+            json!({ "title": "Fix", "source": "new", "new_branch": "fix-login", "start_point": main }),
+        )
+        .await
+        .unwrap();
+        let message = refused_at(
+            create(&fx, json!({ "title": "Fix", "source": "new", "new_branch": "fix", "start_point": main })).await,
+            "/title",
+        );
+        assert!(message.contains("fix"), "{message}");
+    }
+
+    /// A branch already checked out in a working copy no stream uses: the
+    /// stream is that working copy, adopted (git keeps a branch in one).
+    #[tokio::test]
+    async fn a_branch_in_a_worktree_no_stream_uses_adopts_that_worktree() {
+        let fx = services_with_thread().await;
+        let root = fx.svc.layout.project_dir.clone();
+        let loose = root.join(format!(
+            "../{}-loose",
+            root.file_name().unwrap().to_string_lossy()
+        ));
+        git(
+            &root,
+            &[
+                "worktree",
+                "add",
+                "-q",
+                "-b",
+                "loose",
+                loose.to_str().unwrap(),
+            ],
+        );
+        let made = create(
+            &fx,
+            json!({ "title": "Loose", "source": "existing", "existing_branch": "loose" }),
+        )
+        .await
+        .unwrap();
+        let canon = |p: &std::path::Path| std::fs::canonicalize(p).unwrap();
+        assert_eq!(
+            canon(std::path::Path::new(&made.worktree_path)),
+            canon(&loose)
+        );
+        assert_eq!(made.branch, "loose");
+    }
+
+    /// A branch git can't put in a new working copy is refused at the
+    /// field, saying why: one the main working copy or a stream has out,
+    /// and one that doesn't exist.
+    #[tokio::test]
+    async fn a_branch_in_use_or_unknown_is_refused_at_its_field() {
+        let fx = services_with_thread().await;
+        let main = main_branch(&fx).await;
+        let message = refused_at(
+            create(
+                &fx,
+                json!({ "title": "Main", "source": "existing", "existing_branch": main }),
+            )
+            .await,
+            "/existing_branch",
+        );
+        assert!(message.contains("checked out"), "{message}");
+        create(
+            &fx,
+            json!({ "title": "Taken", "source": "new", "new_branch": "taken", "start_point": main }),
+        )
+        .await
+        .unwrap();
+        let message = refused_at(
+            create(
+                &fx,
+                json!({ "title": "Taken again", "source": "existing", "existing_branch": "taken" }),
+            )
+            .await,
+            "/existing_branch",
+        );
+        assert!(message.contains("Taken"), "{message}");
+        let message = refused_at(
+            create(
+                &fx,
+                json!({ "title": "Nope", "source": "existing", "existing_branch": "nope" }),
+            )
+            .await,
+            "/existing_branch",
+        );
+        assert!(message.contains("nope"), "{message}");
+    }
+
+    /// A new branch starts from any revision git resolves (a tag here); one
+    /// it can't is refused at `start_point`, and a name that is already a
+    /// branch at `new_branch`, before git runs.
+    #[tokio::test]
+    async fn a_new_branch_starts_from_any_revision_and_needs_a_new_name() {
+        let fx = services_with_thread().await;
+        let root = fx.svc.layout.project_dir.clone();
+        let main = main_branch(&fx).await;
+        git(&root, &["tag", "v1"]);
+        let made = create(
+            &fx,
+            json!({ "title": "From tag", "source": "new", "new_branch": "from-tag", "start_point": "v1" }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(made.branch, "from-tag");
+        refused_at(
+            create(&fx, json!({ "title": "Bad", "source": "new", "new_branch": "bad", "start_point": "no-such-rev" }))
+                .await,
+            "/start_point",
+        );
+        refused_at(
+            create(&fx, json!({ "title": "Again", "source": "new", "new_branch": "from-tag", "start_point": main }))
+                .await,
+            "/new_branch",
+        );
+        refused_at(
+            create(&fx, json!({ "title": "Dash", "source": "new", "new_branch": "-x", "start_point": main })).await,
+            "/new_branch",
+        );
+    }
+
+    /// Creating a stream and archiving one move no ref, but they change which
+    /// stream has which branch (`v_branch.stream_id`): each says its refs
+    /// moved, so the branch list is read again.
+    #[tokio::test]
+    async fn creating_and_archiving_a_stream_say_its_refs_moved() {
+        let fx = services_with_thread().await;
+        let main = main_branch(&fx).await;
+        let mut moves = fx.svc.ref_moves.subscribe();
+        let made = create(
+            &fx,
+            json!({ "title": "Moved", "source": "new", "new_branch": "moved", "start_point": main }),
+        )
+        .await
+        .unwrap();
+        let heard = |m: Option<crate::ref_moves::Moved>| m.is_some_and(|m| m.may_concern(made.id));
+        let any = |m: Option<crate::ref_moves::Moved>| m.is_some();
+        assert!(heard(
+            tokio::time::timeout(std::time::Duration::from_secs(5), moves.recv())
+                .await
+                .ok()
+                .flatten()
+        ));
+        fx.svc
+            .commands
+            .run(
+                &Actor::Human,
+                ARCHIVE,
+                json!({ "stream": made.id.to_string(), "delete_worktree": true }),
+                true,
+            )
+            .await
+            .unwrap();
+        assert!(any(tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            moves.recv()
+        )
+        .await
+        .ok()
+        .flatten()));
+    }
+
+    /// A stream given no name is named for what it starts from: its branch
+    /// (a remote one without its remote), its new branch, or its worktree's
+    /// folder.
+    #[tokio::test]
+    async fn a_stream_with_no_name_is_named_for_what_it_starts_from() {
+        let fx = services_with_thread().await;
+        let root = fx.svc.layout.project_dir.clone();
+        let main = main_branch(&fx).await;
+        let origin = tempfile::tempdir().unwrap();
+        git(origin.path(), &["init", "-q", "--bare"]);
+        git(
+            &root,
+            &["remote", "add", "origin", origin.path().to_str().unwrap()],
+        );
+        git(&root, &["push", "-q", "origin", "HEAD:refs/heads/theirs"]);
+        git(&root, &["fetch", "-q", "origin"]);
+        let made = create(
+            &fx,
+            json!({ "source": "existing", "existing_branch": "origin/theirs" }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            (made.title.as_str(), made.branch.as_str()),
+            ("theirs", "theirs")
+        );
+        let made = create(
+            &fx,
+            json!({ "source": "new", "new_branch": "fresh", "start_point": main }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(made.title, "fresh");
+        let loose = root.join(format!(
+            "../{}-loose-one",
+            root.file_name().unwrap().to_string_lossy()
+        ));
+        git(
+            &root,
+            &[
+                "worktree",
+                "add",
+                "-q",
+                "-b",
+                "loose-one",
+                loose.to_str().unwrap(),
+            ],
+        );
+        let made = create(
+            &fx,
+            json!({ "source": "worktree", "worktree": loose.to_str().unwrap(), "title": "  " }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(made.title, loose.file_name().unwrap().to_string_lossy());
+    }
+
     /// Each source needs its own fields, named when they are missing.
     #[tokio::test]
     async fn a_source_without_its_fields_is_refused() {
@@ -786,7 +1211,7 @@ mod tests {
         let key = crate::terminal_sessions::terminal_key(id);
         fx.svc
             .terminal_sessions
-            .attach_or_create(key.clone(), 80, 24, |c, r| {
+            .attach_or_create(key.clone(), None, 80, 24, |c, r| {
                 crate::terminal_sessions::SpawnRequest {
                     command: "sh".into(),
                     args: vec!["-c".into(), "sleep 30".into()],

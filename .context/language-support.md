@@ -29,7 +29,10 @@ its idiom metrics and their collectors (`oxplow.rust.*`, `oxplow.ts.*`,
 `oxplow.csharp.*`, `oxplow.clojure.*`, on with the pack; the shared measure
 `oxplow.ast_hit` and dimension `oxplow.rule` are foundation's), its
 `test_conventions:`, its `file_kinds:` (dependency manifests, lockfiles,
-lint and test-harness config), its `run_patterns:` (foundation keeps only
+lint and test-harness config, and the folders its tools write as kind
+`generated` — `**/node_modules/**`, Rust's `target/**`, Python's caches
+and environments — so no watch, snapshot or tree has them, only while the pack is
+on; Go and C declare none), its `run_patterns:` (foundation keeps only
 `phpunit`, which no pack covers yet), report collectors with a
 bundled parser (Rust's clippy, TypeScript's eslint; each path a setting
 with a default), and a setup skill saying how to make the stack write the
@@ -129,7 +132,9 @@ languages:
   underscore_prefix | static_storage | form_meta | unknown`; doc
   `preceding_comment | first_string_statement | form_string | none`; imports
   `rust_use | es_import | python_import | go_import | java_import | c_include
-  | cpp_include | clojure_ns | csharp_using` (`oxplow-code-deps`); merge key
+  | cpp_include | clojure_ns | csharp_using` (`oxplow-code-deps`), with an
+  optional `resolve: relative_file | rust_module | dotted_path` (how an
+  import names a workspace file, `oxplow_code_deps::resolve`); merge key
   `named | c_declarator | form_head` (`oxplow-git`). A language needing a new
   one is a core change.
 
@@ -265,26 +270,98 @@ named function. `FunctionMetrics` carries the definition's `id`.
 
 ### The index
 
-`v_symbol` / `v_symbol_capture` come from `crates/oxplow-app/src/symbol_collector.rs`,
-the `symbols.collect` pump consumer on `snapshot.taken` (after
-`search.index`). For each changed file of a supported language it reads the
-file as the snapshot captured it (the working tree when snapshots keep no
-contents, "Track changes only"), extracts, and restates the file; a deleted
-file drops out. There is no server and no budget. A `symbol_capture` row per
-snapshot records `files_collected` and `files_failed` (content unreadable at
-the snapshot). A deleted file drops out whatever its language.
-`symbol_collector::backfill` keeps the index in line with the language set:
-the set's fingerprint is kept in `symbol_index_state` (V57), and when the
-index is empty or was filled with another set (a pack turned on or off,
-while oxplow ran or not) it drops the symbols of languages no longer in
-the set and restates every file from each live stream's latest snapshot
-(parsed in `spawn_blocking`). The fingerprint is written last, once every
-stream is restated: an error or a quit in between leaves the index not
-current, and the next run restates again. A newer snapshot landing mid-read
-isn't a reason to skip a stream: that snapshot's own collection restated only
-the files it changed, and `record` keeps a newer snapshot's rows for a file.
-The first activation at boot and each one that changes the set run it
-(`extension_activation`). Columns: `.context/data-model.md`.
+`v_symbol` / `v_code_relation` / `v_symbol_capture` come from
+`crates/oxplow-app/src/symbol_collector.rs`, the `symbols.collect` pump
+consumer on `snapshot.taken` (after `search.index`). The index is stored
+**once per file version** — a path and the xxh3 content hash its snapshot
+row already carries — and read per stream through the stream's current
+tree (`stream_file`; tables in `data-model.md` "Code structure by
+file version"). Streams that are worktrees of the same code share every
+version they agree on, and a new worktree parses nothing it shares.
+
+For each changed file of a supported language the collector keys the
+version by the row's hash (a git-backed row not hashed yet is hashed once,
+from its object, and the hash saved on every row of that object:
+`SqliteSnapshotStore::git_content_hashes`). A version already stored is
+neither read nor parsed. Otherwise it reads the file by the row's storage
+and address (`SnapshotFiles::read_bytes`; the working tree when snapshots
+keep no contents, "Track changes only" — and only when those bytes still
+hash to the row's, else the file counts as failed and its next snapshot
+has it) and parses it in `spawn_blocking`. Then it prunes the versions of
+the snapshot's paths that no live tree names. Between a file's snapshot
+and its parse the stream shows no symbols for it. There is no server and
+no budget.
+
+`symbol_collector::backfill` brings the index in line with the language
+set and the trees: it drops the versions of languages no longer in the set
+or parsed with another `language_fp` (a pack edited, turned off or on —
+only that pack's files; `INDEX_READS` is part of it, so a pass that reads
+more restates every version once), parses every file a live stream's tree
+names that has no version (`unparsed_files`), and prunes. Nothing marks
+the index current: what is missing is computed each run, so an error or a
+quit leaves it for the next. The first activation at boot and each one
+that changes the set run it (`extension_activation`).
+
+A stream's index covers its whole current tree (`v_tree_file`): what its
+snapshots recorded and every other file as its HEAD has it (`data-model.md`
+"A stream's current tree"). A moved HEAD part (`stream.head_tree_changed`) has
+the collector parse what it brings with no version; a worktree near another
+stream's code parses almost nothing.
+
+### Relations
+
+`v_code_relation` (`code_ref`, V98) is what each stream's files
+relate to, read by the symbol collector in the same pass and parse as their
+definitions (`symbol_collector::file_version`) and stored with them, once
+per file version:
+
+- **Imports**, from `oxplow_code_deps::extract_with_language` (the pack's
+  `imports` strategy), each attributed to the innermost definition whose
+  lines hold it (`from_symbol`, NULL at file level). A pack whose `imports`
+  says `resolve:` gets each import's candidate files stored with it
+  (`resolve::candidates`): `relative_file` for `./x` beside the importer
+  with the script extensions and `index` files; `rust_module` for
+  `crate::`/`self::`/`super::` module files under the crate's `src/`, and
+  for another name first a module of the importer's own crate, then a crate
+  folder of exactly that name (`candidate_suffix` `/<name>/src/lib.rs`, a
+  whole folder name: `time` is never `oxplow-runtime`; the first by path
+  when two folders share a name). Only the importer's own module is in
+  scope (never the crate root's from a submodule), `::name` is always
+  another crate, an item of a module file itself (`crate::Services` in
+  `lib.rs` or `main.rs`, `super::Handler` in the parent module's file) is
+  the last candidate, and a file is never its own candidate; `dotted_path` for
+  `a/b.py` or `a/b/__init__.py`, relative dots from the importer's folder,
+  else from the root. One with nothing to look for (`std::fs`, `react`) is
+  `external`; a pack with no `resolve:` leaves its imports `unresolved`.
+- **Implements and extends**, captured by the pack's `symbols.scm` as
+  `@relation.implements` / `@relation.extends` with `@relation.source` and
+  `@relation.target` (`extract_relations`; Rust's `impl Trait for Type`,
+  TypeScript's and TSX's `extends` and `implements` on classes, abstract
+  classes and interfaces; JavaScript and the other packs capture none yet):
+  from the type (its bare name, no generics — not a symbol id) to the
+  target found by its bare name (`candidate_name`) among the stream's
+  traits and interfaces (extends: also classes) of the same language.
+
+A relation's target is resolved **when it is read**, in the dataset
+(`crates/oxplow-db/datasets/code_relation.sql`), against the reading
+stream's current tree: an import is `exact` (its first candidate the
+stream has — any file, not only one with definitions — else the crate root
+its suffix names), `external` (nothing to look for, or a Rust name that is
+no local module and no workspace crate: a dependency) or `unresolved`
+(candidates, none there); an implements or extends target is `name` (one
+of that name among the stream's traits and interfaces, extends: also
+classes, of the same language), `ambiguous` (several; the first by path)
+or `external` (none) — both approximate, since a name isn't a resolved
+path. An import with nothing to look for keeps what collection decided.
+So the same stored version resolves differently in two worktrees, and a
+target added or removed shows at once. A file the snapshot doesn't keep
+(generated, ignored) is never a target. A lookup seeks the stream's tree
+rows (`stream_file`) by key, or by name for a crate root. Each lookup is a join condition,
+so it runs once per row; a stream's whole relation set reads in tens of
+milliseconds (`performance.md` "Code structure by file version"). Stored,
+not live: a page draws a graph from these rows in the reader's stream; the
+language servers' answers stay live for the agent. A change to
+`resolve.rs`'s rules changes what collection stores: bump `INDEX_READS`.
 
 ### Resolving a ref
 
@@ -297,7 +374,20 @@ symbol } -> Option<SymbolLocation { path, line, col, revision, versionGone }>`:
 - A pin whose version is gone, or no longer holds the symbol, falls back to
   the current symbol with `versionGone`.
 
-The desktop's `openSymbol` (`App.tsx`) opens a current symbol in the editor at
+`symbol_resolve::anchor` is the read for a page that explains code (a
+loader's `anchors:`): where a symbol URI's definition is now in the
+stream's worktree, or a file URI's `#lines=`, and an `AnchorState`. Both
+sides are read the same way — the file as the worktree has it now, and as
+it was at the pin, each parsed and the definition found by its id — never
+the index, which lags the worktree until a snapshot. The text is compared
+line by line without trailing spaces: `current` or `changed`; `pin_gone`
+when the pinned version or the symbol in it is gone, `missing` when the
+symbol or file isn't there, `unpinned` with no `rev=`. A path that leaves
+the worktree, or a URI that isn't a symbol or a file range, is refused (the
+loader marks that row `invalid`). `AnchorReads` keeps each file's text and
+parse for one page run, and parses in `spawn_blocking`.
+
+The desktop's `openSymbol` (`window/useWindowOpeners.ts`) opens a current symbol in the editor at
 its line, a pinned one in the file viewer at that revision (no line jump
 there), and on `versionGone` shows an error notice and then the current one.
 `ref_resolver` titles a pinned ref from its current row.

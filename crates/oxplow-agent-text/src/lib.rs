@@ -94,6 +94,7 @@ const OXPLOW_SKILLS: &[SkillFiles] = &[
             "page-format",
             "loaders",
             "view-nodes",
+            "explainers",
             "recipes",
             "dashboards",
             "markdown-blocks",
@@ -242,6 +243,9 @@ mod tests {
         let mut hits = Vec::new();
         let mut scan = |name: &str, body: &str| {
             for (n, line) in body.lines().enumerate() {
+                // A project's own extensions folder is every project's
+                // (`.oxplow/extensions/oxplow-custom`), not this checkout's.
+                let line = line.replace(".oxplow/extensions/", ".oxplow/<extensions>/");
                 for needle in needles {
                     if line.contains(needle) {
                         hits.push(format!("{name}:{}: `{needle}`", n + 1));

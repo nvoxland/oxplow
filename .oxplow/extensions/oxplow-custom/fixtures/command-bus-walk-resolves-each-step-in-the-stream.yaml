@@ -1,0 +1,17 @@
+# Each step of the walk is resolved in the reader's stream: this throwaway
+# project has none of Oxplow's code, so every step says its code is
+# missing, and the text says so too.
+when: { page: command-bus }
+expect:
+  loaders:
+    steps:
+      rows:
+        - { title: An actor calls the bus, anchor_state: missing, anchor_path: null }
+        - { title: "The pipeline checks it, in order", anchor_state: missing }
+        - { title: A read runs without a record, anchor_state: missing }
+        - { title: What the bus holds, anchor_state: missing }
+  nodes:
+    - { id: walk, viz: walkthrough }
+    - { id: runs, viz: spans }
+  text:
+    contains: ["1. **An actor calls the bus** — (its code isn't in this stream)"]

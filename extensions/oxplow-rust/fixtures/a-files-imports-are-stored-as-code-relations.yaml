@@ -1,0 +1,20 @@
+# A snapshot's file is read once for its definitions and its relations:
+# each `use` is an import relation from the file. A module of the crate
+# resolves to its file when the stream's index has it (read when the rows
+# are read, so a file added later resolves too); `std` is outside.
+given:
+  - observe: { snapshot: { files: [{ path: src/lib.rs, body: "use std::fs;\nuse crate::store::Store;\n\npub fn run() {}\n" }] } }
+when: { sql: "SELECT kind, from_symbol, target_name, target_path, line, certainty FROM v_code_relation WHERE path = 'src/lib.rs' ORDER BY line" }
+expect:
+  rows:
+    - { kind: import, from_symbol: null, target_name: "std::fs", target_path: null, line: 1, certainty: external }
+    - { kind: import, from_symbol: null, target_name: "crate::store::Store", target_path: null, line: 2, certainty: unresolved }
+steps:
+  - given:
+      - observe: { snapshot: { files: [{ path: src/store.rs, body: "pub struct Store;\n" }] } }
+  - when: { sql: "SELECT target_path, certainty FROM v_code_relation WHERE path = 'src/lib.rs' AND line = 2" }
+    expect: { rows: [{ target_path: src/store.rs, certainty: exact }] }
+  - given:
+      - observe: { snapshot: { files: [{ path: src/lib.rs, body: "use std::io;\n" }] } }
+  - when: { sql: "SELECT target_name FROM v_code_relation WHERE path = 'src/lib.rs'" }
+    expect: { rows: [{ target_name: "std::io" }] }

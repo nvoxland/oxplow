@@ -7,12 +7,14 @@ authors.workspace = true
 license.workspace = true
 
 [dependencies]
+oxplow-host-access = { workspace = true }
 oxplow-oauth-redirect = { workspace = true }
 oxplow-domain = { workspace = true }
 oxplow-session = { workspace = true }
 oxplow-app = { workspace = true }
+oxplow-host = { workspace = true }
+oxplow-ai = { workspace = true }
 oxplow-rpc = { workspace = true }
-oxplow-sdk = { workspace = true }
 oxplow-config = { workspace = true }
 tauri = { workspace = true }
 tauri-specta = { workspace = true }
@@ -23,7 +25,7 @@ oxplow-db = { workspace = true }
 oxplow-git = { workspace = true }
 oxplow-fs-watch = { workspace = true }
 tokio = { workspace = true }
-parking_lot = "0.12"
+parking_lot = "0.13"
 uuid = { workspace = true }
 tracing = { workspace = true }
 thiserror = { workspace = true }

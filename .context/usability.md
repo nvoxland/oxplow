@@ -479,23 +479,25 @@ markdown itself, nor edits it in a `<textarea>`.
   commands about the row's ref (`refCommandMenuItems`). A Board card:
   Move To, then the same tail. The Navigator's thread menu ends with the
   same tail, the commands about that thread. A submenu opens on hover
-  and on click; a click never closes the one its hover opened. Each runs as any offer does (asking first
+  and on click; a click never closes the one its hover opened. A submenu opens
+  beside its item, else (a narrow screen) below it or above it, never over
+  the item (`submenuPlace`). Each runs as any offer does (asking first
   when the command asks). Testids: a row menu's group
   `menu-item-ref-commands-<group>`, the ☰'s submenu of an action's
   `submenu` `menu-item-page-submenu-<name>`, a command in the ☰ (top
   level) or a row menu `menu-item-ref-command-<command id>`. A menu opens
   once the daemon has said which commands apply (`ref_commands`).
 
-## A custom component is marked
+## A custom component
 
 - A `component` node (an extension's own web component, sandboxed)
-  renders under a small **custom** badge, so the person knows the view
-  isn't oxplow's. Its confirmations appear in oxplow (`CommandConfirm`
+  carries no chip naming whose it is: no page shows where it comes from
+  in its body; the page's About (☰) says. Its confirmations appear in oxplow (`CommandConfirm`
   below the frame), never inside the frame. When it can't start, a muted
   line says so and the page's table shows.
 - A **custom page** (a page whose `view:` is one `component` node, `pages/PageComponent.tsx` `ComponentPage`)
-  keeps oxplow's nav bar and the **custom** badge; the frame fills only
-  the page body. Its title and actions are data the frame sends
+  keeps oxplow's nav bar; a `size: fill` frame fills only
+  the page body (the Work board), a `size: content` one is as tall as its content, with no border. Its title and actions are data the frame sends
   (`setTitle`, `setActions`) and core draws in the bar — never buttons of
   oxplow's look inside the frame for page-level actions. A form it asks
   for (`openForm`) is oxplow's tab modal, with Enter submitting and
@@ -567,7 +569,7 @@ markdown itself, nor edits it in a `<textarea>`.
   Undo toast: one click on its × runs `oxplow.agent_session.close`
   through `personCommands`, and Undo runs its inverse,
   `oxplow.agent_session.reopen`, which brings the tab back and resumes
-  the saved conversation. Rename… is on the tab's right-click menu; it sets
+  the saved conversation. Rename… is in the session page's ☰ menu; it sets
   oxplow's name for the session (the strip says so, and what clearing it
   falls back to — the harness's own name, shown as the placeholder), with
   an "Also rename it in <harness>" box only where the harness can.
@@ -577,7 +579,7 @@ markdown itself, nor edits it in a `<textarea>`.
   through its own Save, and the tab cap never closes such a tab.
 - **Closing a dirty file tab** is fire-and-undo: the close completes
   immediately and a toast offers Undo (which restores both the saved
-  buffer and the unsaved draft). See `App.tsx` →
+  buffer and the unsaved draft). See `window/useWindowOpeners.ts` →
   `handleCloseOpenFile`.
 
 ## Actions that reach outside oxplow
@@ -623,7 +625,10 @@ supports the browser conventions: **Cmd/Ctrl-click or middle-click opens
 it in a new tab**, plain click navigates in place. The right-click menu
 carries the same pair (Open / Open in new tab) so the gesture is
 discoverable without knowing the modifier. Opening it outside oxplow
-is the menu's Open In ▸ (below).
+is the menu's Open In ▸ (below). A link inside a page's row leaves the
+right-click to the row: the row's menu opens and the link opens nothing
+(`RouteLink`'s `inRowMenu`), or a new tab would hide the page the menu
+is on.
 
 The rule that keeps this honest: every page-bearing link resolves
 through one `linkRef(parsed)` and one `openRef(ref, { newTab })` call
@@ -634,12 +639,12 @@ directory and commit links silently ignored it. A new link kind
 gets the behaviour by being added to `linkRef`, not by growing
 another branch.
 
-## Open In ▸ on every path and URL
+## Open In ▸ for paths and URLs
 
-Every right-click menu of something the window knows as a file, a
-directory or a web URL has one **Open In ▸** submenu: a markdown link,
-a page's file or directory tab, the page ☰ menu, the editor, a stream
-row in the Navigator, a project row in the launcher, and a page's row
+A file, directory or web URL has one **Open In ▸** submenu in its
+page ☰ menu and in resource context menus. These include a markdown link,
+the editor, a stream row in the Navigator, a project row in the launcher,
+and a page's row
 that names a file, a directory or a web URL (`rowOpenInRef`: a `file`
 link, a `page` link to one, or a `diff-at` link whose newer side is the
 working copy, as the changes lists have). In the terminal, it is for the path or
@@ -654,8 +659,9 @@ surface calls it and adds nothing of its own.
 | A web URL | Browser, Oxplow (the web tab, when the allowlist takes it) |
 
 - **Only what applies shows.** Reveal and Default App need the files on
-  this machine (`filesAreLocal()`; not over a manual connect or in a
-  plain browser). A file at another revision or on another filesystem is
+  this machine (`filesAreLocal()`: a shell window on a project folder
+  here, never a page a host served or a window on another machine's
+  host). A file at another revision or on another filesystem is
   not on disk. Terminal opens in this window's stream, so another
   stream's row and the launcher have none. With no item left there is no
   submenu.
@@ -665,8 +671,6 @@ surface calls it and adds nothing of its own.
 - **Terminal** runs `oxplow.terminal.open { stream, dir }` and shows the
   new terminal.
 - A failure goes to the error toast (`recordOpError`).
-- A tab builds its Open In as its menu opens (`CenterTab.menuAtOpen`), so
-  it reads the window as it is then.
 - **Extensions add links.** `links:` (a pattern and a URI) make text a
   link in the terminal and markdown, with the same menu
   ([extensions-manifest.md](./extensions-manifest.md) `links`).
@@ -675,7 +679,7 @@ surface calls it and adds nothing of its own.
   other commands keep their own groups): [extensions-slots.md](./extensions-slots.md)
   "Links: `url` and `path`".
 
-## Git ▸ on every file and folder
+## Git ▸ for files and folders
 
 Beside Open In ▸, the same menus of a working-copy file or folder
 (not the repository root, not a file at a revision or on another
@@ -688,7 +692,7 @@ branches, commit) stay on the Git page and the menu bar.
 | Item | Shown when |
 |---|---|
 | Annotate with Git Blame (a file: opens the editor with `#blame=1`; in the editor it toggles) | tracked |
-| Show History (`file-history`; a folder's: the commits under it) | tracked |
+| Show History (`git-history` narrowed by `path`; a folder's: the commits under it) | tracked |
 | Show Diff (a file: `git:HEAD` → working; a folder: Uncommitted Changes) | it, or something under the folder, is changed |
 | Compare with… (a file) | tracked |
 | Rollback… | it, or something under the folder, is changed |
@@ -724,6 +728,53 @@ param, never a second page name. A list's cursor (↑/↓ before Enter) is
 not a pick and isn't in the address.
 
 ## Hover reveals, click rearranges
+
+**A finger holds where a mouse hovers.** A press and hold (400 ms) on an
+icon-only control (a `title`, an `aria-label` with no text of its own or
+only a glyph like ×, or a label cut short) shows its label in a bubble
+above it (below it near the top of the screen), and the press then does
+nothing more (`touchHints.ts`, one listener for the page, touch presses
+only). After a hold that showed a hint or a menu, what the browser sends
+at the lift (mousedown, mouseup, click) is the hold's, until 400 ms after
+the lift; a drag ends that. Android's own long press may come before or
+after 400 ms: when it comes first no hint draws over its menu. A menu closes
+on a `pointerdown` outside it, never on the lift's mouse events. Only a
+scroll of what holds the finger ends the hold. So an
+icon button's `title` is enough on a tablet too; never put a control's only
+explanation anywhere a finger cannot reach.
+
+**A long press is a right-click.** A finger held still for 550 ms is a
+`contextmenu` at the finger (`touchHints.ts`), so every menu of the page
+opens by touch with no code at the site; Android's own long press counts
+instead when it comes first, and one press opens one menu (a Menu key
+after the press opens its own). No long press menu starts inside an open
+menu: a slow tap on an item is a tap. On a touch screen controls and rows
+take no text selection and no OS callout (`index.html`), so the press stays
+the page's. Text fields,
+rich text and the code editor keep the OS's own long press (select, paste;
+the editor has its touch bar). A long press on a link opens it in a new tab,
+as its right-click does. A menu draws `data-oxplow-menu` on its root, so the
+hold's hint bubble gives way to it.
+
+**Escape closes the topmost layer only.** A menu closes itself; a field
+that takes Escape (an inline title) prevents its default; a `Slideover`
+under them closes on Escape only when neither did (`Slideover.tsx`).
+
+**Nothing is only on hover.** Where there is no hover (`@media (hover:
+none)`), what a rule shows on hover is always shown: one block in
+`apps/desktop/index.html` next to the hover rules (the blame and link
+kebabs, a section's Copy / Add to Context, a code block's Copy). A new
+hover reveal is added to that block. Content that exists only as a tooltip
+is text on a coarse pointer (`useCoarsePointer`):
+
+- A section's `help:` is a line under the heading, not the `?` icon's
+  `title`.
+- A tap on a cut table cell shows its whole text; another tap cuts it again
+  (`data-expanded`). A tap on a link or button in the cell is the control's.
+  A hold does not do this: the cell's `title` is its own text, which the
+  hold hint skips.
+- The agent dot's question needs nothing more: the dot has a `title` and no
+  text, so a hold shows it ("Waiting on your answer: ...").
 
 > **These rules are enforced by code, not just written down here.** The
 > open/close state machine for a slide-out glyph strip lives in
@@ -773,28 +824,45 @@ not a pick and isn't in the address.
 
 ## Per-row actions (right-click menus)
 
-> The IA redesign briefly moved per-row actions onto visible kebab `⋯`
-> buttons; we reversed that. Right-click is discoverable enough for
-> anyone who expects it and the kebab ate row space, so **per-row
-> actions are right-click only again** — no `⋯` buttons on rows. (The
-> old `Kebab.tsx` primitive is deleted.) A page's row actions
-> (`row: true`) are that menu, and nothing else: a declared page gets no
-> row buttons either.
+> **A page row's menu opens on a right-click; a table row also has a ☰.**
+> Every row a page draws (a table, list, board, tree, timeline, steps,
+> hunks, detail or sections row) opens its whole menu on a right-click
+> and on Menu / Shift+F10 when focused: Add to Context, the page's row
+> actions (`row: true`), Open In and the commands about what the row
+> links to. Only a table row ends in a ☰ button that opens the same menu
+> (lucide `Menu`, `rowMenu.button` in `viz/VizView.tsx`, testid
+> `viz-row-menu-<i>`, label "Actions"), so a touch screen reaches a
+> table's actions. The other rows draw none: a ☰ on every line of a
+> tree or a dense list (the Git panel's files) was more chrome than
+> content. A primary form action has no
+> icon of its own: the row's click opens it and the ☰ holds it. Surfaces that are not page
+> rows (the Navigator, tab strips, the terminal, dashboard tiles,
+> selected text) keep their right-click menus below; a page's body has
+> none (its ☰ in the nav bar holds it all).
 
-- **Right-click a row to open its action menu.** The shared hook is
+- **On a touch screen, a page-layer menu also has a ☰.** A finger's long
+  press opens any right-click menu (`touchHints.ts`), but nothing shows it
+  is there: a backlink row and a dashboard tile (on a line above it) draw a `MoreButton`
+  (`components/MoreButton.tsx`) that opens the same menu below itself,
+  only for a coarse pointer (a mouse keeps the row's space). Desktop chrome
+  the tablet shell replaces (tab strip, rail, Navigator) gets none.
+- **Outside page rows, right-click opens a row's menu.** The shared hook is
   `apps/desktop/src/components/useRowContextMenu.tsx`:
   - `useRowContextMenu(items, header?)` — bind the items when the row is
     its own component; spread `onContextMenu` / `onKeyDown` and render
     `{menu}`. `header` titles the menu with what it acts on
     (`context-menu-header`) — the Navigator heads every stream / thread
     menu with its name, since a strip glyph shows only initials.
-  - **An item has one menu wherever it shows.** The Navigator builds each
-    stream's and thread's menu once (`streamMenu` / `threadMenu`) and
-    binds it to both the strip glyph and the panel row; an action whose
-    inline field lives in the panel (Rename, Add thread) opens it. A
-    surface outside the Navigator that names a stream or thread (the title
-    bar) asks for the menu over `navigator-bus` (`requestNavigatorMenu`,
-    opened with `useContextMenu().openAt`) rather than building its own.
+  - **An item has one menu wherever it shows.** Each stream's and
+    thread's menu is built once, by the window's `useStreamThreadMenus`
+    (`window/useStreamThreadMenus.tsx`: `streamMenu` / `threadMenu`, and
+    the flows they start: rename, add a thread, remove a stream), so any
+    shell has them. The Navigator binds them to both the strip glyph and
+    the panel row and draws the flows in its panel; an action whose inline
+    field lives there opens it (`reveal`). A surface outside the stream
+    list that names a stream or thread (the title bar) asks for the menu
+    over `navigator-bus` (`requestNavigatorMenu`) rather than building its
+    own; New Thread… asks over `new-thread-bus`.
   - `useContextMenu()` — call once in a parent that renders rows in a
     `.map()` (a per-row hook can't run there); each row does
     `onContextMenu={(e) => open(e, items)}` and the parent renders
@@ -997,7 +1065,8 @@ its right-click menu.
 - **The native menu is renderer-driven.** `App.tsx` pushes the menu
   snapshot to `set_native_menu` (built in
   `crates/oxplow-tauri-ipc/src/commands/menu.rs`); macOS shows the
-  native bar, off-Mac falls back to the in-window `Menubar`. (There is
+  native bar; everywhere else (another OS, or any browser: one on an iPad
+  or a Mac has no native menu) draws the in-window `Menubar`. (There is
   no `isElectron` gate any more — that was dead post-Tauri code.) The
   builder supports **nested submenus** via `MenuItemSnapshot.submenu`;
   dynamic entries (e.g. File ▸ Open Recent ▸ `<project>`, built by
@@ -1043,7 +1112,21 @@ its right-click menu.
   Dragging a marked row drags every marked row. A drop's place shows as a
   line above or below the row, or the row or group outlined
   (`[data-drop]`). A row action's `key:` runs it on the cursor row (or
-  the marked rows). Marks are per page and kept in the entry's history
+  the marked rows). A drag action runs only on a drop or, on a touch screen,
+  its Move items below: it is never a row's click, key or bulk button.
+  On a touch screen (no Cmd or Shift), where the page has a bulk action,
+  a row's menu has **Select** (Unselect when marked), and while rows are
+  marked a tap marks or unmarks a row instead of opening it; Clear ends it.
+  A finger's drag is unreliable (a long press is the menu), so on a touch
+  screen a row's menu also has the drops a drag would make (`movePlaces`
+  in `viz/rowInteract.ts`): **Move Up**, **Move Down**, **Move Into Row
+  Above** (where a drop onto a row nests) and **Move To ▸** another group
+  or board column, each only where a drag action takes it (a step only
+  where it names `before`, `after` or the order), for that row alone. In a
+  `depth` list a step is among the row's siblings (`siblingsOf`): a parent
+  passes its children whole. A dashboard tile's menu has **Move Earlier**
+  and **Move Later**, for a mouse too.
+  Marks are per page and kept in the entry's history
   state, so Back keeps them. A dashboard's row tiles (`tile:`) are rows
   too: focusable, right-click and the Menu key open their row actions,
   `key:`s run them, and they drag where a drag action runs, the place
@@ -1060,25 +1143,21 @@ its right-click menu.
   Do **not** add a new modal/overlay for discovery, and don't re-add
   alias shortcuts; extend the launcher. See
   `.context/pages-and-tabs.md` → "One Search".
-- **Launcher search behavior (the pass).** The launcher searches
-  the **whole project** for tasks/knowledge pages/notes (cross-stream), but
-  scopes file-body hits to the current stream — another worktree's files
-  aren't openable here. Implemented as `searchSite(q, null)` +
-  a client-side file-hit stream filter in `buildQuickOpenResults`
-  (`quickOpenResults.ts`); filename matches already come from the
-  current stream's `v_file` (read once, re-read when what it read changes). An **exact-identity match** — a
-  task id like `tsk42`, or a page/file/knowledge page name equal to the query —
-  floats to the very top, above the fuzzy pages/commands sections
-  (`isExactMatch`). Task ids are searchable because `index_task`
-  (`crates/oxplow-app/src/indexer.rs`) folds the id into the FTS body
-  (the id is otherwise a non-searchable routing key). The backend body
-  search fires only at **≥2 chars** (`MIN_BODY_QUERY_LEN`); a 1-char
-  query filters the in-memory pages/commands/files without a round-trip.
+- **Launcher search behavior (the pass).** One search, ranked in the
+  backend: `searchSite(q, stream.id)` from the first character (a 60 ms
+  pause). The backend ranks pages and their switch sections, commands,
+  this stream's files, tasks, knowledge and every searchable kind on one
+  scale (`search_rank`: exact name or id, then the name starts with the
+  query, then words starting words of the name, then words inside it,
+  then the title, then the body). Files are the current stream's; tasks
+  and knowledge belong to the project. The launcher keeps the order and
+  only draws each hit as its kind's row (`buildQuickOpenResults`): a
+  page hit is the directory's page, a command hit runs its offer and is
+  left out when it can't run here. "No matches." shows only once the
+  search for the query has answered.
   Keyboard: ↑/↓ move the cursor (scrolled into view), **Tab/Shift+Tab
   jump between sections** (`nextSectionIndex` — category headers in the
-  start menu, result groups while searching), Home/End → first/last row.
-  A section that hit its row cap shows a muted "+N more" footer
-  (`QuickOpenBuild.truncated`).
+  start menu, runs of one kind while searching), Home/End → first/last row.
 - **The launcher is the main keyboard lever — keep it populated.** Every
   command the bus offers a person that can run now flows into the
   launcher's typed results (`searchableCommands` over the offers), and
@@ -1217,8 +1296,9 @@ its right-click menu.
 - **Use a custom MIME type** for internal drags so foreign drags
   (files, text) don't accidentally trigger app drops. **Every internal MIME
   lives in `apps/desktop/src/dragMimes.ts`** — `RAIL_SECTION_DRAG_MIME`
-  (RailHud section reorder) and `VIZ_ROW_DRAG_MIME` (a page's rows, to
-  where a drag action runs). **Nothing drags into an agent**: what the
+  (RailHud section reorder), `VIZ_ROW_DRAG_MIME` (a page's rows, to
+  where a drag action runs), `TAB_DRAG_MIME` (a center tab, to reorder the
+  strip) and `TILE_MIME` (a dashboard tile, to move it). **Nothing drags into an agent**: what the
   person wants an agent to read goes in the thread's context basket from a
   right-click or a ☰ ("Add to Context" below), never by a drop — the
   agent's terminal is a center tab, so a page's rows never share a screen
@@ -1236,7 +1316,7 @@ its right-click menu.
   the `agent` tab); it stays at the front and is never a drag source or
   drop target, so nothing lands before it. Reorders persist in the
   thread's tab session (`reorder`, `tabs/session.ts`);
-  `App.tsx`'s `handleReorderCenterTabs` reorders the whole strip, not a
+  `window/useWindowTabs.ts`'s `handleReorderCenterTabs` reorders the whole strip, not a
   per-kind subset. Clicking a tab in the
   overflow `▾` panel (or any activation of an overflowed tab) promotes it
   to **right after `agent`** via `promoteHiddenIntoStrip` (inserts after
@@ -1247,7 +1327,7 @@ its right-click menu.
   Pure reorder math lives in `centerTabsReorder.ts` (unit-tested).
 - **A tab area with no tab ready yet says "Loading…"** (`center-tabs-loading`), quiet and muted; the app shows the same line before the first stream loads. A blank pane is never the loading state.
 - **Right-clicking a center tab** opens its action menu: any kind-specific
-  entries (the `CenterTab.contextMenu` slot) followed by a **"Close"** (closable, unpinned tabs only) and the universal **"Close Other Tabs"** /
+  entries (the `WindowTab.contextMenu` slot) followed by a **"Close"** (closable, unpinned tabs only) and the universal **"Close Other Tabs"** /
   **"Close Tabs to the Right"** pair that `CenterTabs` appends for every
   tab. Each close item is disabled when it has no targets; targets are
   computed over the real open tabs in strip order (overflowed-but-open tabs
@@ -1262,7 +1342,7 @@ its right-click menu.
 ## Capitalization
 
 - **Title-case for every UI title.** Page titles (`<Page title=…>`),
-  tab labels (`label:` in CenterTab arrays), section / card headers
+  tab labels (`label:` in WindowTab arrays), section / card headers
   (`<Section title=…>`, `<Card title=…>`), modal headers, and menu
   items that name a destination (e.g. `New Stream…`) all use
   title case: capitalize the first and last words plus all major
@@ -1332,10 +1412,7 @@ caller may bypass the bus to write to the terminal.
 
 - **Add to Context** is the collect-then-ask form, and it is universal:
   the ☰ of any page with a canonical URI (`menu-item-page-add-to-context`,
-  offered with no thread selected too), a
-  right-click on the page's body that no row, editor or selection takes
-  (it opens the same ☰ at the pointer, `Page.tsx` → `PageMenu.openAtRef`),
-  the editor's menu (**Add Selection to Context** with a selection, else
+  offered with no thread selected too), the editor's menu (**Add Selection to Context** with a selection, else
   **Add File to Context**, `editorContextEntry`), a diff's right side, a
   page row's menu, a backlink's menu, the terminal's menu (**Add Selection
   to Context**, else **Add to Context** for the session; `terminalMenu.ts`,
@@ -1374,7 +1451,8 @@ and a block above the body, which a one-line fact is not. A `rail:` tree
 that is a form (Task List's New item) is something to do, not what the
 page is about: it draws last, under Filters, Selection and See also
 (`railTreeLast` in `pages/PageRail.tsx`). **The rail is drawn only when something is in it.** A page has a
-"Details" card when it has a switch, a `filter` param, a `selection`
+"Details" card when it has a switch as its view, a `filter` param (a
+nested switch's param is its tabs, not a filter), a `selection`
 param, a `rail:` node, the save-a-view form open, or a Contents of its
 own; with none, no card is drawn (a document page keeps its reading
 column; only a filling page and the wide kinds take the full width)
@@ -1424,14 +1502,13 @@ key (`1d`…`90d`), `all`, or `a..b` (dates or date-times, either end open) —
 a page `date_range`, the metric pages' range and a chart's brushed window. A row shows the value it applied
 at once; it never waits for the run.
 
-**A row whose click opens a form shows it.** A table row whose `primary`
-action is a form (an Edit…, a Choose Model…) ends in an icon button that
-opens the same form: a pencil unless the action names its `icon`, its
-label (without the `…`) the hover and accessible name, quiet until the row
-is hovered (`ox-icon-button`, `viz-row-button-<i>`). The click on the row
-stays as the shortcut. A row whose click opens a page, or runs at once,
-gets none: a link already reads as clickable, and an action that runs
-belongs in the row's menu or a named button, not a hidden click.
+**A row whose click opens a form has no button for it.** A table row
+whose `primary` action is a form (an Edit…, a Choose Model…) reads as
+clickable (the pointer, the hover wash) and its ☰ holds the same action,
+so it draws no icon of its own: one button per row, the ☰. (An icon
+before the ☰ was tried and removed: it was the same action twice.) An
+action that runs at once belongs in the row's menu or a named button,
+never a row's click.
 
 A param a column `select`s is the page's **selection**, never an input.
 A page row whose column `select`s a param is a pick: it reads as
@@ -1456,7 +1533,7 @@ rules extension authors follow are in the `oxplow-extension` skill
 Under 800 px the rail leaves its place so the page keeps its width. A small
 "Show the rail" button (`rail-show`, tooltip and aria-label) at the page's left
 edge shows the rail as an overlay (`rail-overlay`). Escape, a click outside it,
-or opening a page from it hides it; widening the window resets it (`NarrowRail`).
+or opening a page from it hides it; widening the window resets it (`NarrowRail`). A dashboard's tiles are at least 400px wide or the container's width, and a wide tile takes the whole row when the container is under two columns wide; a Slideover or dialog is 38vw, at least 360px, never wider than the screen.
 
 ## Page spacing
 
@@ -1467,7 +1544,9 @@ or opening a page from it hides it; widening the window resets it (`NarrowRail`)
   dataset list, Settings → Data’s entities) says a thing's first sentence; the whole description is on the
   thing's own page (or in its expansion).
 
-- **A list, table, tree or custom component that is all of its page fills the page's height** (`PageTree`
-  `FILLS_ALONE`, `isWholePage`: the page's view, or the only node of a stack), as a file or a diff does
-  (`Viz::fills`). One among other nodes keeps its own height. Git History is the case: its commits fill
-  the page, replaced by the graph or not.
+- **A list, table, tree or custom component that is all of its page fills the page's height** (a custom component fills only when it declares `size: fill`; a `content` one is as tall as what it draws and the page scrolls) (`railHas.ts`
+  `vizFills`, `isWholePage`: the page's view, or the only node the run shows of a stack — a node's
+  `when` keeps the others out), as a file or a diff does
+  (`Viz::fills`). One among other nodes keeps its own height. `PageTree` fills the node and `PageHost`
+  the page body around it (`aloneFills`) by that one rule; the page keeps its width and rail. Git
+  History is the case: its commits fill the page, replaced by the graph or not.

@@ -15,14 +15,14 @@ path = "src/main.rs"
 tauri-build = { workspace = true }
 
 [dependencies]
+oxplow-host-access = { workspace = true }
 oxplow-app = { workspace = true }
 oxplow-sdk = { workspace = true }
 oxplow-config = { workspace = true }
 oxplow-db = { workspace = true }
 oxplow-domain = { workspace = true }
 oxplow-tauri-ipc = { workspace = true }
-oxplow-mcp = { workspace = true }
-oxplow-control-plane = { workspace = true }
+oxplow-host = { workspace = true }
 tauri = { workspace = true, features = ["custom-protocol"] }
 tauri-plugin-dialog = { workspace = true }
 tauri-plugin-clipboard-manager = { workspace = true }
@@ -40,7 +40,7 @@ oxplow-unified-deps = { version = "0.1", path = "../../../crates/oxplow-unified-
 # resolves for its own `setApplicationIconImage` call, so this pins nothing new.
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"
-objc2-app-kit = { version = "0.3", features = ["NSImage", "NSApplication", "NSColor", "NSGraphics", "NSGraphicsContext", "NSResponder", "NSWindow", "block2"] }
+objc2-app-kit = { version = "0.3", features = ["NSImage", "NSApplication", "NSColor", "NSGraphics", "NSGraphicsContext", "NSResponder", "NSScreen", "NSWindow", "block2"] }
 objc2-foundation = "0.3"
 block2 = "0.6"
 

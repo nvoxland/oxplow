@@ -185,6 +185,8 @@ impl EventSchemaRegistry {
         r.register::<RefDrifted>().expect("core type registers");
         r.register::<ThreadClosed>().expect("core type registers");
         r.register::<StreamArchived>().expect("core type registers");
+        r.register::<StreamHeadTreeChanged>()
+            .expect("core type registers");
         r.register::<ChangeAnalyzed>().expect("core type registers");
         r.register::<CodeDiagnosticsChanged>()
             .expect("core type registers");
@@ -918,6 +920,29 @@ impl EventType for SnapshotTaken {
     const TYPE: &'static str = "snapshot.taken";
     const V: u32 = 3;
     type Payload = SnapshotTakenV3;
+}
+
+/// `stream.head_tree_changed@1`: a worktree stream's HEAD part — the files
+/// as its HEAD commit has them, under what the stream recorded itself — was
+/// set or moved, so its current tree (`v_tree_file`) changed in files it
+/// never changed itself. What follows a stream's current files (the symbol
+/// index) reads them again.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct StreamHeadTreeChangedV1 {
+    /// The stream (`str2`).
+    pub stream: String,
+    /// The commit (its sha) the HEAD part is now from.
+    pub commit: String,
+    /// Paths whose HEAD file changed (added, changed or gone).
+    pub changed: u32,
+}
+
+pub struct StreamHeadTreeChanged;
+impl EventType for StreamHeadTreeChanged {
+    const TYPE: &'static str = "stream.head_tree_changed";
+    const V: u32 = 1;
+    type Payload = StreamHeadTreeChangedV1;
 }
 
 /// `vcs.head.moved@3`: a stream's HEAD moved (a commit, checkout, merge,
@@ -1920,6 +1945,7 @@ mod tests {
                 ("snapshot.ref_drifted", 1),
                 ("snapshot.taken", 3),
                 ("stream.archived", 1),
+                ("stream.head_tree_changed", 1),
                 ("terminal.closed", 1),
                 ("terminal.opened", 1),
                 ("terminal.renamed", 1),

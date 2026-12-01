@@ -226,8 +226,8 @@
   {
     "key": "oxplow.files.kinds",
     "title": "File kinds",
-    "description": "The project's own file-kind rules, on top of what the enabled extensions declare (`file_kinds:`): `[{ kind: generated, glob: \"gen/**\" }]`. A kind is lowercase letters, digits and dashes (`ci`, `sensitive`, `lockfile`, …).",
-    "category": "project",
+    "description": "The project's own file-kind rules, on top of what the enabled extensions declare (`file_kinds:`): `[{ kind: generated, glob: \"gen/**\" }]`. A `generated` file is not tracked: no watch, snapshot or tree has it. A kind is lowercase letters, digits and dashes (`ci`, `sensitive`, `lockfile`, …).",
+    "category": "files",
     "default": [],
     "secret": false,
     "order": 0,
@@ -236,44 +236,6 @@
     "accepts": [
       0,
       17
-    ]
-  },
-  {
-    "key": "oxplow.generated.exclude",
-    "title": "Generated: exclude",
-    "description": "Paths oxplow ignores even when `.gitignore` doesn't (watching, snapshots and scans): a single segment (`target`) matches any path component; a repo-relative path (`apps/desktop/dist`) matches that path and what is under it.",
-    "category": "files",
-    "default": [],
-    "secret": false,
-    "order": 0,
-    "ui": {},
-    "owner": "core",
-    "accepts": [
-      17,
-      18,
-      19,
-      20,
-      21,
-      22
-    ]
-  },
-  {
-    "key": "oxplow.generated.include",
-    "title": "Generated: include",
-    "description": "Paths `.gitignore` ignores that oxplow still watches, snapshots and scans, written as for the exclude list.",
-    "category": "files",
-    "default": [],
-    "secret": false,
-    "order": 0,
-    "ui": {},
-    "owner": "core",
-    "accepts": [
-      17,
-      18,
-      19,
-      20,
-      21,
-      22
     ]
   },
   {
@@ -417,7 +379,7 @@
   {
     "key": "oxplow.replacements",
     "title": "Replacements",
-    "description": "Whose component shows for a replaceable core sub-component, by target: `{ task.board: task-views, vcs.history.graph: oxplow }` — an extension replacing it, or `oxplow` for oxplow's own. Unlisted, the only extension replacing it shows (several: oxplow's own); a bound target (`task.detail.state`) shows its provider's extension's, and may only be set to `oxplow`.",
+    "description": "Whose component shows for a replaceable core sub-component, by target: `{ task.board: task-views, task.list: oxplow }` — an extension replacing it, or `oxplow` for oxplow's own. Unlisted, the only extension replacing it shows (several: oxplow's own); a bound target (`task.detail.state`) shows its provider's extension's, and may only be set to `oxplow`.",
     "category": "integrations",
     "default": {},
     "secret": false,

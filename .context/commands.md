@@ -130,7 +130,7 @@ A command says how a person meets it with an optional `ui`
 | `label` | what a person reads (`Pull Changes`, `New Task…`) |
 | `group` | what search lists it under (`Git`, `Tasks`) |
 | `keywords` | more words search matches it by |
-| `about` | the resource it acts on (a resource name, `oxplow/task`, `acme/pr`, or a web link's scheme, `https` / `http`, `WEB_SCHEMES`): offered on a URI of it, its page and rows (and on a link to it: a markdown link, a terminal's path or URL, a tab); absent, it needs no URI and **search** offers it. The object form `{ resource, accepts }` narrows it: `store` (the item's store), `url` (a web link's whole URL, a param pattern) or `path` (a file's or directory's worktree path, globs) — [extensions-slots.md](./extensions-slots.md) "The store filter". A command whose `group` is `Open In` joins a link's Open In ▸ |
+| `about` | the resource it acts on (a resource name, `oxplow/task`, `acme/pr`, or a web link's scheme, `https` / `http`, `WEB_SCHEMES`): offered on a URI of it, its page and rows (and on a link to it: a markdown link or a terminal's path or URL); absent, it needs no URI and **search** offers it. The object form `{ resource, accepts }` narrows it: `store` (the item's store), `url` (a web link's whole URL, a param pattern) or `path` (a file's or directory's worktree path, globs) — [extensions-slots.md](./extensions-slots.md) "The store filter". A command whose `group` is `Open In` joins a link's Open In ▸ |
 | `about_when` | with `about`: a column of the dataset its resource resolves through (`ResourceDecl::resolve`, `v_agent_session`) that must be truthy on the ref's own row — not null, 0, `""` or false, a page action's `when:` rule exactly (`viz_actions::when_holds`) — for the command to be offered on that ref. A ref in another state is not offered it: hidden, not greyed (greyed is for `when`, the window's state). For a command whose op refuses some states (`agent_session.reopen` refuses an open session: `about_when: reopenable`); absent, every ref of the kind is offered it. Checked when the extensions load (below) |
 | `about_if` | with `about` and an `entry:` script: a function of that script that decides, for each ref (or link) that passes `about.accepts`, whether the command is offered on it — called with `{ uri, kind, url?, path? }` (the URL of a web link, the worktree path of a file or directory), offered when it returns `True`. For logic a pattern can't say. The daemon runs it as the menu opens (`ref_commands::about_if_holds`), as the person, with the services the command `needs` (a `sql.read` answers `scope("sql.read", …)`, so it can read `v_vcs_remote`): the shared script pool, a 1 s budget, every such command of the menu at once, an answer kept 30 s per command, ref and script. A run that fails or runs too long is no, logged. Checked where the command loads (a name; the script defines it) |
 | `input` | the input it runs with; a string exactly `{{stream}}` / `{{thread}}` (bound to the stream's / thread's bare id, `str1`), `{{uri}}` (the page's URI) or `{{uri.id}}` (its key; only with an `about`) binds from where it runs, and one with nothing to bind there makes it unavailable there. A binding is the whole string, never spliced into text (`UI_INPUT_BINDINGS`) |
@@ -179,8 +179,8 @@ Everything a person reaches a command by comes from the offers:
   Sidebar Panels lists the rail's panels, checked when shown — pages-and-tabs.md
   "Left-nav panels");
 - **shortcuts** are the offers' `ui.shortcut`s;
-- **a ref's menus** — a page's ☰, a row's right-click menu (a table or
-  card row, the Board's card) and the Navigator's thread menu — offer the
+- **a ref's menus** — a page's ☰, a page row's menu (its
+  right-click, or a table row's ☰) and the Navigator's thread menu — offer the
   commands about its kind (`ui.about`) that apply to it. The **daemon**
   says which: RPC `ref_commands { uri }` (`oxplow_app::commands::ref_commands`)
   returns the ids of the commands whose `about` is the ref's resource
@@ -222,7 +222,7 @@ a boolean key; a string or a regular expression for a string key) — so a
 typo is a refusal (`Invalid` at `/ui/when`), never a silently hidden
 command; the window only evaluates. Both read the same cases
 (`crates/oxplow-domain/fixtures/when_cases.json`). A new key goes in
-`CONTEXT_KEYS` and the window's `whenContext` (`App.tsx`) together.
+`CONTEXT_KEYS` and the window's `whenContext` (`window/useWindowCommands.ts`) together.
 
 A page's `open: <column>` action is not a command: it runs nothing on the
 bus (no command run, no `command.executed`), so it appears in no command list and
@@ -386,13 +386,27 @@ in `CommandSpec::op`.
 - **A run on the daemon** (an agent's through MCP, a script's) reaches
   the window through `client_host::ClientHost`: an
   `OxplowEvent::ClientCall { id, client, thread_id, actor, scope, op, input }`
-  addressed to one window — the last registered that hosts the
-  scope — which does it and answers `answer_client_call { client,
-  id, result | error }` (another window's answer is ignored); the run
-  waits (15 s), its answer the run's result. A window mints an id when it
-  starts and says it's open — and what it hosts — with
-  `register_client_host { client, scopes }` once it is ready to do a
-  call as asked (App.tsx `windowReady`: its stream and thread loaded,
+  addressed to one window that hosts the scope — the window of the device
+  the run was asked from (its caller; a person's run has no other), else, for
+  a run with no caller, the window the person used last
+  (`ClientDevices::last_used`, `.context/remote-daemon.md` "Last used"),
+  else the last registered — which does it and answers `answer_client_call { id,
+  result | error }` (another window's answer is ignored); the run
+  waits (15 s; 10 min for a call that waits on a person, such as a folder
+  pick, `client_host::PERSON_TIMEOUT`), its answer the run's result. A window that misses the answer
+  stops hosting and its event socket is closed (a normal close): a live page
+  reconnects and registers again; a frozen one is away until it does. A
+  person's run goes only to its own device's window, never another's. A window uses its own id for
+  one page load (`uiClientId.ts`, the id its socket, tab reports and logs
+  carry; a reload is a new window). The window is the request's own page
+  load (its `Oxplow-Connection`,
+  `.context/remote-daemon.md` "Who is asking"), and a request with none is
+  refused. An agent's `oxplow.window.navigate` and `oxplow.page.show` may
+  name a `client` (a device id or a connected device's name): the call goes to that device's window (`ClientHost::call_on`),
+  or waits for it when it is away (`.context/remote-daemon.md` "An agent's
+  tab on a device"). It says it's open — and what it hosts — with
+  `register_client_host { scopes }` once it is ready to do a
+  call as asked (`window/useWindowHost.ts` `windowReady`: its stream and thread loaded,
   the thread's first tabs opened, the extensions loaded; before that a
   navigate was refused, pushed aside by those first tabs, or drawn by
   nothing). Once ready it stays the host, and `<html data-oxplow-ready>`
@@ -405,7 +419,7 @@ in `CommandSpec::op`.
   is refused at once rather than waiting out another timeout.
 - **What the window runs to answer a call runs as the caller.** A
   window handler that writes through the daemon — Save writing
-  `oxplow.file.save` — calls `run_command_for_call { client, call, id,
+  `oxplow.file.save` — calls `run_command_for_call { call, id,
   input }`, which runs as the waiting call's actor (`ClientHost::caller`;
   only the window the call went to, only while it waits), never as the
   person at the window: an agent's Save is the agent's write, under its
@@ -551,7 +565,13 @@ skipping.
    `command_run` detail row linked by `run_id`
    (`command_run_store::insert_tx`). The shared row holds the actor,
    anchors, timing, outcome, error, cost and authority. The detail row
-   holds the command's input, result, inverse, event link and undo marker.
+   holds the command's input, result, inverse, event link and undo marker,
+   and the device a person asked from (`device_id`): a run's context carries
+   the request's caller (`RunContext::with_caller`; its children inherit it),
+   and the RPC commands that run as the person (`run_command`, `undo_command`,
+   `decide_proposal`, page actions and forms, component commands) set it
+   from the request (`.context/remote-daemon.md` "Who is asking"). An agent's,
+   an effect's or a job's run has none.
    For a `Tx` write, the handler, both rows, `command.executed@6` and the
    handler's effects commit together. The event's `command_run_id` names the
    detail row's integer ID. The handler's events take the executed event
@@ -904,7 +924,7 @@ The existing Settings areas keep their specialized controls; the overview groups
 by registry category and searches key, title, description and public values.
 
 **Backend reactions** use canonical keys in `config.changed`: workspace filters
-watch `oxplow.generated.*`, provider reconciliation watches
+watch `oxplow.files.kinds` (file kinds, so the `generated` globs), provider reconciliation watches
 `oxplow.extensionInstances` and `oxplow.activeProviders.*`, extension activation
 watches extension definitions and enablement, and metric retention watches its
 registered keys. The renderer's `ConfigChanged` refreshes live setting reads.
@@ -979,7 +999,7 @@ its area falls under (`threads.write`, `vcs.write`, …; `SCOPES`); "Handler" de
 | `oxplow.lsp.install_server { package }`, `oxplow.lsp.remove_server { package }` | `External` over the `LspInstallerService` (`commands/lsp.rs`, P8.A9): the network and `.oxplow/lsp/` | `Write`, `Confirm::Always`, not undoable: a person's run asks first. Each pushes `LspServersChanged` (the server list isn't a model). See [lsp.md](./lsp.md) |
 | `oxplow.agent_session.open { thread, kind?, harness?, title?, resume? }`, `oxplow.agent_session.rename { session, title }`, `oxplow.agent_session.close { session }` | `Tx` over `agent_session_store` and `agent_stores::close_session_tx` (`commands/agent_session.rs`) | `Record` (`agent_sessions.write`). **The command is the slot's lifecycle; the RPC is the process's.** `open` only inserts the row — it never starts a process and never prompts (the UI starts the process when the tab mounts; nothing types into it, which the no-automation guards keep true for a session an agent opened); `harness` is checked against the registered harnesses and the project's enabled ones, the default is `HarnessRegistry::default`, `kind` defaults to `terminal`, and `action` is refused (not built). `resume` (a saved conversation's native id) binds the new slot to it as `chosen` in the same transaction — refused for a conversation open in another slot, and denied to an agent, which may open a session but not choose its conversation. Undone by closing it. `rename` undoes to the old title. `close` asks no one and is undone by **`oxplow.agent_session.reopen { session }`**: the slot closes, its open turns end interrupted and it logs `stopped` in one transaction, and its process stops after commit (`agent_sessions::SessionProcesses::kill`); `reopen` opens a slot a person closed again (refused for one its thread's or stream's close took, or on a closed thread), and its process resumes the saved conversation when its tab mounts. An agent acts only on sessions in its own stream. `terminate_terminal_session` / `chat_close_session` stop a process and leave the slot open. Sessions are named by URI (`oxplow:oxplow/agent_session?id=ses3`). **`start_fresh`** is a session's one control besides closing it (a session has no stop that keeps its slot: closing ends it, Earlier sessions reopens it): it forgets the saved conversation, the only way a session gets a new one — `Confirm::Destructive`, not undoable |
 | `oxplow.thread.create { stream, title, from? }`, `oxplow.thread.rename { thread, title }`, `oxplow.thread.set_prompt { thread, prompt? }`, `oxplow.thread.mark { thread, mark? }`, `oxplow.thread.close { thread }`, `oxplow.thread.reopen { thread }` | `Tx` over `thread_store::{get,list_for_stream,upsert}_tx` (`commands/thread.rs`, P8.A3) | `Record`, `Confirm::Never`. The thread state machine: a thread is open or closed, nothing more (`threads.closed_at`); a new thread is open at the end of the stream's order, with no agent session (`from: thread:<id>` forks it on the same stream, copying nothing agent-ish); `mark` sets or clears (`mark` absent) a colour on the thread's Navigator tab — `amber`, `red`, `green`, `blue` or `violet` — for grouping threads the person's way, changing nothing else (undo sets the previous mark back); `close` ↔ `reopen` undo each other and a close closes its agent sessions (`thread_closed`) in the same transaction and stops their processes after commit; `rename` / `set_prompt` / `reorder` undo to what they were (`reorder`'s `order` names every thread of the stream once, so its undo puts each back); `create` isn't undoable; a move to the state a thread is already in (marking what it already is, closing a closed thread) is `unchanged` and leaves no record. Threads and streams are named by URI (`oxplow:oxplow/thread?id=thr12`, `oxplow:oxplow/stream?id=str1`). An agent acts only on its own stream and closes and reopens only its own thread; `set_prompt`, `mark` and `reorder` are the caller's (a prompt steers an agent); a prompt empty after trimming clears it. Every open thread of a stream shares its worktree and any may change it. The desktop's thread helpers run these through `run_command`; the views re-read on `DatasetsChanged` naming `v_thread` |
-| `oxplow.stream.create { title, source, existing_branch?, new_branch?, start_point?, worktree? }`, `oxplow.stream.archive { stream, delete_worktree? }` | `External` over `StreamService` (`commands/stream.rs`, P8.A4) | `create` (agents set up parallel work on a branch — `source: existing` (a branch that exists) or `new` (forked from `start_point`); `source: worktree` adopts a worktree already on disk, and is refused unless the path is one of the repository's worktrees: "{path} isn't one of this repository's worktrees"); the worktree's folder is made from the title (lowercase words, hyphens), so the caller names none; `archive`; `Write`, not undoable. Create reaches the VCS and starts the stream's capture service, and its `ui.open_after` is the new stream (the New Stream page gives way to it); archive is `Confirm::Destructive` (the desktop's Remove dialog is the confirmation), refused for the primary or an unknown stream before anything changes (`StreamService::archivable`), refused while an agent runs in one of the stream's threads, takes its threads with it, purges its search rows, forgets its worktree route and stops its capture, and removes its working copy when `delete_worktree`. A worktree that vanishes is archived by the workspace watcher directly — an observation, not an intent |
+| `oxplow.stream.create { title?, source, existing_branch?, new_branch?, start_point?, worktree? }`, `oxplow.stream.archive { stream, delete_worktree? }` | `External` over `StreamService` (`commands/stream.rs`, P8.A4) | `create` (agents set up parallel work on a branch — `source: existing` (a branch that exists, local or remote-tracking as `origin/foo`, which checks out a local `foo` made to track it; one checked out in a working copy no stream uses adopts that copy, one the main working copy or a stream has out is refused at `/existing_branch`) or `new` (forked from `start_point`, any revision; a taken name is refused at `/new_branch`, an unknown start point at `/start_point`); `source: worktree` adopts a worktree already on disk, and is refused unless the path is one of the repository's worktrees: "{path} isn't one of this repository's worktrees"); the worktree's folder is made from the title (lowercase words, hyphens), so the caller names none; with no title the stream is named for what it starts from: its branch (a remote one without its remote), its new branch, or its worktree's folder; `archive`; `Write`, not undoable. Create reaches the VCS and starts the stream's capture service, and its `ui.open_after` is the new stream (the New Stream page gives way to it); archive is `Confirm::Destructive` (the desktop's Remove dialog is the confirmation), refused for the primary or an unknown stream before anything changes (`StreamService::archivable`), refused while an agent runs in one of the stream's threads, takes its threads with it, purges its search rows, forgets its worktree route and stops its capture, and removes its working copy when `delete_worktree`. A worktree that vanishes is archived by the workspace watcher directly — an observation, not an intent |
 | `oxplow.stream.rename { stream, title }`, `oxplow.stream.set_prompt { stream, prompt? }` | `Tx` over `stream_store::{get,upsert}_tx` (P8.A4) | `Record`, undoable to what they were. An agent renames only its own stream; the prompt (appended to every agent prompt in the stream) is the caller's to set; one that is empty after trimming clears it. The stream list re-reads on `DatasetsChanged` naming `v_stream` |
 | `oxplow.hint.dismiss` (`Tx`) | `commands/hint.rs` over `agent_nudge_store::dismiss_tx` | `Record`: dismisses a hint raised to the person (`v_agent_nudge`, audience `person`), stamping its `delivered_at`; dismissing one already dismissed is `unchanged` (no record), one never raised `Invalid`. Not undoable |
 | `oxplow.hint.dismiss_all {}` (`Tx`) | `commands/hint.rs` over `agent_nudge_store::dismiss_all_tx` | `Record`: Clear notices — dismisses every hint still raised to the person, never an agent's; the result says how many, and with none it is `unchanged`. Not undoable |
@@ -1002,7 +1022,7 @@ its area falls under (`threads.write`, `vcs.write`, …; `SCOPES`); "Handler" de
 | `oxplow.collector.set_credential { collector, name, value? }` / `oxplow.extension.set_secret { extension, reference?, value }` / `oxplow.extension.revoke_secret { extension, reference }` | `External` over the keychain (`commands/credentials.rs`, scope `credentials.write`; `set_secret` and `revoke_secret` over `ExtensionSecrets`, which also restarts a provider running on the secret) | Settings → Data (credentials) and Settings → Integrations (provider secrets) as forms (`extensions-credentials`, `extensions-secrets`). `value` is a secret (`writeOnly`): kept out of the record, masked in the form, a blank `set_credential` value clears it. A credential must be one some collector of that extension declares (`Invalid` at `/name`); `set_secret` needs a current owner. Announce `CredentialChanged`; presence reads `v_collector_credential` and `v_extension_secret`. The `set_credential`, `save_extension_secret`, `extension_secret_is_set` and `revoke_extension_secret` IPCs are gone |
 | `oxplow.agent.set_prompt_append { text }` | `External` (`commands/agent_settings.rs`, scope `config.write`) over `config_commands::change` | Writes `agentPromptAppend` (blank removes it): the Agents area's prompt form. The same one config write as `oxplow.config.set { key: agentPromptAppend }`, with a text field rather than a JSON value |
 | `oxplow.agent.set_agents { agents }` / `oxplow.agent.set_setting { agent, key, value? }` | `External` (`commands/agent_settings.rs`, scope `config.write`) over `config_commands::change` | Settings → Agents: `set_agents` checks each key is a registered harness (`Invalid` at `/agents/<i>`, none at all at `/agents`) and writes `agents`; `set_setting` checks the harness declares `key` (`/key`, an unknown agent `/agent`) and rewrites `agentConfig` (a blank value clears it, an emptied entry goes). Both are the one config write: schema-checked, `config.changed@2`, undoable (the inverse is `oxplow.config.set`). The prompt addition is the key `agentPromptAppend` (`oxplow.config.set` / `unset`). The `set_agents` / `set_agent_setting` / `set_agent_prompt_append` IPCs are gone |
-| `oxplow.file.mark_generated { entry, generated? }` | `External` (`commands/config_commands.rs`, scope `config.write`) over `config_commands::change` | The Files page's Mark / Unmark as Generated: adds `entry` (trimmed of `/`) to the `generated` key's sorted `exclude` list, or with `generated: false` takes it off; nothing marked removes the key. One config write: `config.changed@2`, undoable. The `set_generated` IPC is gone |
+| `oxplow.file.mark_generated { glob, generated? }` | `External` (`commands/config_commands.rs`, scope `config.write`) over `config_commands::change` | The Directory page's Mark / Unmark as Generated: adds a `{ kind: generated, glob }` rule to the project's `oxplow.files.kinds`, or with `generated: false` removes it. The page passes `**/<name>/**` for a folder row and `**/<name>` for a file row; a marked folder then leaves the listing. Project level, one config write: `config.changed@2`, undoable. The `set_generated` IPC is gone |
 | `oxplow.delivery.retry { id }` / `oxplow.delivery.discard { id }` | `External` over the event pump (`commands/delivery.rs`, scope `deliveries.write`): the pump owns the dead letter (`v_event_dead_letter`) and a retry runs a consumer's handler again | `discard` is `Confirm::Destructive`. `retry` returns the letter (`retried`, or still `pending` with the new error); a letter that isn't pending, has no consumer or doesn't exist is `Invalid`. The `list_/retry_/discard_dead_letter` IPCs are gone |
 | `oxplow.delivery.retry_all {}` / `oxplow.delivery.discard_all {}` | `External` over the same pump calls, every pending letter in turn (`op_all`); `retried`/`delivered`/`pending` or `discarded` counts; discard asks first. A parked event is never retried by itself. |
 | `oxplow.lsp.restart_server { stream, language }` | `External` over `LspSessionManager::restart` (`commands/lsp.rs`, scope `lsp.control`): the server is a process on this machine | tears the stream's session down and starts it again, replaying the open documents; pushes `LspServersChanged`. The `restart_lsp_server` IPC is gone |

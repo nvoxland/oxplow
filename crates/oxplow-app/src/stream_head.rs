@@ -1,0 +1,479 @@
+//! Each worktree stream's HEAD part (`.context/data-model.md` "A stream's
+//! current tree"): the files as its HEAD commit has them, in `stream_file`
+//! under what the stream recorded itself. A worktree's log is sparse — it
+//! holds only what changed in that worktree — so this is what makes its
+//! current tree (`v_tree_file`) whole. The primary stream's log holds every
+//! file and has no HEAD part.
+//!
+//! The `tree.head` pump consumer moves a stream's HEAD part when its HEAD
+//! moves (`vcs.head.moved`), when a stream is made (`oxplow.stream.create`'s
+//! `command.executed`), on a take of a stream with none, and clears it when
+//! the stream is archived; boot reconciles every stream before its sweeps. A move writes only the paths whose object
+//! changed and logs `stream.head_tree_changed`, which what follows a
+//! stream's current files reacts to (the symbol collector).
+
+use std::collections::{BTreeMap, HashMap};
+use std::path::Path;
+use std::sync::{Arc, Weak};
+
+use oxplow_domain::stores::StreamStore;
+use oxplow_domain::{DomainError, StoredEvent, StreamId, StreamKind};
+
+use crate::event_pump::AsyncEventConsumer;
+use crate::Services;
+
+pub const TREE_HEAD: &str = "tree.head";
+
+/// Register the consumer on `svc`'s pump (boot, before the symbol
+/// collector). Boot reconciles every stream before its sweeps
+/// (`boot::sweep_all`'s task), so a sweep compares with the current HEAD.
+pub fn register(svc: &Arc<Services>) {
+    svc.event_pump.register_async(Arc::new(TreeHead {
+        services: Arc::downgrade(svc),
+    }));
+}
+
+struct TreeHead {
+    services: Weak<Services>,
+}
+
+#[async_trait::async_trait]
+impl AsyncEventConsumer for TreeHead {
+    fn name(&self) -> &'static str {
+        TREE_HEAD
+    }
+
+    fn handles(&self, event_type: &str) -> bool {
+        matches!(
+            event_type,
+            "vcs.head.moved" | "snapshot.taken" | "stream.archived" | "command.executed"
+        )
+    }
+
+    async fn handle(&self, event: &StoredEvent) -> Result<(), DomainError> {
+        let Some(svc) = self.services.upgrade() else {
+            return Err(DomainError::Busy("services are shutting down".into()));
+        };
+        // A stream made while oxplow runs records nothing until it changes
+        // a file, and its HEAD doesn't move: reconcile on its creation (the
+        // others are current, so each costs a HEAD read).
+        if event.envelope.event_type == "command.executed" {
+            let payload = &event.envelope.payload;
+            if payload["command"].as_str() == Some(crate::commands::stream::CREATE)
+                && payload["outcome"].as_str() == Some("ok")
+            {
+                reconcile_all(&svc).await?;
+            }
+            return Ok(());
+        }
+        let Some(stream) = event.envelope.payload["stream"]
+            .as_str()
+            .and_then(|s| s.parse::<StreamId>().ok())
+        else {
+            return Ok(());
+        };
+        // A take only matters to a stream with no HEAD part yet.
+        if event.envelope.event_type == "snapshot.taken"
+            && svc.snapshot_store.head_commit(stream).await?.is_some()
+        {
+            return Ok(());
+        }
+        reconcile(&svc, stream).await.map(|_| ())
+    }
+}
+
+/// Reconcile every stream's HEAD part; returns how many moved.
+pub async fn reconcile_all(svc: &Services) -> Result<usize, DomainError> {
+    let mut changed = 0;
+    // One stream that can't be read (a broken worktree) leaves the others
+    // to be reconciled.
+    for stream in svc.stream_store.list().await? {
+        match reconcile(svc, stream.id).await {
+            Ok(true) => changed += 1,
+            Ok(false) => {}
+            Err(error) => {
+                tracing::warn!(%error, stream = %stream.id, "reconciling a stream's HEAD tree failed")
+            }
+        }
+    }
+    Ok(changed)
+}
+
+/// Bring `stream`'s HEAD part to its HEAD: nothing when it is there
+/// already; else write the paths whose object changed. The primary stream,
+/// an archived one, or a worktree with no commit has none (cleared). The
+/// store logs `stream.head_tree_changed` when a path moved. Returns whether
+/// the commit moved.
+pub async fn reconcile(svc: &Services, stream: StreamId) -> Result<bool, DomainError> {
+    let _one_at_a_time = svc.stream_head_lock.lock().await;
+    let store = &svc.snapshot_store;
+    let Some(row) = svc.stream_store.get(&stream).await.ok().flatten() else {
+        return Ok(false);
+    };
+    let current = store.head_commit(stream).await?;
+    let clear = |current: &Option<String>| current.is_some();
+    if row.archived_at.is_some() || row.kind != StreamKind::Worktree {
+        if clear(&current) {
+            store.clear_head_tree(stream).await?;
+        }
+        return Ok(false);
+    }
+    let ws = crate::change_analysis::stream_root(&svc.worktrees, stream.value()).await;
+    let Some(commit) = svc.vcs.head(&ws).await.ok().and_then(|h| h.revision) else {
+        if clear(&current) {
+            store.clear_head_tree(stream).await?;
+        }
+        return Ok(false);
+    };
+    if current.as_deref() == Some(commit.as_str()) {
+        return Ok(false);
+    }
+    let moved_from = current;
+    let before = store
+        .head_tree(stream)
+        .await?
+        .map(|(_, files)| files)
+        .unwrap_or_default();
+    let head = head_files(svc, &ws, &commit).await?;
+    // A path that is a symlink in the worktree is no file of the stream's
+    // (a sweep never records one). Checked for what moved only.
+    let moved: Vec<_> = changes(&before, &head)
+        .into_iter()
+        .map(|(path, oid)| {
+            let symlink = ws
+                .join(&path)
+                .symlink_metadata()
+                .is_ok_and(|m| m.file_type().is_symlink());
+            (path, oid.filter(|_| !symlink))
+        })
+        .filter(|(path, oid)| oid.is_some() || before.contains_key(path))
+        .collect();
+    let hashes = store
+        .git_content_hashes(moved.iter().filter_map(|(_, o)| o.clone()).collect())
+        .await?;
+    let moved: Vec<oxplow_db::analytics_stores::HeadChange> = moved
+        .into_iter()
+        .map(|(path, oid)| {
+            let object = oid.map(|oid| {
+                let hash = hashes.get(&oid).cloned();
+                (oid, hash)
+            });
+            (path, object)
+        })
+        .collect();
+    let paths: Vec<String> = moved.iter().map(|(p, _)| p.clone()).collect();
+    store.set_head_tree(stream, commit, moved).await?;
+    // A HEAD can move without the files changing (`git reset --soft`), and
+    // a take before the move compared with the old HEAD: take the paths
+    // that moved again, so each records whatever on disk differs from the
+    // new HEAD (most record nothing).
+    // A first HEAD part had no earlier one to compare with: nothing to take
+    // again (the sweep covers what changed while oxplow was down).
+    let capture = svc
+        .snapshot_captures
+        .get(&stream)
+        .filter(|_| moved_from.is_some());
+    if let Some(capture) = capture {
+        if !paths.is_empty() {
+            for path in paths {
+                capture.mark_dirty(
+                    capture.project_dir().join(path),
+                    oxplow_fs_watch::WatchEventKind::Other,
+                );
+            }
+            if let Err(error) = capture
+                .request_snapshot(oxplow_domain::snapshot::SnapshotTrigger::HeadMoved)
+                .await
+            {
+                tracing::warn!(%error, %stream, "taking a stream's moved HEAD paths failed");
+            }
+        }
+    }
+    Ok(true)
+}
+
+/// `commit`'s files as the stream's snapshots see them: what the project's
+/// filter keeps: the files it watches, what the project marks generated left
+/// out (the snapshot part's rule, so the two parts agree).
+async fn head_files(
+    svc: &Services,
+    ws: &Path,
+    commit: &str,
+) -> Result<BTreeMap<String, String>, DomainError> {
+    let filter = svc.trees.filter(ws);
+    Ok(svc
+        .vcs
+        .files_at(ws, commit)
+        .await
+        .map_err(|e| DomainError::Storage(format!("the files of {commit}: {e}")))?
+        .into_iter()
+        .filter(|(p, _)| !filter.ignore(Path::new(p), false))
+        .map(|(p, id)| (p, id.0))
+        .collect())
+}
+
+/// What moves `before` to `head`: a path `head` has with another object or
+/// newly (`Some(object)`), or no longer has (`None`).
+fn changes(
+    before: &HashMap<String, String>,
+    head: &BTreeMap<String, String>,
+) -> Vec<(String, Option<String>)> {
+    let mut out: Vec<(String, Option<String>)> = head
+        .iter()
+        .filter(|(p, o)| before.get(*p) != Some(o))
+        .map(|(p, o)| (p.clone(), Some(o.clone())))
+        .collect();
+    out.extend(
+        before
+            .keys()
+            .filter(|p| !head.contains_key(*p))
+            .map(|p| (p.clone(), None)),
+    );
+    out.sort();
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A move is what HEAD has otherwise or newly, and what it hasn't.
+    #[test]
+    fn a_move_is_what_head_has_otherwise_or_not() {
+        let before: HashMap<String, String> = [("a", "1"), ("b", "2"), ("c", "3")]
+            .iter()
+            .map(|(p, o)| (p.to_string(), o.to_string()))
+            .collect();
+        let head: BTreeMap<String, String> = [("a", "1"), ("b", "9"), ("d", "4")]
+            .iter()
+            .map(|(p, o)| (p.to_string(), o.to_string()))
+            .collect();
+        assert_eq!(
+            changes(&before, &head),
+            vec![
+                ("b".to_string(), Some("9".to_string())),
+                ("c".to_string(), None),
+                ("d".to_string(), Some("4".to_string())),
+            ]
+        );
+    }
+
+    /// The tree rows of `stream`: `(path, origin, content hash)`.
+    async fn tree(svc: &Services, stream: i64) -> Vec<(String, String, Option<String>)> {
+        svc.db
+            .read(move |tx| {
+                let mut st = tx
+                    .prepare(
+                        "SELECT path, origin, content_hash FROM v_tree_file
+                          WHERE stream_id = ?1 ORDER BY path",
+                    )
+                    .map_err(oxplow_db::map_sql_err)?;
+                let rows = st
+                    .query_map([stream], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+                    .map_err(oxplow_db::map_sql_err)?;
+                rows.collect::<Result<Vec<_>, _>>()
+                    .map_err(oxplow_db::map_sql_err)
+            })
+            .await
+            .unwrap()
+    }
+
+    /// A worktree stream's tree is whole from its HEAD with no snapshot row,
+    /// and follows HEAD as it moves, writing only what moved; a HEAD that is
+    /// current changes nothing. Moved step by step, it equals the HEAD part
+    /// built from nothing at the last commit. The primary stream has none.
+    #[tokio::test]
+    async fn a_worktree_streams_tree_follows_its_head() {
+        let dir = tempfile::tempdir().unwrap();
+        crate::test_fixtures::init_git_repo(dir.path());
+        std::fs::write(dir.path().join("a.py"), "def a(): pass\n").unwrap();
+        std::fs::write(dir.path().join("b.py"), "def b(): pass\n").unwrap();
+        let svc = Services::in_memory(dir.path()).await.unwrap();
+        crate::test_fixtures::commit_all(dir.path(), "files");
+        let primary = svc.streams.ensure_primary().await.unwrap().id;
+        crate::test_fixtures::add_worktree_stream(&svc, 2, dir.path()).await;
+        let other = StreamId::new(2);
+        assert!(!reconcile(&svc, primary).await.unwrap(), "no HEAD part");
+        assert!(svc
+            .snapshot_store
+            .head_tree(primary)
+            .await
+            .unwrap()
+            .is_none());
+        assert!(reconcile(&svc, other).await.unwrap());
+        assert!(!reconcile(&svc, other).await.unwrap(), "already at HEAD");
+        let first = tree(&svc, 2).await;
+        assert_eq!(
+            first
+                .iter()
+                .filter(|(p, _, _)| p.ends_with(".py"))
+                .map(|(p, o, h)| (p.as_str(), o.as_str(), h.is_some()))
+                .collect::<Vec<_>>(),
+            vec![("a.py", "head", true), ("b.py", "head", true)]
+        );
+        // A commit that changes one file and adds one: two moved.
+        std::fs::write(dir.path().join("b.py"), "def b2(): pass\n").unwrap();
+        std::fs::write(dir.path().join("c.py"), "def c(): pass\n").unwrap();
+        crate::test_fixtures::commit_all(dir.path(), "edit");
+        assert!(reconcile(&svc, other).await.unwrap());
+        let changed: i64 = svc
+            .db
+            .read(|tx| {
+                tx.query_row(
+                    "SELECT json_extract(payload, '$.changed') FROM event_log
+                      WHERE type = 'stream.head_tree_changed' ORDER BY seq DESC LIMIT 1",
+                    [],
+                    |r| r.get(0),
+                )
+                .map_err(oxplow_db::map_sql_err)
+            })
+            .await
+            .unwrap();
+        assert_eq!(changed, 2);
+        // A commit that removes a file.
+        std::fs::remove_file(dir.path().join("a.py")).unwrap();
+        let repo = git2::Repository::open(dir.path()).unwrap();
+        let mut idx = repo.index().unwrap();
+        idx.remove_path(Path::new("a.py")).unwrap();
+        idx.write().unwrap();
+        crate::test_fixtures::commit_index(dir.path(), "remove");
+        assert!(reconcile(&svc, other).await.unwrap());
+        let moved = tree(&svc, 2).await;
+        assert_eq!(
+            moved
+                .iter()
+                .map(|(p, _, _)| p.as_str())
+                .filter(|p| p.ends_with(".py"))
+                .collect::<Vec<_>>(),
+            vec!["b.py", "c.py"]
+        );
+        // Built from nothing at the same commit: the same tree.
+        svc.snapshot_store.clear_head_tree(other).await.unwrap();
+        assert!(tree(&svc, 2).await.is_empty());
+        assert!(reconcile(&svc, other).await.unwrap());
+        assert_eq!(tree(&svc, 2).await, moved);
+    }
+
+    /// A worktree stream made while oxplow runs gets its HEAD part when the
+    /// command that made it has run, before it records anything.
+    #[tokio::test]
+    async fn a_new_worktree_stream_gets_its_head_part_at_once() {
+        let dir = tempfile::tempdir().unwrap();
+        crate::test_fixtures::init_git_repo(dir.path());
+        let svc = Services::in_memory(dir.path()).await.unwrap();
+        svc.streams.ensure_primary().await.unwrap();
+        register(&svc);
+        crate::test_fixtures::add_worktree_stream(&svc, 2, dir.path()).await;
+        use oxplow_domain::events::schema::{
+            ActorKind, CommandExecuted, CommandExecutedV6, CommandOutcome,
+        };
+        svc.event_log_store
+            .append(oxplow_domain::Envelope::typed::<CommandExecuted>(
+                "system:test",
+                &CommandExecutedV6 {
+                    command: crate::commands::stream::CREATE.into(),
+                    actor_kind: ActorKind::Human,
+                    actor_id: None,
+                    outcome: CommandOutcome::Ok,
+                    command_run_id: 1,
+                    undoable: false,
+                },
+            ))
+            .await
+            .unwrap();
+        svc.event_pump.run_once().await.unwrap();
+        assert!(svc
+            .snapshot_store
+            .head_commit(StreamId::new(2))
+            .await
+            .unwrap()
+            .is_some());
+    }
+
+    /// A tracked symlink is not one of the stream's files (a sweep never
+    /// records one), so its HEAD part leaves it out: deleting nothing,
+    /// capture would otherwise tombstone it.
+    #[tokio::test]
+    async fn a_tracked_symlink_is_not_in_the_head_part() {
+        let dir = tempfile::tempdir().unwrap();
+        crate::test_fixtures::init_git_repo(dir.path());
+        std::fs::write(dir.path().join("a.py"), "def a(): pass\n").unwrap();
+        std::os::unix::fs::symlink("a.py", dir.path().join("link.py")).unwrap();
+        let svc = Services::in_memory(dir.path()).await.unwrap();
+        crate::test_fixtures::commit_all(dir.path(), "files");
+        svc.streams.ensure_primary().await.unwrap();
+        crate::test_fixtures::add_worktree_stream(&svc, 2, dir.path()).await;
+        assert!(reconcile(&svc, StreamId::new(2)).await.unwrap());
+        let paths: Vec<String> = tree(&svc, 2).await.into_iter().map(|(p, _, _)| p).collect();
+        assert!(paths.contains(&"a.py".to_string()), "{paths:?}");
+        assert!(!paths.contains(&"link.py".to_string()), "{paths:?}");
+    }
+
+    /// A HEAD that moves without the files changing (`git reset --soft`)
+    /// leaves the worktree's bytes as they were: the paths that moved are
+    /// taken again, so the tree has what is on disk, not the new HEAD's.
+    #[tokio::test]
+    async fn a_head_move_that_keeps_the_files_records_them() {
+        let dir = tempfile::tempdir().unwrap();
+        crate::test_fixtures::init_git_repo(dir.path());
+        let svc = Services::in_memory(dir.path()).await.unwrap();
+        std::fs::write(dir.path().join("a.py"), "v1\n").unwrap();
+        let c1 = crate::test_fixtures::commit_all(dir.path(), "v1");
+        std::fs::write(dir.path().join("a.py"), "v2\n").unwrap();
+        crate::test_fixtures::commit_all(dir.path(), "v2");
+        svc.streams.ensure_primary().await.unwrap();
+        crate::test_fixtures::add_worktree_stream(&svc, 2, dir.path()).await;
+        let stream = svc
+            .stream_store
+            .get(&StreamId::new(2))
+            .await
+            .unwrap()
+            .unwrap();
+        svc.snapshot_captures.register(&stream).unwrap();
+        assert!(reconcile(&svc, stream.id).await.unwrap());
+        let repo = git2::Repository::open(dir.path()).unwrap();
+        let first = repo.revparse_single(&c1).unwrap();
+        repo.reset(&first, git2::ResetType::Soft, None).unwrap();
+        assert!(reconcile(&svc, stream.id).await.unwrap());
+        let a = tree(&svc, 2)
+            .await
+            .into_iter()
+            .find(|(p, _, _)| p == "a.py")
+            .unwrap();
+        assert_eq!(
+            (a.1.as_str(), a.2),
+            (
+                "snapshot",
+                Some(crate::blob_store::BlobStore::hash(b"v2\n"))
+            )
+        );
+    }
+
+    /// An archived stream's HEAD part is cleared.
+    #[tokio::test]
+    async fn an_archived_streams_head_part_is_cleared() {
+        let dir = tempfile::tempdir().unwrap();
+        crate::test_fixtures::init_git_repo(dir.path());
+        std::fs::write(dir.path().join("a.py"), "def a(): pass\n").unwrap();
+        crate::test_fixtures::commit_all(dir.path(), "files");
+        let svc = Services::in_memory(dir.path()).await.unwrap();
+        svc.streams.ensure_primary().await.unwrap();
+        crate::test_fixtures::add_worktree_stream(&svc, 2, dir.path()).await;
+        let other = StreamId::new(2);
+        assert!(reconcile(&svc, other).await.unwrap());
+        svc.db
+            .transaction(|tx| {
+                tx.execute(
+                    "UPDATE streams SET archived_at = '2026-01-02T00:00:00Z' WHERE id = 2",
+                    [],
+                )
+                .map(|_| ())
+                .map_err(oxplow_db::map_sql_err)
+            })
+            .await
+            .unwrap();
+        assert!(!reconcile(&svc, other).await.unwrap());
+        assert!(svc.snapshot_store.head_tree(other).await.unwrap().is_none());
+        assert!(tree(&svc, 2).await.is_empty());
+    }
+}

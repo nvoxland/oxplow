@@ -201,60 +201,43 @@ disable it; a capture is compacted if *either* bound matches.
 
 ### Generated paths
 
-**Your `.gitignore` is the baseline.** Oxplow reads the root
-`.gitignore`, every nested `.gitignore`, and `.git/info/exclude`,
-so `node_modules`, `target`, `dist` and friends are already
-invisible without any oxplow config. Most projects need nothing
-here.
+Oxplow tracks every file in your project, with three exceptions: anything
+under `.git/`, oxplow's own state under `.oxplow/` (your extensions and
+knowledge pages are still tracked), and files you or a language pack mark as
+**generated**.
 
-The `oxplow.generated.exclude` and `oxplow.generated.include` settings cover the two cases `.gitignore` can't
-express: build output that *is* committed, and ignored paths you
-want oxplow to watch anyway.
+**Your `.gitignore` does not decide this.** It says what git commits, not what
+oxplow tracks. A local plan file that git ignores is still tracked, so it gets
+Local History and request attribution like any other file. (Git views, such as
+the Git panel's working changes, still show git's view.)
+
+To stop tracking build output, give it the `generated` kind in
+`oxplow.files.kinds`:
 
 ```yaml
 # .oxplow/project.yaml
-oxplow.generated.exclude:
-  - target             # single segment — matches at any depth
-  - apps/desktop/dist  # repo-relative — only this path
-oxplow.generated.include:
-  - vendor/generated   # force back in, despite .gitignore
+oxplow.files.kinds:
+  - { kind: generated, glob: "site/**", label: Built docs site }
 ```
 
-Both lists are independent settings; each override replaces that entire list.
+You can also right-click a directory or file in the Directory page →
+**Mark as Generated**. It adds the rule for you (`**/<name>/**` for a
+folder, `**/<name>` for a file), and **Unmark as Generated** removes it.
+A marked folder leaves the listing at once.
 
-Entries in either list take one of two forms:
+Oxplow already counts these as generated, with no setup: `generated/`
+folders, `*.generated.*` and `*_generated.*` files, and what each language
+pack that is turned on declares for its tools' output (`node_modules/`,
+Rust's `target/`, Python's caches and virtual environments, and so on). To
+override one of these rules, disable the extension or pack that declares it.
 
-- A **single-segment name** (no `/`) — matches anywhere in the
-  path. `target` filters every `target/` directory in the tree.
-- A **repo-relative path** — matches the exact path or
-  everything under it. `apps/desktop/dist` filters that one
-  directory, not unrelated `dist/` elsewhere. `docs/generated/output.txt`
-  filters just that file.
+Tracked files are the ones fs-watch, snapshot capture, the startup sweep,
+code-quality scans and every snapshot list view in the UI use. A change to
+the rules takes effect with no restart: what is now out is recorded as gone,
+and what is back is picked up again.
 
-Precedence, highest first:
-
-1. `.git/` is always ignored, and so is oxplow's own state under
-   `.oxplow/` — with two exceptions. `.oxplow/oxwiki/` is always watched
-   (your knowledge pages get Local History even though they aren't
-   committed), and anything `.oxplow/.gitignore` un-ignores with a `!`
-   is watched too. That last one is why `project.yaml` shows up in
-   history and request attribution: oxplow writes `!project.yaml` there
-   so the config is shareable. Negate another file yourself and it
-   becomes visible the same way.
-2. An `include` match is **kept**, overriding both `exclude` and
-   `.gitignore`.
-3. An `exclude` match is ignored.
-4. Otherwise `.gitignore` decides.
-
-Anything ignored is invisible to fs-watch, snapshot capture, the
-startup sweep, code-quality scans, and every snapshot list view
-in the UI.
-
-You can edit `.oxplow/project.yaml` directly, or right-click any
-directory in the file tree → **Mark as generated** to append
-its name to the list. Read-side filtering applies on every
-read, so paths added after they were already captured drop
-out of the UI immediately — no rescan, no purge.
+If a turn changes many files you did not edit, the agent is reminded to mark
+that folder generated.
 
 ### Testing (tests & coverage)
 
@@ -276,11 +259,11 @@ oxplow.testing.agentHint: Run tests with make test-report.
 The collectors are declared in the project's own extension, not in
 `project.yaml` (which takes no `collectors:`, `measures:`, `dimensions:`
 or `metrics:` definitions, only `use:` entries and `enabled: false`
-markers). Create `.oxplow/extensions/project/extension.yaml` with a
+markers). Create `.oxplow/extensions/oxplow-custom/extension.yaml` with a
 `manifest: 2`, `name: project` and `intent:` header when it is missing:
 
 ```yaml
-# .oxplow/extensions/project/extension.yaml
+# .oxplow/extensions/oxplow-custom/extension.yaml
 collectors:
   - { id: tests.rust_coverage, records: coverage, entry: "oxplow:lcov", report: { path: target/coverage/lcov.info }, on: { run: test } }
   - { id: tests.rust_junit, records: tests, entry: "oxplow:junit", report: { path: target/nextest/default/junit.xml }, on: { run: test } }
@@ -304,7 +287,7 @@ A parser is a small script that maps a report into oxplow's
 coverage/test/analysis shape:
 
 ```yaml
-# .oxplow/extensions/project/extension.yaml
+# .oxplow/extensions/oxplow-custom/extension.yaml
 collectors:
   - id: tests.clover
     records: coverage
@@ -315,7 +298,7 @@ collectors:
 ```
 
 The script lives in its own file (`entry`, relative to the extension folder, e.g.
-`.oxplow/extensions/project/collectors/clover.jq`; `report.path` stays
+`.oxplow/extensions/oxplow-custom/collectors/clover.jq`; `report.path` stays
 project-relative), not inline in the yaml. The host reads it and pre-parses the report for you
 (per `format`), so the script only reshapes JSON. `jaq` (jq) is the
 simplest for XML/JSON; `starlark` covers logic jq can't express; `exec`

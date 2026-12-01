@@ -24,6 +24,8 @@ struct Handle {
     /// Cleared when a newer session replaces this one; its actor then
     /// records nothing on its way out (the new one owns the session).
     current: Arc<AtomicBool>,
+    #[cfg(unix)]
+    codex: std::sync::Weak<CodexConnection>,
 }
 
 impl Handle {
@@ -91,6 +93,8 @@ impl ObserverManager {
                 generation,
                 closed: Arc::new(AtomicBool::new(false)),
                 current: current.clone(),
+                #[cfg(unix)]
+                codex: std::sync::Weak::new(),
             },
         );
         Some(Reservation {
@@ -124,13 +128,28 @@ impl ObserverManager {
     ) -> Result<String, ChatError> {
         let session = spec.session_id;
         if let Some(reservation) = self.reserve(&spec) {
-            let (conn, incoming) = match CodexConnection::connect(open).await {
+            let connected = CodexConnection::connect(
+                open,
+                #[cfg(unix)]
+                host.clone(),
+            )
+            .await;
+            let (conn, incoming) = match connected {
                 Ok(c) => c,
                 Err(e) => {
                     self.release(&reservation.session, reservation.generation);
                     return Err(ChatError::Agent(e));
                 }
             };
+            #[cfg(unix)]
+            if let Some(handle) = self
+                .sessions
+                .lock()
+                .get_mut(&session)
+                .filter(|handle| handle.generation == reservation.generation)
+            {
+                handle.codex = Arc::downgrade(&conn);
+            }
             self.start(host, spec, reservation, conn, incoming).await?;
         }
         self.sessions
@@ -138,6 +157,21 @@ impl ObserverManager {
             .get(&session)
             .and_then(|h| h.view.lock().session_id.clone())
             .ok_or(ChatError::NotOpen)
+    }
+
+    #[cfg(unix)]
+    pub async fn codex_tui(
+        &self,
+        session: &AgentSessionId,
+    ) -> Result<super::codex::TuiEndpoint, ChatError> {
+        let conn = self
+            .sessions
+            .lock()
+            .get(session)
+            .filter(|handle| handle.alive())
+            .and_then(|handle| handle.codex.upgrade())
+            .ok_or(ChatError::NotOpen)?;
+        conn.tui().await.map_err(ChatError::Agent)
     }
 
     fn generation(&self) -> u64 {

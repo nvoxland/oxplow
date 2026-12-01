@@ -11,6 +11,9 @@ intent:
     names no language and a project that doesn't use one sees none of it.
   origin: null
   examples:
+    - name: python-tool-output-is-generated
+      input: { sql: v_file_kind_rule }
+      expect: what its tools write is generated, so not tracked
     - name: python-definitions-get-their-ids
       input: { language: python }
       expect: every definition and its id
@@ -36,6 +39,8 @@ file_kinds:
   - { id: python-lockfile, kind: lockfile, label: Lockfile, globs: ['**/poetry.lock', '**/uv.lock', '**/Pipfile.lock'] }
   - { id: python-lint-config, kind: lint-config, label: Lint config, globs: ['**/ruff.toml', '**/.flake8', '**/mypy.ini', '**/.pylintrc'] }
   - { id: python-test-harness, kind: test-harness, label: Test harness, globs: ['**/conftest.py', '**/pytest.ini', '**/tox.ini', '**/noxfile.py'] }
+  - { id: python-caches, kind: generated, label: Caches, globs: ['**/__pycache__/**', '**/.pytest_cache/**', '**/.mypy_cache/**', '**/.ruff_cache/**'] }
+  - { id: python-environments, kind: generated, label: Environments, globs: ['**/.venv/**', '**/venv/**', '**/.tox/**'] }
 run_patterns:
   - { id: python-test, kind: test, patterns: ['pytest'] }
   - { id: python-analysis, kind: analysis, patterns: ['ruff', 'flake8', 'pylint', 'mypy'] }

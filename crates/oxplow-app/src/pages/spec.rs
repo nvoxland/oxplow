@@ -36,9 +36,13 @@ pub enum Viz {
     /// A line over `chart.x` (a time or number), `chart.y` values, one
     /// line per `chart.series` value when set.
     Line,
-    /// Nested rectangles sized by `chart.size`, labelled by `chart.label`,
-    /// grouped (and coloured) by `chart.group`.
+    /// Nested rectangles, each node of the `hierarchy` sized by its size
+    /// and coloured by its `color`; a node with children drills in.
     Treemap,
+    /// An icicle (flame) graph of the `hierarchy`: each level a row, each
+    /// node as wide as its share of its parent; a node with children zooms
+    /// in. Where a request's time went, which code holds the lines.
+    Flame,
     /// Rows nested by `tree.parent` (a row's parent is the row whose
     /// `tree.id` it names; none, or one not in the result, is a root),
     /// each shown as `tree.label`.
@@ -46,6 +50,12 @@ pub enum Viz {
     /// Rows in time order (`timeline.at`), each shown as
     /// `timeline.label`, linked through `timeline.ref` when set.
     Timeline,
+    /// Rows as spans of time on a shared time axis: each from
+    /// `spans.start` to `spans.end` (none: a moment), in its `spans.lane`,
+    /// under its `spans.parent` span, coloured by `spans.tone`. A trace, a
+    /// build's timings, a request's turns and tool calls; with one lane per
+    /// subject and `tone` its state, a state band.
+    Spans,
     /// The first row as label/value pairs (the displayed columns).
     Detail,
     /// One subsection per row, in row order: a heading (`sections.title`,
@@ -58,6 +68,17 @@ pub enum Viz {
     /// `values` first, in order, empty ones too); a card is drawn as a
     /// list row. A drag action moves a card between columns.
     Board,
+    /// Rows as the edges of a graph (`graph.source` → `graph.target`),
+    /// laid out in layers: what depends on what, what caused what. A node
+    /// click focuses its neighbours and, with `graph.select`, sets that
+    /// param to the node; an edge that isn't `exact` draws dashed.
+    Graph,
+    /// A guided walk through code: one step at a time (`walkthrough.title`,
+    /// its `body` as Markdown), each beside the code its loader's `anchors`
+    /// resolved in the reader's stream, marked when it changed since the
+    /// step was written. Previous and Next, the arrow keys; `step` names
+    /// the param that holds the step, so a link or a reload opens it.
+    Walkthrough,
     /// An ordered checklist: `steps.label`, with `steps.status` (`done`,
     /// `active`, `failed`, anything else pending).
     Steps,
@@ -120,6 +141,29 @@ impl Viz {
             Viz::Code | Viz::Diff | Viz::Editor | Viz::Terminal | Viz::Embed | Viz::Media
         )
     }
+}
+
+/// How a custom component sizes (`size:` in `custom_components:`).
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    Default,
+    PartialEq,
+    Eq,
+    Serialize,
+    Deserialize,
+    specta::Type,
+    schemars::JsonSchema,
+)]
+#[serde(rename_all = "lowercase")]
+pub enum ComponentSize {
+    /// As tall as what it draws: its frame grows with it and the page
+    /// scrolls.
+    #[default]
+    Content,
+    /// It takes the page's height and scrolls itself (a board's columns).
+    Fill,
 }
 
 /// A `custom` viz's component and the props it starts with.
@@ -265,16 +309,16 @@ pub struct VizChart {
     pub y: Option<String>,
     #[serde(default)]
     pub series: Option<String>,
-    #[serde(default)]
-    pub label: Option<String>,
-    #[serde(default)]
-    pub size: Option<String>,
-    #[serde(default)]
-    pub group: Option<String>,
     /// `line` only: a column whose values each draw a horizontal target
     /// line across the chart (a metric's target, a budget).
     #[serde(default)]
     pub targets: Option<String>,
+    /// `line` only: a `date_range` param of the viz that dragging across
+    /// the chart sets to the span dragged (`<from>..<to>`, RFC 3339), the
+    /// span drawn shaded while the param holds it: a brush that narrows
+    /// what the page's other nodes read.
+    #[serde(default)]
+    pub select_range: Option<String>,
 }
 
 /// `tree` viz: which columns nest the rows.
@@ -328,6 +372,121 @@ pub struct VizTimeline {
     /// A column holding the URI each entry links to.
     #[serde(rename = "uri")]
     pub uri_column: Option<String>,
+}
+
+/// `spans` viz: which columns place each row on the time axis.
+#[derive(
+    Debug, Clone, Default, PartialEq, Serialize, Deserialize, specta::Type, schemars::JsonSchema,
+)]
+#[serde(deny_unknown_fields)]
+pub struct VizSpans {
+    /// When it began (a time, or a number of ms). A row with none isn't
+    /// drawn, and the viz says how many.
+    pub start: Option<String>,
+    /// When it ended; none (a moment, or one still open) draws a marker.
+    #[serde(default)]
+    pub end: Option<String>,
+    /// Its text, on the bar and in its hover.
+    pub label: Option<String>,
+    /// The row of the chart it is drawn in (a subject: the agent, the
+    /// tests, a worker); none: one lane.
+    #[serde(default)]
+    pub lane: Option<String>,
+    /// Its id, which a child's `parent` names.
+    #[serde(default)]
+    pub id: Option<String>,
+    /// The span it is part of: drawn under it, in its lane.
+    #[serde(default)]
+    pub parent: Option<String>,
+    /// What colours it: a tone (`accent`, `success`, `warning`, `danger`,
+    /// `muted`) as is, any other value a chart series colour per value.
+    #[serde(default)]
+    pub tone: Option<String>,
+    /// A column holding the URI a span opens.
+    #[serde(default, rename = "uri")]
+    pub uri_column: Option<String>,
+    /// A `date_range` param of the viz that dragging across the lanes sets
+    /// to the span dragged, drawn shaded while the param holds it (a drag
+    /// on the time axis zooms instead).
+    #[serde(default)]
+    pub select_range: Option<String>,
+}
+
+/// `treemap` and `flame` vizes: how the rows nest and what sizes them.
+#[derive(
+    Debug, Clone, Default, PartialEq, Serialize, Deserialize, specta::Type, schemars::JsonSchema,
+)]
+#[serde(deny_unknown_fields)]
+pub struct VizHierarchy {
+    /// A `/`-separated path: its folders are the nodes above it (a file
+    /// tree, a module path). Exclusive with `id` and `parent`.
+    #[serde(default)]
+    pub path: Option<String>,
+    /// The node's id, which a child's `parent` names.
+    #[serde(default)]
+    pub id: Option<String>,
+    /// Its parent's `id`; none, or one not in the result: a root.
+    #[serde(default)]
+    pub parent: Option<String>,
+    /// Its text; else the path's last part, else the id.
+    #[serde(default)]
+    pub label: Option<String>,
+    /// Its size: a node is the larger of its own size and its children's
+    /// sum (a turn's time holds its calls'; a folder has none of its own).
+    pub size: Option<String>,
+    /// What colours it: a number on a sequential scale (a folder takes its
+    /// leaves' size-weighted mean), any other value a series colour.
+    #[serde(default)]
+    pub color: Option<String>,
+}
+
+/// `graph` viz: which columns make each row an edge.
+#[derive(
+    Debug, Clone, Default, PartialEq, Serialize, Deserialize, specta::Type, schemars::JsonSchema,
+)]
+#[serde(deny_unknown_fields)]
+pub struct VizGraph {
+    /// The node the edge leaves (its id and label).
+    pub source: Option<String>,
+    /// The node it reaches.
+    pub target: Option<String>,
+    /// Its text, on the edge and in the agent's text.
+    #[serde(default)]
+    pub label: Option<String>,
+    /// How heavy it is (a count): a thicker line.
+    #[serde(default)]
+    pub weight: Option<String>,
+    /// How sure it is: anything but `exact` (or none) draws dashed and reads
+    /// as approximate.
+    #[serde(default)]
+    pub certainty: Option<String>,
+    /// The cluster the source and the target are drawn in.
+    #[serde(default)]
+    pub source_group: Option<String>,
+    #[serde(default)]
+    pub target_group: Option<String>,
+    /// A param of the viz a node click sets to the node's id.
+    #[serde(default)]
+    pub select: Option<String>,
+}
+
+/// `walkthrough` viz: what each step says. The code beside it is its
+/// row's `anchor_path`, `anchor_from`, `anchor_to` and `anchor_state`, which
+/// a loader's `anchors: <column>` adds.
+#[derive(
+    Debug, Clone, Default, PartialEq, Serialize, Deserialize, specta::Type, schemars::JsonSchema,
+)]
+#[serde(deny_unknown_fields)]
+pub struct VizWalkthrough {
+    /// The step's title.
+    pub title: Option<String>,
+    /// What the step says, as Markdown.
+    #[serde(default)]
+    pub body: Option<String>,
+    /// A param of the viz holding the step shown (0-based), so a link or a
+    /// reload opens that step; none: the first step, kept in the view.
+    #[serde(default)]
+    pub step: Option<String>,
 }
 
 /// `steps` viz: each step's text and status.
@@ -436,6 +595,11 @@ pub struct FormSpec {
     /// again with the `keep` fields' values carried over.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub again: Option<FormAgain>,
+    /// Its button, when the node's title is the wrong words for it (a tab
+    /// named for what it gathers, a button for what it does). None: the
+    /// node's title.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub submit: Option<String>,
 }
 
 /// A form's second submit (Save and Another).
@@ -796,18 +960,10 @@ pub struct VizHunks {
 impl VizChart {
     /// Every column this chart names.
     fn columns(&self) -> Vec<&String> {
-        [
-            &self.x,
-            &self.y,
-            &self.series,
-            &self.label,
-            &self.size,
-            &self.group,
-            &self.targets,
-        ]
-        .into_iter()
-        .flatten()
-        .collect()
+        [&self.x, &self.y, &self.series, &self.targets]
+            .into_iter()
+            .flatten()
+            .collect()
     }
 }
 
@@ -903,6 +1059,13 @@ pub struct PageColumn {
     /// `success`, `warning`, `danger` or `muted` (anything else is plain).
     #[serde(default)]
     pub tone: Option<String>,
+    /// A column of the same row holding short labels drawn as pills before
+    /// the cell's text (a commit's branches and tags): a JSON array, each
+    /// element a string or `{ "text": …, "tone"?: …, "hint"?: … }`, as
+    /// `marks` reads. An agent reads them as a column of their own, after
+    /// this one.
+    #[serde(default)]
+    pub badges: Option<String>,
     /// Its width in pixels; the columns without one share the rest.
     #[serde(default)]
     pub width: Option<u32>,
@@ -929,6 +1092,31 @@ pub struct PageColumn {
     /// only on a merge. The same word, with the same rule, as an action's.
     #[serde(default)]
     pub when: Option<String>,
+    /// For `format: lanes`: the column of the same row holding its
+    /// parents' ids (a JSON array, first parent first).
+    #[serde(default)]
+    pub parents: Option<String>,
+}
+
+/// How a block of text reads in the UI: Markdown, or plain text with its
+/// line breaks kept (text whose `*`, `_` and `#` are meant as written).
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    Default,
+    PartialEq,
+    Eq,
+    Serialize,
+    Deserialize,
+    specta::Type,
+    schemars::JsonSchema,
+)]
+#[serde(rename_all = "lowercase")]
+pub enum TextFormat {
+    #[default]
+    Markdown,
+    Text,
 }
 
 /// How a column's value reads in the UI. An agent reads the raw value.
@@ -971,6 +1159,11 @@ pub enum ColumnFormat {
     /// a file's A/M/D, a change's `+3 −1`. `hint` is the mark's hover. An
     /// agent reads them joined by spaces, a hint in parentheses.
     Marks,
+    /// The lanes of the graph the rows form, as `git log --graph` draws
+    /// them: the column's value is the row's id and `parents` names the
+    /// column of its parents' ids. For a `table`, whose rows are drawn in the
+    /// order given, each child before its parents. An agent reads no lanes.
+    Lanes,
     /// Who caused it (a JSON object `{ "kind": "agent" | "you" |
     /// "extension" | "page", "label": …, "uri"?: … }`): a small chip with
     /// the kind's icon, a link when it has a `uri` (an agent's thread, an
@@ -1885,6 +2078,18 @@ pub(crate) fn parse_actions(
                 f.id
             ));
         }
+        if f.drag && f.key.is_some() {
+            return Err(format!(
+                "actions: `{}`: a drag action can't have a `key` (a key press doesn't drop)",
+                f.id
+            ));
+        }
+        if f.drag && f.bulk {
+            return Err(format!(
+                "actions: `{}`: a drag action can't be `bulk` (a button doesn't drop)",
+                f.id
+            ));
+        }
         if f.primary && !row {
             return Err(format!(
                 "actions: `{}`: `primary` is for a row action (`row: true`)",
@@ -2297,10 +2502,19 @@ pub struct VizConfig {
     /// the node's heading, above its viz (what a thing is, above its
     /// facts). Null or empty: nothing is drawn.
     pub lead: Option<String>,
+    /// How the lead reads when its YAML says (`lead: { column, format }`):
+    /// unset is Markdown (a commit message's paragraphs and lists, a
+    /// description's `code`); `text` is the text with its line breaks
+    /// kept. An agent reads the raw text either way.
+    pub lead_format: Option<TextFormat>,
     /// Columns a chart viz draws from.
     pub chart: Option<VizChart>,
     pub tree: Option<VizTree>,
     pub timeline: Option<VizTimeline>,
+    pub spans: Option<VizSpans>,
+    pub hierarchy: Option<VizHierarchy>,
+    pub walkthrough: Option<VizWalkthrough>,
+    pub graph: Option<VizGraph>,
     pub steps: Option<VizSteps>,
     pub sections: Option<VizSections>,
     pub hunks: Option<VizHunks>,
@@ -2320,6 +2534,19 @@ pub struct VizConfig {
     /// For `list` / `table` / `tree`: a column whose truthy value
     /// highlights the row.
     pub emphasis: Option<String>,
+    /// For `list` / `table`: a column whose truthy value marks the row, as
+    /// `emphasis` does, and brings it into view when it is drawn.
+    pub reveal: Option<String>,
+    /// For `table`: each row on one line, a cell too long for its column
+    /// cut with "…" (its whole text a hover away), so rows line up as a
+    /// log does.
+    #[serde(default)]
+    pub single_line: bool,
+    /// For `table`: its rows are data a chart can draw, so the page offers
+    /// "Show as" (table, list, number, bar, line, treemap) and Save as
+    /// Page. A table of records (a log, a list of problems) leaves it off.
+    #[serde(default)]
+    pub chartable: bool,
     /// For `list` / `table`: a column whose integer value indents the row.
     pub depth: Option<String>,
     /// For `list` / `table`: a column whose value is a tone (`danger`,
@@ -2333,6 +2560,11 @@ pub struct VizConfig {
     pub fills: bool,
     /// Commands the viz offers, as buttons or row actions (P6.B1).
     pub actions: Vec<PageAction>,
+    /// For `custom`: how its component sizes, as its declaration's `size:`
+    /// says; none on any other viz. The run fills it in
+    /// (`size_components`); a page doesn't write it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sizing: Option<ComponentSize>,
     /// Where it comes from: the file that runs and the source to edit.
     pub origin: PageProvenance,
 }
@@ -2399,6 +2631,55 @@ impl VizConfig {
                     .into_iter()
                     .flatten()
                     .map(|k| ("timeline", k)),
+            );
+        }
+        if let Some(s) = &self.spans {
+            out.extend(
+                [
+                    &s.start,
+                    &s.end,
+                    &s.label,
+                    &s.lane,
+                    &s.id,
+                    &s.parent,
+                    &s.tone,
+                    &s.uri_column,
+                ]
+                .into_iter()
+                .flatten()
+                .map(|k| ("spans", k)),
+            );
+        }
+        if let Some(h) = &self.hierarchy {
+            out.extend(
+                [&h.path, &h.id, &h.parent, &h.label, &h.size, &h.color]
+                    .into_iter()
+                    .flatten()
+                    .map(|k| ("hierarchy", k)),
+            );
+        }
+        if let Some(g) = &self.graph {
+            out.extend(
+                [
+                    &g.source,
+                    &g.target,
+                    &g.label,
+                    &g.weight,
+                    &g.certainty,
+                    &g.source_group,
+                    &g.target_group,
+                ]
+                .into_iter()
+                .flatten()
+                .map(|k| ("graph", k)),
+            );
+        }
+        if let Some(w) = &self.walkthrough {
+            out.extend(
+                [&w.title, &w.body]
+                    .into_iter()
+                    .flatten()
+                    .map(|k| ("walkthrough", k)),
             );
         }
         if let Some(s) = &self.steps {
@@ -2486,6 +2767,7 @@ impl VizConfig {
             }
         }
         out.extend(self.emphasis.iter().map(|k| ("emphasis", k)));
+        out.extend(self.reveal.iter().map(|k| ("reveal", k)));
         out.extend(self.depth.iter().map(|k| ("depth", k)));
         out.extend(self.edge.iter().map(|k| ("edge", k)));
         out
@@ -2500,6 +2782,9 @@ impl VizConfig {
 pub struct ViewContext {
     pub stream_id: Option<i64>,
     pub thread_id: Option<i64>,
+    /// The device viewing (`dev-…`); `None` for a viewer with no device.
+    /// Pages keep what the device opened with it (`v_page_visit`).
+    pub device_id: Option<String>,
     /// What's active, to check a viz's needs against; `None` checks
     /// nothing.
     pub active: Option<crate::capabilities::Active>,
@@ -2507,7 +2792,7 @@ pub struct ViewContext {
 
 impl ViewContext {
     /// The params the context supplies when the caller doesn't.
-    const SUPPLIED: &[&str] = &["stream_id", "thread_id"];
+    const SUPPLIED: &[&str] = &["stream_id", "thread_id", "device_id"];
 
     /// Whether a param named `name` is one the context supplies.
     pub fn supplies(name: &str) -> bool {
@@ -2519,16 +2804,19 @@ impl ViewContext {
         match name {
             "stream_id" => self.stream_id.map(SqlCell::Int),
             "thread_id" => self.thread_id.map(SqlCell::Int),
+            "device_id" => self.device_id.clone().map(SqlCell::Text),
             _ => None,
         }
     }
 }
 
 /// The context a viz is viewed from: `stream` (else `thread`'s stream,
-/// else the primary) and `thread` (else that stream's selected or active
-/// thread). Lookups that fail leave the value unset.
+/// else the primary) and `thread` (else the thread `device` shows in that
+/// stream, else its first open thread — what a viewer with no device
+/// gets). Lookups that fail leave the value unset.
 pub async fn view_context(
     svc: &crate::Services,
+    device: Option<&oxplow_domain::DeviceId>,
     stream: Option<oxplow_domain::StreamId>,
     thread: Option<oxplow_domain::ThreadId>,
 ) -> ViewContext {
@@ -2554,12 +2842,18 @@ pub async fn view_context(
     }
     let thread = match (thread, stream) {
         (Some(t), _) => Some(t),
-        (None, Some(s)) => svc.threads.selected_or_first(&s).await.ok().flatten(),
+        (None, Some(s)) => svc
+            .threads
+            .selected_or_first(device, &s)
+            .await
+            .ok()
+            .flatten(),
         (None, None) => None,
     };
     ViewContext {
         stream_id: stream.map(|s| s.value()),
         thread_id: thread.map(|t| t.value()),
+        device_id: device.map(|d| d.as_str().to_string()),
         active: Some(
             svc.capabilities
                 .snapshot(&crate::config_service::read_config(&svc.config)),

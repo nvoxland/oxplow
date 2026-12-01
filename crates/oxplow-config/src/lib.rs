@@ -13,6 +13,8 @@ use thiserror::Error;
 
 pub mod collectors;
 pub mod core_settings;
+pub mod device;
+pub use device::{this_device, ThisDevice};
 pub mod list_edit;
 pub mod settings;
 pub use list_edit::append_list_entry;
@@ -22,6 +24,7 @@ pub mod recent;
 pub use recent::{RecentProject, RecentProjects};
 
 mod atomic;
+pub use atomic::{lock_path, write_atomic};
 pub mod session;
 pub use session::SessionProjects;
 
@@ -606,27 +609,6 @@ impl Default for ScriptsConfig {
     }
 }
 
-/// What oxplow watches / snapshots / indexes, on top of the always-on
-/// `.git`/`.oxplow` ignores and the repo's `.gitignore`.
-///
-/// - `exclude`: extra paths to ignore even when `.gitignore` doesn't
-///   (e.g. a tracked-but-noisy generated file).
-/// - `include`: gitignored paths to force back in (override
-///   `.gitignore` for something oxplow should still see).
-///
-/// Each entry is a single segment (matches any path component —
-/// `target` matches every `target/`) or a repo-relative path (matches
-/// that path exactly or as a prefix — `apps/desktop/dist`).
-// No `skip_serializing_if`: specta's unified-mode TS export forbids it
-// (the whole `generated` key is only written when non-empty anyway).
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, Type)]
-pub struct GeneratedConfig {
-    #[serde(default)]
-    pub exclude: Vec<String>,
-    #[serde(default)]
-    pub include: Vec<String>,
-}
-
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
 pub struct OxplowConfig {
     #[serde(rename = "agentEnabled", default)]
@@ -666,13 +648,6 @@ pub struct OxplowConfig {
     /// bounds a busy repo, this reaches a project that has gone quiet.
     #[serde(rename = "metricDetailRetentionDays")]
     pub metric_detail_retention_days: u32,
-    /// Extra `exclude`/`include` paths layered on top of `.gitignore`
-    /// for fs-watch / snapshot capture / code-quality scans. `.git`,
-    /// `.oxplow`, and everything in `.gitignore` (+ `.git/info/exclude`)
-    /// are ignored automatically — this only adds extras or forces
-    /// gitignored paths back in. See [`GeneratedConfig`].
-    #[serde(rename = "generated")]
-    pub generated: GeneratedConfig,
     /// Maximum blob size for content-addressed snapshotting; larger
     /// files get a stat-only entry. Default 5 MiB.
     #[serde(rename = "snapshotMaxFileBytes")]
@@ -732,7 +707,7 @@ pub struct OxplowConfig {
     pub active_provider_origins: std::collections::BTreeMap<String, settings::Level>,
     /// Whose component shows for a replaceable core sub-component, by
     /// target (`replacements: { task.board: task-views,
-    /// vcs.history.graph: oxplow }`): an extension replacing it, or
+    /// task.list: oxplow }`): an extension replacing it, or
     /// `oxplow` for oxplow's own. A target not listed shows its default:
     /// the only extension replacing it, or a bound target's provider's.
     /// Only `oxplow` may be chosen for a bound target (its provider's
@@ -1045,7 +1020,6 @@ fn blank_config(project_name: &str) -> OxplowConfig {
         metric_retention_days: 0,
         metric_detail_max_per_producer: 0,
         metric_detail_retention_days: 0,
-        generated: GeneratedConfig::default(),
         snapshot_max_file_bytes: 0,
         snapshot_turn_budget_ms: DEFAULT_SNAPSHOT_TURN_BUDGET_MS,
         inject_session_context: false,
@@ -1490,33 +1464,6 @@ fn is_ai_profile_name(role: &str) -> bool {
     })
 }
 
-/// Validate one `generated.exclude` / `generated.include` list: each
-/// entry must be a non-empty, repo-relative path (no leading `/`, no
-/// `..`). Returns the trimmed entries.
-fn validate_generated_list(list: Vec<String>, label: &str) -> Result<Vec<String>, ConfigError> {
-    let mut out = Vec::with_capacity(list.len());
-    for (i, entry) in list.into_iter().enumerate() {
-        let trimmed = entry.trim().trim_matches('/').to_string();
-        if trimmed.is_empty() {
-            return Err(ConfigError::Invalid(format!(
-                "{label}[{i}] must be a non-empty string"
-            )));
-        }
-        if entry.trim().starts_with('/') {
-            return Err(ConfigError::Invalid(format!(
-                "{label}[{i}] must be a repo-relative path, not absolute (got \"{entry}\")"
-            )));
-        }
-        if trimmed.split('/').any(|seg| seg == "..") {
-            return Err(ConfigError::Invalid(format!(
-                "{label}[{i}] must not contain `..` (got \"{entry}\")"
-            )));
-        }
-        out.push(trimmed);
-    }
-    Ok(out)
-}
-
 /// Read-time presentation kinds a `metrics:` spec may declare (`displayKind`).
 const METRIC_DISPLAY_KINDS: &[&str] = &["gauge", "findings", "test", "coverage", "event"];
 /// Metric directions.
@@ -1646,7 +1593,7 @@ pub fn validate_metrics(
         if is_define && layer == CatalogLayer::Project {
             return Err(ConfigError::Invalid(format!(
                 "metrics[{i}] defines `{the_key}`: the project's metrics are defined in its own \
-                 extension (`.oxplow/extensions/project/extension.yaml`); `.oxplow/project.yaml` \
+                 extension (`.oxplow/extensions/oxplow-custom/extension.yaml`); `.oxplow/project.yaml` \
                  turns metrics on (`use:`) and off"
             )));
         }
@@ -2825,7 +2772,7 @@ mod tests {
     fn replacements_chooses_whose_component_shows() {
         let parse = config_from_yaml;
         let config = parse(
-            "oxplow.replacements: { vcs.history.graph: oxplow-bundled, task.board: task-views, task.detail.state: oxplow }\n",
+            "oxplow.replacements: { task.list: oxplow-bundled, task.board: task-views, task.detail.state: oxplow }\n",
         )
         .unwrap();
         assert_eq!(
@@ -3135,8 +3082,6 @@ dimensions:
         assert!(cfg.lsp_servers.is_empty());
         assert!(cfg.inject_session_context);
         assert_eq!(cfg.icon_tint, None);
-        assert!(cfg.generated.exclude.is_empty());
-        assert!(cfg.generated.include.is_empty());
         assert_eq!(cfg.testing, TestingConfig::default());
         let parallelism = std::thread::available_parallelism().map_or(1, |n| n.get());
         assert_eq!(cfg.scripts.max_concurrent, parallelism.min(4));
@@ -3303,46 +3248,6 @@ oxplow.lsp.servers:
         .unwrap();
         let err = load_project_config(dir.path()).unwrap_err();
         assert!(matches!(err, ConfigError::Invalid(msg) if msg.contains("must start with '.'")));
-    }
-
-    #[test]
-    fn generated_accepts_exclude_and_include_entries() {
-        let dir = tempdir().unwrap();
-        std::fs::write(
-            cfg_path(dir.path()),
-            "oxplow.generated.exclude:\n  - target\n  - apps/desktop/dist\noxplow.generated.include:\n  - dist/keep.json\n",
-        )
-        .unwrap();
-        let cfg = load_project_config(dir.path()).unwrap();
-        assert_eq!(
-            cfg.generated.exclude,
-            vec!["target".to_string(), "apps/desktop/dist".to_string()]
-        );
-        assert_eq!(cfg.generated.include, vec!["dist/keep.json".to_string()]);
-    }
-
-    #[test]
-    fn rejects_generated_absolute_path() {
-        let dir = tempdir().unwrap();
-        std::fs::write(
-            cfg_path(dir.path()),
-            "oxplow.generated.exclude: [\"/etc/passwd\"]\n",
-        )
-        .unwrap();
-        let err = load_project_config(dir.path()).unwrap_err();
-        assert!(matches!(err, ConfigError::Invalid(msg) if msg.contains("repo-relative")));
-    }
-
-    #[test]
-    fn rejects_generated_include_parent_escape() {
-        let dir = tempdir().unwrap();
-        std::fs::write(
-            cfg_path(dir.path()),
-            "oxplow.generated.include: [\"../sibling\"]\n",
-        )
-        .unwrap();
-        let err = load_project_config(dir.path()).unwrap_err();
-        assert!(matches!(err, ConfigError::Invalid(msg) if msg.contains("..")));
     }
 
     #[test]
@@ -4304,6 +4209,22 @@ metrics:
         );
         assert!(!error.contains("private-marker"));
         assert_eq!(std::fs::read_to_string(path).unwrap(), original);
+    }
+
+    /// The retired `generated` lists name their replacement.
+    #[test]
+    fn the_retired_generated_lists_name_file_kinds() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join(".oxplow")).unwrap();
+        std::fs::write(
+            dir.path().join(".oxplow/project.yaml"),
+            "oxplow.generated.exclude: [dist]\n",
+        )
+        .unwrap();
+        let error = load_project_config_with_global(dir.path(), None)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("oxplow.files.kinds"), "{error}");
     }
 
     /// Only the effective value of a setting must be valid: a bad override

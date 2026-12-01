@@ -28,12 +28,16 @@ use super::*;
 /// - `hint: { hint, evaluated?, thread? }`: a hint's query ran that many times.
 /// - `nudge: { kind, message, thread?, audience?, delivered? }`: a
 ///   nudge a hint raised.
+/// - `analysis: { turn, findings?: [{ path, line?, column?, severity, rule?, message }] }`:
+///   an analyzer run in the turn, recorded as a run with a parsed report is
+///   (`Collection::record_static_analysis`): the request's static-analysis
+///   observation is the latest run's.
 /// - `analyze: { kind: working | commit | …, sha?, streamId? }`: a change
 ///   analyzed now (`change_analysis::ensure_change`), so its files and
 ///   functions are there to read.
 /// - `refs: { branches?, tags?, heads? }`: the branches, tags and stream
 ///   heads the git indexer read (each replaces what was stored).
-/// - `visit: { page, kind?, label?, thread?, duration_ms? }`: a page the person
+/// - `visit: { page, kind?, label?, thread?, device?, duration_ms? }`: a page the person
 ///   opened, as the shell records it.
 /// - `facts: { measure, producer?, items?: [{ value?, path?, line?, rule?, severity?, detail?, subject?, dims? }] }`:
 ///   what a collector found, recorded as one capture of the measure.
@@ -42,7 +46,7 @@ use super::*;
 /// - `detail_compaction: { keep }`: old run detail compacted, as the daily
 ///   pass does, keeping each producer's newest `keep` captures' whole.
 /// - `turn: { prompt?, during?: [{ command, input?, as? }], tools?: [{ name, kind, paths?, command?, detail?,
-///   ok?, exit_code? }], write?: { path, body }, answer?, compactions?: n,
+///   ok?, exit_code? }], write?: { path, body } | [{ path, body }], answer?, compactions?: n,
 ///   context?: { tokens, window? }, thread?, session?, subagent?, peer?, open? }`:
 ///   one turn on `thread` (thr1), in `session`, as
 ///   its harness's hooks report it — the prompt, each tool call, the file
@@ -61,6 +65,7 @@ pub(super) async fn observe(host: &Host, ext: &Extension, observed: &Value) -> R
         "commit" => observe_commit(host, body).await,
         "change" => observe_change(host, body).await,
         "test_run" => observe_test_run(host, body).await,
+        "analysis" => observe_analysis(host, body).await,
         "snapshot" => observe_snapshot(host, body).await,
         "diagnostics" => observe_diagnostics(host, body).await,
         "symbols" => observe_symbols(host, body).await,
@@ -78,7 +83,7 @@ pub(super) async fn observe(host: &Host, ext: &Extension, observed: &Value) -> R
         "conversation" => observe_conversation(host, body).await,
         other => {
             return Err(format!(
-                "`{other}` isn't a kind — fix: `turn`, `event`, `commit`, `change`, `test_run`, `snapshot`, `diagnostics`, `symbols`, `retention`, `detail_compaction`, `facts`, `visit`, `refs`, `analyze`, `run`, `health`, `token_usage`, `hint`, `nudge` or `conversation`"
+                "`{other}` isn't a kind — fix: `turn`, `event`, `commit`, `change`, `test_run`, `analysis`, `snapshot`, `diagnostics`, `symbols`, `retention`, `detail_compaction`, `facts`, `visit`, `refs`, `analyze`, `run`, `health`, `token_usage`, `hint`, `nudge` or `conversation`"
             ))
         }
     }?;
@@ -238,6 +243,73 @@ pub(super) async fn observe_test_run(host: &Host, body: &Value) -> Result<(), St
     record_test_run(host, body, *thread, Some(turn)).await
 }
 
+/// `analysis: { turn, findings?: [..] }`: an analyzer run in turn `turn`,
+/// through the recorder a real run reaches with its parsed report.
+pub(super) async fn observe_analysis(host: &Host, body: &Value) -> Result<(), String> {
+    use oxplow_coverage::{AnalysisFinding, AnalysisReport, Severity};
+    let turn = body
+        .get("turn")
+        .and_then(Value::as_i64)
+        .ok_or("`analysis.turn` is a turn's id, like `1`")?;
+    let rows = host
+        .svc
+        .sql
+        .query_sql(
+            &format!("SELECT thread_id FROM v_agent_turn WHERE id = {turn}"),
+            vec![],
+            None,
+        )
+        .await
+        .map_err(|e| e.to_string())?
+        .rows;
+    let Some([oxplow_db::SqlCell::Int(thread)]) = rows.first().map(Vec::as_slice) else {
+        return Err(format!("no turn {turn}"));
+    };
+    let mut findings = Vec::new();
+    for f in body
+        .get("findings")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        let text = |key: &str| f.get(key).and_then(Value::as_str).map(str::to_string);
+        let number = |key: &str| f.get(key).and_then(Value::as_u64).map(|n| n as u32);
+        let severity = match f.get("severity").and_then(Value::as_str) {
+            Some("error") => Severity::Error,
+            Some("warning") => Severity::Warning,
+            Some("info") => Severity::Info,
+            Some("note") => Severity::Note,
+            other => {
+                return Err(format!(
+                    "a finding's `severity` is `error`, `warning`, `info` or `note`, not {other:?}"
+                ))
+            }
+        };
+        findings.push(AnalysisFinding {
+            path: text("path").ok_or("a finding names its `path`")?,
+            line: number("line"),
+            column: number("column"),
+            severity,
+            rule: text("rule"),
+            message: text("message").ok_or("a finding has a `message`")?,
+        });
+    }
+    let report = AnalysisReport { findings };
+    host.svc
+        .collection
+        .record_static_analysis(
+            &oxplow_domain::ThreadId::new(*thread),
+            "cargo clippy",
+            Some(&report),
+            &["clippy".to_string()],
+            "hook",
+            Some(turn),
+        )
+        .await
+        .map(|_| ())
+        .map_err(|e| e.to_string())
+}
+
 /// One test run, as a run recorder writes it, owned by `thread` and the
 /// turn it ran in.
 async fn record_test_run(
@@ -395,10 +467,11 @@ pub(super) async fn observe_diagnostics(host: &Host, body: &Value) -> Result<(),
 
 /// `symbols: { path, language?, items?: [{ name, kind, id?, container?,
 /// signature?, line?, col? }] }`: the definitions the symbol index read from
-/// a file (`SqliteSymbolStore::record`), at a snapshot of the tree taken
-/// with the file in it.
+/// a file, at a snapshot of the tree taken with the file in it. The file's
+/// content is made up: its hash is the items', so a second observation of
+/// the file with other items is a new version (`SqliteSymbolStore::record_versions`).
 pub(super) async fn observe_symbols(host: &Host, body: &Value) -> Result<(), String> {
-    use oxplow_db::symbol_store::{FileSymbols, SymbolCapture, SymbolRow};
+    use oxplow_db::symbol_store::{FileVersion, SymbolCapture, SymbolRow};
     let path = body
         .get("path")
         .and_then(Value::as_str)
@@ -440,23 +513,32 @@ pub(super) async fn observe_symbols(host: &Host, body: &Value) -> Result<(), Str
             name,
         });
     }
+    let hash = oxplow_app::blob_store::BlobStore::hash(
+        format!("{language}\n{}", body.get("items").unwrap_or(&Value::Null)).as_bytes(),
+    );
     let outcome = take_snapshot(
         host,
-        &json!({ "trigger": "manual", "files": [{ "path": path, "hash": "symbols" }] }),
+        &json!({ "trigger": "manual", "files": [{ "path": path, "hash": hash }] }),
     )
     .await?
     .ok_or("no snapshot to read the symbols at")?;
     let stream = first_stream(host).await?;
-    host.svc
-        .symbol_store
-        .record(
+    let store = &host.svc.symbol_store;
+    store
+        .record_versions(vec![FileVersion {
+            path: path.into(),
+            content_hash: hash,
+            language: language.into(),
+            language_fp: "observed".into(),
+            rows,
+            relations: Vec::new(),
+        }])
+        .await
+        .map_err(|e| e.to_string())?;
+    store
+        .record_capture(
             stream.value(),
             outcome.snapshot_id,
-            vec![FileSymbols {
-                path: path.into(),
-                language: language.into(),
-                rows: Some(rows),
-            }],
             SymbolCapture {
                 files_collected: 1,
                 files_failed: 0,
@@ -906,8 +988,8 @@ pub(super) async fn observe_analyze(host: &Host, body: &Value) -> Result<(), Str
         .map_err(|e| e.to_string())
 }
 
-/// `refs: { branches?: [{ name, kind?, head, stream?, default?, upstream?,
-/// ahead?, behind? }], tags?: [{ name, sha }], heads?: [{ stream, sha }] }`:
+/// `refs: { branches?: [{ name, kind?, remote?, head, stream?, default?,
+/// upstream?, ahead?, behind?, subject?, committed_at? }], tags?: [{ name, sha }], heads?: [{ stream, sha }] }`:
 /// the repository's refs as the git indexer stores them
 /// (`SqliteGitStore::replace_branches` / `replace_tags` /
 /// `replace_stream_heads`); a part left out keeps what was stored.
@@ -929,6 +1011,8 @@ pub(super) async fn observe_refs(host: &Host, body: &Value) -> Result<(), String
                 upstream: text(b, "upstream"),
                 ahead: b.get("ahead").and_then(Value::as_u64).unwrap_or(0) as u32,
                 behind: b.get("behind").and_then(Value::as_u64).unwrap_or(0) as u32,
+                subject: text(b, "subject"),
+                committed_at: text(b, "committed_at"),
             });
         }
         git.replace_branches(rows)
@@ -962,7 +1046,7 @@ pub(super) async fn observe_refs(host: &Host, body: &Value) -> Result<(), String
     Ok(())
 }
 
-/// `visit: { page, kind?, label?, thread?, duration_ms? }`: a page the person
+/// `visit: { page, kind?, label?, thread?, device?, duration_ms? }`: a page the person
 /// opened (`page` its ref, `kind` its page kind, `page` by default), recorded
 /// as the shell's `record_page_visit` does (`PageVisitStore::record`).
 /// `conversation: { harness, id, title?, first_prompt?, started_at?,
@@ -1027,12 +1111,15 @@ pub(super) async fn observe_visit(host: &Host, body: &Value) -> Result<(), Strin
     let text = |key: &str| body.get(key).and_then(Value::as_str);
     let page = text("page").ok_or("`visit.page` is the page's ref")?;
     let store = &host.svc.page_visit_store;
+    let device = super::page::device_of(body.get("device"))
+        .map_err(|()| "`visit.device` isn't a device id (`dev-<uuid>`)".to_string())?;
     let visit = store
         .record(
             text("kind").unwrap_or("page"),
             page,
             text("label"),
             text("thread"),
+            device.as_ref(),
         )
         .await
         .map_err(|e| e.to_string())?;
@@ -1565,17 +1652,24 @@ pub(super) async fn observe_turn(host: &Host, body: &Value) -> Result<(), String
         .await
         .map_err(|e| e.to_string())?;
     if let Some(write) = body.get("write") {
-        let (Some(path), Some(text)) = (
-            write.get("path").and_then(Value::as_str),
-            write.get("body").and_then(Value::as_str),
-        ) else {
-            return Err("`turn.write` is `{ path, body }`".into());
+        // One file, or several (a build writing its output).
+        let writes = match write {
+            Value::Array(items) => items.iter().collect(),
+            one => vec![one],
         };
-        let file = svc.layout.project_dir.join(path);
-        if let Some(parent) = file.parent() {
-            std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        for write in writes {
+            let (Some(path), Some(text)) = (
+                write.get("path").and_then(Value::as_str),
+                write.get("body").and_then(Value::as_str),
+            ) else {
+                return Err("`turn.write` is `{ path, body }` or a list of them".into());
+            };
+            let file = svc.layout.project_dir.join(path);
+            if let Some(parent) = file.parent() {
+                std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+            }
+            std::fs::write(&file, text).map_err(|e| e.to_string())?;
         }
-        std::fs::write(&file, text).map_err(|e| e.to_string())?;
         capture
             .ok_or("no snapshot capture")?
             .enqueue_startup_diff()

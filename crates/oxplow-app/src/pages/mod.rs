@@ -3,6 +3,7 @@
 //! (`view:`). See `.context/pages-and-tabs.md` "Page files".
 
 pub mod actions;
+pub(crate) mod anchors;
 pub mod checks;
 pub mod content;
 pub mod label;

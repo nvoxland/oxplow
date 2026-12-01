@@ -13,10 +13,9 @@
 use std::collections::BTreeSet;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Component, Path, PathBuf};
-use std::sync::{Arc, RwLock};
+use std::sync::Arc;
 
 use async_trait::async_trait;
-use oxplow_config::OxplowConfig;
 use oxplow_domain::filesystem::{
     ByteRange, FileSystem, FsCx, FsEntry, FsError, FsKind, FsStat, LOCAL, WRITABLE,
 };
@@ -33,7 +32,6 @@ pub struct LocalFs {
     trees: Arc<Trees>,
     router: Arc<WorktreeRouter>,
     files: Arc<WorkspaceFiles>,
-    config: Arc<RwLock<OxplowConfig>>,
     /// Says what the editor draws a file as (`stat.language`).
     languages: crate::extension::language_set::LanguagesHandle,
 }
@@ -43,14 +41,12 @@ impl LocalFs {
         trees: Arc<Trees>,
         router: Arc<WorktreeRouter>,
         files: Arc<WorkspaceFiles>,
-        config: Arc<RwLock<OxplowConfig>>,
         languages: crate::extension::language_set::LanguagesHandle,
     ) -> Self {
         Self {
             trees,
             router,
             files,
-            config,
             languages,
         }
     }
@@ -256,16 +252,10 @@ impl FileSystem for LocalFs {
         }
         let rev = revision(rev)?;
         if rev == Revision::Working {
-            let generated = self
-                .config
-                .read()
-                .unwrap_or_else(|e| e.into_inner())
-                .generated
-                .clone();
             let stream = cx.stream.map(|s| s.to_string());
             let paths = self
                 .files
-                .list_paths(stream.as_deref(), &generated, parent.map(str::to_string))
+                .list_paths(stream.as_deref(), parent.map(str::to_string))
                 .await
                 .map_err(workspace_error)?;
             return Ok(paths

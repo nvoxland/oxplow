@@ -4,6 +4,8 @@
  */
 import { useRef, useState } from "react";
 
+import { type ChartMarks, allMarks, markProps, tabStop } from "./chartMarks.js";
+
 import { formatMetricValue } from "../format.js";
 import { type ChartPoint, type ChartScale, yDomain } from "../../pages/metricDetailData.js";
 
@@ -23,11 +25,14 @@ function fmtTick(t: number): string {
 
 /** Single-series trend line over already-transformed points, with a labeled
  *  time (x) axis and value (y) axis. Dragging horizontally calls
- *  `onSelectRange` with the [from,to] epoch-ms span dragged across. */
+ *  `onSelectRange` with the [from,to] epoch-ms span dragged across; `shade`
+ *  draws a span as selected; `marks` makes each point pickable. */
 export function TrendChart({
   points: pts,
   target,
   onSelectRange,
+  shade,
+  marks,
   domain,
   unit,
   scale = "auto",
@@ -37,6 +42,10 @@ export function TrendChart({
   points: ChartPoint[];
   target?: number | null;
   onSelectRange?: (from: number, to: number) => void;
+  /** A span (epoch ms) drawn shaded: the range a page holds selected. */
+  shade?: { from: number; to: number } | null;
+  /** Each point picks its row (index into `points`). */
+  marks?: ChartMarks;
   /** Time-axis span. When set, the x axis covers this whole window (e.g. the
    *  selected range) rather than just the first→last sample. */
   domain?: { from: number; to: number };
@@ -57,6 +66,8 @@ export function TrendChart({
   const [drag, setDrag] = useState<{ x0: number; x1: number } | null>(null);
   // Index of the point under the pointer (hover-to-inspect), or null.
   const [hoverI, setHoverI] = useState<number | null>(null);
+  // A drag that ended on a point is not a click on it.
+  const dragged = useRef(false);
 
   const w = width;
   const h = height;
@@ -124,6 +135,7 @@ export function TrendChart({
   };
 
   const endDrag = () => {
+    dragged.current = !!drag && Math.abs(drag.x1 - drag.x0) > 4;
     if (drag && onSelectRange && Math.abs(drag.x1 - drag.x0) > 4) {
       const a = timeAt(drag.x0);
       const b = timeAt(drag.x1);
@@ -150,13 +162,15 @@ export function TrendChart({
         cursor: onSelectRange ? "crosshair" : "default",
         userSelect: "none",
       }}
-      role="img"
-      aria-label="metric trend"
+      // With pickable points it is a list of them, else one picture.
+      {...(marks ? { role: "listbox", "aria-label": "Points" } : { role: "img", "aria-label": "metric trend" })}
       onPointerDown={
         onSelectRange
           ? (e) => {
               (e.target as Element).setPointerCapture?.(e.pointerId);
               const sx = toSvgX(e.clientX);
+              // A press starts afresh: only a drag from this press is one.
+              dragged.current = false;
               setDrag({ x0: sx, x1: sx });
             }
           : undefined
@@ -212,10 +226,52 @@ export function TrendChart({
       {target != null ? (
         <line data-testid="trend-target" x1={padL} y1={y(target)} x2={w - padR} y2={y(target)} stroke="var(--ok, #3fb950)" strokeDasharray="4 3" opacity={0.7} />
       ) : null}
+      {shade && shade.to >= tMin && shade.from <= tMax ? (
+        <rect
+          data-testid="trend-range"
+          x={x(Math.max(shade.from, tMin))}
+          y={padT}
+          width={Math.max(1, x(Math.min(shade.to, tMax)) - x(Math.max(shade.from, tMin)))}
+          height={h - padT - padB}
+          fill="var(--accent, #58a6ff)"
+          opacity={0.12}
+          pointerEvents="none"
+        />
+      ) : null}
       <path d={d} fill="none" stroke="var(--accent, #58a6ff)" strokeWidth={1.5} />
-      {pts.map((p, i) => (
-        <circle key={i} cx={x(p.t)} cy={y(p.v)} r={1.8} fill="var(--accent, #58a6ff)" />
-      ))}
+      {pts.map((p, i) => {
+        const selected = marks?.selected(i) ?? false;
+        return (
+          <g key={i}>
+            <circle
+              cx={x(p.t)}
+              cy={y(p.v)}
+              r={selected ? 4 : 1.8}
+              fill="var(--accent, #58a6ff)"
+              stroke={selected ? "var(--text-primary)" : undefined}
+              strokeWidth={selected ? 1.5 : undefined}
+            />
+            {marks ? (
+              // A wider ring than the dot, so the point is easy to hit.
+              <circle
+                data-testid="trend-point"
+                className="ox-clickable"
+                cx={x(p.t)}
+                cy={y(p.v)}
+                r={7}
+                fill="transparent"
+                aria-label={`${fmtTick(p.t)}: ${fmt(p.v, unit)}`}
+                {...markProps(marks, i, tabStop(marks, allMarks(pts.length)))}
+                onClick={() => {
+                  // A drag across the chart that ended here picked a span.
+                  if (dragged.current) dragged.current = false;
+                  else marks.pick(i);
+                }}
+              />
+            ) : null}
+          </g>
+        );
+      })}
       {drag && Math.abs(drag.x1 - drag.x0) > 1 ? (
         <rect
           x={Math.min(drag.x0, drag.x1)}

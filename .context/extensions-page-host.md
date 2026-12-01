@@ -463,7 +463,9 @@ the user guide is `docs/guide/pages.md`.
   - **Viz** (`VizView.tsx`; the `Viz` enum and `VizConfig` in
     `pages/spec.rs`): `table`, `list`, `number`, `markdown`, `bar`
     (`DailyBarChart`), `line` (`components/charts/TrendChart`, one chart per
-    `chart.series`), `treemap` (two-level `components/charts/squarify`),
+    `chart.series`), `treemap` and `flame` (`HierarchyViz.tsx` over the
+    `hierarchy` block, `components/charts/squarify` for the tiles),
+    `spans` (`SpansViz.tsx`),
     `board`, and the structure components: `tree` (collapsible nesting by
     `tree.parent`; orphans are roots, a cycle is cut; `lazy` and `branch`
     read one level per param value), `timeline` (oldest first, linked
@@ -488,5 +490,6 @@ the user guide is `docs/guide/pages.md`.
     needs, naming the block (`chart`, `tree`, `timeline`, `steps`,
     `sections`, `hunks`), and `oxplow_validate_extension` checks every named column
     exists in the loader's result (`VizConfig::role_columns`). Pure data
-    shaping lives in `vizModel.ts` (`barRows`, `lineSeries`, `treemapItems`,
-    `treeNodes`, `timelineEntries`, `stepItems`, `hunkRows`).
+    shaping lives in `vizModel.ts` (`barRows`, `lineSeries`, `treeNodes`,
+    `timelineEntries`, `stepItems`, `hunkRows`), `hierarchy.ts`
+    (`hierarchyTree`, `hierarchyColors`) and `spans.ts` (`spanLayout`).

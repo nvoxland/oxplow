@@ -28,11 +28,11 @@ import { VizActionRunnerContext } from "../viz/vizActionRunner.js";
 import { useTabVisible } from "../tabs/TabVisible.js";
 import { usePageRunsStore, usePageRunWith, type PageKey, type PageRuns } from "../pageRuns.js";
 import { Page } from "../tabs/Page.js";
-import { useOptionalPageNavigation, usePageTitle, useTabActions } from "../tabs/PageNavigationContext.js";
+import { useOptionalPageNavigation, usePageTitle } from "../tabs/PageNavigationContext.js";
 import type { TabRef } from "../tabs/tabState.js";
 import type { Node, PageParam, PageRun, SqlCell } from "../tauri-bridge/generated/bindings.js";
 import { PageRail, PageRailTree, railTreeLast, switchSections } from "./PageRail.js";
-import { contentsHas, railHas, viewFills } from "./railHas.js";
+import { aloneFills, contentsHas, railHas, viewFills } from "./railHas.js";
 import { ComponentPage, type ComponentPageHost } from "./PageComponent.js";
 import type { BridgeHost } from "../viz/ComponentFrame.js";
 import type { FrameAction } from "../viz/componentBridge.js";
@@ -49,6 +49,7 @@ import { ridesView } from "./pageFiles.js";
 import { firstLoader } from "./firstLoader.js";
 import { recordOpError } from "../opErrors.js";
 import { HostedViewContext, useHostedView } from "../viz/hostedView.js";
+import { copyText } from "../clipboard.js";
 
 export interface PageHostProps {
   pageKey: PageKey;
@@ -126,8 +127,9 @@ export function PageHost({ pageKey, runs, focus = null, onOpenPage, onChange, re
     if (!runId) return;
     reads
       .text(runId)
-      .then((text) => navigator.clipboard.writeText(text))
-      .then(() => {
+      .then((text) => copyText(text))
+      .then((ok) => {
+        if (!ok) throw new Error("The browser refused to copy");
         setCopied(true);
         window.setTimeout(() => setCopied(false), 1500);
       })
@@ -170,7 +172,6 @@ export function PageHost({ pageKey, runs, focus = null, onOpenPage, onChange, re
         }))
       : []),
   ];
-  useTabActions(pageActions);
 
   // What an agent asking "what am I looking at" (`get_open_page`) reads:
   // the open run and the node landed on, under the id the tab shows.
@@ -225,6 +226,10 @@ export function PageHost({ pageKey, runs, focus = null, onOpenPage, onChange, re
   const dashboard = page?.category === "Dashboards" && page.view.kind === "grid" && !page.origin.bundled ? page.id : null;
   const editableDashboard = useDashboardWritable(dashboard);
   const fills = run ? whole || viewFills(run) : false;
+  // The body takes the page's height whenever its viz does: also a lone
+  // table, list, tree or custom component, which keeps the page's width
+  // and rail (`fills` decides those).
+  const bodyFills = fills || (run ? aloneFills(run) : false);
   // The nav bar carries the title, always: a switch page's is the section in
   // view, a writable dashboard's renames it in place.
   const shownTitle = run ? sectionTitle(run) ?? title : title;
@@ -240,7 +245,7 @@ export function PageHost({ pageKey, runs, focus = null, onOpenPage, onChange, re
       testId="page-host"
       title={navTitle}
       width={full ? "full" : "reading"}
-      fill={fills}
+      fill={bodyFills}
       actions={pageActions}
       seeAlso={run && run.seeAlso.length > 0 ? { links: run.seeAlso, open: (uri) => onOpenPage?.({ id: uri }) } : undefined}
       pin={pageKey.page && page && onOpenPage ? { tile: { kind: "page", page: page.id, params: run!.params, title: page.title }, onOpenPage } : undefined}
@@ -273,7 +278,7 @@ export function PageHost({ pageKey, runs, focus = null, onOpenPage, onChange, re
           data-testid="page-file"
           data-stale={stale ? "true" : undefined}
           aria-busy={stale || undefined}
-          style={fills ? fillStyle : undefined}
+          style={bodyFills ? fillStyle : undefined}
         >
           {actions.pending ? (
             <CommandConfirm

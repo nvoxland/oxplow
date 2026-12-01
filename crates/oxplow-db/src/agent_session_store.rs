@@ -292,17 +292,11 @@ pub fn bind_tx(
     now: Timestamp,
 ) -> Result<(), DomainError> {
     let at = ts_to_string(now);
-    let current: Option<String> = conn
-        .query_row(
-            "SELECT resume_session_id FROM agent_session WHERE id = ?1",
-            [id.value()],
-            |r| r.get(0),
-        )
-        .optional()
-        .map_err(map_sql_err)?;
-    if current.as_deref() == Some(native_id) {
+    let session = get_tx(conn, id)?.ok_or(DomainError::NotFound)?;
+    if session.resume_session_id == native_id {
         return Ok(());
     }
+    check_binding_tx(conn, &session, native_id)?;
     conn.execute(
         "UPDATE agent_session_binding SET unbound_at = ?2
           WHERE agent_session_id = ?1 AND unbound_at IS NULL",
@@ -322,6 +316,24 @@ pub fn bind_tx(
         params![id.value(), native_id, at],
     )
     .map_err(map_sql_err)?;
+    Ok(())
+}
+
+pub fn check_binding_tx(
+    conn: &Connection,
+    session: &AgentSession,
+    native_id: &str,
+) -> Result<(), DomainError> {
+    if !session.is_open() {
+        return Err(DomainError::Invalid(
+            "This Oxplow session is closed.".into(),
+        ));
+    }
+    if bound_elsewhere_tx(conn, native_id, session.host.as_deref(), session.id)?.is_some() {
+        return Err(DomainError::Invalid(
+            "This conversation is already bound to another open Oxplow session.".into(),
+        ));
+    }
     Ok(())
 }
 
@@ -750,12 +762,19 @@ mod tests {
             Some(a.id)
         );
         assert_eq!(bound_elsewhere_tx(&conn, "c1", None, a.id).unwrap(), None);
+        assert!(bind_tx(&conn, b.id, "c1", BindingOrigin::Switched, at(2)).is_err());
+        assert!(get_tx(&conn, b.id)
+            .unwrap()
+            .unwrap()
+            .resume_session_id
+            .is_empty());
         assert_eq!(
             bound_elsewhere_tx(&conn, "c1", Some("box"), b.id).unwrap(),
             None
         );
         close_tx(&conn, a.id, SessionCloseReason::Closed, at(2)).unwrap();
         assert_eq!(bound_elsewhere_tx(&conn, "c1", None, b.id).unwrap(), None);
+        bind_tx(&conn, b.id, "c1", BindingOrigin::Switched, at(3)).unwrap();
     }
 
     #[test]

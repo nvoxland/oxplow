@@ -1,6 +1,7 @@
 /// Fake page runs for the page host's tests: a `PageRun` built from a few
 /// nodes and loaders, and a `PageRuns` store over a transport that answers
 /// with it (no daemon).
+import { pageTabRef } from "../../tabs/pageRefs.js";
 import { createPageRuns, type PageKey, type PageRunsTransport, type RunChange } from "../../pageRuns.js";
 import type {
   VizConfig,
@@ -31,6 +32,10 @@ export function fakeViz(over: Partial<VizConfig> = {}): VizConfig {
     chart: null,
     tree: null,
     timeline: null,
+    spans: null,
+    hierarchy: null,
+    walkthrough: null,
+    graph: null,
     steps: null,
     hunks: null,
     code: null,
@@ -87,6 +92,7 @@ interface Common {
   icon?: string | null;
   titleFrom?: string | null;
   collapsible?: boolean;
+  collapsed?: boolean;
   link?: string | null;
   size?: TileSize | null;
 }
@@ -99,7 +105,8 @@ const common = (id: string, o: Common = {}) => ({
   callout: o.callout ?? false,
   icon: o.icon ?? null,
   titleFrom: o.titleFrom ?? null,
-  collapsible: o.collapsible ?? false,
+  collapsible: (o.collapsible ?? false) || (o.collapsed ?? false),
+  collapsed: o.collapsed ?? false,
   link: o.link ?? null,
   replaceable: null,
   size: o.size ?? null,
@@ -154,7 +161,7 @@ export function fakePage(view: Node, over: Partial<Page> = {}): Page {
 
 /** A loader's declaration (what `labelRow` reads the order of). */
 export function decl(name: string): LoaderDecl {
-  return { name, loader: { kind: "rows", columns: [], rows: [] }, columns: [], reads: [], refresh: null, empty: null, live: null, readsLoaders: [], readsParams: [] };
+  return { name, loader: { kind: "rows", columns: [], rows: [] }, columns: [], reads: [], refresh: null, empty: null, live: null, anchors: null, readsLoaders: [], readsParams: [] };
 }
 
 export function loader(columns: string[], rows: SqlCell[][], error: string | null = null): LoaderRun {
@@ -180,6 +187,8 @@ export function runTreeOf(n: Node, pick: Record<string, string> = {}, embeds: Re
     embed: n.kind === "embed" ? (embeds[n.id] ?? null) : null,
     error: null,
     actionPoint: null,
+    // As the run resolves it: the page, with no params in a fake.
+    link: n.link ? pageTabRef(n.link).id : null,
   } as RunNode;
 }
 
@@ -254,6 +263,21 @@ export function switchPage(mode: "list" | "board" = "list"): PageRun {
     node.switch("modes", "mode", [
       node.viz("list", "items", { columns: [{ key: "id" }] }),
       node.viz("board", "items", { columns: [{ key: "id" }] }),
+    ]),
+    { params: [{ name: "mode", role: "filter", default: "list", type: "choice", options: [] }] },
+  );
+  return fakeRun(page, { params: { mode }, loaders: { items: loader(["id"], [["a"]]) }, pick: { modes: mode } });
+}
+
+/** A switch inside a stack (not the page's view): its children are tabs. */
+export function tabsPage(mode: "list" | "board" = "list"): PageRun {
+  const page = fakePage(
+    node.stack("body", [
+      node.markdown("intro", "Pick one."),
+      node.switch("modes", "mode", [
+        node.viz("list", "items", { columns: [{ key: "id" }] }, { title: "List" }),
+        node.viz("board", "items", { columns: [{ key: "id" }] }, { title: "Board" }),
+      ]),
     ]),
     { params: [{ name: "mode", role: "filter", default: "list", type: "choice", options: [] }] },
   );

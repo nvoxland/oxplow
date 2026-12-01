@@ -28,8 +28,8 @@ export interface SectionsVizProps {
   sections: readonly SectionRow[];
   /** A row's facts: its displayed `columns`, drawn. */
   facts(row: SqlCell[]): Fact[];
-  /** A row's right-click menu (its actions) and keys. */
-  rowMenu(row: SqlCell[]): HTMLAttributes<HTMLElement>;
+  /** A row's focus, keys and right-click, which open its menu. */
+  rowMenu: (row: SqlCell[]) => HTMLAttributes<HTMLElement>;
   /** What opens a heading's page, when the row names one. */
   navigate(link: LinkTarget): ((ref: TabRef, opts?: { newTab?: boolean }) => void) | undefined;
 }

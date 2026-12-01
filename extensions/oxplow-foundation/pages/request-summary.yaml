@@ -109,6 +109,16 @@ view:
         kind: request
         from: id
     empty: No request by that id.
+  - id: timeline
+    title: Timeline
+    description: "Its turns with their tool calls under them, its subagents, the runs its turns set off and its test runs, on one time axis. Drag across the times to zoom in. A call reported only when it finished is a diamond at that time."
+    embed:
+      page: oxplow/request-timeline
+  - id: time
+    title: Where its time went
+    description: "Each turn as wide as its work: its tool calls, its subagents' calls and the model's own time and waiting, added up. Subagents running side by side add up, so a turn can be wider than its wall time. Click a turn to zoom in; Find dims what doesn't match."
+    embed:
+      page: oxplow/request-time
   - slot: sections
   - id: files
     title: Files

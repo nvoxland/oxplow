@@ -923,7 +923,7 @@ pub(crate) async fn stream_root(
     stream: i64,
 ) -> std::path::PathBuf {
     worktrees
-        .resolve(Some(&stream.to_string()))
+        .resolve(Some(&oxplow_domain::StreamId::new(stream).to_string()))
         .await
         .into_local_path()
 }
@@ -1533,6 +1533,34 @@ mod tests {
         super::is_test_function(path, name, container, &shipped_paths(&[]))
     }
     use crate::code_analysis::{AnalyzedFileChurn, AnalyzedFileSide, AnalyzedFunctionChurn};
+
+    /// A worktree stream's changes are read in its own checkout, not the
+    /// primary one.
+    #[tokio::test]
+    async fn a_worktree_streams_root_is_its_own_checkout() {
+        let dir = tempfile::tempdir().unwrap();
+        crate::test_fixtures::init_git_repo(dir.path());
+        let svc = crate::Services::in_memory(dir.path()).await.unwrap();
+        svc.streams.ensure_primary().await.unwrap();
+        let worktree = dir.path().join("wt");
+        std::fs::create_dir_all(&worktree).unwrap();
+        let path = worktree.to_string_lossy().to_string();
+        svc.db
+            .transaction(move |tx| {
+                tx.execute(
+                    "INSERT INTO streams (id, kind, title, branch, branch_ref, branch_source,
+                                          worktree_path, created_at, updated_at)
+                     VALUES (2, 'worktree', 'w', 'w', 'refs/heads/w', 'main', ?1,
+                             '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')",
+                    [&path],
+                )
+                .map(|_| ())
+                .map_err(oxplow_db::map_sql_err)
+            })
+            .await
+            .unwrap();
+        assert_eq!(stream_root(&svc.worktrees, 2).await, worktree);
+    }
 
     /// A duplicate scan a stop cut off is redone at boot: the change still
     /// awaits its duplicates, and `resume_duplicates` stores them.
@@ -2206,14 +2234,15 @@ mod tests {
     }
 
     /// A change of more than `MAX_ANALYZED_FILES` files reads the files the
-    /// languages parse first (not `generated`, `vendored` or lockfiles), so
+    /// languages parse first (not `vendored` or lockfiles; a `generated` one
+    /// isn't tracked at all), so
     /// a source file sorting after them is still analysed, and the change
     /// records how many of its files the analysis read.
     #[tokio::test]
     async fn a_large_change_analyses_its_source_files_first() {
         let f = crate::test_fixtures::services_with_thread().await;
         f.svc.config.write().unwrap().files.kinds.extend(
-            [("generated", "gen/**"), ("lockfile", "**/Cargo.lock")].map(|(kind, glob)| {
+            [("vendored", "vendor/**"), ("lockfile", "**/Cargo.lock")].map(|(kind, glob)| {
                 oxplow_config::FileKindRule {
                     kind: kind.into(),
                     glob: glob.into(),
@@ -2227,11 +2256,11 @@ mod tests {
         let root = f.svc.layout.project_dir.clone();
         std::fs::write(root.join("README.md"), "base\n").unwrap();
         crate::test_fixtures::commit_all(&root, "base");
-        std::fs::create_dir_all(root.join("gen")).unwrap();
+        std::fs::create_dir_all(root.join("vendor")).unwrap();
         std::fs::create_dir_all(root.join("src")).unwrap();
         for i in 0..MAX_ANALYZED_FILES + 5 {
             std::fs::write(
-                root.join(format!("gen/g{i:03}.rs")),
+                root.join(format!("vendor/g{i:03}.rs")),
                 format!("fn g{i}() {{}}\n"),
             )
             .unwrap();
@@ -2251,7 +2280,7 @@ mod tests {
         assert_eq!(
             rows(
                 &f.svc,
-                "SELECT path, name FROM v_change_function WHERE change_id = ?1 AND path NOT LIKE 'gen/%'",
+                "SELECT path, name FROM v_change_function WHERE change_id = ?1 AND path NOT LIKE 'vendor/%'",
                 c.id
             )
             .await,

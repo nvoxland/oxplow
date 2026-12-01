@@ -90,7 +90,7 @@ impl Default for Changes {
 
 impl Changes {
     /// Install the hooks on a newly opened connection.
-    pub(crate) fn install(&self, conn: &Connection) -> rusqlite::Result<()> {
+    pub(crate) fn install(&self, conn: &mut Connection) -> rusqlite::Result<()> {
         let id = self.next_conn.fetch_add(1, Ordering::Relaxed);
         let state = self.state.clone();
         conn.preupdate_hook(Some(

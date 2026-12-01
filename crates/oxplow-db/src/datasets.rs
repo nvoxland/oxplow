@@ -1315,6 +1315,9 @@ pub fn compile(
     sources: &[DatasetSource],
     view_of: &dyn Fn(&str) -> String,
 ) -> Result<(), DomainError> {
+    // Each dataset's reads are checked under the recording authorizer
+    // (`ReadSession`), which a connection opened by hand hasn't had yet.
+    crate::authorizer::install(conn).map_err(map_sql_err)?;
     let tx = conn.transaction().map_err(map_sql_err)?;
     // A core twin past its date (or never published) is simply not kept.
     let today = today();

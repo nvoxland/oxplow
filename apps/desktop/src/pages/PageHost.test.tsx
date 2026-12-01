@@ -107,7 +107,7 @@ test("a whole-page action presses on the run, asking first when its command does
   await waitFor(() => expect(calls).toEqual([["run-1", null, "archive", null, null, null, null, false]]));
   fireEvent.click(await findByTestId("page-action-confirm-run"));
   await waitFor(() => expect(calls.at(-1)).toEqual(["run-1", null, "archive", null, null, null, null, true]));
-  await waitFor(() => expect(queryByTestId("page-action-confirm")).toBeNull());
+  await waitFor(() => expect(queryByTestId("page-action-confirm") === null).toBe(true));
 });
 
 test("the description isn't in the body: About this page in the ☰ shows it with the facts Definition opens with", async () => {
@@ -161,18 +161,16 @@ test("an `open` page action is offered by `when` and opens the URI the press ans
   await absent.findByTestId("page-file");
   expect(absent.queryByTestId("action-page-action-current")).toBeNull();
   cleanup();
-  // In a tab the page's actions go to its nav bar's ☰ (`setTabActions`).
   const opened: string[] = [];
-  let tabActions: readonly { id: string; run(): void }[] = [];
-  render(
-    <PageNavigationContext.Provider value={{ navigate() {}, goBack() {}, goForward() {}, canGoBack: false, canGoForward: false, openRef: (ref) => opened.push(ref), setTabActions: (a) => (tabActions = a ?? []) }}>
+  const view = render(
+    <PageNavigationContext.Provider value={{ navigate() {}, goBack() {}, goForward() {}, canGoBack: false, canGoForward: false, openRef: (ref) => opened.push(ref) }}>
       <PageActionContext.Provider value={press}>
         <PageHost pageKey={key} runs={withRow("oxplow:oxplow/file?path=a.rs")} />
       </PageActionContext.Provider>
     </PageNavigationContext.Provider>,
   );
-  await waitFor(() => expect(tabActions.map((a) => a.id)).toContain("page-action-current"));
-  act(() => tabActions.find((a) => a.id === "page-action-current")!.run());
+  fireEvent.click(await view.findByTestId("page-nav-menu"));
+  fireEvent.click(await view.findByTestId("menu-item-action-page-action-current"));
   await waitFor(() => expect(opened).toEqual(["oxplow:oxplow/file?path=a.rs"]));
   expect(calls).toEqual([["run-1", null, "current", null, null, null, null, false]]);
 });
@@ -294,6 +292,28 @@ test("a grid page takes the full width; a table reads as a document, with a rail
   const table = render(<PageHost pageKey={key} runs={fakePageRuns(tablePage({ params: [{ name: "q", role: "filter", type: "text", default: null } as never] })).runs} />);
   await table.findByText("Items: Alpha");
   expect(table.container.querySelector(".oxplow-reading-column")).not.toBeNull();
+});
+
+// PageTree's lone table, list, tree or custom viz fills its node; the page
+// body around it fills too, or the viz has no height to take (a component's
+// frame sat at its 240 px minimum on Git History).
+test("a table that is the whole page fills the page body, still a document's width", async () => {
+  const view = render(<PageHost pageKey={key} runs={fakePageRuns(tablePage()).runs} />);
+  await view.findByText("Items: Alpha");
+  const body = view.getByTestId("page-file");
+  expect(body.style.flex === "1" || body.style.flex === "1 1 0%").toBe(true);
+  expect(view.getByTestId("page-rail-body").style.alignItems).toBe("stretch");
+  expect(view.container.querySelector(".oxplow-reading-column")).not.toBeNull();
+});
+
+test("the one node a run shows of a stack of two fills the page body", async () => {
+  const base = tablePage();
+  const page = { ...base.page, view: node.stack("s", [{ ...base.page.view, title: "Items" }, node.viz("other", "items", { viz: "table", columns: [{ key: "id" }] }, { title: "Other" })]) };
+  const run = { ...base, page, tree: { id: "s", children: [{ ...base.tree }], embed: null, error: null, replacedBy: null, actionPoint: null } } as typeof base;
+  const view = render(<PageHost pageKey={key} runs={fakePageRuns(run).runs} />);
+  await view.findByText("Items: Alpha");
+  const body = view.getByTestId("page-file");
+  expect(body.style.flex === "1" || body.style.flex === "1 1 0%").toBe(true);
 });
 
 test("`focus` lands on its node once the run draws it", async () => {

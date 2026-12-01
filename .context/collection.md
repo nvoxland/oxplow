@@ -48,7 +48,7 @@ section for the column.
   read/IPC shape only — see [metrics.md](./metrics.md) for the substrate.
 - **Report collectors** — reading a report is a **collector**:
   a `collectors:` entry in the project's own extension
-  (`.oxplow/extensions/project/extension.yaml`; never `.oxplow/project.yaml`,
+  (`.oxplow/extensions/oxplow-custom/extension.yaml`; never `.oxplow/project.yaml`,
   which refuses `collectors:`) with `records: tests |
   coverage | analysis`, the `report: { path }` it reads (relative to the
   project root, the checkout), a parser in
@@ -64,7 +64,7 @@ section for the column.
   path is its effective value (defaults < project < personal) when it has one, else the
   default, read at run time and still inside the checkout
   (`CollectionService::report_path`). When two collectors of one run resolve to the same
-  path only one reads it: the extension `project` first, then the checkout's other extensions,
+  path only one reads it: the extension `oxplow-custom` first, then the checkout's other extensions,
   then the rest, by name within each; the others are skipped and logged, not errors
   (`winning_collectors`). Provenance tags are unchanged (`exec:<ids>` only for exec);
   no `input`, `env`, `credentials`, `network`, `after` or `sync`; the
@@ -82,7 +82,7 @@ section for the column.
   `project`, the project's own extension, as `v_collector_state` lists every
   extension's): each with its trigger ("after a test run"), last run in
   `v_collector`, why failures turned it off with **Enable Again**, and **Sync
-  Now** (`oxplow.collector.sync { collector: "project/<id>" }`). A report collector with a
+  Now** (`oxplow.collector.sync { collector: "oxplow_custom/<id>" }`). A report collector with a
   bundled parser needs no permission (the loader doesn't look for an
   `oxplow:` entry file). An own extension's `exec` program needs
   `process.run` (the loader refuses it otherwise) and runs from
@@ -169,7 +169,7 @@ section for the column.
   the project's test tooling to emit a standard-format report at a stable
   path, records the `oxplow.testing.*` keys in
   `.oxplow/project.yaml`, and writes the report collectors into the project's
-  extension (`.oxplow/extensions/project/extension.yaml`). The standing skill keeps
+  extension (`.oxplow/extensions/oxplow-custom/extension.yaml`). The standing skill keeps
   coverage flowing after configure (run tests through the report-emitting
   commands — which, and when, is the agent's call; never type the numbers)
   so instrumentation doesn't bit-rot.
@@ -237,7 +237,8 @@ hook + MCP wiring):
   reports regenerate), so nothing fresh is ingested — run it in the FOREGROUND.
   **The recording is a pump reactor, not part of the hook.**
   The ingest logs `agent.tool.finished` (for a `shell` call, its whole
-  `command` and `exit_code`, the output in `event_content`); the
+  `command`, `exit_code` and `duration_ms`, the output in `event_content`;
+  the duration is the run's `v_test_run.duration_ms`); the
   `collection` async consumer (`crates/oxplow-app/src/post_tool_reactors.rs`)
   runs `CollectionService::on_shell_run` with them, whatever harness ran it. A run's
   recording can outlive the hook's 5 s budget (a debug-build junit ingest +
@@ -289,13 +290,13 @@ hook + MCP wiring):
   the analyzer-ran record: when an analyzer is detected but regenerated no
   parseable report, it's stored command-only (no findings, no metric), the
   same way a `test-run` records command-only when no JUnit report is fresh.
-- **Active (commands)** — `oxplow.collector.sync { collector: "project/<id>",
+- **Active (commands)** — `oxplow.collector.sync { collector: "oxplow_custom/<id>",
   thread? }` runs a report collector by hand
   (`CollectionService::sync_report_collector`): it reads the
   report as it is now, whenever it was written, records what it parsed in
   the thread (an agent's own; a person names one) like a detected run's —
   a test run, a coverage capture or a static-analysis capture, with
-  `oxplow.collector.sync project/<id>` as the run's command — and answers
+  `oxplow.collector.sync oxplow_custom/<id>` as the run's command — and answers
   `{ recorded: { status, records, run } }` (`run:<capture>`, the real
   capture for every kind).
   `status` is `stored`, or why nothing landed: `no_stream`, `no_cases`
@@ -685,7 +686,7 @@ can't point a collector at a file of the person's. Example: a Clover (XML) cover
 parser in jaq:
 
 ```yaml
-# .oxplow/extensions/project/extension.yaml
+# .oxplow/extensions/oxplow-custom/extension.yaml
 collectors:
   - id: tests.clover
     records: coverage            # tests | coverage | analysis
@@ -696,7 +697,7 @@ collectors:
 ```
 
 ```jq
-# .oxplow/extensions/project/collectors/clover.jq — input value (.) → coverage output schema
+# .oxplow/extensions/oxplow-custom/collectors/clover.jq — input value (.) → coverage output schema
 { files: reduce ([.. | select((type=="object") and (.tag=="file"))][]) as $f
     ({}; . + { ($f.attrs.path): {
         instrumented: [ $f | .. | select(.tag?=="line") | (.attrs.num|tonumber?) ],
@@ -726,7 +727,7 @@ The fact engine reads the report, parses it per `format` (`parse_report`) and
 hands it to the jaq/starlark script as `input.report`; the script returns a
 `{facts:[{measure, value, num, den}]}` ratio fact. dogfoods this as
 the `repo.scan_type_coverage` collector → `repo.type_coverage`
-(`.oxplow/extensions/project/collectors/type_coverage.jq`, `format: text` +
+(`.oxplow/extensions/oxplow-custom/collectors/type_coverage.jq`, `format: text` +
 `[… | try fromjson catch null][0]` so a missing report yields no facts rather
 than failing the collector. **jaq gotcha:** `"" | fromjson` emits *nothing*
 (no error, so `try … catch` never fires) where jq raises; a script whose

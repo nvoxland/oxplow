@@ -19,7 +19,7 @@ oxplow reads JUnit XML (the individual tests) and a JaCoCo XML report
      `test` finalized by `jacocoTestReport`. The report is
      `build/reports/jacoco/test/jacocoTestReport.xml`.
 3. Declare each file as a report collector in the project's extension
-   (`.oxplow/extensions/project/extension.yaml`). The test parser is
+   (`.oxplow/extensions/oxplow-custom/extension.yaml`). The test parser is
    `oxplow:junit`. The coverage parser is `oxplow:jacoco`.
 4. Make the smallest change that works. Leave the diff for the person
    to review.

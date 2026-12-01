@@ -73,6 +73,19 @@ impl IpcError {
         }
     }
 
+    /// The caller's page load was replaced by a newer one of its device
+    /// (`client_reports::devices`): it may ask nothing more.
+    pub fn replaced() -> Self {
+        Self {
+            code: "REPLACED".into(),
+            message: oxplow_app::client_reports::devices::Replaced.to_string(),
+            cause: None,
+            field: None,
+            details: Vec::new(),
+            command_run_id: None,
+        }
+    }
+
     pub fn with_cause(mut self, cause: impl ToString) -> Self {
         self.cause = Some(cause.to_string().into_boxed_str());
         self
@@ -222,6 +235,29 @@ impl From<SessionError> for IpcError {
                 message: format!("worktree slug \"{slug}\" already exists"),
                 cause: None,
                 field: None,
+                details: Vec::new(),
+                command_run_id: None,
+            },
+            // A branch or a start point the create can't use: refused at
+            // the field that named it, as the command refuses it.
+            SessionError::NoSuchBranch(_)
+            | SessionError::BranchInUse { .. }
+            | SessionError::BranchExists(_)
+            | SessionError::BadBranchName(_)
+            | SessionError::UnknownRevision(_) => Self {
+                code: "INVALID".into(),
+                message: value.to_string(),
+                cause: None,
+                field: Some(
+                    match &value {
+                        SessionError::BranchExists(_) | SessionError::BadBranchName(_) => {
+                            "/new_branch"
+                        }
+                        SessionError::UnknownRevision(_) => "/start_point",
+                        _ => "/existing_branch",
+                    }
+                    .into(),
+                ),
                 details: Vec::new(),
                 command_run_id: None,
             },

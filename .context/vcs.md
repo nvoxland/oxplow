@@ -149,9 +149,8 @@ runtime, so terminal input and thread switches stalled.
 Snapshots read their blobs from the blob store and VCS-backed rows
 through the object store; the working tree reuses the head's object id
 for a file `status` calls clean and hashes the rest (`ObjectStore::id_of`). Every side honours the workspace filter
-(`generated:` plus `.gitignore` and git's excludes, as `ignore_in_trees`:
-git's view, so the watched-but-ignored wiki is out) — the working-tree corpus no longer has
-its own skip list. Two VCS revisions diff like any other pair — their
+(the one tracking rule: `.gitignore` does not count, `generated` kinds are out) — the working-tree corpus has
+no skip list of its own. Only `Trees::diff_from_status` is git's view: an added file git ignores is left out there. Two VCS revisions diff like any other pair — their
 filtered `files_at` trees through `diff_trees` (a provider-side diff
 used to skip the filter); two snapshots settle un-hashed rows
 first (`resolve_for_compare`); a mixed pair normalizes the snapshot side
@@ -226,10 +225,16 @@ put in `topoOrder` — every child before its parents, else newest first:
 commit times are whole seconds and clocks skew, so a time order can list
 a rebase's parent before its child and break the graph's lanes (
 the dashboard finds the head commit by sha, not as the first row). Git
-History's own view is that plain list (`CommitList`); the lane graph is
-oxplow-bundled's `history-graph` component, replacing it through
-`vcs.history.graph` (`.context/extensions-slots.md` "Replacements"), whose page
-runs the same walk and whose script does the same `topoOrder`; the
+History's own view is foundation's `git-history` page: the lane graph
+(a table with a `lanes` column while no filter is set, its loader reading
+down to the revealed commit; the table draws each child before its
+parents, `childrenFirst`), a table of the matches while one is. A file's
+or folder's history is the same page with `path` in its URI's `?` (a
+resource param, so it opens a tab of its own named "<file> history"; every
+link to a file's history opens it), each match with the path's lines added and
+removed (the whole commit's with no path); it draws no lanes, because a
+file's commits aren't a connected graph without `git log`'s parent
+rewriting. The
 branch picker, compare list and new-stream form read `v_branch` /
 `v_tag`. `v_branch.stream_id` is the stream whose workspace has the
 branch checked out, read from that workspace's head at each refresh —
@@ -367,8 +372,8 @@ was deleted with its tests.
 **Watching, end to end** is one Rust test, `real_watch_tests.rs` in
 `oxplow-app`: services booted as the daemon boots them over a real temp git
 project and its real watcher. A file edit, a folder made after the watch
-started, a 3,000-file burst, a `generated.exclude`
-edit of `project.yaml`, and a stream made later (its own ignore rules, its
+started, a 3,000-file burst, a `generated` rule
+in `oxplow.files.kinds` (an edit of `project.yaml`), and a stream made later (its own filter, its
 commits) each reach `v_change_file`, `v_snapshot_file`,
 `v_file` or `v_commit`. No browser is involved, so it is not an e2e spec.
 
@@ -384,9 +389,9 @@ commits) each reach `v_change_file`, `v_snapshot_file`,
 - **Workspace context** asks `detect` and the default branch from
   `branches()`.
 - **Text search** is `WorkspaceFiles::search_text`, no longer `git grep`.
-  It and `list_files` take the project's `generated:` lists and build
+  It and `list_files` build
   the filter from the stream's own workspace (`filter_for`), so a
-  worktree stream honours its own `.gitignore`s.
+  worktree stream judges by its own `.oxplow/.gitignore`.
 - **Co-change** reads the commit index (`crate::co_change`,
   [git-integration.md](./git-integration.md) "Commit indexer").
 - **Metric visibility** asks `revision_graph` (it had opened libgit2

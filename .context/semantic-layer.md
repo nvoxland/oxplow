@@ -483,7 +483,8 @@ its `dataset_input` followed through live datasets down to tables (and to a
 materialized input's own table) — re-run when the registry (`dataset`,
 `dataset_input`) changes. One whose SELECT, contract or input tables
 changed is re-registered, so its first recompute fills it: a contract
-can change under an unchanged SELECT (an input's column changed type),
+(its columns and its key) can change under an unchanged SELECT (an
+input's column changed type, a key was added), a clocked one included,
 and the compiler then recreates the table empty. A recompute refills the table, whole, in one
 transaction, after its inputs have been quiet for the coalesce window
 (or three windows after the first change when they never go quiet), and
@@ -648,8 +649,13 @@ hand), which language servers run and whose binary is on disk
 (`v_collector_state`, `v_collector_credential`; per machine, outside the
 repo), every setting's effective value (`v_config_value`), the files of a filesystem (`v_file`: the stream's worktree by default), the harnesses' saved conversations
 (`v_agent_conversation`: files the harness writes outside oxplow), the
+host's paired devices and this computer's standing with it (`v_host_device`,
+`v_host_settings`: read from the host as its owner, following `HostChanged`), the
 registered agent harnesses (`v_agent_harness`: which `agents:` enables, and the settings each declares), the
-repository's working copies (`v_vcs_workspace`), its remotes (`v_vcs_remote`:
+repository's working copies (`v_vcs_workspace`; one whose folder is gone
+is left out, and each that no stream uses carries its head commit's subject
+and time and how many files it has changed: a `log` of one and a `status`,
+as of the read), its remotes (`v_vcs_remote`:
 `git remote -v`'s fetch URLs, what a forge link is built from; refreshed
 on `VcsRefsChanged` and `ConfigChanged`) and how far two revisions
 have parted and the commits between them (`v_branch_divergence`,
@@ -909,7 +915,7 @@ and `v_dataset_test` are the catalog of all of them:
 | `v_page_visit` | pages the human opened, and for how long (V74) |
 | `v_event` | the event log: every activity and state change, oldest first by `seq`, with anchors, subject URIs and payload (V94; see [DATA_DATASET_X.md](./DATA_DATASET_X.md) "event_log"); `payload_expired_at` since V102) |
 | `v_contribution_run` | One row per recorded contribution run. Its `uri` is an `oxplow/contribution_run` resource. Holds identity, actor kind and id, cause, timing, outcome, cost, scopes and permission decisions. `parent_run_id` links to a recorded parent. `thread_id`, `turn_id` and `session_id` link to their datasets. Live rows have NULL `finished_at`, `outcome` and cost. Finished rows have a 90-day window by default. Successful commands with recorded input stay, and refused commands age out after 30 days. |
-| `v_command_run` | One row per recorded command run, including reads and unchanged calls. Joins command detail to the shared run. `id` is the integer detail ID. `changed` says whether the run succeeded and recorded its input, and `undone` says whether its inverse completed. The run's URI opens Run details. |
+| `v_command_run` | One row per recorded command run, including reads and unchanged calls. Joins command detail to the shared run. `id` is the integer detail ID. `device_id` is the device a person asked from (NULL when no caller). `changed` says whether the run succeeded and recorded its input, and `undone` says whether its inverse completed. The run's URI opens Run details. |
 | `v_job_run` | One row per job with `id`, `job`, `uri`, `intent_key`, `contract_version`, `operation`, `state`, `attempt`, `cancellation_requested` and `queued_at`. Shared run fields describe its current attempt, including `run_id`, `outcome` and measured `ai_calls`. `rounds`, `tool_calls`, `input_tokens` and `output_tokens` follow the attempt's live output. Before the first claim, `extension` and `version` come from the job. [Jobs](./extensions-jobs.md) |
 | `v_job_run_output` | what a job produced as it ran, in order (`job_id`, `attempt`, `seq`): `kind` (`text`, `tool_call`, `tool_result`, `usage`), `at`, `text` (a text row's), `data` (the row as JSON). Written as it streams, so a page over it follows a job live |
 | `v_job_run_observation` | what a job's worker said after its attempt was fenced (a lease recovered, a permission removed, a declaration changed): one row per late result (`id`, `job_id`, `attempt`, `fence`, `at`, `outcome`, `evidence`). Evidence only; it never changes the job |
@@ -1147,7 +1153,7 @@ extension's own declared event types, logged with the run (P9.D2;
   queue, `scan_kind`, fingerprint, dominated-capture prune).
 - A **report collector** (`records: tests | coverage | analysis`,) is any enabled extension's when it reads with a bundled parser or a sandboxed script, and the
   own extension's (`Extension::is_own`; the project's, in
-  `.oxplow/extensions/project/`) when it runs a program (`exec`): it parses one `report:` file with a bundled
+  `.oxplow/extensions/oxplow-custom/`) when it runs a program (`exec`): it parses one `report:` file with a bundled
   parser (`entry: "oxplow:<junit|lcov|cobertura|jacoco|clippy|eslint>"`)
   or its own jaq / Starlark / exec script (paths relative to the extension
   folder; `report.path` relative to the project root), on `on: { run: test |
@@ -1161,7 +1167,7 @@ extension's own declared event types, logged with the run (P9.D2;
 **Owners.** Each collector is named by `<namespace>/<id>`. In collector
 history and checkpoints, `owner` is that namespace. The shared run's
 `extension` names the declaring package. The project's own extension in
-`.oxplow/extensions/project/` uses `project` by convention.
+`.oxplow/extensions/oxplow-custom/` uses `project` by convention.
 
 - **The project's own extension** declares its collectors in its
   `extension.yaml`, scripts under `collectors/` (relative to the extension
@@ -1611,6 +1617,22 @@ see extensions.md.)
   can use.
 - [collection.md](./collection.md): test-run and coverage ingest, which
   becomes the tests & coverage source.
+
+## How the authorizer is set
+
+Every connection has one SQLite authorizer, set as it opens
+(`oxplow-db/src/authorizer.rs`: the pools' setup, and `datasets::compile`
+for a connection opened by hand), because rusqlite (from 0.41) sets one only
+through `&mut Connection`, which code inside a transaction (a `Transaction`
+lends `&Connection`) can't give. A scope that authorizes what it prepares
+sets that connection's **policy** for as long as it lasts
+(`authorizer::Policy::set`, a guard): `ReadSession` (the read contract,
+lineage checks) and the extension store (its own SQL: no `ATTACH`, no
+transaction control; a read: reads only). The authorizer runs on the thread
+that prepares, so a policy is kept per thread and per connection (each knows
+its id, `oxplow_connection_id()`): another connection prepared on the same
+thread meanwhile is never governed by it. With no policy set, it allows
+everything.
 
 ## Authority on host SQL reads
 

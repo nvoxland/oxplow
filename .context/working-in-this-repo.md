@@ -67,8 +67,8 @@ a turn and the turns that follow from it into a request, links the request
 to an item someone starts, and links a commit to the requests whose changes
 it holds. Nothing is filed or closed
 to be allowed to edit or stop, and a request's files and test runs are
-observed, never declared. A path in `generated.exclude`
-(`.oxplow/project.yaml`) is build output oxplow deliberately doesn't
+observed, never declared. A path of the `generated` file kind
+(`oxplow.files.kinds` in `.oxplow/project.yaml`, or a pack's) is build output oxplow deliberately doesn't
 snapshot, so no turn owns it — e.g.
 `apps/desktop/src/tauri-bridge/generated/bindings.ts`, which Tauri
 Specta rewrites on nearly every build.
@@ -284,7 +284,7 @@ request's "Coverage & tests" panel.
 | Only files under `extensions/` or `.oxplow/extensions/` | `bun run test:ext [<name>]` — seconds, no compile; `bun run test:ext <name> --only <fixture>[,…]` runs the check and just those fixtures while you iterate |
 | A Rust crate | `bun run test:fast -p <crate> [filter]` |
 | `apps/desktop/src` | `bun run test:fast:ts` (and `bun run e2e` for a user path) |
-| Core and an extension together | both: `test:ext` rebuilds through `cargo run` first (and builds `oxplow-script-worker` first: a fixture's scripts run in it, from `target/debug/`) |
+| Core and an extension together | both: `test:ext` rebuilds through `cargo run` first (and builds `oxplow-script-worker` first: a fixture's scripts run in it, from `target/debug/`). `test:fast` doesn't run any extension's fixtures, the shipped ones included: a core change that could break one needs `test:ext` too |
 | Ready to push | `test:collect` with `lint:collect`, once |
 
 An extension's behavior is a fixture in its extension, written first
@@ -312,7 +312,9 @@ the same filters (`bun run test:fast -p oxplow-git symlink`) and still
 writes `target/nextest/default/junit.xml`, so the red→green progression
 lands in the panel — it just skips coverage instrumentation, which is the
 slow part (~11s for the full suite vs milliseconds for one filtered test).
-`bun run test:fast:ts` is the frontend counterpart. Bare `cargo test` /
+`bun run test:fast:ts` is the frontend counterpart, and it takes files
+the same way (`bun run test:fast:ts src/viz/lanes.test.ts`, paths from
+`apps/desktop/`). Bare `cargo test` /
 `bun test` emit **no reports**, so the run shows only the command and none
 of the tests. The
 Rust half needs `cargo-llvm-cov` + `cargo-nextest` installed (`cargo
@@ -366,6 +368,17 @@ what a person sees or does in the app** — a page, a rail section, a
 command's UI path, a testid. What every page does (select, expand, switch,
 forms, slots, replacements, embeds, components, panels) is
 `tests-e2e/specs/pages/*`'s, each over a small extension of its own.
+
+**Tablet and phone sizes.** `E2E_FORM_FACTORS=1` adds the `tablet`,
+`tablet-portrait` (800 px wide, where the rail hides) and `phone` projects
+(touch on) over `specs/pages/` only; they are off by default, as a
+measurement: `E2E_FORM_FACTORS=1 bun run e2e specs/pages --project tablet
+--project tablet-portrait --project phone`. A passing spec there must also
+fit its screen (`expectNoHorizontalOverflow`, `tests-e2e/support/ui.ts`):
+nothing in the shown tab or the page's nav bar past the right edge of the
+window, the tab or a clipping ancestor, and no sideways-scrolling box except
+a table, code block or the terminal. `tests-e2e/README.md` "Projects" has the
+detail; `specs/harness/overflow-check.spec.ts` proves the check can fail.
 
 **What belongs here.** e2e is for what only the app can show, not for what a
 page says or a command does:
@@ -537,7 +550,9 @@ in isolation. Rules, applied in `TerminalTabStrip.test.tsx`,
   act(settle)`) so anything pending has flushed before you look.
 - Absence is a boolean: `expect(queryByTestId("x") === null).toBe(true)`,
   inside `waitFor` too — there a failing `toBeNull()` serializes the tree
-  on every poll, which under load ran a menu test past bun's 5 s timeout.
+  on every poll, which under load ran a menu test past bun's 5 s timeout
+  (`apps/desktop/src/waitFor.guard.test.ts` refuses that form in a
+  `waitFor`).
   `expect(el).toBeNull()` on a present element serializes the whole
   happy-dom tree into the JUnit message — that is how
   `apps/desktop/test-report.xml` once reached 1.8 GB.

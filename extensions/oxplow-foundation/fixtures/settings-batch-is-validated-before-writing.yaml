@@ -4,7 +4,7 @@ when:
     level: project
     set:
       oxplow.snapshots.retentionDays: 14
-      oxplow.generated.exclude: [build]
+      oxplow.testing.testPaths: ['spec/**']
 expect: { ok: true }
 steps:
   - when:
@@ -13,7 +13,7 @@ steps:
         level: project
         set:
           oxplow.snapshots.retentionDays: 3
-          oxplow.generated.exclude: invalid
+          oxplow.testing.testPaths: invalid
     expect: { ok: false }
   - when:
       command: oxplow.config.get
