@@ -193,7 +193,8 @@ pub async fn reconcile(svc: &Services, stream: StreamId) -> Result<bool, DomainE
 }
 
 /// `commit`'s files as the stream's snapshots see them: what the project's
-/// filter keeps (generated folders and ignored files left out).
+/// filter keeps: the files it watches, what the project marks generated left
+/// out (the snapshot part's rule, so the two parts agree).
 async fn head_files(
     svc: &Services,
     ws: &Path,
@@ -206,7 +207,7 @@ async fn head_files(
         .await
         .map_err(|e| DomainError::Storage(format!("the files of {commit}: {e}")))?
         .into_iter()
-        .filter(|(p, _)| !filter.ignore_in_trees(Path::new(p), false))
+        .filter(|(p, _)| !filter.ignore(Path::new(p), false))
         .map(|(p, id)| (p, id.0))
         .collect())
 }

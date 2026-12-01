@@ -1172,6 +1172,13 @@ row, when there is one, is the file (a tombstone: no file), else its HEAD part. 
 never overrides what the worktree recorded, and the log stays as sparse as it was.
 The primary stream's log holds every file, so it has no HEAD part.
 
+A tree holds the real files: what the stream's watch keeps (`WorkspaceFilter::ignore`),
+not git's view, so it works without git and includes watched folders such as oxwiki
+and extension sources. What the project marks generated (the `oxplow.generated`
+lists and `.gitignore` rules) is left out, inside `.oxplow/extensions/<name>/` too;
+there `.oxplow/.gitignore` is not asked, since it says what isn't committed. The HEAD
+part follows the same filter.
+
 The `tree.head` consumer moves a worktree stream's HEAD part when its HEAD moves
 (`vcs.head.moved`), when a stream is made (`oxplow.stream.create`'s
 `command.executed`), on a take of a stream with none, and clears it when the stream is

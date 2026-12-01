@@ -310,6 +310,42 @@ impl WorkspaceFilter {
         gitignore_decision(&chain, &self.shared.root.join(rel), is_dir)
     }
 
+    /// Whether the project marks `rel` (under the root's `.oxplow`) generated:
+    /// the `generated` lists, then the ignore files of the root and of each
+    /// folder below `.oxplow` on the way to it. `.oxplow/.gitignore` is not
+    /// one of them: it says what isn't committed, not what is generated.
+    fn generated_in_oxplow(&self, rel: &Path, is_dir: bool) -> bool {
+        {
+            let entries = read(&self.shared.entries);
+            if matches_filter_entries(&entries.include, rel) {
+                return false;
+            }
+            if matches_filter_entries(&entries.exclude, rel) {
+                return true;
+            }
+        }
+        if self.shared.root.as_os_str().is_empty() {
+            return false;
+        }
+        let mut chain: Vec<Arc<Gitignore>> = self.rules_of(Path::new("")).into_iter().collect();
+        let parent = rel.parent().unwrap_or(Path::new(""));
+        let mut dir = PathBuf::new();
+        for (i, c) in parent.components().enumerate() {
+            dir.push(c);
+            if i == 0 {
+                continue; // `.oxplow` itself.
+            }
+            let abs = self.shared.root.join(&dir);
+            if gitignore_decision(&chain, &abs, true).is_ignore() {
+                return true;
+            }
+            if let Some(rules) = self.rules_of(&dir) {
+                chain.push(rules);
+            }
+        }
+        gitignore_decision(&chain, &self.shared.root.join(rel), is_dir).is_ignore()
+    }
+
     /// [`Self::ignore`] for a path a watch just reported: a path under an
     /// ignored directory is answered from a remembered lookup, with no `stat`
     /// (`is_dir` is asked only of a path still in question). A build writing
@@ -414,7 +450,9 @@ impl WorkspaceFilter {
                         Some("extensions") if !watching => {
                             self.git_decision(path, is_dir).is_ignore()
                         }
-                        Some("extensions") => false,
+                        // What the project marks generated is generated
+                        // in a source too.
+                        Some("extensions") => self.generated_in_oxplow(rel, is_dir),
                         // Every other SUBDIRECTORY is pruned wholesale, so a
                         // walk never descends into `snapshots/` (thousands of
                         // blobs), `runtime/`, or the LSP caches. Negations
@@ -685,6 +723,50 @@ mod tests {
             let folder = format!(".oxplow/extensions/{kept}");
             assert!(!f.ignore_in_trees(Path::new(&folder), true), "{kept}");
         }
+    }
+
+    /// An extension source is watched, but what the project marks generated
+    /// (`.gitignore` rules, the `generated` lists) is generated there too:
+    /// only `.oxplow/.gitignore`, which says what isn't committed, is not
+    /// asked.
+    #[test]
+    fn generated_files_in_an_extension_source_are_not_watched() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("repo");
+        std::fs::create_dir_all(root.join(".oxplow/extensions/project")).unwrap();
+        std::fs::write(root.join(".gitignore"), "node_modules/\ndist/\n").unwrap();
+        std::fs::write(
+            root.join(".oxplow/.gitignore"),
+            "*\n!.gitignore\n!project.yaml\n!extensions/\nextensions/*\n!extensions/project/\n!extensions/project/**\n",
+        )
+        .unwrap();
+        std::fs::write(
+            root.join(".oxplow/extensions/project/.gitignore"),
+            "cache/\n",
+        )
+        .unwrap();
+        let f = WorkspaceFilter::build(&root, ["build"], Vec::<String>::new(), None);
+        for watched in [
+            ".oxplow/extensions/my-pages/pages/a.yaml",
+            ".oxplow/extensions/project/pages/a.yaml",
+        ] {
+            assert!(!f.ignore(Path::new(watched), false), "{watched}");
+        }
+        assert!(!f.ignore(Path::new(".oxplow/extensions/my-pages"), true));
+        for generated in [
+            ".oxplow/extensions/my-pages/node_modules/x/index.js",
+            ".oxplow/extensions/my-pages/dist/main.js",
+            ".oxplow/extensions/my-pages/build/out.js",
+            ".oxplow/extensions/project/node_modules/x/index.js",
+            ".oxplow/extensions/project/cache/x.json",
+        ] {
+            assert!(f.ignore(Path::new(generated), false), "{generated}");
+            assert!(
+                f.ignore_change(Path::new(generated), || false),
+                "{generated}"
+            );
+        }
+        assert!(f.ignore(Path::new(".oxplow/extensions/my-pages/node_modules"), true));
     }
 
     #[test]
