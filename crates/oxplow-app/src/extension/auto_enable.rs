@@ -3,15 +3,18 @@
 //!
 //! An extension no settings level switches, whose condition holds, is turned
 //! on the way a person would: its `oxplow.extensions.<name>.enabled: true`
-//! written at the local level (this machine: its OS, its checkout's files),
-//! logged and undoable, and the person told in Alerts. A switch set either way
-//! is the person's and stays, so turning one off sticks.
+//! written at the local level (this machine: its OS, its checkout's files)
+//! and logged, deployed when it runs from a source, and the person told in
+//! Alerts when the project's files decided it. A switch set either way is the
+//! person's and stays, so turning one off sticks.
 //!
 //! It runs before each start's first activation ([`at_start`]: the platform,
-//! and the files the project has, as git and the last session's tree say),
-//! so a pack's `generated` rules hold before the first sweep; and on each
-//! take ([`AutoEnable`], `extension.auto_enable`), whose new files can
-//! satisfy a `files:` condition.
+//! and the files the project has, as git's head and the last session's tree
+//! say), so a pack's `generated` rules hold before the first sweep; and on
+//! each take ([`AutoEnable`], `extension.auto_enable`), whose new files still
+//! in the tree can satisfy a `files:` condition. A file in a folder a shipped
+//! extension marks generated (`node_modules`, `.venv`), on or off, is a tool's
+//! output, not the project's: no evidence.
 
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -36,6 +39,9 @@ pub(crate) struct Unswitched {
 /// or unswitched with a condition this machine meets alone (`always`, a
 /// platform). For a tool that reads a project oxplow hasn't started in.
 pub fn on_or_turning_on(settings: &oxplow_config::ExtensionSettings, name: &str) -> bool {
+    if crate::bundled_extensions::is_required(name) {
+        return true;
+    }
     if settings.is_switched(name) {
         return settings.is_enabled(name);
     }
@@ -44,10 +50,90 @@ pub fn on_or_turning_on(settings: &oxplow_config::ExtensionSettings, name: &str)
     })
 }
 
+/// What turns itself on at this project's next start, as far as its git
+/// head says of its files: for a tool that reads a project without starting
+/// it (`extension status`).
+pub async fn turning_on_at_start(
+    project: &Path,
+    settings: &oxplow_config::ExtensionSettings,
+) -> Vec<String> {
+    use oxplow_domain::vcs::Vcs as _;
+    let platform = enabled_when::host_platform();
+    let candidates: Vec<Unswitched> = unswitched(project, settings)
+        .into_iter()
+        .filter(|u| u.when.platform_matches(platform))
+        .collect();
+    let paths = if candidates.iter().any(|u| u.when.needs_files()) {
+        let git = crate::vcs::GitProvider::default();
+        let files = match git.head(project).await.ok().and_then(|h| h.revision) {
+            Some(head) => git
+                .files_at(project, &head)
+                .await
+                .map(|files| files.into_keys().collect())
+                .unwrap_or_default(),
+            None => Vec::new(),
+        };
+        evidence(files)
+    } else {
+        Vec::new()
+    };
+    candidates
+        .into_iter()
+        .filter(|u| {
+            u.when
+                .holds(platform, |set| paths.iter().any(|p| set.is_match(p)))
+        })
+        .map(|u| u.name)
+        .collect()
+}
+
 /// When the shipped extension `name` turns itself on, from its manifest.
 pub(crate) fn bundled_condition(name: &str) -> Option<EnabledWhen> {
     let text = crate::bundled_extensions::find(name)?.file("extension.yaml")?;
     condition_of(text)
+}
+
+/// What any shipped extension marks generated (its `generated` file kinds),
+/// whether it is on or off: a tool's output, never evidence of what the
+/// project is.
+fn tool_output() -> &'static globset::GlobSet {
+    static SET: std::sync::OnceLock<globset::GlobSet> = std::sync::OnceLock::new();
+    SET.get_or_init(|| {
+        let mut set = globset::GlobSetBuilder::new();
+        for b in crate::bundled_extensions::BUNDLED {
+            let Some(doc) = b
+                .file("extension.yaml")
+                .and_then(|m| serde_yaml::from_str::<serde_yaml::Value>(m).ok())
+            else {
+                continue;
+            };
+            let kinds = doc.get("file_kinds").and_then(|k| k.as_sequence()).cloned();
+            for kind in kinds.unwrap_or_default() {
+                if kind.get("kind").and_then(|k| k.as_str()) != Some("generated") {
+                    continue;
+                }
+                let globs = kind.get("globs").and_then(|g| g.as_sequence()).cloned();
+                for glob in globs.unwrap_or_default() {
+                    if let Some(g) = glob.as_str().and_then(|g| {
+                        globset::GlobBuilder::new(g)
+                            .literal_separator(true)
+                            .build()
+                            .ok()
+                    }) {
+                        set.add(g);
+                    }
+                }
+            }
+        }
+        set.build().unwrap_or_else(|_| globset::GlobSet::empty())
+    })
+}
+
+/// Of `paths`, those that are evidence of what the project is.
+fn evidence(mut paths: Vec<String>) -> Vec<String> {
+    let tools = tool_output();
+    paths.retain(|p| !tools.is_match(p));
+    paths
 }
 
 fn condition_of(manifest: &str) -> Option<EnabledWhen> {
@@ -77,7 +163,11 @@ pub(crate) fn unswitched(
     );
     names
         .into_iter()
-        .filter(|name| !settings.is_switched(name) && !crate::bundled_extensions::is_required(name))
+        .filter(|name| {
+            oxplow_domain::contribution::valid_extension_name(name)
+                && !settings.is_switched(name)
+                && !crate::bundled_extensions::is_required(name)
+        })
         .filter_map(|name| {
             let shipped = crate::bundled_extensions::find(&name).is_some();
             let when = if shipped && !settings.from_source.contains(&name) {
@@ -91,9 +181,9 @@ pub(crate) fn unswitched(
         .collect()
 }
 
-/// The files the project has, as known before its first sweep: git's (its
-/// head's, and what its status reports) and the primary stream's tree from
-/// the last session.
+/// The files the project has, as known before its first sweep, cheaply: its
+/// git head's and the primary stream's tree from the last session (which
+/// holds what git doesn't track), less tool output.
 async fn project_paths(svc: &Services) -> Vec<String> {
     let project = &svc.layout.project_dir;
     let mut paths: BTreeSet<String> = BTreeSet::new();
@@ -101,9 +191,6 @@ async fn project_paths(svc: &Services) -> Vec<String> {
         if let Ok(files) = svc.vcs.files_at(project, &head).await {
             paths.extend(files.into_keys());
         }
-    }
-    if let Ok(status) = svc.vcs.status(project).await {
-        paths.extend(status.entries.into_iter().map(|e| e.path));
     }
     if let Ok(primary) = svc.streams.ensure_primary().await {
         let stream = primary.id.value();
@@ -124,12 +211,12 @@ async fn project_paths(svc: &Services) -> Vec<String> {
             paths.extend(rows);
         }
     }
-    paths.into_iter().collect()
+    evidence(paths.into_iter().collect())
 }
 
 /// Turn on, before a start's first activation, each unswitched extension
 /// whose condition holds on this machine for the files the project has.
-pub(crate) async fn at_start(svc: &Services) -> Result<Vec<String>, DomainError> {
+pub(crate) async fn at_start(svc: &Arc<Services>) -> Result<Vec<String>, DomainError> {
     let project = svc.layout.project_dir.clone();
     let settings = svc.extension_catalog.settings(&project);
     let platform = enabled_when::host_platform();
@@ -152,49 +239,66 @@ pub(crate) async fn at_start(svc: &Services) -> Result<Vec<String>, DomainError>
                 .holds(platform, |set| paths.iter().any(|p| set.is_match(p)))
         })
         .collect();
-    turn_on(svc, &on).await?;
-    Ok(on.into_iter().map(|u| u.name).collect())
+    Ok(turn_on(svc, on).await)
 }
 
-/// Write each one's switch on, at the local level, in one logged change, and
-/// tell the person about those a condition turned on.
-async fn turn_on(svc: &Services, on: &[Unswitched]) -> Result<(), DomainError> {
-    if on.is_empty() {
-        return Ok(());
-    }
-    let changes = on
-        .iter()
-        .map(|u| {
-            (
+/// Write each one's switch on, at the local level, logged; deploy one that
+/// runs from a source and has no deployment (as Enable does); and tell the
+/// person about those the project's files decided. One that can't be turned
+/// on is logged and leaves the others. Returns the names turned on.
+async fn turn_on(svc: &Arc<Services>, on: Vec<Unswitched>) -> Vec<String> {
+    let mut turned = Vec::new();
+    for u in on {
+        let written = crate::commands::settings_commands::write_logged(
+            svc,
+            &oxplow_domain::Actor::System,
+            vec![(
                 format!("oxplow.extensions.{}.enabled", u.name),
                 Some(serde_json::json!(true)),
-            )
-        })
-        .collect();
-    let definitions = on
-        .iter()
-        .map(|u| oxplow_config::core_settings::extension_definition(&u.name))
-        .collect();
-    crate::commands::settings_commands::write_logged(
-        svc,
-        &oxplow_domain::Actor::System,
-        changes,
-        oxplow_config::settings::Level::Local,
-        definitions,
-    )
-    .map_err(|e| DomainError::Storage(e.to_string()))?;
-    svc.reload_config_from_disk()
-        .map_err(|e| DomainError::Storage(e.to_string()))?;
+            )],
+            oxplow_config::settings::Level::Local,
+            vec![oxplow_config::core_settings::extension_definition(&u.name)],
+        );
+        if let Err(error) = written {
+            tracing::warn!(%error, extension = %u.name, "turning an extension on by its enabled_when failed");
+            continue;
+        }
+        turned.push(u);
+    }
+    if turned.is_empty() {
+        return Vec::new();
+    }
+    if let Err(error) = svc.reload_config_from_disk() {
+        tracing::warn!(%error, "reloading the config after turning extensions on failed");
+    }
     tracing::info!(
-        extensions = %on.iter().map(|u| u.name.as_str()).collect::<Vec<_>>().join(", "),
+        extensions = %turned.iter().map(|u| u.name.as_str()).collect::<Vec<_>>().join(", "),
         "turned on by their enabled_when"
     );
+    let settings = svc.extension_catalog.settings(&svc.layout.project_dir);
+    for u in &turned {
+        let undeployed = crate::bundled_extensions::shipped(&u.name, &settings).is_none()
+            && !svc.extension_catalog.live().contains_key(&u.name);
+        if undeployed {
+            if let Err(error) =
+                crate::extension::extension_deploy::deploy(svc, &u.name, false).await
+            {
+                tracing::warn!(%error, extension = %u.name, "deploying an extension that turned itself on failed");
+            }
+        }
+    }
     // The person is told what the project's files decided: what is on
     // unless turned off, and what the machine's OS decides, are no news.
-    let told: Vec<&Unswitched> = on.iter().filter(|u| u.when.needs_files()).collect();
-    if told.is_empty() {
-        return Ok(());
+    let told: Vec<&Unswitched> = turned.iter().filter(|u| u.when.needs_files()).collect();
+    if !told.is_empty() {
+        if let Err(error) = tell(svc, &told).await {
+            tracing::warn!(%error, "telling the person what turned itself on failed");
+        }
     }
+    turned.into_iter().map(|u| u.name).collect()
+}
+
+async fn tell(svc: &Services, told: &[&Unswitched]) -> Result<(), DomainError> {
     let Some(thread) = svc
         .db
         .read(|c| {
@@ -280,8 +384,12 @@ impl AsyncEventConsumer for AutoEnable {
             .db
             .read(move |c| {
                 let mut st = c
+                    // The take's files still in the stream's tree: one written
+                    // and gone since is no evidence.
                     .prepare(
-                        "SELECT path FROM file_snapshot WHERE snapshot_id = ?1 AND storage <> 'deleted'",
+                        "SELECT f.path FROM file_snapshot f
+                           JOIN stream_file t ON t.stream_id = f.stream_id AND t.path = f.path AND t.present
+                          WHERE f.snapshot_id = ?1 AND f.storage <> 'deleted'",
                     )
                     .map_err(oxplow_db::map_sql_err)?;
                 let rows = st
@@ -291,6 +399,7 @@ impl AsyncEventConsumer for AutoEnable {
                     .map_err(oxplow_db::map_sql_err)
             })
             .await?;
+        let paths = evidence(paths);
         let on: Vec<Unswitched> = candidates
             .into_iter()
             .filter(|u| {
@@ -301,8 +410,9 @@ impl AsyncEventConsumer for AutoEnable {
         if on.is_empty() {
             return Ok(());
         }
-        turn_on(&svc, &on).await?;
-        svc.extension_activation.request();
+        if !turn_on(&svc, on).await.is_empty() {
+            svc.extension_activation.request();
+        }
         Ok(())
     }
 }
@@ -372,6 +482,41 @@ mod tests {
             None,
             "the person's switch stays"
         );
+    }
+
+    /// Evidence is what the project has now, and is its own: a file a take
+    /// recorded but that is gone since (an old take read late), and a file
+    /// in a folder a shipped extension marks generated (`node_modules`,
+    /// though the TypeScript pack is off), turn nothing on.
+    #[tokio::test]
+    async fn a_gone_file_or_tool_output_is_no_evidence() {
+        let f = crate::thread_checkpoint::tests::with_baseline().await;
+        let svc = &f.svc;
+        let root = svc.layout.project_dir.clone();
+        extension(&root, "foos", "{ files: ['**/*.foo'] }");
+        let stream = svc.streams.list_streams().await.unwrap()[0].id;
+        let capture = svc.snapshot_captures.get(&stream).unwrap();
+        let take = || async {
+            capture.enqueue_startup_diff().await.unwrap();
+            capture
+                .request_snapshot(oxplow_domain::snapshot::SnapshotTrigger::Manual)
+                .await
+                .unwrap();
+        };
+        write(&root, "scratch/x.foo", "x");
+        take().await;
+        std::fs::remove_file(root.join("scratch/x.foo")).unwrap();
+        take().await;
+        write(&root, "web/node_modules/dep/vendored.foo", "x");
+        take().await;
+        // Registered now: it reads those takes as an upgrade would.
+        register(svc);
+        assert!(
+            svc.event_pump
+                .settle(&[AUTO_ENABLE], Duration::from_secs(5))
+                .await
+        );
+        assert_eq!(local_switch(&root, "foos"), None);
     }
 
     /// A tool that reads a project oxplow hasn't started in counts what is

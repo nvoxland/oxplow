@@ -83,6 +83,8 @@ pub(crate) fn parse(value: &Value) -> Result<EnabledWhen, String> {
     for glob in &files {
         let g = globset::GlobBuilder::new(glob)
             .literal_separator(true)
+            // `MAIN.PY` is a Python file too.
+            .case_insensitive(true)
             .build()
             .map_err(|e| format!("`{glob}` isn't a valid glob: {e}"))?;
         set.add(g);

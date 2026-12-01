@@ -21,20 +21,34 @@ Keys combine with AND, list items with OR; a map names at least one key.
 An extension that no settings level switches (`ExtensionSettings::is_switched`:
 an explicit `oxplow.extensions.<name>.enabled`, true or false, at local,
 project or global) and whose condition holds is turned on by writing its
-switch `true` at the **local** level (per machine), as one logged, undoable
-change (`settings_commands::write_logged`, actor System). A switch set either
-way is the person's and is never overridden, so turning one off sticks.
+switch `true` at the **local** level (per machine), each a logged change
+(`settings_commands::write_logged`, actor System: a `config.changed` event,
+no undo); one that runs from a source and has no deployment is deployed, as
+Enable does. One that can't be written (an invalid name) is logged and leaves
+the others. A switch set either way is the person's and is never overridden,
+so turning one off sticks (unsetting it lets detection decide again).
 `extension/auto_enable.rs` runs:
 
 - at the start of `ExtensionActivation::initialize`, before the first
-  activation, so before the first watch and sweep. Files come from git (HEAD's
-  files and status) and the primary stream's `stream_file` tree from the last
-  session.
+  activation, so before the first watch and sweep. Files come from git's HEAD
+  and the primary stream's `stream_file` tree from the last session (no full
+  status: it is on the boot path).
 - on each `snapshot.taken` (pump consumer `extension.auto_enable`, in
-  `CORE_CONSUMERS`): the take's files against the `files:` globs of extensions
-  still off and unswitched; it then requests an activation.
+  `CORE_CONSUMERS`; V102 starts its checkpoint at the log's head, so an
+  upgrade doesn't read old takes as new): the take's files still present in
+  the stream's tree against the `files:` globs of extensions still off and
+  unswitched; it then requests an activation.
 
-For a condition other than `always`, an Alerts notice tells the person (nudge
+Evidence is the project's own files: a path any shipped extension marks
+`generated` (`node_modules`, `.venv`, `target/`), on or off, is a tool's
+output and turns nothing on. Globs match regardless of case. Switches are
+per project, so a worktree stream's first `.go` file turns the Go pack on for
+the whole project. `oxplow-dev` reads a project without starting it through
+`auto_enable::on_or_turning_on` (task commands, the deploy list) and
+`turning_on_at_start` (`extension status`, which also switches every other
+shipped extension off in its throwaway).
+
+For a `files:` condition, an Alerts notice tells the person (nudge
 kind `oxplow/extension-turned-on`, audience person, on the project's first
 thread): "Turned on [name](oxplow:oxplow/extension?name=name): why. Turn it off
 on its page if this project doesn't want it." Alerts offers **Turn off**

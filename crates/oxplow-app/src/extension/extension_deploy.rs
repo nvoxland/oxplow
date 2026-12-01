@@ -1618,14 +1618,16 @@ pub async fn next_boot(
 ) -> Result<NextBoot, String> {
     let settings = oxplow_config::extension_settings(project);
     let mut names: Vec<String> = settings.enabled();
+    // And what the start turns on by itself (`enabled_when`).
+    names.extend(crate::extension::auto_enable::turning_on_at_start(project, &settings).await);
     for b in crate::bundled_extensions::BUNDLED
         .iter()
         .filter(|b| b.required)
     {
-        if !names.iter().any(|n| n == b.name) {
-            names.push(b.name.to_string());
-        }
+        names.push(b.name.to_string());
     }
+    let mut seen = std::collections::BTreeSet::new();
+    names.retain(|n| seen.insert(n.clone()));
     let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
     let root = dir.path().to_path_buf();
     crate::vcs::GitProvider::default()
@@ -1639,9 +1641,14 @@ pub async fn next_boot(
         .collect();
     let mut config = serde_json::json!({ "oxplow.extensionSources": sources });
     for name in &names {
-        config[format!("oxplow.extensions.{name}.enabled")] = serde_json::json!(
-            settings.is_enabled(name) || crate::bundled_extensions::is_required(name)
-        );
+        config[format!("oxplow.extensions.{name}.enabled")] = serde_json::json!(true);
+    }
+    // Every other shipped one off, as the project has it: the throwaway's own
+    // start, over an empty repository, would turn on what it alone meets.
+    for b in crate::bundled_extensions::BUNDLED {
+        if !names.iter().any(|n| n == b.name) {
+            config[format!("oxplow.extensions.{}.enabled", b.name)] = serde_json::json!(false);
+        }
     }
     std::fs::create_dir_all(root.join(".oxplow")).map_err(|e| e.to_string())?;
     let yaml = serde_yaml::to_string(&config).map_err(|e| e.to_string())?;
@@ -3585,6 +3592,11 @@ mod tests {
             .unwrap()
             .1;
         assert!(runs.contains(&hash) && !runs.contains("changed"), "{runs}");
+        // What the start turns on by itself is listed (oxtask, `always`);
+        // a pack whose files the project hasn't, isn't.
+        let listed: Vec<&str> = next.runs.iter().map(|(n, _)| n.as_str()).collect();
+        assert!(listed.contains(&"oxtask"), "{listed:?}");
+        assert!(!listed.contains(&"oxplow-go"), "{listed:?}");
         // The project itself was only read.
         assert!(!project.join(".oxplow/local.sqlite").exists());
     }
