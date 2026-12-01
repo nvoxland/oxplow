@@ -31,6 +31,19 @@ pub(crate) struct Unswitched {
     pub when: EnabledWhen,
 }
 
+/// Whether the shipped extension `name` is on here, or turns on at this
+/// project's next start without asking anything of its files: switched on,
+/// or unswitched with a condition this machine meets alone (`always`, a
+/// platform). For a tool that reads a project oxplow hasn't started in.
+pub fn on_or_turning_on(settings: &oxplow_config::ExtensionSettings, name: &str) -> bool {
+    if settings.is_switched(name) {
+        return settings.is_enabled(name);
+    }
+    bundled_condition(name).is_some_and(|when| {
+        !when.needs_files() && when.holds(enabled_when::host_platform(), |_| false)
+    })
+}
+
 /// When the shipped extension `name` turns itself on, from its manifest.
 pub(crate) fn bundled_condition(name: &str) -> Option<EnabledWhen> {
     let text = crate::bundled_extensions::find(name)?.file("extension.yaml")?;
@@ -359,6 +372,18 @@ mod tests {
             None,
             "the person's switch stays"
         );
+    }
+
+    /// A tool that reads a project oxplow hasn't started in counts what is
+    /// `always` as on, and the person's switch either way as it says.
+    #[test]
+    fn what_turns_on_without_files_counts_as_on_before_a_start() {
+        let none = oxplow_config::ExtensionSettings::default();
+        assert!(on_or_turning_on(&none, "oxtask"));
+        assert!(!on_or_turning_on(&none, "oxplow-rust"), "needs its files");
+        let mut off = oxplow_config::ExtensionSettings::default();
+        off.switches.insert("oxtask".into(), false);
+        assert!(!on_or_turning_on(&off, "oxtask"));
     }
 
     /// A take that brings the first file a condition names turns that

@@ -78,7 +78,8 @@ async fn run(mut args: Vec<String>, env_thread: Option<String>) -> Result<String
     match args.first().map(String::as_str) {
         Some("task") => {
             // The tasks are oxtask's file's.
-            if !oxplow_config::extension_settings(&project).is_enabled("oxtask") {
+            let settings = oxplow_config::extension_settings(&project);
+            if !oxplow_app::extension::auto_enable::on_or_turning_on(&settings, "oxtask") {
                 return Err(
                     "there is no task tracker to reach: the oxtask extension is off in this \
                      project (turn it on in Settings → Extensions)"
@@ -140,6 +141,16 @@ async fn deploy_from_outside(project: &Path, name: Option<&String>) -> Result<St
                 .map(|b| b.name.to_string())
                 .collect();
             names.extend(settings.enabled());
+            // And what turns itself on at the next start without asking of
+            // the project's files (`enabled_when`): it runs then.
+            names.extend(
+                oxplow_app::bundled_extensions::BUNDLED
+                    .iter()
+                    .filter(|b| {
+                        oxplow_app::extension::auto_enable::on_or_turning_on(&settings, b.name)
+                    })
+                    .map(|b| b.name.to_string()),
+            );
             let mut seen = std::collections::BTreeSet::new();
             names.retain(|n| {
                 seen.insert(n.clone())
