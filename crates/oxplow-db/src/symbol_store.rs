@@ -791,6 +791,16 @@ mod tests {
                 "{sql} builds an index:\n{}",
                 plan.join("\n")
             );
+            // A function's symbol is found from its fact by uri, never by
+            // reading the stream's whole tree per fact.
+            if sql.contains("v_function") {
+                assert!(
+                    plan.iter().any(|l| l.contains("code_def_by_uri (uri=?)"))
+                        && !plan.iter().any(|l| l.contains("PRIMARY KEY (stream_id=?)")),
+                    "{sql}:\n{}",
+                    plan.join("\n")
+                );
+            }
             // A crate root is found by its name, not by walking the
             // stream's files in path order.
             if sql.contains("v_code_relation") {
