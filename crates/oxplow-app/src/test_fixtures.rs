@@ -111,6 +111,26 @@ pub fn init_git_repo(dir: &Path) {
         .unwrap();
 }
 
+/// A worktree stream `id` whose checkout is `path` (a row only: no
+/// worktree is made, no capture registered).
+pub async fn add_worktree_stream(svc: &crate::Services, id: i64, path: &Path) {
+    let path = path.to_string_lossy().to_string();
+    svc.db
+        .transaction(move |tx| {
+            tx.execute(
+                "INSERT INTO streams (id, kind, title, branch, branch_ref, branch_source,
+                                      worktree_path, created_at, updated_at)
+                 VALUES (?1, 'worktree', 'w', 'w', 'refs/heads/w', 'main', ?2,
+                         '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')",
+                rusqlite::params![id, path],
+            )
+            .map(|_| ())
+            .map_err(oxplow_db::map_sql_err)
+        })
+        .await
+        .unwrap();
+}
+
 /// Stage everything in `dir` and commit it on HEAD; the new sha.
 pub fn commit_all(dir: &Path, message: &str) -> String {
     let repo = git2::Repository::open(dir).unwrap();

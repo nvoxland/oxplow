@@ -20,7 +20,10 @@ use crate::database::{string_to_ts, ts_to_string};
 use crate::event_log_store::append_tx;
 use crate::page_ref_projections::finding_edges;
 use crate::snapshot_tree::{identities, manifest_hash, ContentHasher, SnapshotTree, TreeEntry};
-use oxplow_domain::events::schema::{SnapshotTaken, SnapshotTakenV3, VcsHeadMoved, VcsHeadMovedV3};
+use oxplow_domain::events::schema::{
+    SnapshotTaken, SnapshotTakenV3, StreamHeadTreeChanged, StreamHeadTreeChangedV1, VcsHeadMoved,
+    VcsHeadMovedV3,
+};
 use oxplow_domain::events::{Anchors, Envelope};
 use oxplow_domain::snapshot::SnapshotTrigger;
 use oxplow_domain::uri::build::{commit_uri, snapshot_uri, stream_uri};
@@ -915,16 +918,25 @@ pub struct LatestStat {
     pub content_hash: Option<String>,
 }
 
+/// A path of a stream's HEAD part and the git object HEAD has there with
+/// its content hash (when known), or `None` for a path HEAD no longer has
+/// ([`SqliteSnapshotStore::set_head_tree`]).
+pub type HeadChange = (String, Option<(String, Option<String>)>);
+
 /// Paths bound per statement by [`SqliteSnapshotStore::latest_stat_for_paths`]
 /// (SQLite's variable limit is 999 in old builds, 32766 in new).
 const LATEST_STAT_BIND_CHUNK: usize = 500;
 
-/// The latest row of each path, for one stream (`?1`): read from
-/// `file_snapshot_latest`, the log's own projection (V97), so the cost
-/// follows the paths asked for, not the history. Seeks its primary key.
-const LATEST_STAT_SELECT: &str =
-    "SELECT s.path, s.blob_hash, s.size_bytes, s.mtime_ms, s.storage, s.content_hash
-     FROM file_snapshot_latest s WHERE s.stream_id = ?1";
+/// Each path's file in one stream (`?1`), read from `stream_file` so the
+/// cost follows the paths asked for, not the history: the log's latest row
+/// of the path, else the object its HEAD has there (a worktree stream
+/// records only what changed in it). Seeks the primary key.
+const LATEST_STAT_SELECT: &str = "SELECT s.path,
+            CASE WHEN s.file_snapshot_id IS NOT NULL THEN s.blob_hash ELSE s.head_oid END,
+            coalesce(s.size_bytes, 0), s.mtime_ms,
+            CASE WHEN s.file_snapshot_id IS NOT NULL THEN s.storage ELSE 'git' END,
+            CASE WHEN s.file_snapshot_id IS NOT NULL THEN s.content_hash ELSE s.head_content_hash END
+     FROM stream_file s WHERE s.stream_id = ?1";
 
 /// `?1` the stream, `?2..` the `n` paths.
 fn latest_stat_for_paths_sql(n: usize) -> String {
@@ -936,9 +948,9 @@ fn latest_stat_for_paths_sql(n: usize) -> String {
 }
 
 /// `?1` the stream, `?2` the first path, `?3` the first path past the range.
-const LATEST_STAT_UNDER_SQL: &str =
-    "SELECT s.path, s.blob_hash, s.size_bytes, s.mtime_ms, s.storage, s.content_hash
-     FROM file_snapshot_latest s WHERE s.stream_id = ?1 AND s.path >= ?2 AND s.path < ?3";
+fn latest_stat_under_sql() -> String {
+    format!("{LATEST_STAT_SELECT} AND s.path >= ?2 AND s.path < ?3")
+}
 
 /// A [`LatestStat`] row, as the lookups above select it.
 fn latest_stat_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<(String, LatestStat)> {
@@ -1325,10 +1337,32 @@ fn record_take_tx(
                 .flatten(),
             None => None,
         };
+        // A tombstone of a file the stream has from its HEAD part changes
+        // its current tree, though not its log's (a worktree's log never
+        // had the file).
+        let deletes_head_file = {
+            let mut st = tx
+                .prepare_cached(
+                    "SELECT EXISTS (SELECT 1 FROM stream_file
+                                     WHERE stream_id = ?1 AND path = ?2 AND head_oid IS NOT NULL)",
+                )
+                .map_err(map_sql_err)?;
+            let mut found = false;
+            for row in rows.iter().filter(|r| r.storage.is_deleted()) {
+                if st
+                    .query_row(params![take.stream_id.value(), row.path], |r| r.get(0))
+                    .map_err(map_sql_err)?
+                {
+                    found = true;
+                    break;
+                }
+            }
+            found
+        };
         match parent {
             // Same files as the parent (e.g. a change and its revert
             // landing in one take): no new snapshot. Its rows go with it.
-            Some(p) if parent_hash.as_deref() == Some(hash.as_str()) => {
+            Some(p) if parent_hash.as_deref() == Some(hash.as_str()) && !deletes_head_file => {
                 tx.execute("DELETE FROM snapshot WHERE id = ?1", params![sid])
                     .map_err(map_sql_err)?;
                 (p, true, 0)
@@ -2201,6 +2235,16 @@ impl SqliteSnapshotStore {
                     params![json],
                 )
                 .map_err(crate::database::map_sql_err)?;
+                // A HEAD part written before its object could be hashed.
+                tx.execute(
+                    "WITH m(oid, hash) AS MATERIALIZED (SELECT key, value FROM json_each(?1))
+                     UPDATE stream_file SET head_content_hash = m.hash
+                       FROM m
+                      WHERE stream_file.head_content_hash IS NULL
+                        AND stream_file.head_oid = m.oid",
+                    params![json],
+                )
+                .map_err(crate::database::map_sql_err)?;
                 Ok(())
             })
             .await
@@ -2451,10 +2495,158 @@ impl SqliteSnapshotStore {
         let (low, high) = (format!("{dir}/"), format!("{dir}0"));
         self.db
             .call(move |conn| {
-                let mut stmt = conn.prepare_cached(LATEST_STAT_UNDER_SQL)?;
+                let mut stmt = conn.prepare_cached(&latest_stat_under_sql())?;
                 let rows =
                     stmt.query_map(params![stream_id.value(), low, high], latest_stat_row)?;
                 rows.collect::<rusqlite::Result<std::collections::HashMap<_, _>>>()
+            })
+            .await
+    }
+
+    /// The commit `stream`'s HEAD part is from; `None` when it has none.
+    pub async fn head_commit(&self, stream: StreamId) -> Result<Option<String>, DomainError> {
+        self.db
+            .read(move |tx| {
+                tx.query_row(
+                    "SELECT commit_oid FROM stream_file_head WHERE stream_id = ?1",
+                    [stream.value()],
+                    |r| r.get(0),
+                )
+                .optional()
+                .map_err(crate::database::map_sql_err)
+            })
+            .await
+    }
+
+    /// The commit `stream`'s HEAD part is from, and its files (path to git
+    /// object). `None` when it has none (the primary stream, whose log
+    /// holds every file; a worktree not yet reconciled).
+    pub async fn head_tree(
+        &self,
+        stream: StreamId,
+    ) -> Result<Option<(String, std::collections::HashMap<String, String>)>, DomainError> {
+        self.db
+            .read(move |tx| {
+                let commit: Option<String> = tx
+                    .query_row(
+                        "SELECT commit_oid FROM stream_file_head WHERE stream_id = ?1",
+                        [stream.value()],
+                        |r| r.get(0),
+                    )
+                    .optional()
+                    .map_err(crate::database::map_sql_err)?;
+                let Some(commit) = commit else {
+                    return Ok(None);
+                };
+                let mut st = tx
+                    .prepare_cached(
+                        "SELECT path, head_oid FROM stream_file
+                          WHERE stream_id = ?1 AND head_oid IS NOT NULL",
+                    )
+                    .map_err(crate::database::map_sql_err)?;
+                let files = st
+                    .query_map([stream.value()], |r| Ok((r.get(0)?, r.get(1)?)))
+                    .and_then(|rows| rows.collect())
+                    .map_err(crate::database::map_sql_err)?;
+                Ok(Some((commit, files)))
+            })
+            .await
+    }
+
+    /// Move `stream`'s HEAD part to `commit`: each change is a path and the
+    /// object HEAD now has there with its content hash, or `None` for a path
+    /// HEAD no longer has; paths not named keep theirs. Logs
+    /// `stream.head_tree_changed` when a path moved, in the same
+    /// transaction.
+    pub async fn set_head_tree(
+        &self,
+        stream: StreamId,
+        commit: String,
+        changes: Vec<HeadChange>,
+    ) -> Result<(), DomainError> {
+        let now = ts_to_string(Timestamp::now());
+        let vocabulary = self.vocabulary.clone();
+        self.db
+            .transaction(move |tx| {
+                let mut set = tx
+                    .prepare_cached(
+                        "INSERT INTO stream_file (stream_id, path, name, head_oid, head_content_hash)
+                         VALUES (?1, ?2, substr(?2, length(rtrim(?2, replace(?2, '/', ''))) + 1), ?3, ?4)
+                         ON CONFLICT (stream_id, path) DO UPDATE SET
+                             head_oid = excluded.head_oid,
+                             head_content_hash = excluded.head_content_hash",
+                    )
+                    .map_err(crate::database::map_sql_err)?;
+                let mut unset = tx
+                    .prepare_cached(
+                        "UPDATE stream_file SET head_oid = NULL, head_content_hash = NULL
+                          WHERE stream_id = ?1 AND path = ?2",
+                    )
+                    .map_err(crate::database::map_sql_err)?;
+                for (path, object) in &changes {
+                    match object {
+                        Some((oid, hash)) => set.execute(params![stream.value(), path, oid, hash]),
+                        None => unset.execute(params![stream.value(), path]),
+                    }
+                    .map_err(crate::database::map_sql_err)?;
+                }
+                tx.execute(
+                    "DELETE FROM stream_file
+                      WHERE stream_id = ?1 AND file_snapshot_id IS NULL AND head_oid IS NULL",
+                    [stream.value()],
+                )
+                .map_err(crate::database::map_sql_err)?;
+                tx.execute(
+                    "INSERT INTO stream_file_head (stream_id, commit_oid, updated_at) VALUES (?1, ?2, ?3)
+                     ON CONFLICT (stream_id) DO UPDATE SET
+                         commit_oid = excluded.commit_oid, updated_at = excluded.updated_at",
+                    params![stream.value(), commit, now],
+                )
+                .map_err(crate::database::map_sql_err)?;
+                if !changes.is_empty() {
+                    let env = Envelope::typed::<StreamHeadTreeChanged>(
+                        "system:tree-head",
+                        &StreamHeadTreeChangedV1 {
+                            stream: stream.to_string(),
+                            commit: commit.clone(),
+                            changed: changes.len() as u32,
+                        },
+                    )
+                    .with_anchors(Anchors {
+                        stream_id: Some(stream),
+                        ..Anchors::default()
+                    })
+                    .with_subject(vec![stream_uri(stream)]);
+                    append_tx(tx, &vocabulary.current(), &env)?;
+                }
+                Ok(())
+            })
+            .await
+    }
+
+    /// Drop `stream`'s HEAD part (archived, or no commit): its tree is what
+    /// it recorded.
+    pub async fn clear_head_tree(&self, stream: StreamId) -> Result<(), DomainError> {
+        self.db
+            .transaction(move |tx| {
+                tx.execute(
+                    "UPDATE stream_file SET head_oid = NULL, head_content_hash = NULL
+                      WHERE stream_id = ?1 AND head_oid IS NOT NULL",
+                    [stream.value()],
+                )
+                .map_err(crate::database::map_sql_err)?;
+                tx.execute(
+                    "DELETE FROM stream_file
+                      WHERE stream_id = ?1 AND file_snapshot_id IS NULL AND head_oid IS NULL",
+                    [stream.value()],
+                )
+                .map_err(crate::database::map_sql_err)?;
+                tx.execute(
+                    "DELETE FROM stream_file_head WHERE stream_id = ?1",
+                    [stream.value()],
+                )
+                .map_err(crate::database::map_sql_err)?;
+                Ok(())
             })
             .await
     }
@@ -2507,7 +2699,7 @@ impl SqliteSnapshotStore {
                     "SELECT blob_hash FROM file_snapshot
                       WHERE blob_hash IS NOT NULL AND captured_at >= ?1
                      UNION
-                     SELECT blob_hash FROM file_snapshot_latest
+                     SELECT blob_hash FROM stream_file
                       WHERE blob_hash IS NOT NULL",
                 )?;
                 let rows = stmt.query_map(params![cutoff_str], |row| row.get::<_, String>(0))?;
@@ -3205,7 +3397,7 @@ mod tests {
         String,
     );
 
-    /// The log's latest row per (stream, path), as `file_snapshot_latest` must hold
+    /// The log's latest row per (stream, path), as `stream_file`'s snapshot part must hold
     /// it: `(stream, path, storage, content hash, blob, row id)`, sorted.
     fn log_latest(db: &Database) -> Vec<LatestRow> {
         let conn = db.conn().unwrap();
@@ -3246,7 +3438,7 @@ mod tests {
                 "SELECT stream_id, path, storage, content_hash, blob_hash, file_snapshot_id,
                         name || ':' || size_bytes || ':' || coalesce(mtime_ms, '-')
                           || ':' || coalesce(snapshot_id, '-')
-                 FROM file_snapshot_latest ORDER BY 1, 2",
+                 FROM stream_file WHERE file_snapshot_id IS NOT NULL ORDER BY 1, 2",
             )
             .unwrap();
         stmt.query_map([], |r| {
@@ -3265,7 +3457,7 @@ mod tests {
         .collect()
     }
 
-    /// `file_snapshot_latest` is the log's latest row per (stream, path) whatever
+    /// `stream_file`'s snapshot part is the log's latest row per (stream, path) whatever
     /// writes the log — a take, a capture, a raw insert, a tombstone, a
     /// git row's content hash filled in later, a row deleted — because the
     /// log's own triggers keep it, so no writer can leave it behind.
@@ -3335,6 +3527,109 @@ mod tests {
         );
     }
 
+    /// A worktree stream's HEAD part is its file where it recorded nothing:
+    /// a snapshot row (a take, a tombstone) is the file over it, and the
+    /// HEAD part is the file again when that row goes. A HEAD that drops a
+    /// path drops it from the tree; a recorded path stays.
+    #[tokio::test]
+    async fn a_streams_head_part_is_its_file_where_it_recorded_nothing() {
+        let db = Database::in_memory();
+        seed_typed(&db, &[seed(1, 2, "a.rs", "oxplow", Some("x"), Some("x"))]).await;
+        let store = SqliteSnapshotStore::new(db.clone());
+        let s = StreamId::new(2);
+        let obj = |oid: &str, h: &str| Some((oid.to_string(), Some(h.to_string())));
+        store
+            .set_head_tree(
+                s,
+                "c1".into(),
+                vec![
+                    ("a.rs".into(), obj("o1", "h1")),
+                    ("b.rs".into(), obj("o2", "h2")),
+                    ("dir/c.rs".into(), obj("o3", "h3")),
+                ],
+            )
+            .await
+            .unwrap();
+        let (commit, files) = store.head_tree(s).await.unwrap().unwrap();
+        assert_eq!(commit, "c1");
+        assert_eq!(files.len(), 3);
+        assert_eq!(files["b.rs"], "o2");
+        let current = |db: Database| async move {
+            let conn = db.conn().unwrap();
+            let mut st = conn
+                .prepare("SELECT path, current_hash FROM stream_file WHERE stream_id = 2 AND present ORDER BY path")
+                .unwrap();
+            st.query_map([], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?))
+            })
+            .unwrap()
+            .map(Result::unwrap)
+            .collect::<Vec<_>>()
+        };
+        let pair = |p: &str, h: &str| (p.to_string(), Some(h.to_string()));
+        assert_eq!(
+            current(db.clone()).await,
+            vec![
+                pair("a.rs", "x"),
+                pair("b.rs", "h2"),
+                pair("dir/c.rs", "h3")
+            ],
+            "the recorded a.rs over HEAD's"
+        );
+        let stat = store.latest_stat_per_path(s).await.unwrap();
+        assert_eq!(stat["b.rs"].storage, SnapshotStorage::Git);
+        assert_eq!(stat["b.rs"].blob_hash.as_deref(), Some("o2"));
+        assert_eq!(stat["b.rs"].content_hash.as_deref(), Some("h2"));
+        assert_eq!(stat["a.rs"].content_hash.as_deref(), Some("x"));
+        // A tombstone hides HEAD's file; its row gone, HEAD's is back.
+        seed_typed(&db, &[seed(2, 2, "b.rs", "deleted", None, None)]).await;
+        assert_eq!(
+            current(db.clone()).await,
+            vec![pair("a.rs", "x"), pair("dir/c.rs", "h3")]
+        );
+        db.conn()
+            .unwrap()
+            .execute("DELETE FROM file_snapshot WHERE path = 'b.rs'", [])
+            .unwrap();
+        assert_eq!(
+            current(db.clone()).await,
+            vec![
+                pair("a.rs", "x"),
+                pair("b.rs", "h2"),
+                pair("dir/c.rs", "h3")
+            ]
+        );
+        // A new HEAD without a.rs and dir/c.rs: a.rs stays (recorded).
+        store
+            .set_head_tree(
+                s,
+                "c2".into(),
+                vec![("a.rs".into(), None), ("dir/c.rs".into(), None)],
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            current(db.clone()).await,
+            vec![pair("a.rs", "x"), pair("b.rs", "h2")]
+        );
+        let (commit, files) = store.head_tree(s).await.unwrap().unwrap();
+        assert_eq!((commit.as_str(), files.len()), ("c2", 1));
+        // Cleared: what the stream recorded, and nothing else.
+        store.clear_head_tree(s).await.unwrap();
+        assert!(store.head_tree(s).await.unwrap().is_none());
+        assert_eq!(current(db.clone()).await, vec![pair("a.rs", "x")]);
+        let rows: i64 = db
+            .conn()
+            .unwrap()
+            .query_row(
+                "SELECT count(*) FROM stream_file WHERE stream_id = 2",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(rows, 1, "a row with neither part goes");
+    }
+
     /// The plan text of `sql` with `args`, one line per step.
     async fn plan(store: &SqliteSnapshotStore, sql: String, args: Vec<String>) -> Vec<String> {
         store
@@ -3380,7 +3675,7 @@ mod tests {
         assert_seeks(
             &plan(
                 &store,
-                LATEST_STAT_UNDER_SQL.to_string(),
+                latest_stat_under_sql(),
                 vec!["1".into(), "a/".into(), "a0".into()],
             )
             .await,
@@ -3839,6 +4134,70 @@ mod tests {
         assert_eq!(count(&db, "SELECT count(*) FROM git_blob_hash"), 3);
     }
 
+    /// A HEAD file whose object couldn't be hashed when its HEAD part was
+    /// written gets its hash when the object is hashed later, so it is in
+    /// the stream's tree as a version.
+    #[tokio::test]
+    async fn a_head_files_hash_found_later_reaches_its_tree_row() {
+        let db = Database::in_memory();
+        seed_stream(&db, 2);
+        let store = SqliteSnapshotStore::new(db.clone())
+            .with_content_hasher(std::sync::Arc::new(|oid: &str| Some(format!("h-{oid}"))));
+        store
+            .set_head_tree(
+                StreamId::new(2),
+                "c1".into(),
+                vec![("a.rs".into(), Some(("o1".into(), None)))],
+            )
+            .await
+            .unwrap();
+        store.git_content_hashes(vec!["o1".into()]).await.unwrap();
+        assert_eq!(
+            count(
+                &db,
+                "SELECT count(*) FROM stream_file WHERE path = 'a.rs' AND current_hash = 'h-o1'"
+            ),
+            1
+        );
+    }
+
+    /// Moving a HEAD part logs `stream.head_tree_changed` with it, in its
+    /// transaction; a commit that moves no file logs none.
+    #[tokio::test]
+    async fn moving_a_head_part_logs_what_moved() {
+        let db = Database::in_memory();
+        seed_stream(&db, 2);
+        let store = SqliteSnapshotStore::new(db.clone());
+        let s = StreamId::new(2);
+        store
+            .set_head_tree(
+                s,
+                "c1".into(),
+                vec![("a.rs".into(), Some(("o1".into(), Some("h1".into()))))],
+            )
+            .await
+            .unwrap();
+        assert_eq!(store.head_commit(s).await.unwrap().as_deref(), Some("c1"));
+        store.set_head_tree(s, "c2".into(), vec![]).await.unwrap();
+        assert_eq!(store.head_commit(s).await.unwrap().as_deref(), Some("c2"));
+        assert_eq!(
+            count(
+                &db,
+                "SELECT count(*) FROM event_log WHERE type = 'stream.head_tree_changed'
+                   AND json_extract(payload, '$.commit') = 'c1'
+                   AND json_extract(payload, '$.changed') = 1"
+            ),
+            1
+        );
+        assert_eq!(
+            count(
+                &db,
+                "SELECT count(*) FROM event_log WHERE type = 'stream.head_tree_changed'"
+            ),
+            1
+        );
+    }
+
     #[tokio::test]
     async fn a_failed_take_leaves_no_snapshot_rows_op_or_event() {
         let db = Database::in_memory();
@@ -3856,7 +4215,7 @@ mod tests {
         for table in [
             "snapshot",
             "file_snapshot",
-            "file_snapshot_latest",
+            "stream_file",
             "snapshot_op",
             "event_log",
         ] {

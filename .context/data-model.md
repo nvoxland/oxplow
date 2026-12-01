@@ -812,18 +812,23 @@ draft of this doc described a single `snapshot_entry` table with a
   content_hash`. Each points back at its `snapshot_id`. `storage` (V37)
   is the explicit class telling you where the bytes live and how to read
   `blob_hash` back — see "Storage classes" below.
-- **`file_snapshot_latest`** (V97) — the log's latest row per
-  `(stream_id, path)`, tombstones included: each stream's current tree
-  without reading its history (the live log's backfill: 0.17 s; reading a
-  stream's tree from the log instead took 225 ms and grew with history). A
+- **`stream_file`** (V99; V97's `file_snapshot_latest` before it) — each
+  stream's current tree, one row per `(stream_id, path)`, read without the
+  log's history (reading a stream's tree from the log took 225 ms and grew
+  with history). A row has two parts (see "A stream's current tree" below):
+  the **snapshot part**, the log's latest row of the path (tombstones
+  included), and the **HEAD part** (`head_oid`, `head_content_hash`), the
+  file as a worktree stream's HEAD has it. The snapshot part is a
   projection, never a second truth: triggers on `file_snapshot` keep it
   (insert: a newer row replaces; update: a git row's `content_hash` filled
-  in reaches it; delete: the path's row before it comes back), so every
-  writer reaches it. `name` is the last path segment (index
-  `(stream_id, name)`), `content_hash` falls back to an `oxplow` row's
-  address, and `(path, content_hash)` is indexed: a fact about current
-  code stored once per file version joins to it there. `v_tree_file` is
-  its live rows; a stream's whole current tree adds its base (below).
+  in reaches it; delete: the path's row before it comes back, or none), so
+  every writer reaches it. `content_hash` falls back to an `oxplow` row's
+  address and to a git row's object hash (`git_blob_hash`). Two stored
+  generated columns say what the stream has: `present` and `current_hash`
+  (the snapshot part when there is one, else the HEAD part). `name` is the
+  last path segment (index `(stream_id, name)`), and `(path, current_hash)`
+  is indexed: a fact about current code stored once per file version joins
+  there. `v_tree_file` is its present rows.
 - **`snapshot.tree_hash`** (V96) — whole-tree identity: the xxh3-128 of
   the sorted manifest `path \0 identity \n` of the reconstructed tree
   (`oxplow_db::snapshot_tree::manifest_hash`), set by every capture. Equal
@@ -1160,38 +1165,38 @@ A row for each would be its whole tree "added" to a request's change. When git's
 same second as its index), the bytes are compared with HEAD first. A file with a
 row, an offline edit and a new file record as anywhere else.
 
-**A stream's base** (V99, `SqliteTreeBaseStore`, `crates/oxplow-app/src/stream_base.rs`).
-A worktree's takes record only what changed in it, and worktrees of one repository
-are mostly the same code, so none stores its whole tree. A stream's current tree
-(`v_tree_file`) is three layers, the first that has a path deciding:
+**A stream's current tree** (V99, `stream_file`, `SqliteSnapshotStore::set_head_tree`,
+`crates/oxplow-app/src/stream_head.rs`). A worktree's log is sparse, so its current
+tree is its own rows over its HEAD's files, in the one table: the snapshot part of a
+row, when there is one, is the file (a tombstone: no file), else its HEAD part. HEAD
+never overrides what the worktree recorded, and the log stays as sparse as it was.
+The primary stream's log holds every file, so it has no HEAD part.
 
-1. its own snapshot rows (`file_snapshot_latest`; a tombstone hides the file);
-2. its HEAD's **difference** from its reference (`stream_base_file`: a file HEAD has
-   otherwise, or NULL for one it hasn't);
-3. the **reference tree** (`tree_ref`, `tree_ref_file`): one commit's files, flattened
-   and stored once, shared by every stream whose HEAD is near it.
+The `tree.head` consumer moves a worktree stream's HEAD part when its HEAD moves
+(`vcs.head.moved`), when a stream is made (`oxplow.stream.create`'s
+`command.executed`), on a take of a stream with none, and clears it when the stream is
+archived. Boot reconciles every stream before its sweeps, so a sweep compares with the
+current HEAD (a pull while oxplow was down records nothing it didn't change). A move
+writes only the paths whose object changed (`stream_file_head` holds the commit it is
+from) and logs `stream.head_tree_changed@1 { stream, commit, changed }` in the same
+transaction; the symbol collector parses the files it brings. Then the paths that
+moved are taken again (`head_moved`): a HEAD can move without the files changing
+(`git reset --soft`), so each records whatever on disk differs from the new HEAD. A
+path that is a symlink in the worktree is left out (a sweep never records one). A git object's content hash is in `git_blob_hash`, hashed once
+whichever stream asks (`SqliteSnapshotStore::git_content_hashes`), so a HEAD file
+joins what was parsed from the same bytes anywhere. A worktree with no commit has no
+HEAD part. Rows are a few dozen bytes per stream and path; what is stored once is the
+facts parsed from each file version (below), which is where the size was.
 
-`stream_base` holds each stream's HEAD commit and reference. A git object's content
-hash is in `git_blob_hash`, hashed once whichever stream asks
-(`SqliteSnapshotStore::git_content_hashes`), so a HEAD file joins what was parsed from
-the same bytes anywhere. The `tree.base` consumer reconciles a stream's base when its
-HEAD moves (`vcs.head.moved`) and on the first take of a stream with none; boot
-reconciles every live stream. It takes the reference with the smallest difference;
-when even that is more than a quarter of the tree (and more than 64 paths), the HEAD
-becomes a reference of its own. References no base is on are deleted. A changed base
-logs `stream.base_changed@1 { stream, commit, reference, difference }`; the symbol
-collector parses the files it brings. Measured here: worktrees differ from main by
-285 and 857 of 3,417 paths; one 1,577 commits behind by 3,764, so it gets its own
-reference. An archived stream, or a worktree with no commit, has no base.
-
-SQLite pushes a constant (`WHERE stream_id = ?`, `path = ?`) into the layered view's
-arms, but not a value from another row of the query. So a read joins the view (the
-stream's tree is built once per query), and a lookup per row reads the layers itself
-(`code_relation.sql`).
+Capture reads a path's file as its prior (`latest_stat_*`): the snapshot part, else
+the HEAD part as a `git` row. So a worktree deleting a file it never edited records a
+tombstone, and touching one without changing it records nothing. Such a tombstone
+changes the stream's tree but not its log's, so a take holding one is kept even when
+its log tree equals its parent's (`snapshot.tree_hash` is the log tree's).
 
 **A take costs what changed.** It reads the latest row of only the paths it
 looks at (`latest_stat_for_paths`), and a rescan of a directory only those under
-it (`latest_stat_under`), each a seek on `file_snapshot_latest`'s key. Only a
+it (`latest_stat_under`), each a seek on `stream_file`'s key. Only a
 stream's first sweep reads every path (`latest_stat_per_path`, one row per path
 since V97; over all history it took 15.8 s at 5 million rows).
 
@@ -1242,12 +1247,12 @@ version is what parsing one file's content gives, with no stream in it:
   `collected_certainty` (`external` by the pack's rule, else `unresolved`).
   Indexed by `file`.
 
-A stream's index is its current tree (`file_snapshot_latest`, above) joined
-to the versions on `(path, content_hash)`, for live (not archived) streams:
+A stream's index is its current tree (`stream_file`, above) joined
+to the versions on `(path, current_hash)`, for live (not archived) streams:
 `v_symbol` and `v_code_relation`, whose targets resolve when read against
 the reading stream's tree (`language-support.md` "Relations"). Every
 per-stream read seeks (`symbol_store` test `the_per_stream_reads_seek`;
-the crate-root lookup names `idx_file_snapshot_latest_name`, since without
+the crate-root lookup names `stream_file_by_name`, since without
 statistics SQLite would walk the stream's key in path order). Old versions
 go when no live tree names them (`prune`): after each snapshot's
 collection for its changed paths, on `stream.archived`, and after a

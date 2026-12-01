@@ -185,7 +185,7 @@ impl EventSchemaRegistry {
         r.register::<RefDrifted>().expect("core type registers");
         r.register::<ThreadClosed>().expect("core type registers");
         r.register::<StreamArchived>().expect("core type registers");
-        r.register::<StreamBaseChanged>()
+        r.register::<StreamHeadTreeChanged>()
             .expect("core type registers");
         r.register::<ChangeAnalyzed>().expect("core type registers");
         r.register::<CodeDiagnosticsChanged>()
@@ -922,29 +922,27 @@ impl EventType for SnapshotTaken {
     type Payload = SnapshotTakenV3;
 }
 
-/// `stream.base_changed@1`: a stream's base — its HEAD commit's tree, as
-/// a difference from a shared reference tree — was set or moved, so its
-/// current tree (`v_tree_file`) changed in the files it never changed
-/// itself. What follows a stream's current files (the symbol index) reads
-/// them again.
+/// `stream.head_tree_changed@1`: a worktree stream's HEAD part — the files
+/// as its HEAD commit has them, under what the stream recorded itself — was
+/// set or moved, so its current tree (`v_tree_file`) changed in files it
+/// never changed itself. What follows a stream's current files (the symbol
+/// index) reads them again.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct StreamBaseChangedV1 {
+pub struct StreamHeadTreeChangedV1 {
     /// The stream (`str2`).
     pub stream: String,
-    /// The commit (its sha) the base is now.
+    /// The commit (its sha) the HEAD part is now from.
     pub commit: String,
-    /// The reference tree's commit it is a difference from.
-    pub reference: String,
-    /// Paths where the commit differs from the reference.
-    pub difference: u32,
+    /// Paths whose HEAD file changed (added, changed or gone).
+    pub changed: u32,
 }
 
-pub struct StreamBaseChanged;
-impl EventType for StreamBaseChanged {
-    const TYPE: &'static str = "stream.base_changed";
+pub struct StreamHeadTreeChanged;
+impl EventType for StreamHeadTreeChanged {
+    const TYPE: &'static str = "stream.head_tree_changed";
     const V: u32 = 1;
-    type Payload = StreamBaseChangedV1;
+    type Payload = StreamHeadTreeChangedV1;
 }
 
 /// `vcs.head.moved@3`: a stream's HEAD moved (a commit, checkout, merge,
@@ -1947,7 +1945,7 @@ mod tests {
                 ("snapshot.ref_drifted", 1),
                 ("snapshot.taken", 3),
                 ("stream.archived", 1),
-                ("stream.base_changed", 1),
+                ("stream.head_tree_changed", 1),
                 ("terminal.closed", 1),
                 ("terminal.opened", 1),
                 ("terminal.renamed", 1),

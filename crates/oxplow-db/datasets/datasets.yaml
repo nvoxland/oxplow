@@ -1308,7 +1308,7 @@ datasets:
     - { not_null: path }
 - name: tree_file
   version: 2
-  description: "Each stream's current files: one row per file in its worktree as oxplow knows it, with the identity of its bytes. A file the stream's snapshots recorded is as they last recorded it (`origin = 'snapshot'`); every other file is as the stream's HEAD commit has it (`origin = 'head'`) — a worktree's takes record only what changed in it, and its HEAD's tree is stored once per reference shared by the streams near it. What a fact about current code (definitions, relations) joins to by (`path`, `content_hash`): equal hashes are equal bytes in any stream. For the files on disk now, with folders and change status, read `v_file`; for every version a file had, `v_snapshot_file`. (v2: the HEAD layer, `origin`, `oid`.)"
+  description: "Each stream's current files: one row per file in its worktree as oxplow knows it, with the identity of its bytes. A file the stream's snapshots recorded is as they last recorded it (`origin = 'snapshot'`); every other file is as the stream's HEAD commit has it (`origin = 'head'`): a worktree's takes record only what changed in it. What a fact about current code (definitions, relations) joins to by (`path`, `content_hash`): equal hashes are equal bytes in any stream. For the files on disk now, with folders and change status, read `v_file`; for every version a file had, `v_snapshot_file`. (v2: the HEAD layer, `origin`, `oid`.)"
   fields:
     - { name: "stream_id", type: "INTEGER", doc: "The stream whose worktree it is in (v_stream.id)." }
     - { name: "path", type: "TEXT", doc: "Repo-relative file path." }
@@ -1324,7 +1324,7 @@ datasets:
     - { not_null: path }
     - { sql: "SELECT 1 FROM v_tree_file GROUP BY stream_id, path HAVING count(*) > 1" }
 - name: snapshot_op
-  version: 6
+  version: 7
   description: "The snapshot operation log: one row per take that captured files (why it ran, what it is anchored to, the snapshot it left the worktree at and its parent). A request that found nothing waiting logs no row: it answers the stream's current snapshot, which is the newest row's. (A snapshot provider's mark is the exception: it logs a row for the state it marked, changed or not.)"
   fields:
     - { name: "seq", type: "INTEGER", doc: "Operation order within the project." }
@@ -1338,7 +1338,7 @@ datasets:
     - { name: "elapsed_ms", type: "INTEGER", doc: "How long the take took." }
     - { name: "budget_ms", type: "INTEGER", doc: "The caller's time budget, if it had one." }
     - { name: "over_budget", type: "INTEGER", doc: "1 when elapsed_ms exceeded budget_ms." }
-    - { name: "file_count", type: "INTEGER", doc: "File rows recorded (0 only for a provider's mark that changed nothing, and a `head_moved` restamp)." }
+    - { name: "file_count", type: "INTEGER", doc: "File rows recorded (0 only for a provider's mark that changed nothing, and a `head_moved` restamp). A worktree's `head_moved` take of the paths its HEAD moved records those whose bytes differ from the new HEAD (v7)." }
     - { name: "provider", type: "TEXT", doc: "The snapshot implementation that took it (`oxplow`, `hashes`, …); NULL for takes recorded before it was kept. (v2)" }
     - { name: "contents", type: "INTEGER", doc: "1 when the take kept file contents; 0 when it recorded identities only ('Track changes only'): a read of that snapshot answers 'no contents', not 'expired'. (v2)" }
     - { name: "handle", type: "TEXT", doc: "A snapshot provider's own name for the state the take marked, which core hands back to it as the next mark's parent; NULL for takes by oxplow's own capture. (v3)" }

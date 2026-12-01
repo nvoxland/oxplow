@@ -80,6 +80,7 @@ pub const CORE_CONSUMERS: &[&str] = &[
     "token_usage.otlp",
     "token_usage.turns",
     "tool_call.project",
+    "tree.head",
     "ui.push",
 ];
 

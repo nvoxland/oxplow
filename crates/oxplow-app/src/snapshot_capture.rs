@@ -2320,6 +2320,84 @@ mod tests {
         assert!(latest["gone.txt"].storage.is_deleted());
     }
 
+    /// A worktree stream's HEAD part counts as a file's history: deleting a
+    /// file it never edited records a tombstone (or its tree would still
+    /// have it), even in a take whose log tree equals its parent's; touching
+    /// one without changing it records nothing.
+    #[tokio::test]
+    async fn a_sparse_stream_records_deleting_a_file_it_has_from_head() {
+        let project = tempdir().unwrap();
+        let root = project.path();
+        init_git_repo_with(root, &[("gone.txt", "g\n"), ("kept.txt", "k\n")]);
+        let (svc, store) = sparse_svc_for(root).await;
+        let repo = git2::Repository::open(root).unwrap();
+        let tree = repo.head().unwrap().peel_to_tree().unwrap();
+        let oid = |p: &str| {
+            tree.get_path(std::path::Path::new(p))
+                .unwrap()
+                .id()
+                .to_string()
+        };
+        store
+            .set_head_tree(
+                TEST_STREAM,
+                "c1".into(),
+                vec![
+                    (
+                        "gone.txt".into(),
+                        Some((oid("gone.txt"), Some(BlobStore::hash(b"g\n")))),
+                    ),
+                    (
+                        "kept.txt".into(),
+                        Some((oid("kept.txt"), Some(BlobStore::hash(b"k\n")))),
+                    ),
+                ],
+            )
+            .await
+            .unwrap();
+        // An earlier take, so the deleting one has a parent to equal.
+        std::fs::write(root.join("new.txt"), "n\n").unwrap();
+        svc.on_batch(oxplow_fs_watch::Batch {
+            paths: vec![(
+                root.join("new.txt"),
+                oxplow_fs_watch::WatchEventKind::Created,
+            )],
+            rescans: Vec::new(),
+        })
+        .await;
+        svc.request_snapshot(SnapshotTrigger::Quiet).await.unwrap();
+        assert!(
+            store.latest_stat_per_path(TEST_STREAM).await.unwrap()["new.txt"]
+                .content_hash
+                .is_some()
+        );
+        std::fs::remove_file(root.join("gone.txt")).unwrap();
+        std::fs::write(root.join("kept.txt"), "k\n").unwrap();
+        svc.on_batch(oxplow_fs_watch::Batch {
+            paths: vec![
+                (
+                    root.join("gone.txt"),
+                    oxplow_fs_watch::WatchEventKind::Removed,
+                ),
+                (
+                    root.join("kept.txt"),
+                    oxplow_fs_watch::WatchEventKind::Modified,
+                ),
+            ],
+            rescans: Vec::new(),
+        })
+        .await;
+        svc.request_snapshot(SnapshotTrigger::Quiet).await.unwrap();
+        let latest = store.latest_stat_per_path(TEST_STREAM).await.unwrap();
+        assert!(latest["gone.txt"].storage.is_deleted(), "{latest:?}");
+        assert_eq!(latest["kept.txt"].storage, SnapshotStorage::Git, "HEAD's");
+        let rows = store.list_for_path("kept.txt").await.unwrap();
+        assert!(
+            rows.is_empty(),
+            "an unchanged touch records nothing: {rows:?}"
+        );
+    }
+
     /// A file git's stat can't vouch for (written in the same second as the
     /// index, as all of a fresh worktree's are; or rewritten with the same bytes)
     /// is compared with HEAD before it counts as a change.

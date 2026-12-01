@@ -67,7 +67,6 @@ pub mod terminal_store;
 pub mod thread_store;
 pub mod token_usage_store;
 pub mod tool_call_store;
-pub mod tree_base_store;
 pub mod ui_preference_store;
 pub mod visibility_scope;
 
@@ -131,5 +130,4 @@ pub use token_usage_store::{
     AgentTokenUsage, NewAgentTokenUsage, SqliteTokenUsageStore, TokenUsageTotals,
 };
 pub use tool_call_store::{NewToolCall, SqliteToolCallStore};
-pub use tree_base_store::{SqliteTreeBaseStore, TreeFiles};
 pub use ui_preference_store::{SqliteUiPreferenceStore, UiPreference};

@@ -169,8 +169,16 @@ pub async fn run_boot_orchestration(
         }
         let bts = state.background_tasks.clone();
         let mut watching = watching.clone();
+        let svc = state.clone();
         tokio::spawn(async move {
             let _ = watching.wait_for(|up| *up).await;
+            // Each worktree's HEAD part first: a sweep reads it as each
+            // path's prior, and a HEAD moved while oxplow was down would
+            // otherwise record every file it changed.
+            match crate::stream_head::reconcile_all(&svc).await {
+                Ok(n) => tracing::info!(changed = n, "stream HEAD trees reconciled"),
+                Err(error) => tracing::warn!(%error, "reconciling stream HEAD trees failed"),
+            }
             sweep_all(&captures, &bts).await;
         });
     }
@@ -192,7 +200,7 @@ pub async fn run_boot_orchestration(
     // projections first); catches up on anything logged while down.
     crate::indexer::register(state);
     // Each stream's base (its HEAD tree), before what reads it.
-    crate::stream_base::register(state);
+    crate::stream_head::register(state);
     crate::symbol_collector::register(state);
     // A stream's working tree, re-analyzed as it moves (P7.B4).
     crate::change_reactor::register(state);

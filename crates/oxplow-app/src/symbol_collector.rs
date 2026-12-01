@@ -45,7 +45,7 @@ impl AsyncEventConsumer for SymbolCollector {
     fn handles(&self, event_type: &str) -> bool {
         matches!(
             event_type,
-            "snapshot.taken" | "stream.base_changed" | "stream.archived"
+            "snapshot.taken" | "stream.head_tree_changed" | "stream.archived"
         )
     }
 
@@ -59,9 +59,9 @@ impl AsyncEventConsumer for SymbolCollector {
         if event.envelope.event_type == "stream.archived" {
             return svc.symbol_store.prune(None).await.map(|_| ());
         }
-        // A stream's base moved: the files as its HEAD has them are new to
+        // A stream's HEAD part moved: the files as its HEAD has them are new to
         // its tree. Parse what has no version; drop what nothing names.
-        if event.envelope.event_type == "stream.base_changed" {
+        if event.envelope.event_type == "stream.head_tree_changed" {
             let Some(stream) = payload["stream"]
                 .as_str()
                 .and_then(|s| s.parse::<StreamId>().ok())
@@ -771,20 +771,22 @@ mod tests {
         assert_eq!(versions().await, "a.py");
     }
 
-    /// A stream's base — its HEAD's files it never changed — is indexed
-    /// when it changes: a committed file with no snapshot row has its
-    /// symbols in the stream's index.
+    /// A worktree stream's HEAD part — its HEAD's files it never changed —
+    /// is indexed when it moves: a committed file with no snapshot row has
+    /// its symbols in the stream's index.
     #[tokio::test]
-    async fn a_streams_base_is_indexed_when_it_changes() {
-        let (svc, dir, primary) = fixture().await;
+    async fn a_streams_head_part_is_indexed_when_it_moves() {
+        let (svc, dir, _) = fixture().await;
         std::fs::write(dir.path().join("base.py"), "def from_head(): pass\n").unwrap();
         crate::test_fixtures::commit_all(dir.path(), "base");
-        assert!(crate::stream_base::reconcile(&svc, primary).await.unwrap());
+        crate::test_fixtures::add_worktree_stream(&svc, 9, dir.path()).await;
+        let worktree = StreamId::new(9);
+        assert!(crate::stream_head::reconcile(&svc, worktree).await.unwrap());
         svc.event_pump.run_once().await.unwrap();
         assert_eq!(
             rows(
                 &svc,
-                "SELECT uri, snapshot_id FROM v_symbol WHERE path = 'base.py'"
+                "SELECT uri, snapshot_id FROM v_symbol WHERE stream_id = 9 AND path = 'base.py'"
             )
             .await,
             serde_json::json!([["oxplow:oxplow/symbol?path=base.py&symbol=from_head", null]])

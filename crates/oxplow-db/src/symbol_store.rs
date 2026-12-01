@@ -2,7 +2,7 @@
 //! content gives — its definitions (`code_def`) and its relations to other
 //! code (`code_ref`) — keyed by `(path, content hash)` in `code_file`, with
 //! no stream in it. A stream's index is its current tree
-//! (`file_snapshot_latest`) joined to the versions: `v_symbol`,
+//! (`stream_file`) joined to the versions: `v_symbol`,
 //! `v_code_relation` (whose targets resolve against the stream's tree when
 //! read). Streams that are worktrees of the same code share every version
 //! they agree on. `symbol_capture` (`v_symbol_capture`) records what each
@@ -85,21 +85,12 @@ pub struct SqliteSymbolStore {
     db: Database,
 }
 
-/// That no layer of any live stream's current tree names version `c`: no
-/// live stream's snapshot row, and no base difference or reference file
-/// whose git object hashes to it. Conservative: a reference file every
-/// stream overrides still keeps its version. An archived stream's rows
-/// name nothing (its base is cleared when it is archived).
+/// That no live stream's current tree (`stream_file`) names version `c`.
+/// An archived stream's rows name nothing.
 const UNNAMED: &str = "NOT EXISTS (
-         SELECT 1 FROM file_snapshot_latest t JOIN streams s ON s.id = t.stream_id
-          WHERE t.path = c.path AND t.content_hash = c.content_hash
-            AND s.archived_at IS NULL)
-       AND NOT EXISTS (
-         SELECT 1 FROM git_blob_hash g JOIN stream_base_file d ON d.path = c.path AND d.oid = g.oid
-          WHERE g.content_hash = c.content_hash)
-       AND NOT EXISTS (
-         SELECT 1 FROM git_blob_hash g JOIN tree_ref_file r ON r.path = c.path AND r.oid = g.oid
-          WHERE g.content_hash = c.content_hash)";
+         SELECT 1 FROM stream_file t JOIN streams s ON s.id = t.stream_id
+          WHERE t.path = c.path AND t.current_hash = c.content_hash
+            AND s.archived_at IS NULL)";
 
 impl SqliteSymbolStore {
     pub fn new(db: Database) -> Self {
@@ -329,9 +320,8 @@ impl SqliteSymbolStore {
             .await
     }
 
-    /// `stream_id`'s current files with no version stored — every layer of
-    /// its tree (`v_tree_file`): its snapshot rows and the files as its HEAD
-    /// has them — by path. A git object not hashed yet has no hash; the
+    /// `stream_id`'s current files with no version stored (`v_tree_file`:
+    /// what it recorded and the files as its HEAD has them), by path. A git object not hashed yet has no hash; the
     /// collector hashes it (once, kept) to look it up.
     pub async fn unparsed_files(&self, stream_id: i64) -> Result<Vec<UnparsedFile>, DomainError> {
         self.db
@@ -753,14 +743,13 @@ mod tests {
         assert_eq!(count(&rows(&db, "SELECT id FROM code_def").await), 1);
     }
 
-    /// Every per-stream read builds the stream's tree once — each layer
-    /// searched by the stream, never a table scan — and joins it: by path,
-    /// uri or name, a stream's whole index, its relations with each
-    /// target's lookups (a crate root found by name in each layer). A
-    /// function's symbol is found from its fact by uri, against the trees
-    /// built once for the query, never rebuilt per fact.
+    /// Every per-stream read seeks: by path, uri or name, a stream's whole
+    /// index, its relations with each target's lookups (a crate root found
+    /// by name), never a table scan or an index built for the query. A
+    /// function's symbol is found from its fact by uri, then the stream's
+    /// tree row by its key.
     #[tokio::test]
-    async fn the_per_stream_reads_build_the_tree_once_and_seek() {
+    async fn the_per_stream_reads_seek() {
         let db = Database::in_memory();
         let plan_of = |sql: &'static str| {
             let db = db.clone();
@@ -789,13 +778,10 @@ mod tests {
         ] {
             let plan = plan_of(sql).await;
             let text = plan.join("\n");
-            // The only scans: the stream's built tree, a candidate list,
-            // a two-row count.
             let scans: Vec<&String> = plan
                 .iter()
                 .filter(|l| {
                     l.starts_with("SCAN")
-                        && l.as_str() != "SCAN t"
                         && !l.contains("VIRTUAL TABLE")
                         && !l.starts_with("SCAN (subquery")
                 })
@@ -805,35 +791,23 @@ mod tests {
                 !text.contains("AUTOMATIC"),
                 "{sql} builds an index:\n{text}"
             );
-            for layer in [
-                "SEARCH o USING PRIMARY KEY (stream_id=?",
-                "SEARCH d USING PRIMARY KEY (stream_id=?",
-            ] {
-                assert!(text.contains(layer), "{sql} without {layer}:\n{text}");
-            }
+            assert!(
+                text.contains("USING PRIMARY KEY (stream_id=?"),
+                "{sql} without the tree's key:\n{text}"
+            );
             if sql.contains("v_code_relation") {
-                for index in [
-                    "idx_file_snapshot_latest_name (stream_id=? AND name=?)",
-                    "stream_base_file_by_name (stream_id=? AND name=?)",
-                    "tree_ref_file_by_name (tree=? AND name=?)",
-                ] {
-                    assert!(text.contains(index), "{sql} without {index}:\n{text}");
-                }
+                let index = "stream_file_by_name (stream_id=? AND name=?)";
+                assert!(text.contains(index), "{sql} without {index}:\n{text}");
             }
         }
         let plan = plan_of("SELECT * FROM v_function WHERE stream_id = 1").await;
         let text = plan.join("\n");
         assert!(text.contains("code_def_by_uri (uri=?)"), "{text}");
         assert!(
-            text.contains("SEARCH l USING AUTOMATIC COVERING INDEX (stream_id=? AND path=? AND content_hash=?)"),
-            "the trees are built once and looked up:\n{text}"
+            text.contains("SEARCH l USING PRIMARY KEY (stream_id=? AND path=?)"),
+            "the tree row by its key:\n{text}"
         );
-        assert!(
-            !plan
-                .iter()
-                .any(|l| l.contains("CORRELATED") && l.contains("v_tree_file")),
-            "{text}"
-        );
+        assert!(!text.contains("AUTOMATIC"), "{text}");
     }
 
     /// A version's symbol ids are unique, so a uri names one row of a

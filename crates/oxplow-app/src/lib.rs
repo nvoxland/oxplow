@@ -158,7 +158,7 @@ pub mod snapshots;
 #[cfg(test)]
 mod source_guards;
 pub mod sql_gateway;
-pub mod stream_base;
+pub(crate) mod stream_head;
 #[cfg(test)]
 mod stream_service_tests;
 pub mod stream_watch;
@@ -631,9 +631,10 @@ pub struct Services {
     pub diagnostic_store: Arc<oxplow_db::SqliteDiagnosticStore>,
     /// The symbol index (`v_symbol`), written by the symbol collector.
     pub symbol_store: oxplow_db::SqliteSymbolStore,
-    /// Each stream's base: its HEAD tree as a difference from a shared
-    /// reference (`stream_base`).
-    pub tree_base_store: oxplow_db::SqliteTreeBaseStore,
+    /// One stream HEAD reconcile at a time ([`stream_head::reconcile`]): a
+    /// boot pass and a HEAD move reading HEAD in turn, so the last write is
+    /// the newest HEAD.
+    pub stream_head_lock: Arc<tokio::sync::Mutex<()>>,
     /// One symbol-index restate at a time ([`symbol_collector::backfill`]):
     /// two pack toggles close together would otherwise interleave, and the
     /// first to finish mark the index current for a set that has moved on.
@@ -1083,7 +1084,6 @@ impl Services {
         let git_store = Arc::new(oxplow_db::SqliteGitStore::new(db.clone()));
         let diagnostic_store = Arc::new(oxplow_db::SqliteDiagnosticStore::new(db.clone()));
         let symbol_store = oxplow_db::SqliteSymbolStore::new(db.clone());
-        let tree_base_store = oxplow_db::SqliteTreeBaseStore::new(db.clone());
         let request_analysis_store =
             Arc::new(oxplow_db::SqliteRequestAnalysisStore::new(db.clone()));
         let change_store = Arc::new(oxplow_db::SqliteChangeStore::new(db.clone()));
@@ -1895,7 +1895,7 @@ impl Services {
             git_store,
             diagnostic_store,
             symbol_store,
-            tree_base_store,
+            stream_head_lock: Arc::new(tokio::sync::Mutex::new(())),
             symbol_backfill: Arc::default(),
             ai,
             ai_compute,
