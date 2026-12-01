@@ -37,9 +37,8 @@ pub struct SnapshotCaptureRegistryConfig {
     /// The VCS whose object store backs clean files.
     pub vcs: Arc<dyn oxplow_domain::vcs::Vcs>,
     pub max_file_bytes: u64,
-    /// The project's `generated` lists. Each service's filter is its own,
-    /// rooted at its stream's worktree.
-    pub generated: oxplow_config::GeneratedConfig,
+    /// The project's `generated` globs, which every stream's filter judges by.
+    pub generated: oxplow_fs_watch::GeneratedGlobs,
 }
 
 /// Per-stream registry of [`SnapshotCaptureService`]s. Look up by
@@ -52,8 +51,6 @@ pub struct SnapshotCaptureRegistry {
     /// service without already knowing its id — the oxwiki watcher, MCP
     /// file-ref-version resolver, and bootloader logs. Set once at boot.
     primary_id: Arc<RwLock<Option<StreamId>>>,
-    /// The `generated` lists now, for *future* `register()` calls.
-    generated: Arc<RwLock<oxplow_config::GeneratedConfig>>,
     /// Whether takes keep file bytes: every live service has it, and a
     /// service registered later starts with it.
     content_policy: Arc<RwLock<ContentPolicy>>,
@@ -73,7 +70,6 @@ impl SnapshotCaptureRegistry {
         Self {
             services: Arc::new(RwLock::new(HashMap::new())),
             primary_id: Arc::new(RwLock::new(None)),
-            generated: Arc::new(RwLock::new(config.generated.clone())),
             content_policy: Arc::new(RwLock::new(ContentPolicy::default())),
             provider: Arc::default(),
             serves: Arc::default(),
@@ -104,10 +100,7 @@ impl SnapshotCaptureRegistry {
                 return Some(existing.clone());
             }
         }
-        let filter = {
-            let generated = self.generated.read().unwrap_or_else(|e| e.into_inner());
-            WorkspaceFilter::for_project(&worktree, &generated.exclude, &generated.include)
-        };
+        let filter = WorkspaceFilter::for_project(&worktree, &self.config.generated);
         let svc = SnapshotCaptureService::new(
             self.config.snapshot_store.clone(),
             self.config.blobs.clone(),
@@ -153,19 +146,8 @@ impl SnapshotCaptureRegistry {
         }
     }
 
-    /// The project's `generated` lists changed, for every live service and
-    /// the ones registered later, so include/exclude edits take effect
-    /// without a restart.
-    pub fn set_generated(&self, generated: &oxplow_config::GeneratedConfig) {
-        generated.clone_into(&mut self.generated.write().unwrap_or_else(|e| e.into_inner()));
-        for svc in self.list() {
-            svc.set_generated(generated);
-        }
-    }
-
-    /// What every filter judges by moved (what extensions mark ignored):
-    /// every live service's watch looks again. One registered later starts
-    /// with it.
+    /// What every filter judges by moved (the `generated` file kinds): every
+    /// live service's watch looks again. One registered later starts with it.
     pub fn refilter(&self) {
         for svc in self.list() {
             svc.refilter();
@@ -190,6 +172,11 @@ impl SnapshotCaptureRegistry {
         for svc in self.list() {
             svc.set_provider(provider.clone());
         }
+    }
+
+    /// The project's `generated` globs.
+    pub fn generated(&self) -> &oxplow_fs_watch::GeneratedGlobs {
+        &self.config.generated
     }
 
     /// The size above which a file's bytes aren't kept (`oversize`).
@@ -356,39 +343,5 @@ mod tests {
         stream.id = StreamId::new(2);
         stream.kind = StreamKind::Worktree;
         assert!(reg.register(&stream).unwrap().has_sparse_history());
-    }
-
-    /// Each stream is judged by its own worktree's ignore files, and a
-    /// `generated` change reaches every stream and one registered later.
-    #[tokio::test]
-    async fn each_stream_has_its_own_filter_and_all_follow_generated() {
-        let main = tempfile::tempdir().unwrap();
-        let tree = tempfile::tempdir().unwrap();
-        std::fs::write(main.path().join(".gitignore"), "only-in-main\n").unwrap();
-        std::fs::write(tree.path().join(".gitignore"), "only-in-tree\n").unwrap();
-        let reg = SnapshotCaptureRegistry::new(config_for(main.path()));
-        let of = |svc: &SnapshotCaptureService, path: &str| {
-            svc.workspace_filter()
-                .ignore(std::path::Path::new(path), false)
-        };
-        let primary = reg.register(&stream_at(main.path())).unwrap();
-        let mut second = stream_at(tree.path());
-        second.id = StreamId::new(2);
-        let worktree = reg.register(&second).unwrap();
-        assert!(of(&primary, "only-in-main"));
-        assert!(!of(&primary, "only-in-tree"));
-        assert!(of(&worktree, "only-in-tree"));
-        assert!(!of(&worktree, "only-in-main"), "not the primary's rules");
-
-        reg.set_generated(&oxplow_config::GeneratedConfig {
-            exclude: vec!["out".into()],
-            ..Default::default()
-        });
-        assert!(of(&primary, "out/a.js"));
-        assert!(of(&worktree, "out/a.js"));
-        let later = tempfile::tempdir().unwrap();
-        let mut third = stream_at(later.path());
-        third.id = StreamId::new(3);
-        assert!(of(&reg.register(&third).unwrap(), "out/a.js"));
     }
 }

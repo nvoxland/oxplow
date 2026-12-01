@@ -66,8 +66,8 @@ file's content, kind and listing go through the filesystem.
   a big file never reads the rest. Another revision reads the whole file
   through `Trees::read_at` and slices it. `stat` there is a file's bytes
   read, or a folder when files lie under the path.
-- The working tree's listing honours the workspace filter
-  (`generated:`), as the Files tree always has. A past revision lists its
+- The working tree's listing is every tracked file (the workspace filter:
+  `generated` kinds are out; `.gitignore` does not filter), as the Files tree always has. A past revision lists its
   filtered `files_at` with the folders derived from the paths.
 - `write` goes through `WorkspaceFiles::write` (announces
   `WorkspaceChanged`) and needs a stream: it never falls back to the

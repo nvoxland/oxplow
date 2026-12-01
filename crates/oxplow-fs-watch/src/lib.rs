@@ -22,8 +22,8 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 pub use filter::{
-    exclude_file, is_ignore_file, set_declared_ignored, set_declared_watched_folders,
-    should_ignore_workspace_watch_path, WorkspaceFilter,
+    is_ignore_file, set_declared_watched_folders, should_ignore_workspace_watch_path,
+    GeneratedGlobs, WorkspaceFilter,
 };
 pub use notify::RecursiveMode;
 use notify::{RecommendedWatcher, Watcher};
@@ -151,9 +151,9 @@ impl FsWatcher {
         })
     }
 
-    /// The filter changed other than by an ignore file (the project's
-    /// `generated` lists): what it stopped ignoring is looked for on the disk,
-    /// and a per-directory watch moves to match.
+    /// The filter changed other than by its policy file (the `generated`
+    /// file kinds): what it stopped ignoring is looked for on the disk, and a
+    /// per-directory watch moves to match.
     pub fn refilter(&self) {
         let Some(workspace) = &self.workspace else {
             return;
@@ -200,15 +200,6 @@ fn workspace_watch_paths(root: &Path, registration: Registration) -> Vec<(PathBu
     let mut paths = Vec::new();
     if registration == Registration::Root {
         paths.push((root.to_path_buf(), RecursiveMode::Recursive));
-    }
-    // The exclude file is one of git's ignore files: an edit to it is heard
-    // (and nothing else in the git dir). A recursive root already covers its
-    // own.
-    if let Some(info) = exclude_file(root).as_deref().and_then(Path::parent) {
-        let covered = registration == Registration::Root && info.starts_with(root);
-        if info.is_dir() && !covered {
-            paths.push((info.to_path_buf(), RecursiveMode::NonRecursive));
-        }
     }
     paths
 }
@@ -285,7 +276,7 @@ mod tests {
 
     /// What a workspace registers up front: on this OS's kind of recursive
     /// watch the root alone, however many folders it has; per directory, nothing
-    /// yet (the follower walks). A non-git worktree has no exclude file to hear.
+    /// yet (the follower walks).
     #[test]
     fn a_workspace_registers_one_root_or_leaves_it_to_the_follower() {
         let project = tempdir().unwrap();
@@ -297,17 +288,6 @@ mod tests {
         assert_eq!(paths.len(), 1);
         assert!(matches!(paths[0].1, RecursiveMode::Recursive));
         assert!(workspace_watch_paths(root, Registration::PerDirectory).is_empty());
-
-        // A linked worktree hears its main checkout's exclude file.
-        std::fs::create_dir_all(root.join("main/.git/info")).unwrap();
-        std::fs::write(
-            root.join("src/.git"),
-            format!("gitdir: {}\n", root.join("main/.git").display()),
-        )
-        .unwrap();
-        let paths = workspace_watch_paths(&root.join("src"), Registration::Root);
-        assert_eq!(paths.len(), 2, "{paths:?}");
-        assert_eq!(paths[1].0, root.join("main/.git/info"));
     }
 
     /// A folder made after the watch started: what is in it is heard, or the

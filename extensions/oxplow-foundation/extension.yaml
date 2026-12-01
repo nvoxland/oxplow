@@ -462,6 +462,40 @@ advisories:
                      WHERE f.stream_id = :stream_id AND f.storage <> 'deleted'
                        AND lower(f.path) LIKE '%.' || e.value)
       GROUP BY l.extension
+  # A turn changed many files under one folder that none of its tool calls
+  # named (a build wrote them), and no other turn ran on the stream while they
+  # changed (`sole`): the agent is told once per folder to mark it
+  # generated, so oxplow stops tracking it. The folder is the deepest that
+  # holds all of them under their top-level folder.
+  - id: churn-is-generated
+    on: turn-end
+    once_per: row
+    query: |
+      WITH RECURSIVE
+      loose AS (
+        SELECT path FROM v_turn_file
+        WHERE turn_id = :turn_id AND claim IS NULL AND confidence = 'sole'
+          AND instr(path, '/') > 0
+      ),
+      dirs(path, dir, rest) AS (
+        SELECT path, substr(path, 1, instr(path, '/') - 1), substr(path, instr(path, '/') + 1) FROM loose
+        UNION ALL
+        SELECT path, dir || '/' || substr(rest, 1, instr(rest, '/') - 1), substr(rest, instr(rest, '/') + 1)
+        FROM dirs WHERE instr(rest, '/') > 0
+      ),
+      counted AS (SELECT dir, count(*) AS n FROM dirs GROUP BY dir),
+      top AS (SELECT dir, n FROM counted WHERE instr(dir, '/') = 0 AND n >= 20),
+      folder AS (
+        SELECT t.n,
+               (SELECT c.dir FROM counted c
+                 WHERE c.n = t.n AND (c.dir = t.dir OR substr(c.dir, 1, length(t.dir) + 1) = t.dir || '/')
+                 ORDER BY length(c.dir) DESC LIMIT 1) AS dir
+        FROM top t
+      )
+      SELECT dir AS key,
+             n || ' files under `' || dir || '` changed this turn without your edits. If it is build output, mark it generated so oxplow stops tracking it: `oxplow.file.mark_generated { glob: "' || dir || '/**" }`.' AS message
+      FROM folder
+      ORDER BY dir
 panels:
   # The left nav's Go To, beside the Go To page its header opens: the
   # thread's bookmarks, recent or most visited pages, one kind at a time
@@ -1188,10 +1222,10 @@ commands:
     op: set
     example: {"key": "oxplow.metrics.retentionDays", "value": 30, "level": "project"}
   - name: file.mark_generated
-    summary: "Mark a file or folder (by the name the project's `generated` list holds it by: `target`, `dist`, `*.min.js`) as generated, or with `generated: false` take the mark off. Writes `oxplow.generated.exclude` in .oxplow/project.yaml (logged as config.changed, undoable); snapshots and change views leave marked paths out."
+    summary: "Mark what a repo-relative glob names (`site/out/**`, `**/dist/**`, `**/*.min.js`) as generated, or with `generated: false` take the mark off. Adds a `generated` rule to `oxplow.files.kinds` in .oxplow/project.yaml (logged as config.changed, undoable); a generated file is not tracked: no snapshot, tree or change view has it."
     scope: config.write
     op: mark_generated
-    example: {"entry": "dist"}
+    example: {"glob": "site/out/**"}
   - name: capability.choose
     summary: "Choose a capability implementation at an explicit local, project or global level through the scalar oxplow.activeProviders.<capability> setting. Omit provider to remove that capability choice at the chosen level."
     scope: config.write

@@ -107,12 +107,12 @@ impl Router {
         os_kind: &notify::EventKind,
     ) {
         let rel = route.relative(path);
-        if is_ignore_file(path) && !route.in_ignored_dir(path) {
-            // What is written next is judged by the new rules. What they
-            // stopped ignoring, no one has heard of: check the disk under the
-            // directory they rule, and move the watches.
-            route.filter.note_ignore_file(rel.unwrap_or(path));
-            let dir = route.ruled_by(path);
+        if rel.is_some_and(is_ignore_file) {
+            // `.oxplow/.gitignore`: what is written next is judged by the new
+            // policy. What it stopped ignoring, no one has heard of: check the
+            // disk under `.oxplow`, and move the watches.
+            route.filter.note_ignore_file();
+            let dir = path.parent().map(Path::to_path_buf).unwrap_or_default();
             self.events.rescan(&dir);
             route.tell(FollowMsg::Refilter(dir));
         } else if rel.is_some_and(|rel| route.filter.ignore_change(rel, || path.is_dir())) {
@@ -168,30 +168,6 @@ impl Route {
     fn tell(&self, msg: FollowMsg) {
         if let Some(follower) = &self.follower {
             let _ = follower.send(msg);
-        }
-    }
-
-    /// Whether an ignore file at `path` sits in an ignored folder: its rules
-    /// are no one's (a build tool writes `target/.gitignore`).
-    fn in_ignored_dir(&self, path: &Path) -> bool {
-        self.relative(path)
-            .and_then(Path::parent)
-            .is_some_and(|dir| {
-                !dir.as_os_str().is_empty()
-                    && !dir.ends_with(".git/info")
-                    && self.filter.ignore_change(dir, || true)
-            })
-    }
-
-    /// The directory an ignore file at `path` rules: its own, or the whole
-    /// root for an exclude file.
-    fn ruled_by(&self, path: &Path) -> PathBuf {
-        let root = || self.roots.first().cloned().unwrap_or_default();
-        match self.relative(path) {
-            Some(rel) if !rel.ends_with(".git/info/exclude") => {
-                path.parent().map_or_else(root, Path::to_path_buf)
-            }
-            _ => root(),
         }
     }
 }
@@ -387,6 +363,8 @@ mod tests {
     /// it is a [`Registration::PerDirectory`] watch that has covered the tree.
     struct Rig {
         dir: TempDir,
+        /// The project's `generated` globs, which the rig's filter judges by.
+        generated: crate::GeneratedGlobs,
         router: Router,
         follower: Follower,
         messages: mpsc::Receiver<FollowMsg>,
@@ -397,15 +375,27 @@ mod tests {
 
     impl Rig {
         fn build(prepare: impl FnOnce(&Path), per_directory: bool, limit: Option<usize>) -> Self {
+            Self::build_generated(&[], prepare, per_directory, limit)
+        }
+
+        /// [`Self::build`] with the project's `generated` globs.
+        fn build_generated(
+            globs: &[&str],
+            prepare: impl FnOnce(&Path),
+            per_directory: bool,
+            limit: Option<usize>,
+        ) -> Self {
             let dir = tempdir().unwrap();
             let root = dir.path().to_path_buf();
             prepare(&root);
-            let filter =
-                WorkspaceFilter::build(&root, Vec::<String>::new(), Vec::<String>::new(), None);
+            let generated = crate::GeneratedGlobs::default();
+            generated.set(globs.iter().map(|g| g.to_string()));
+            let filter = WorkspaceFilter::for_project(&root, &generated);
             let events = Subscribers::new(vec![root.clone()], vec![root.clone()]);
             let heard = events.subscribe(None);
             let (follower_tx, messages) = mpsc::channel();
             let mut rig = Self {
+                generated,
                 router: Router {
                     events: events.clone(),
                     route: Some(Route {
@@ -516,14 +506,18 @@ mod tests {
     /// depth: what it costs follows what is kept.
     #[test]
     fn per_directory_watches_only_what_the_filter_keeps_at_any_depth() {
-        let rig = Rig::per_directory(|root| {
-            write(root, ".gitignore", "node_modules/\ntarget/\n");
-            write(root, "src/deep/a.rs", "");
-            write(root, "pkg/node_modules/dep/index.js", "");
-            write(root, "pkg/lib/b.js", "");
-            write(root, "target/debug/x", "");
-            write(root, ".git/HEAD", "");
-        });
+        let rig = Rig::build_generated(
+            &["**/node_modules/**", "target/**"],
+            |root| {
+                write(root, "src/deep/a.rs", "");
+                write(root, "pkg/node_modules/dep/index.js", "");
+                write(root, "pkg/lib/b.js", "");
+                write(root, "target/debug/x", "");
+                write(root, ".git/HEAD", "");
+            },
+            true,
+            None,
+        );
         assert_eq!(rig.watched(), ["", "pkg", "pkg/lib", "src", "src/deep"]);
     }
 
@@ -576,7 +570,7 @@ mod tests {
     /// A directory the filter drops stays unwatched when it appears.
     #[test]
     fn an_ignored_directory_that_appears_is_not_followed() {
-        let mut rig = Rig::per_directory(|root| write(root, ".gitignore", "build/\n"));
+        let mut rig = Rig::build_generated(&["build/**"], |_| {}, true, None);
         rig.forget_registered();
         write(rig.root(), "build/out.js", "x");
         rig.event(EventKind::Create(CreateKind::Folder), "build");
@@ -620,10 +614,14 @@ mod tests {
     /// subscriber. What isn't ignored gets through, after the burst.
     #[test]
     fn a_burst_under_an_ignored_folder_never_reaches_a_subscriber() {
-        let mut rig = Rig::root_watch(|root| {
-            write(root, ".git/info/exclude", "target/\n");
-            std::fs::create_dir_all(root.join(".claude/worktrees/x/target")).unwrap();
-        });
+        let mut rig = Rig::build_generated(
+            &["**/target/**"],
+            |root| {
+                std::fs::create_dir_all(root.join(".claude/worktrees/x/target")).unwrap();
+            },
+            false,
+            None,
+        );
         for i in 0..4000 {
             rig.modified(&format!(".claude/worktrees/x/target/o{i}.o"));
         }
@@ -631,63 +629,68 @@ mod tests {
         assert_eq!(rig.heard(), [".claude/worktrees/x/lib.rs"]);
     }
 
-    /// A build tool's `.gitignore` under an ignored folder (`target/.gitignore`)
-    /// rules nothing: no rescan, no rules forgotten.
+    /// A `.gitignore` says what git commits, not what oxplow tracks: an edit
+    /// to one is heard like any file, and rescans nothing.
     #[test]
-    fn an_ignore_file_in_an_ignored_folder_is_no_ones() {
-        let mut rig = Rig::root_watch(|root| write(root, ".gitignore", "target/\n"));
-        rig.modified("target/debug/.gitignore");
-        assert!(rig.heard().is_empty());
+    fn a_gitignore_edit_is_an_ordinary_change() {
+        let mut rig = Rig::root_watch(|root| write(root, "src/a.txt", "x"));
+        write(rig.root(), ".gitignore", "src/\n");
+        rig.modified(".gitignore");
+        assert_eq!(rig.heard(), [".gitignore"]);
         assert!(rig.rescans.is_empty());
-    }
-
-    /// A `.gitignore` edit takes effect at once: a file it starts ignoring
-    /// goes quiet, one it stops ignoring is heard, and what it stopped
-    /// ignoring is looked for on the disk under the directory it rules.
-    #[test]
-    fn a_gitignore_edit_takes_effect_without_a_restart() {
-        let mut rig = Rig::root_watch(|root| {
-            std::fs::create_dir(root.join("src")).unwrap();
-            write(root, "built/out.js", "x");
-            write(root, "src/.gitignore", "a.txt\n");
-            write(root, ".gitignore", "built/\n");
-        });
-        rig.modified("src/a.txt");
-        assert!(rig.heard().is_empty(), "ignored");
-
-        write(rig.root(), "src/.gitignore", "");
-        rig.modified("src/.gitignore");
-        assert!(rig.heard().is_empty(), "the rescan covers the edit itself");
-        assert_eq!(rig.rescans, ["src"], "only what it rules");
         rig.modified("src/a.txt");
         assert_eq!(rig.heard(), ["src/a.txt"]);
-
-        write(rig.root(), ".gitignore", "");
-        rig.modified(".gitignore");
-        rig.heard();
-        assert_eq!(rig.rescans, [""], "the root's rules rule the root");
-        rig.modified("built/out.js");
-        assert_eq!(rig.heard(), ["built/out.js"]);
     }
 
-    /// With one watch per directory, a rule change moves them too.
+    /// An edit to `.oxplow/.gitignore` takes effect at once: a file directly in
+    /// `.oxplow/` it un-ignores is heard, and `.oxplow` is looked at again.
     #[test]
-    fn a_gitignore_edit_moves_per_directory_watches() {
-        let mut rig = Rig::per_directory(|root| {
-            write(root, "built/deep/out.js", "x");
-            write(root, "src/a.rs", "");
-            write(root, ".gitignore", "built/\n");
+    fn an_oxplow_policy_edit_takes_effect_without_a_restart() {
+        let mut rig = Rig::root_watch(|root| {
+            write(root, ".oxplow/.gitignore", "*\n!.gitignore\n");
+            write(root, ".oxplow/notes.md", "x");
         });
+        rig.modified(".oxplow/notes.md");
+        assert!(rig.heard().is_empty(), "oxplow's own");
+
+        write(
+            rig.root(),
+            ".oxplow/.gitignore",
+            "*\n!.gitignore\n!notes.md\n",
+        );
+        rig.modified(".oxplow/.gitignore");
+        rig.heard();
+        assert_eq!(rig.rescans, [".oxplow"]);
+        rig.modified(".oxplow/notes.md");
+        assert_eq!(rig.heard(), [".oxplow/notes.md"]);
+    }
+
+    /// With one watch per directory, a change of the generated kinds moves
+    /// them (the watch's refilter).
+    #[test]
+    fn a_generated_change_moves_per_directory_watches() {
+        let mut rig = Rig::build_generated(
+            &["built/**"],
+            |root| {
+                write(root, "built/deep/out.js", "x");
+                write(root, "src/a.rs", "");
+            },
+            true,
+            None,
+        );
         assert_eq!(rig.watched(), ["", "src"]);
         rig.forget_registered();
 
-        write(rig.root(), ".gitignore", "");
-        rig.modified(".gitignore");
+        rig.generated.set(Vec::<String>::new());
+        let root = rig.root().to_path_buf();
+        rig.follower
+            .handle(FollowMsg::Refilter(root.clone()), &rig.registrar);
         assert_eq!(rig.watched(), ["built", "built/deep"]);
         rig.forget_registered();
 
-        write(rig.root(), ".gitignore", "src/\n");
-        rig.modified(".gitignore");
+        rig.generated.set(["src/**".to_string()]);
+        rig.follower
+            .handle(FollowMsg::Refilter(root), &rig.registrar);
         assert_eq!(
             rig.registrar.lock().unwrap().unwatched,
             [rig.root().join("src")]
@@ -736,23 +739,23 @@ mod tests {
     }
 
     /// The OS says it dropped events: subscribers check the disk there, and
-    /// an ignore file that changed unheard is read again.
+    /// the policy file, which may have changed unheard, is read again.
     #[test]
     fn dropped_events_are_a_rescan_where_the_os_says() {
         let mut rig = Rig::root_watch(|root| {
-            std::fs::create_dir(root.join("src")).unwrap();
-            write(root, "src/.gitignore", "old\n");
+            write(root, ".oxplow/.gitignore", "*\n");
+            write(root, ".oxplow/notes.md", "x");
         });
-        rig.modified("src/old");
-        assert!(rig.heard().is_empty(), "ignored");
-        write(rig.root(), "src/.gitignore", "");
+        rig.modified(".oxplow/notes.md");
+        assert!(rig.heard().is_empty(), "oxplow's own");
+        write(rig.root(), ".oxplow/.gitignore", "*\n!notes.md\n");
 
-        let src = rig.root().join("src");
-        rig.router.handle(Ok(dropped_events(Some(&src))));
+        let oxplow = rig.root().join(".oxplow");
+        rig.router.handle(Ok(dropped_events(Some(&oxplow))));
         rig.heard();
-        assert_eq!(rig.rescans, ["src"]);
-        rig.modified("src/old");
-        assert_eq!(rig.heard(), ["src/old"], "the lost edit counts");
+        assert_eq!(rig.rescans, [".oxplow"]);
+        rig.modified(".oxplow/notes.md");
+        assert_eq!(rig.heard(), [".oxplow/notes.md"], "the lost edit counts");
     }
 
     /// With no path, or one outside the watch (macOS may name a parent), it is
@@ -775,7 +778,7 @@ mod tests {
     /// no one.
     #[test]
     fn dropped_events_under_an_ignored_folder_are_no_ones() {
-        let mut rig = Rig::root_watch(|root| write(root, ".gitignore", "target/\n"));
+        let mut rig = Rig::build_generated(&["target/**"], |_| {}, false, None);
         let target = rig.root().join("target/deep");
         rig.router.handle(Ok(dropped_events(Some(&target))));
         rig.heard();

@@ -516,7 +516,7 @@ mod ownership_tests {
         use std::os::unix::fs::PermissionsExt;
         let fx = services_with_thread().await;
         let values =
-            json!({"oxplow.snapshots.retentionDays":14,"oxplow.generated.exclude":["first"]});
+            json!({"oxplow.snapshots.retentionDays":14,"oxplow.testing.testPaths":["first/**"]});
         fx.svc
             .commands
             .run(
@@ -532,7 +532,7 @@ mod ownership_tests {
         let directory = path.parent().unwrap();
         let permissions = std::fs::metadata(directory).unwrap().permissions();
         std::fs::set_permissions(directory, std::fs::Permissions::from_mode(0o500)).unwrap();
-        let result=fx.svc.commands.run(&Actor::Human,"oxplow.config.update",json!({"level":"project","set":{"oxplow.snapshots.retentionDays":3,"oxplow.generated.exclude":["second"]}}),false).await;
+        let result=fx.svc.commands.run(&Actor::Human,"oxplow.config.update",json!({"level":"project","set":{"oxplow.snapshots.retentionDays":3,"oxplow.testing.testPaths":["second/**"]}}),false).await;
         std::fs::set_permissions(directory, permissions).unwrap();
         assert!(
             result.is_err(),

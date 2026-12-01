@@ -106,22 +106,42 @@ event stream.
 ### How a watch sits on the OS
 
 **Nothing here is a hardcoded path list.** `WorkspaceFilter`
-(`crates/oxplow-fs-watch`) is the single source of truth and layers, in
-order: `.git` (the only hardcoded segment — `DEFAULT_IGNORED_SEGMENTS`)
-and the root's `.oxplow` defaults (only the root's: a file or folder named
-`.oxplow` deeper down, such as an installed skill's marker, is the
-project's and follows its `.gitignore`) → `generated.include` (forces a path back in) →
-`generated.exclude` → **`.gitignore`**, root + nested, with full
-hierarchical semantics, under the exclude file and git's global
-excludes file (`core.excludesFile`, found as git finds it).
-`target/` and `node_modules/` are skipped
-because a Rust/JS repo gitignores them, not because we name them.
+(`crates/oxplow-fs-watch/src/filter.rs`) is the single source of truth, and
+it has one rule: every file of the project is tracked except
 
-Two questions, one filter: `ignore` is "should oxplow watch this?" and
-`ignore_in_trees` is "would git see it?" (what `Trees` uses: diffs, the
-working tree, the Git panel). They differ only on
-`.oxplow/oxwiki/`, which is watched and snapshotted though git ignores it,
-so it is never reported as uncommitted.
+- anything under `.git` (the only hardcoded segment);
+- oxplow's own `.oxplow/` state: its folders are out, except `extensions/`
+  (extension sources, personal or shared) and the folders extensions declare
+  watched (oxwiki's); a file directly in `.oxplow/` is out unless
+  `.oxplow/.gitignore` un-ignores it with `!` (`project.yaml`);
+- files of the `generated` file kind (below).
+
+**`.gitignore` does not count.** Not the root one, nested ones,
+`.git/info/exclude` or git's global excludes: a `.gitignore` says what git
+commits, not what oxplow tracks, so a local plan file git ignores is tracked.
+`.oxplow/.gitignore` is the only file the filter reads, because it is oxplow's
+own policy file. Snapshots, the watch, a stream's tree, the Files page, script
+`tree.read` and the diffs between snapshots all use this one rule; there is no
+second "git's view" variant of the filter.
+
+**`generated` means "not tracked".** Its globs are the `v_file_kind_rule`
+rows of kind `generated`: foundation's (`**/generated/**`, `**/*.generated.*`,
+`**/*_generated.*`), each enabled extension's `file_kinds:` (a language pack
+declares its tools' output there, and it applies only while the pack is on),
+and the project's own `oxplow.files.kinds` setting.
+`language_set::refresh_file_kinds` reads them after either is restated and
+gives them to the filter: the project's one `oxplow_fs_watch::GeneratedGlobs`
+handle (`Services::generated`), which every filter it builds holds, so a change
+reaches them all (another throwaway oxplow in the same process has its own).
+A folder is pruned only when a glob names everything in it (`out/**`, not
+`out/*`).
+
+**Git pages keep git's view.** A diff from a VCS revision to the working tree
+(`Trees::diff`, `Trees::diff_paths`, and so `Trees::diff_from_status`: the Git
+panel's working changes, Uncommitted, the Directory page's "changed" modes,
+their analysis, the agent's `oxplow_diff`) is the VCS's view of it: an added
+file the VCS ignores and doesn't track (`Vcs::ignored`) is left out. A diff
+from a snapshot to the working tree (a running request) has every file.
 
 `FsWatcher::watch_workspace` registers the way the OS works (`Registration`):
 
@@ -155,19 +175,16 @@ it, answered from a remembered lookup with no `stat`: `ignore_change`), so a
 build writing thousands of files costs next to nothing. Only a `Scope` naming a
 path hears it anyway.
 
-**An ignore-file edit takes effect.** `WorkspaceFilter` is a handle: every
-clone is one filter, and it never walks the tree. A directory's `.gitignore`
-is read the first time a path in it is judged and kept until the watch notes
-an edit (`note_ignore_file`, which forgets that directory's rules), so what is
-written next is judged by the new ones. A filter costs what is judged, not the
-size of the tree. Git's exclude file counts too: a linked worktree reads its
-main checkout's (`exclude_file`). What an edit stopped ignoring no one has heard
-of, so it also asks for a rescan of the directory it rules (a nested `.gitignore`
-its own; the root's or the exclude file, the root). An ignore file inside an
-ignored folder (`target/.gitignore`) rules nothing. Each stream has its own
-filter, rooted at its own worktree; its capture and its watch hold the same one,
-and a `generated` change reaches them all (`set_generated`, then
-`FsWatcher::refilter`, which rescans the root).
+**An edit to `.oxplow/.gitignore` takes effect.** `WorkspaceFilter` is a
+handle: every clone is one filter, and it never walks the tree. The file is
+read when a path is judged and kept until the watch notes an edit
+(`is_ignore_file`, `note_ignore_file`, which forgets it), so what is written
+next is judged by the new rules, and the edit also asks for a rescan of the
+root. A filter costs what is judged, not the size of the tree. Each stream has
+its own filter, rooted at its own worktree; its capture and its watch hold the
+same one. A change to the `generated` globs reaches every stream's watch
+(`FsWatcher::refilter`, which rescans the root: what is now out is recorded
+as gone, what is back as new).
 
 ### Workspace announcements
 
@@ -305,8 +322,9 @@ direct write, a person's edit — into the knowledge model's rows. See
 `crates/oxplow-app/src/config_watch.rs`: a `Scope` on the primary's watch. A change
 to `.oxplow/project.yaml` or the personal file calls
 `Services::reload_config_from_disk`, which re-runs `load_project_config`, swaps
-the in-memory `Arc<RwLock<OxplowConfig>>`, gives the `generated` lists to the
-stream filters (`set_generated`, as `oxplow.file.mark_generated` does), and emits
+the in-memory `Arc<RwLock<OxplowConfig>>`, restates the file kinds
+(`refresh_file_kinds`, so a `generated` rule in `oxplow.files.kinds` reaches the
+stream filters, as `oxplow.file.mark_generated` does), and emits
 `OxplowEvent::ConfigChanged`. Exists because config is otherwise read only once
 at boot — without it, an out-of-band edit (notably the agent running
 `/oxplow:configure`, which writes a `testing:` block and report collectors)

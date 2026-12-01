@@ -83,9 +83,9 @@ source directly: an edit changes nothing until it is deployed.
   every `root.join(ext.path)` reader finds it. The file watcher never looks
   under `.oxplow/runtime/`; it does watch `.oxplow/extensions/` (an agent's
   edits to a source are its work, snapshotted like any edit), and
-  watching never activates anything. A tree (the Uncommitted page, a diff)
-  is git's view: a personal source, which `.oxplow/.gitignore` ignores, is
-  no one's uncommitted work there (`WorkspaceFilter::ignore_in_trees`), a
+  watching never activates anything. The Uncommitted page is git's view
+  (`Trees::diff_from_status`): a personal source, which `.oxplow/.gitignore`
+  ignores, is no one's uncommitted work there, a
   shared one and `project/` are.
 - **Shipped deployments:** `oxplow-foundation` and `oxplow-bundled` ship
   inside oxplow (`bundled_extensions::BUNDLED`, each one's files through

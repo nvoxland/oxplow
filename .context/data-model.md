@@ -1172,13 +1172,13 @@ row, when there is one, is the file (a tombstone: no file), else its HEAD part. 
 never overrides what the worktree recorded, and the log stays as sparse as it was.
 The primary stream's log holds every file, so it has no HEAD part.
 
-A tree holds the real files: what the stream's watch keeps (`WorkspaceFilter::ignore`),
-not git's view, so it works without git and includes watched folders such as oxwiki
-and extension sources. What the project marks generated (the `oxplow.generated`
-lists and `.gitignore` rules) and what an enabled extension's `file_kinds:` mark
-`ignored` (a pack's `**/node_modules/**`) are left out, inside `.oxplow/extensions/<name>/` too;
-there `.oxplow/.gitignore` is not asked, since it says what isn't committed. The HEAD
-part follows the same filter.
+A tree holds the real files: every file `WorkspaceFilter` tracks, not git's
+view, so it works without git and includes what git ignores, watched folders such
+as oxwiki and extension sources. Left out: `.git`, oxplow's own `.oxplow/`
+state (a file directly in it only when `.oxplow/.gitignore` un-ignores it) and
+files of the `generated` file kind (foundation's, an enabled extension's
+`file_kinds:`, the project's `oxplow.files.kinds`). `.gitignore` is not asked.
+The HEAD part follows the same filter.
 
 The `tree.head` consumer moves a worktree stream's HEAD part when its HEAD moves
 (`vcs.head.moved`), when a stream is made (`oxplow.stream.create`'s
@@ -1208,24 +1208,20 @@ it (`latest_stat_under`), each a seek on `stream_file`'s key. Only a
 stream's first sweep reads every path (`latest_stat_per_path`, one row per path
 since V97; over all history it took 15.8 s at 5 million rows).
 
-**Ignoring generated directories.** The fs-watcher and the snapshot
-seeder share one filter: `shouldIgnoreWorkspaceWatchPath` in
-`crates/oxplow-fs-watch/src/lib.rs`. It covers `.git/`, `.oxplow/logs/`,
-`.oxplow/worktrees/`, and a hardcoded list of common build/cache dir
-names (`node_modules`, `dist`, `build`, `target`, `.next`, `.turbo`,
-`.cache`, `.venv`, `__pycache__`, …). Users can extend the list via
-`generatedDirs: [...]` in `.oxplow/project.yaml` — names are single path
-segments matched anywhere in the relative path, and apply to both
-the workspace watcher and the snapshot store. No changes to
-existing snapshots on toggle; newly ignored paths simply stop
-appearing in future dirty sets.
-
-Toggling the list at runtime (the Directory page's Mark as Generated →
-`oxplow.file.mark_generated`) takes effect immediately, no restart: the
-command calls `SnapshotCaptureRegistry::set_generated`, which gives the new
-lists to the filter of every live per-stream `SnapshotCaptureService` (each
-has its own, rooted at its worktree) and keeps them for the services
-registered later.
+**Ignoring generated files.** The watch, the snapshot seeder and a stream's tree
+share one filter, `WorkspaceFilter` (`crates/oxplow-fs-watch/src/filter.rs`),
+with one rule: everything is tracked except `.git`, oxplow's own `.oxplow/`
+state and files of the `generated` file kind ([git-integration.md](./git-integration.md)
+"How a watch sits on the OS"). A project marks its own with `oxplow.files.kinds`
+entries (the Directory page's Mark as Generated →
+`oxplow.file.mark_generated`). A change takes effect immediately, no restart:
+`language_set::refresh_file_kinds` gives the globs to the filter, and every
+stream's watch rescans, recording what is now out as gone and what is back as
+new. Existing snapshots are not rewritten. What no rule names yet is caught
+by foundation's `churn-is-generated` advisory: a turn that changed 20 or more
+files under one top-level folder that none of its tool calls claimed
+(`v_turn_file.claim IS NULL`) tells the agent to mark their deepest common
+folder generated.
 
 ### Code structure by file version — `SqliteSymbolStore` (`crates/oxplow-db/src/symbol_store.rs`, migration `V98__code_structure_by_file_version.sql`)
 

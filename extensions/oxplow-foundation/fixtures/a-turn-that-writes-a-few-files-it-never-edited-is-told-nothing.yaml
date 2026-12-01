@@ -1,0 +1,13 @@
+# Five files changed that no tool call named: too few to be a build's output.
+given:
+  - observe:
+      turn:
+        prompt: tidy
+        write:
+          - { path: notes/n0.md, body: "n0\n" }
+          - { path: notes/n1.md, body: "n1\n" }
+          - { path: notes/n2.md, body: "n2\n" }
+          - { path: notes/n3.md, body: "n3\n" }
+          - { path: notes/n4.md, body: "n4\n" }
+when: { sql: "SELECT message FROM v_agent_nudge WHERE kind LIKE '%/churn-is-generated' AND message LIKE '%`notes%'" }
+expect: { rows: [] }

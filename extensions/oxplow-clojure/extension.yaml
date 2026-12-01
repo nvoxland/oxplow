@@ -10,9 +10,9 @@ intent:
     names no language and a project that doesn't use one sees none of it.
   origin: null
   examples:
-    - name: clojure-tool-output-is-ignored
+    - name: clojure-tool-output-is-generated
       input: { sql: v_file_kind_rule }
-      expect: what its tools write is out of everything oxplow watches
+      expect: what its tools write is generated, so not tracked
     - name: clojure-deps-edn-is-a-dependency-manifest
       input: { sql: v_file_kind_rule }
       expect: the kind the pack gives that path
@@ -66,7 +66,7 @@ run_patterns:
 file_kinds:
   - { id: clojure-dependency-manifest, kind: dependency-manifest, label: Dependency manifest, globs: ['**/deps.edn', '**/project.clj', '**/shadow-cljs.edn', '**/bb.edn'] }
   - { id: clojure-test-harness, kind: test-harness, label: Test harness, globs: ['**/tests.edn'] }
-  - { id: clojure-caches, kind: generated, label: Caches, globs: ['**/.cpcache/**', '**/.shadow-cljs/**', '**/.clj-kondo/.cache/**'], ignored: true }
+  - { id: clojure-caches, kind: generated, label: Caches, globs: ['**/.cpcache/**', '**/.shadow-cljs/**', '**/.clj-kondo/.cache/**'] }
 # What its collectors read: the project's files. The skill is text for the agent.
 permissions: [files.read, agent.write]
 skills:

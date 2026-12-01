@@ -10,9 +10,9 @@ intent:
     names no language and a project that doesn't use one sees none of it.
   origin: null
   examples:
-    - name: rust-tool-output-is-ignored
+    - name: rust-tool-output-is-generated
       input: { sql: v_file_kind_rule }
-      expect: what its tools write is out of everything oxplow watches
+      expect: what its tools write is generated, so not tracked
     - name: rust-cargo-lock-is-a-lockfile
       input: { sql: v_file_kind_rule }
       expect: the kind the pack gives that path
@@ -84,7 +84,7 @@ file_kinds:
   - { id: rust-dependency-manifest, kind: dependency-manifest, label: Dependency manifest, globs: ['**/Cargo.toml'] }
   - { id: rust-lockfile, kind: lockfile, label: Lockfile, globs: ['**/Cargo.lock'] }
   - { id: rust-lint-config, kind: lint-config, label: Lint config, globs: ['**/rustfmt.toml', '**/.rustfmt.toml', '**/clippy.toml', '**/.clippy.toml'] }
-  - { id: rust-build-output, kind: generated, label: Build output, globs: ['target/**'], ignored: true }
+  - { id: rust-build-output, kind: generated, label: Build output, globs: ['target/**'] }
 # What its collectors read: the project's files. The skill is text for the agent.
 permissions: [files.read, agent.write]
 skills:

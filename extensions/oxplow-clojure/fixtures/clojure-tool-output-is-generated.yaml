@@ -1,0 +1,6 @@
+# What Clojure's tools write is generated: not tracked.
+when:
+  sql: "SELECT DISTINCT kind FROM v_file_kind_rule WHERE extension = 'oxplow-clojure' AND kind = 'generated' AND glob_match(glob, '.cpcache/123.cp')"
+expect:
+  rows:
+    - { kind: generated }

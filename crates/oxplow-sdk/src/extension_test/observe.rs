@@ -46,7 +46,7 @@ use super::*;
 /// - `detail_compaction: { keep }`: old run detail compacted, as the daily
 ///   pass does, keeping each producer's newest `keep` captures' whole.
 /// - `turn: { prompt?, during?: [{ command, input?, as? }], tools?: [{ name, kind, paths?, command?, detail?,
-///   ok?, exit_code? }], write?: { path, body }, answer?, compactions?: n,
+///   ok?, exit_code? }], write?: { path, body } | [{ path, body }], answer?, compactions?: n,
 ///   context?: { tokens, window? }, thread?, session?, subagent?, peer?, open? }`:
 ///   one turn on `thread` (thr1), in `session`, as
 ///   its harness's hooks report it — the prompt, each tool call, the file
@@ -1652,17 +1652,24 @@ pub(super) async fn observe_turn(host: &Host, body: &Value) -> Result<(), String
         .await
         .map_err(|e| e.to_string())?;
     if let Some(write) = body.get("write") {
-        let (Some(path), Some(text)) = (
-            write.get("path").and_then(Value::as_str),
-            write.get("body").and_then(Value::as_str),
-        ) else {
-            return Err("`turn.write` is `{ path, body }`".into());
+        // One file, or several (a build writing its output).
+        let writes = match write {
+            Value::Array(items) => items.iter().collect(),
+            one => vec![one],
         };
-        let file = svc.layout.project_dir.join(path);
-        if let Some(parent) = file.parent() {
-            std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        for write in writes {
+            let (Some(path), Some(text)) = (
+                write.get("path").and_then(Value::as_str),
+                write.get("body").and_then(Value::as_str),
+            ) else {
+                return Err("`turn.write` is `{ path, body }` or a list of them".into());
+            };
+            let file = svc.layout.project_dir.join(path);
+            if let Some(parent) = file.parent() {
+                std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+            }
+            std::fs::write(&file, text).map_err(|e| e.to_string())?;
         }
-        std::fs::write(&file, text).map_err(|e| e.to_string())?;
         capture
             .ok_or("no snapshot capture")?
             .enqueue_startup_diff()

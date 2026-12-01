@@ -501,6 +501,9 @@ pub trait Vcs: Send + Sync {
     /// size of the tree. A rename is not looked for (it shows as a deletion
     /// and an addition), so `moved` is empty.
     async fn status_of(&self, ws: &Path, paths: &[String]) -> Result<WorkspaceStatus, VcsError>;
+    /// Of `paths`, those the VCS ignores and doesn't track: what its view of
+    /// the working tree leaves out though oxplow tracks them (a local plan).
+    async fn ignored(&self, ws: &Path, paths: &[String]) -> Result<Vec<String>, VcsError>;
     async fn branches(&self, ws: &Path) -> Result<Vec<Branch>, VcsError>;
     /// Every tag, sorted by name.
     async fn tags(&self, ws: &Path) -> Result<Vec<Tag>, VcsError>;

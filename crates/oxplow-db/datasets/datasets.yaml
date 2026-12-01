@@ -2053,14 +2053,13 @@ datasets:
     - { name: "values", type: "TEXT", doc: "An enum's values, as a JSON list; NULL otherwise." }
     - { name: "read_only", type: "INT", doc: "1 when screens show it but don't edit it." }
 - name: file_kind_rule
-  version: 2
+  version: 3
   description: "What kind of file a path is: one row per glob of every enabled extension's `file_kinds:` and of the project's own `oxplow.files.kinds`. Match a path with `glob_match(glob, path)`: `SELECT DISTINCT r.kind FROM v_file_kind_rule r WHERE glob_match(r.glob, 'src/auth/login.rs')`."
   fields:
-    - { name: "kind", type: "TEXT", doc: "The kind: `dependency-manifest`, `lockfile`, `test-harness`, `ci`, `lint-config`, `generated`, `vendored`, `migration`, `sensitive`, or any lowercase-dashed name." }
+    - { name: "kind", type: "TEXT", doc: "The kind: `dependency-manifest`, `lockfile`, `test-harness`, `ci`, `lint-config`, `generated` (not tracked: no watch, snapshot or tree has it), `vendored`, `migration`, `sensitive`, or any lowercase-dashed name." }
     - { name: "glob", type: "TEXT", doc: "A repo-relative glob (`*` stays in a folder, `**` crosses folders), matched by `glob_match`." }
     - { name: "label", type: "TEXT", doc: "What a person calls the kind, when the rule says; NULL otherwise." }
     - { name: "extension", type: "TEXT", doc: "The extension that declares the rule; `project-settings` for the project's own." }
-    - { name: "ignored", type: "INTEGER", doc: "1 when the rule's files are out of everything oxplow watches (snapshots, a stream's tree, the Files page): what a language's tools write, such as `**/node_modules/**`. The project's `oxplow.generated.include` brings a path back." }
 - name: language
   version: 3
   description: "Every language the loaded extensions declare, on or off: what oxplow knows about each (its grammar, language server and facets) and whether the extension that declares it is on. A shipped language pack that is off is listed, so a page can offer to turn it on. Match a path or a name to one by `extensions`, `aliases` or `lsp_ids`."

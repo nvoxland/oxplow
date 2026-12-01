@@ -22,7 +22,7 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, RwLock};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use oxplow_app::blob_store::BlobStore;
@@ -401,9 +401,17 @@ async fn main() {
     fseventsd("before watching");
     let epoch = Instant::now();
 
+    // What the generated tree's `.gitignore` keeps out of git is generated
+    // here too, as a language pack's file kinds would say.
+    let globs = oxplow_fs_watch::GeneratedGlobs::default();
+    globs.set([
+        "**/node_modules/**".to_string(),
+        "**/target/**".to_string(),
+        "**/*.log".to_string(),
+    ]);
     // 1. The filter, built as the daemon builds it (it reads no rules yet).
     let t = Instant::now();
-    let filter = WorkspaceFilter::for_project(&root, Vec::<String>::new(), Vec::<String>::new());
+    let filter = WorkspaceFilter::for_project(&root, &globs);
     let build = t.elapsed();
 
     // 3. The startup sweep's walk (reads each folder's rules as it goes).
@@ -411,14 +419,14 @@ async fn main() {
     let (files, dirs, nested) = walk_kept(&root, &filter);
     let walk = t.elapsed();
 
-    // 2. What one ignore-file edit costs: the file is noted, and the next
-    // path judged reads the rules it needs again.
+    // 2. What one policy-file edit costs: the file is noted, and the next
+    // path judged reads it again.
     let judged = kept_files(&root, &filter)
         .into_iter()
         .next()
         .unwrap_or_default();
     let t = Instant::now();
-    filter.note_ignore_file(Path::new(".gitignore"));
+    filter.note_ignore_file();
     let noted = t.elapsed();
     let t = Instant::now();
     let _ = filter.ignore(Path::new(&judged), false);
@@ -678,10 +686,7 @@ async fn main() {
             vcs.clone(),
             store.clone(),
             BlobStore::new(work.path().join("blobs")),
-            // Defaults, read from an empty folder (nothing in `root` is read).
-            Arc::new(RwLock::new(
-                oxplow_config::load_project_config(work.path()).unwrap(),
-            )),
+            globs.clone(),
         );
         if generated {
             std::fs::write(kept_dir(&root, 2).join("file0.txt"), "one more edit\n").unwrap();

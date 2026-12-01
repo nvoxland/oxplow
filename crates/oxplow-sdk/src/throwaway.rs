@@ -292,6 +292,24 @@ impl Host {
             .await
             .map_err(|e| e.to_string())?
             .map_err(|e| e.to_string())?;
+        // The copy's streams live in the copy's folder, not the one it was
+        // copied from: a stage, a commit or a snapshot runs where its files
+        // are. Before boot, which registers each stream's capture and watch
+        // where its row says.
+        let (from, to) = (
+            self.root.to_string_lossy().into_owned(),
+            root.to_string_lossy().into_owned(),
+        );
+        db.transaction(move |tx| {
+            tx.execute(
+                "UPDATE streams SET worktree_path = ?1 WHERE worktree_path = ?2",
+                [&to, &from],
+            )
+            .map(|_| ())
+            .map_err(oxplow_db::map_sql_err)
+        })
+        .await
+        .map_err(|e| e.to_string())?;
         let svc = oxplow_app::Services::on_machine_with_database(
             &root,
             root.join(".oxplow/global-config"),
@@ -303,20 +321,6 @@ impl Host {
         .map_err(|e| format!("booting throwaway `{}`: {e}", root.display()))?;
         // The machine's saved conversations aren't the test's data.
         svc.saved_conversations.stand_in();
-        // The copy's streams live in the copy's folder, not the one it was
-        // copied from: a stage or a commit runs where its files are.
-        {
-            use oxplow_domain::stores::StreamStore as _;
-            for mut stream in svc.stream_store.list().await.map_err(|e| e.to_string())? {
-                if Path::new(&stream.worktree_path) == self.root {
-                    stream.worktree_path = root.to_string_lossy().into_owned();
-                    svc.stream_store
-                        .upsert(&stream)
-                        .await
-                        .map_err(|e| e.to_string())?;
-                }
-            }
-        }
         let host = Host {
             _dir: dir,
             root,

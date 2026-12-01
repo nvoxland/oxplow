@@ -5,9 +5,9 @@
 //! tree (what a collector reads, [`crate::services::TreeSource`] of
 //! `MetricsService`) would be the previous mark's.
 //!
-//! It follows the stream's capture filter as a tree is judged
-//! (`WorkspaceFilter::ignore_in_trees`: `.git`, `.oxplow` but for what git
-//! would see, `generated:`, `.gitignore`) so a script sees the files oxplow tracks, and keeps to text:
+//! It follows the stream's capture filter (`WorkspaceFilter::ignore`: `.git`,
+//! oxplow's own state, `generated` files) so a script sees the files oxplow
+//! tracks, and keeps to text:
 //! a file over the size cap, with a NUL byte or not valid UTF-8 is left out
 //! (a script holds text, and a hash it computes of a file must be of its
 //! exact bytes). A path the run's `tree.read:<path>` bounds is filtered by
@@ -58,11 +58,7 @@ impl TreeSource for WorktreeTree {
             ),
             None => (
                 self.project_dir.clone(),
-                WorkspaceFilter::for_project(
-                    &self.project_dir,
-                    Vec::<String>::new(),
-                    Vec::<String>::new(),
-                ),
+                WorkspaceFilter::for_project(&self.project_dir, self.captures.generated()),
                 DEFAULT_MAX_BYTES,
             ),
         };
@@ -96,7 +92,7 @@ fn read_dir(
         let Ok(from_root) = path.strip_prefix(root) else {
             continue;
         };
-        if filter.ignore_in_trees(from_root, kind.is_dir()) {
+        if filter.ignore(from_root, kind.is_dir()) {
             continue;
         }
         if kind.is_dir() {

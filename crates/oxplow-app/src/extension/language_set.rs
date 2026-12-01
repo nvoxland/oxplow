@@ -159,28 +159,44 @@ pub fn every_pack_on_yaml() -> String {
         .collect()
 }
 
-/// Read the enabled `generated`, `vendored` and `lockfile` file kinds' globs
-/// (`v_file_kind_rule`: the foundation's, each enabled extension's, the
-/// project's own `oxplow.files.kinds`) and give them to the language set.
-pub async fn refresh_excluded(svc: &crate::Services) {
+/// Apply the file kinds as `v_file_kind_rule` has them now (the
+/// foundation's, each enabled extension's, the project's own
+/// `oxplow.files.kinds`): a `generated` file is not tracked (the workspace
+/// filter; when that moved, each stream's watch looks again, and its rescan
+/// records what is now out as gone and what is back as there), and a
+/// `generated`, `vendored` or `lockfile` one is out of the language set's
+/// corpus.
+pub async fn refresh_file_kinds(svc: &crate::Services) {
     let rows = svc
         .db
         .read(|c| {
             let mut st = c
                 .prepare(
-                    "SELECT glob FROM v_file_kind_rule WHERE kind IN ('generated', 'vendored', 'lockfile') ORDER BY glob",
+                    "SELECT kind, glob FROM v_file_kind_rule WHERE kind IN ('generated', 'vendored', 'lockfile') ORDER BY glob",
                 )
                 .map_err(oxplow_db::map_sql_err)?;
-            let rows = st.query_map([], |r| r.get::<_, String>(0)).map_err(oxplow_db::map_sql_err)?;
+            let rows = st
+                .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
+                .map_err(oxplow_db::map_sql_err)?;
             rows.collect::<Result<Vec<_>, _>>().map_err(oxplow_db::map_sql_err)
         })
         .await;
-    match rows {
-        Ok(globs) => svc.languages.set_excluded(globs),
+    let rows = match rows {
+        Ok(rows) => rows,
         Err(error) => {
-            tracing::warn!(%error, "reading the generated and vendored file kinds failed")
+            tracing::warn!(%error, "reading the file kinds failed");
+            return;
         }
+    };
+    let generated = rows
+        .iter()
+        .filter(|(kind, _)| kind == "generated")
+        .map(|(_, glob)| glob.clone());
+    if svc.generated.set(generated) {
+        svc.snapshot_captures.refilter();
     }
+    svc.languages
+        .set_excluded(rows.into_iter().map(|(_, glob)| glob).collect());
 }
 
 /// The set the app reads, swapped whole when what runs changes.

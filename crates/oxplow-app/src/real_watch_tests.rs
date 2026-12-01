@@ -89,8 +89,9 @@ async fn what_changes_on_disk_reaches_what_follows_it_with_no_restart() {
         count(&svc, &burst).await
     );
 
-    // A hand edit of the config goes live, and a `generated` change applies:
-    // what it excludes leaves the file list, and goes out of the next snapshot.
+    // A hand edit of the config goes live, and a project `generated` file
+    // kind applies: what it names leaves the file list, and goes out of the
+    // next snapshot.
     let left_out = "SELECT count(*) FROM v_file WHERE path = 'left-out/before.txt'";
     std::fs::create_dir(project.join("left-out")).unwrap();
     std::fs::write(project.join("left-out/before.txt"), "x\n").unwrap();
@@ -100,7 +101,7 @@ async fn what_changes_on_disk_reaches_what_follows_it_with_no_restart() {
     );
     let config = project.join(".oxplow/project.yaml");
     let mut text = std::fs::read_to_string(&config).unwrap_or_default();
-    text.push_str("\noxplow.generated.exclude:\n  - left-out\n");
+    text.push_str("\noxplow.files.kinds:\n  - { kind: generated, glob: \"left-out/**\" }\n");
     std::fs::write(&config, text).unwrap();
     assert!(
         until(WAIT, || async { count(&svc, left_out).await == 0 }).await,
@@ -116,11 +117,11 @@ async fn what_changes_on_disk_reaches_what_follows_it_with_no_restart() {
         )
         .await,
         0,
-        "what `generated` excludes is not snapshotted"
+        "what a generated kind names is not snapshotted"
     );
 
     // A stream made now is followed like one that was there at boot: its
-    // files, by its own ignore rules, and its commits.
+    // files and its commits.
     svc.commands
         .run(
             &oxplow_domain::Actor::Human,
@@ -148,19 +149,12 @@ async fn what_changes_on_disk_reaches_what_follows_it_with_no_restart() {
     let mut rules = std::fs::read_to_string(&ignore).unwrap_or_default();
     rules.push_str("only-here.txt\n");
     std::fs::write(&ignore, rules).unwrap();
-    std::fs::write(tree.join("only-here.txt"), "ignored here\n").unwrap();
+    std::fs::write(tree.join("only-here.txt"), "git ignores this\n").unwrap();
     std::fs::write(tree.join("in-the-worktree.txt"), "x\n").unwrap();
     listed(&svc, later.id.value(), "in-the-worktree.txt").await;
     snapshotted(&svc, "in-the-worktree.txt").await;
-    assert_eq!(
-        count(
-            &svc,
-            "SELECT count(*) FROM v_snapshot_file WHERE path = 'only-here.txt'"
-        )
-        .await,
-        0,
-        "its own .gitignore rules it"
-    );
+    // What its `.gitignore` keeps out of git is still tracked.
+    snapshotted(&svc, "only-here.txt").await;
     crate::test_fixtures::commit_all(&tree, "Commit in the later stream");
     assert!(
         until(WAIT, || async {

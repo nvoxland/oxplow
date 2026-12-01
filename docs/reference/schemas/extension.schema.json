@@ -4187,11 +4187,6 @@
             "null"
           ],
           "default": null
-        },
-        "ignored": {
-          "description": "Leave its files out of everything oxplow watches: snapshots, a\nstream's tree, the Files page. For what a language's tools write\n(`**/node_modules/**`), not for a guess at what is generated. The\nproject's `oxplow.generated.include` brings a path back.",
-          "type": "boolean",
-          "default": false
         }
       },
       "additionalProperties": false,

@@ -99,11 +99,20 @@ loaders:
              (:is_local AND f.status = 'untracked') AS is_untracked,
              CASE WHEN f.is_dir THEN f.path || '/' ELSE rtrim(f.path, replace(f.path, '/', '')) END || 'new-file.txt' AS new_file_path,
              CASE WHEN f.is_dir THEN f.path || '/' ELSE rtrim(f.path, replace(f.path, '/', '')) END || 'new-folder' AS new_folder_path,
-             (:is_local AND NOT EXISTS (SELECT 1 FROM v_config_value g, json_each(g.value) e
-                     WHERE g.key = 'oxplow.generated.exclude' AND e.value = substr(f.path, length(rtrim(f.path, replace(f.path, '/', ''))) + 1))) AS can_mark,
-             (:is_local AND EXISTS (SELECT 1 FROM v_config_value g, json_each(g.value) e
-                     WHERE g.key = 'oxplow.generated.exclude' AND e.value = substr(f.path, length(rtrim(f.path, replace(f.path, '/', ''))) + 1))) AS marked
-      FROM files f
+             f.generated_glob,
+             (:is_local AND NOT EXISTS (SELECT 1 FROM v_file_kind_rule k
+                     WHERE k.extension = 'project-settings' AND k.kind = 'generated' AND k.glob = f.generated_glob)) AS can_mark,
+             (:is_local AND EXISTS (SELECT 1 FROM v_file_kind_rule k
+                     WHERE k.extension = 'project-settings' AND k.kind = 'generated' AND k.glob = f.generated_glob)) AS marked
+      FROM (SELECT f.*,
+                   -- Every file or folder of this name, as Mark as Generated writes
+                   -- it: the name's glob characters matched as themselves.
+                   '**/' || replace(replace(replace(replace(replace(replace(replace(replace(
+                       substr(f.path, length(rtrim(f.path, replace(f.path, '/', ''))) + 1),
+                       '[', char(1)), ']', char(2)), char(1), '[[]'), char(2), '[]]'),
+                       '*', '[*]'), '?', '[?]'), '{', '[{]'), '}', '[}]')
+                     || CASE WHEN f.is_dir THEN '/**' ELSE '' END AS generated_glob
+              FROM files f) f
       ORDER BY f.is_dir DESC, f.path
     params:
       eff_scope:
@@ -213,14 +222,14 @@ view:
       row: true
       when: can_mark
       input:
-        entry: '{{row.name}}'
+        glob: '{{row.generated_glob}}'
     - id: unmark-generated
       label: Unmark as Generated
       command: oxplow.file.mark_generated
       row: true
       when: marked
       input:
-        entry: '{{row.name}}'
+        glob: '{{row.generated_glob}}'
         generated: false
 see_also:
   - { from: parent_folder }

@@ -153,15 +153,10 @@ impl Indexer {
         // Every file the stream has: its working tree as the stream's
         // filter keeps it (what `v_file` lists). A worktree stream's
         // snapshots hold only the files it touched, so they can't say.
-        let generated = svc
-            .config
-            .read()
-            .map(|c| c.generated.clone())
-            .unwrap_or_default();
         let stream = stream_id.to_string();
         let paths = svc
             .workspace_files
-            .list_paths(Some(&stream), &generated, None)
+            .list_paths(Some(&stream), None)
             .await
             .map_err(|e| oxplow_domain::DomainError::Storage(e.to_string()))?;
         // The contents, where the snapshot tree has them. "Track changes

@@ -1,0 +1,37 @@
+# A turn changed 25 files under site/out/ that none of its tool calls named
+# (a build wrote them): when it ends, the agent is told once to mark their
+# folder, the deepest that holds them all, generated. (The turn also takes
+# the project's first snapshot, whose folders it is told about too.)
+given:
+  - observe:
+      turn:
+        prompt: build the site
+        tools: [{ name: Bash, kind: shell, command: "npm run build" }]
+        write:
+          - { path: site/out/pages/p0.html, body: "p0\n" }
+          - { path: site/out/pages/p1.html, body: "p1\n" }
+          - { path: site/out/pages/p2.html, body: "p2\n" }
+          - { path: site/out/pages/p3.html, body: "p3\n" }
+          - { path: site/out/pages/p4.html, body: "p4\n" }
+          - { path: site/out/pages/p5.html, body: "p5\n" }
+          - { path: site/out/pages/p6.html, body: "p6\n" }
+          - { path: site/out/pages/p7.html, body: "p7\n" }
+          - { path: site/out/pages/p8.html, body: "p8\n" }
+          - { path: site/out/pages/p9.html, body: "p9\n" }
+          - { path: site/out/pages/p10.html, body: "p10\n" }
+          - { path: site/out/pages/p11.html, body: "p11\n" }
+          - { path: site/out/pages/p12.html, body: "p12\n" }
+          - { path: site/out/assets/a0.css, body: "a0\n" }
+          - { path: site/out/assets/a1.css, body: "a1\n" }
+          - { path: site/out/assets/a2.css, body: "a2\n" }
+          - { path: site/out/assets/a3.css, body: "a3\n" }
+          - { path: site/out/assets/a4.css, body: "a4\n" }
+          - { path: site/out/assets/a5.css, body: "a5\n" }
+          - { path: site/out/assets/a6.css, body: "a6\n" }
+          - { path: site/out/assets/a7.css, body: "a7\n" }
+          - { path: site/out/assets/a8.css, body: "a8\n" }
+          - { path: site/out/assets/a9.css, body: "a9\n" }
+          - { path: site/out/assets/a10.css, body: "a10\n" }
+          - { path: site/out/assets/a11.css, body: "a11\n" }
+when: { sql: "SELECT count(*) AS told FROM v_agent_nudge WHERE kind LIKE '%/churn-is-generated' AND instr(message, '25 files under `site/out` changed this turn without your edits. If it is build output, mark it generated so oxplow stops tracking it: `oxplow.file.mark_generated { glob: \"site/out/**\" }`.') > 0" }
+expect: { rows: [{ told: 1 }] }

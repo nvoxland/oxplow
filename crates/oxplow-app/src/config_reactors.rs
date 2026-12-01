@@ -15,9 +15,7 @@ use oxplow_domain::{DomainError, StoredEvent};
 use std::sync::{Arc, Weak};
 
 use crate::event_pump::AsyncEventConsumer;
-use crate::snapshot_capture_registry::SnapshotCaptureRegistry;
 
-pub const WORKSPACE_FILTER: &str = "config.workspace_filter";
 /// `extensions` (which are on): the catalog's change signal.
 pub const EXTENSIONS: &str = "config.extensions";
 /// `extensionInstances`, `activeProviders`: the provider registry reconciles.
@@ -158,13 +156,6 @@ pub fn register(state: &Arc<crate::Services>) {
             })
         }),
     ));
-    // The rules as the config stands at boot.
-    let boot = state.clone();
-    tokio::spawn(async move {
-        if let Err(error) = restate_file_kinds(&boot).await {
-            tracing::warn!(%error, "restating the project's file kinds failed");
-        }
-    });
     state.event_pump.register_async(reactor(
         METRICS,
         &[],
@@ -186,59 +177,16 @@ pub async fn restate_file_kinds(svc: &crate::Services) -> Result<(), DomainError
                     rule.glob,
                     rule.label,
                     oxplow_db::model_store::PROJECT_FILE_KINDS.to_string(),
-                    false,
                 )
             })
             .collect();
     svc.db
         .transaction(move |tx| oxplow_db::model_store::replace_file_kind_rules_tx(tx, true, &rows))
         .await?;
-    // A project rule for `generated` or `vendored` changes what a corpus leaves out.
-    crate::extension::language_set::refresh_excluded(svc).await;
+    // A project rule for `generated` changes what is tracked; one for
+    // `generated` or `vendored`, what a corpus leaves out.
+    crate::extension::language_set::refresh_file_kinds(svc).await;
     Ok(())
-}
-
-/// `generated` changed: the snapshot captures take the new filter, so an
-/// include/exclude change applies without a restart.
-pub struct WorkspaceFilterConsumer {
-    pub captures: SnapshotCaptureRegistry,
-    pub config: Arc<std::sync::RwLock<oxplow_config::OxplowConfig>>,
-}
-
-#[async_trait::async_trait]
-impl AsyncEventConsumer for WorkspaceFilterConsumer {
-    fn name(&self) -> &'static str {
-        WORKSPACE_FILTER
-    }
-
-    fn handles(&self, event_type: &str) -> bool {
-        event_type == "config.changed"
-    }
-
-    async fn handle(&self, event: &StoredEvent) -> Result<(), DomainError> {
-        let change: ConfigChangedV3 = serde_json::from_value(event.envelope.payload.clone())
-            .map_err(|e| DomainError::Invalid(format!("config.changed: {e}")))?;
-        if !change.key.starts_with("oxplow.generated.") {
-            return Ok(());
-        }
-        // Apply this leaf to the latest projection; sibling leaves retain
-        // their effective values even if the event precedes the config swap.
-        let mut generated = crate::config_service::read_config(&self.config).generated;
-        match change.key.as_str() {
-            _ if change.after.is_null() => {} // Unset inherits the already-resolved projection.
-            "oxplow.generated.include" => {
-                generated.include = serde_json::from_value(change.after)
-                    .map_err(|e| DomainError::Invalid(format!("config.changed generated: {e}")))?
-            }
-            "oxplow.generated.exclude" => {
-                generated.exclude = serde_json::from_value(change.after)
-                    .map_err(|e| DomainError::Invalid(format!("config.changed generated: {e}")))?
-            }
-            _ => return Ok(()),
-        }
-        self.captures.set_generated(&generated);
-        Ok(())
-    }
 }
 
 #[cfg(test)]
@@ -316,11 +264,11 @@ mod tests {
         assert!(svc.languages.current().is_excluded("pulled/a.rs"));
     }
 
-    /// A file kind an extension marks `ignored` is out of every filter (no
-    /// watch, snapshot or tree has it) and says so in `v_file_kind_rule`;
-    /// when the extension stops declaring it, it is back.
+    /// What an enabled extension's `generated` file kind names is out of
+    /// every filter (no watch, snapshot or tree has it); another kind is
+    /// not; when the extension stops declaring it, it is back.
     #[tokio::test]
-    async fn a_file_kind_an_extension_marks_ignored_is_out_of_the_filter() {
+    async fn an_extensions_generated_kind_is_out_of_the_filter() {
         let f = crate::test_fixtures::services_with_thread().await;
         let svc = &f.svc;
         register(svc);
@@ -331,39 +279,24 @@ mod tests {
         };
         std::fs::write(
             dir.join("extension.yaml"),
-            manifest("  - { kind: generated, globs: ['out/**'], ignored: true }\n  - { kind: ci, globs: ['ci/**'] }\n"),
+            manifest(
+                "  - { kind: generated, globs: ['out/**'] }\n  - { kind: ci, globs: ['ci/**'] }\n",
+            ),
         )
         .unwrap();
         let problems = crate::test_fixtures::activate_with_problems(svc).await;
         assert!(problems.is_empty(), "{problems:?}");
-        let out = svc
-            .sql
-            .query_sql(
-                "SELECT kind, glob, ignored FROM v_file_kind_rule WHERE extension = 'mine' ORDER BY glob",
-                vec![],
-                None,
-            )
-            .await
-            .unwrap();
-        assert_eq!(
-            serde_json::to_value(out.rows).unwrap(),
-            json!([["ci", "ci/**", 0], ["generated", "out/**", 1]])
-        );
-        let filter = svc.trees.filter(&svc.layout.project_dir);
-        assert!(filter.ignore(std::path::Path::new("out/a.js"), false));
-        assert!(
-            !filter.ignore(std::path::Path::new("ci/a.yml"), false),
-            "not marked"
-        );
+        assert!(ignores(svc, "out/a.js"));
+        assert!(!ignores(svc, "ci/a.yml"), "not generated");
 
         std::fs::write(
             dir.join("extension.yaml"),
-            manifest("  - { kind: generated, globs: ['out/**'] }\n"),
+            manifest("  - { kind: ci, globs: ['ci/**'] }\n"),
         )
         .unwrap();
         let problems = crate::test_fixtures::activate_with_problems(svc).await;
         assert!(problems.is_empty(), "{problems:?}");
-        assert!(!filter.ignore(std::path::Path::new("out/a.js"), false));
+        assert!(!ignores(svc, "out/a.js"));
     }
 
     /// `v_file_kind_rule` lists the foundation's kinds, an enabled
@@ -468,13 +401,14 @@ mod tests {
         );
     }
 
-    /// an agent's `oxplow.config.set` on `generated` (not only the
-    /// Settings page) reaches the snapshot captures; unsetting it lifts
-    /// the exclusion again.
+    /// an agent's `oxplow.config.set` of a project `generated` file kind (not
+    /// only the Settings page) reaches the snapshot captures; unsetting it
+    /// tracks the folder again.
     #[tokio::test]
-    async fn a_generated_change_reaches_the_captures() {
+    async fn a_project_generated_kind_reaches_the_captures() {
         let f = crate::test_fixtures::services_with_thread().await;
         let svc = &f.svc;
+        register(svc);
         let agent = Actor::Agent {
             session_id: None,
             thread_id: Some(ThreadId::new(1)),
@@ -485,14 +419,14 @@ mod tests {
             .run(
                 &agent,
                 "oxplow.config.set",
-                json!({ "key": "oxplow.generated.exclude", "value": ["out"], "level": "project" }),
+                json!({ "key": "oxplow.files.kinds", "value": [{"kind": "generated", "glob": "out/**"}], "level": "project" }),
                 false,
             )
             .await
             .unwrap();
         assert!(
             svc.event_pump
-                .settle(&[WORKSPACE_FILTER], Duration::from_secs(5))
+                .settle(&[FILE_KINDS], Duration::from_secs(5))
                 .await
         );
         assert!(ignores(svc, "out/bundle.js"));
@@ -500,14 +434,14 @@ mod tests {
             .run(
                 &agent,
                 "oxplow.config.unset",
-                json!({ "key": "oxplow.generated.exclude", "level": "project" }),
+                json!({ "key": "oxplow.files.kinds", "level": "project" }),
                 false,
             )
             .await
             .unwrap();
         assert!(
             svc.event_pump
-                .settle(&[WORKSPACE_FILTER], Duration::from_secs(5))
+                .settle(&[FILE_KINDS], Duration::from_secs(5))
                 .await
         );
         assert!(!ignores(svc, "out/bundle.js"));

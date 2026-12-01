@@ -716,6 +716,9 @@ pub struct Services {
     pub dup_cache: Arc<oxplow_code_dup::DupCache>,
     /// A stream's files: list, read, write.
     pub workspace_files: Arc<workspace_files::WorkspaceFiles>,
+    /// The project's `generated` file kinds' globs: what every workspace
+    /// filter leaves out (`language_set::refresh_file_kinds` sets them).
+    pub generated: oxplow_fs_watch::GeneratedGlobs,
     /// Keeps `stream.branch` equal to the checked-out branch; spawned at
     /// boot.
     pub branch_reconciler: Arc<branch_reconciler::BranchReconciler>,
@@ -1161,10 +1164,14 @@ impl Services {
                 (*diagnostic_store).clone(),
                 machine.lsp_request_timeout,
             ));
+        // The project's `generated` file kinds, which every filter judges by
+        // (`language_set::refresh_file_kinds` sets them).
+        let generated = oxplow_fs_watch::GeneratedGlobs::default();
         let workspace_files = Arc::new(workspace_files::WorkspaceFiles::new(
             worktrees.clone(),
             vcs.clone(),
             event_bus.clone(),
+            generated.clone(),
         ));
         let branch_reconciler = Arc::new(branch_reconciler::BranchReconciler::new(
             worktrees.clone(),
@@ -1177,29 +1184,24 @@ impl Services {
             vcs.clone(),
             snapshot_store.clone(),
             blobs.clone(),
-            config_arc.clone(),
+            generated.clone(),
         ));
         let filesystems = Arc::new(oxplow_domain::filesystem::FileSystemRegistry::new());
         filesystems.register(Arc::new(filesystems::local::LocalFs::new(
             trees.clone(),
             worktrees.clone(),
             workspace_files.clone(),
-            config_arc.clone(),
             languages.clone(),
         )));
 
         // Snapshot capture singleton — owned here so anything in
         // Services can request snapshots. The fs-watcher, startup sweep, and
         // cleanup loop are spawned by the host binary (main.rs).
-        let (max_bytes, generated) = {
-            let g = config_arc.read();
-            let max_bytes = g
-                .as_ref()
-                .map(|c| c.snapshot_max_file_bytes)
-                .unwrap_or(5 * 1024 * 1024);
-            let generated = g.as_ref().map(|c| c.generated.clone()).unwrap_or_default();
-            (max_bytes, generated)
-        };
+        let max_bytes = config_arc
+            .read()
+            .as_ref()
+            .map(|c| c.snapshot_max_file_bytes)
+            .unwrap_or(5 * 1024 * 1024);
         // Snapshot capture is per-stream: each worktree gets its own
         // service so fs-watch sees edits in the right tree. The
         // registry holds them all and is the lookup point for any
@@ -1211,7 +1213,7 @@ impl Services {
                 snapshot_store: snapshot_store.clone(),
                 blobs: blobs.clone(),
                 max_file_bytes: max_bytes,
-                generated,
+                generated: generated.clone(),
             },
         );
         let stream_watches = stream_watch::StreamWatchRegistry::new(
@@ -1775,11 +1777,6 @@ impl Services {
         event_pump.register_async(Arc::new(metrics_service::EntityStates {
             metrics: metrics.clone(),
         }));
-        // A `generated` change reaches the snapshot captures.
-        event_pump.register_async(Arc::new(config_reactors::WorkspaceFilterConsumer {
-            config: config_arc.clone(),
-            captures: snapshot_captures.clone(),
-        }));
         // An agent's telemetry export is counted once it is logged (P10.M2).
         event_pump.register_async(Arc::new(token_usage::OtlpTokensConsumer {
             tokens: token_usage.clone(),
@@ -1930,6 +1927,7 @@ impl Services {
             vcs,
             worktrees,
             workspace_files,
+            generated,
             branch_reconciler,
             ref_moves,
             trees,
@@ -2070,9 +2068,9 @@ impl Services {
     }
 
     /// Reload `.oxplow/project.yaml` from disk into the in-memory config, re-apply
-    /// derived state (the snapshot workspace filter, mirroring
-    /// `set_generated`; the project's file kinds when `oxplow.files.kinds`
-    /// moved), and emit `ConfigChanged`. Called by the config
+    /// derived state (the script limits; the project's file kinds, and with
+    /// them the snapshot filter, when `oxplow.files.kinds` moved), and emit
+    /// `ConfigChanged`. Called by the config
     /// fs-watcher when the file changes out-of-band — e.g. the agent
     /// running `/oxplow:configure` writes a `testing:` block — so the
     /// edit goes live without a process restart. A full reload from disk
@@ -2090,14 +2088,13 @@ impl Services {
         if *self.config.read().unwrap_or_else(|e| e.into_inner()) == fresh {
             return Ok(());
         }
-        self.snapshot_captures.set_generated(&fresh.generated);
         config_reactors::apply_script_limits(&fresh);
         *self.config.write().unwrap_or_else(|e| e.into_inner()) = fresh;
         // No command wrote the file, so no `config.changed` reached the
         // reactors that apply a key as it moves (the file kinds restated, the
         // extension catalog and the provider instances re-read, the metrics
-        // reseeded): the reload runs them, as it re-applies the snapshot
-        // filter and the script limits above.
+        // reseeded): the reload runs them, as it re-applies the script limits
+        // above.
         if let (Ok(svc), Ok(runtime)) = (
             self.services_slot.get(),
             tokio::runtime::Handle::try_current(),

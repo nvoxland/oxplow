@@ -2234,14 +2234,15 @@ mod tests {
     }
 
     /// A change of more than `MAX_ANALYZED_FILES` files reads the files the
-    /// languages parse first (not `generated`, `vendored` or lockfiles), so
+    /// languages parse first (not `vendored` or lockfiles; a `generated` one
+    /// isn't tracked at all), so
     /// a source file sorting after them is still analysed, and the change
     /// records how many of its files the analysis read.
     #[tokio::test]
     async fn a_large_change_analyses_its_source_files_first() {
         let f = crate::test_fixtures::services_with_thread().await;
         f.svc.config.write().unwrap().files.kinds.extend(
-            [("generated", "gen/**"), ("lockfile", "**/Cargo.lock")].map(|(kind, glob)| {
+            [("vendored", "vendor/**"), ("lockfile", "**/Cargo.lock")].map(|(kind, glob)| {
                 oxplow_config::FileKindRule {
                     kind: kind.into(),
                     glob: glob.into(),
@@ -2255,11 +2256,11 @@ mod tests {
         let root = f.svc.layout.project_dir.clone();
         std::fs::write(root.join("README.md"), "base\n").unwrap();
         crate::test_fixtures::commit_all(&root, "base");
-        std::fs::create_dir_all(root.join("gen")).unwrap();
+        std::fs::create_dir_all(root.join("vendor")).unwrap();
         std::fs::create_dir_all(root.join("src")).unwrap();
         for i in 0..MAX_ANALYZED_FILES + 5 {
             std::fs::write(
-                root.join(format!("gen/g{i:03}.rs")),
+                root.join(format!("vendor/g{i:03}.rs")),
                 format!("fn g{i}() {{}}\n"),
             )
             .unwrap();
@@ -2279,7 +2280,7 @@ mod tests {
         assert_eq!(
             rows(
                 &f.svc,
-                "SELECT path, name FROM v_change_function WHERE change_id = ?1 AND path NOT LIKE 'gen/%'",
+                "SELECT path, name FROM v_change_function WHERE change_id = ?1 AND path NOT LIKE 'vendor/%'",
                 c.id
             )
             .await,

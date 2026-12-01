@@ -67,8 +67,8 @@ a turn and the turns that follow from it into a request, links the request
 to an item someone starts, and links a commit to the requests whose changes
 it holds. Nothing is filed or closed
 to be allowed to edit or stop, and a request's files and test runs are
-observed, never declared. A path in `generated.exclude`
-(`.oxplow/project.yaml`) is build output oxplow deliberately doesn't
+observed, never declared. A path of the `generated` file kind
+(`oxplow.files.kinds` in `.oxplow/project.yaml`, or a pack's) is build output oxplow deliberately doesn't
 snapshot, so no turn owns it — e.g.
 `apps/desktop/src/tauri-bridge/generated/bindings.ts`, which Tauri
 Specta rewrites on nearly every build.

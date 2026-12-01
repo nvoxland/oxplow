@@ -2171,9 +2171,8 @@ metrics:                              # the read SPEC (the chartable metric)
       `files(glob)` reader does NOT filter — collectors choose their own
       corpus. The duplicate scan and the review's unused check leave the same
       files out (`Languages::is_excluded`; `excluded_path(path)` for a script).
-      Two settings say "generated" and are different things: `oxplow.generated.exclude`
-      (and `include`) is the **workspace filter** — files kept out of every
-      snapshot and tree, so nothing sees them; the `generated`, `vendored` and
+      A `generated` file is also **not tracked**: the workspace filter keeps it out
+      of every snapshot and tree, so nothing sees it. The `vendored` and
       `lockfile` **file kinds** only keep a file out of analysis corpora (it is
       still listed in a change, with its lines counted).
     - **Language-idiom metrics** (`oxplow.<lang>.*`) — concepts specific to one

@@ -296,8 +296,8 @@ pub fn follow_project_context(
 }
 
 /// Editor swap / temp files the renderer never needs to react to.
-/// Path-based ignores (`.git`, `.oxplow`, `.gitignore`, the project's
-/// `generated.exclude`) are the central [`oxplow_fs_watch::WorkspaceFilter`]'s
+/// Path-based ignores (`.git`, `.oxplow`, the `generated` file kinds) are
+/// the central [`oxplow_fs_watch::WorkspaceFilter`]'s
 /// job — this only catches the editor-noise suffixes the filter
 /// doesn't dataset.
 fn is_swap_file(path: &Path) -> bool {

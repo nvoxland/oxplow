@@ -68,7 +68,6 @@ pub const CORE_CONSUMERS: &[&str] = &[
     "config.metrics",
     "config.providers",
     "config.scripts",
-    "config.workspace_filter",
     "extension_datasets.entities",
     "metrics.entity_states",
     "record.file_reads",

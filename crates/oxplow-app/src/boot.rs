@@ -124,6 +124,11 @@ pub async fn run_boot_orchestration(
     // can run, then attempt one strict full generation. A failed full candidate
     // leaves core usable; a failed required baseline prevents serving.
     state.extension_activation.initialize(state.clone()).await?;
+    // The project's own file kinds as the config stands, before a watch or a
+    // sweep asks what is generated (the extensions' came with the baseline).
+    if let Err(error) = crate::config_reactors::restate_file_kinds(state).await {
+        tracing::warn!(%error, "restating the project's file kinds failed");
+    }
     state.extension_activation.spawn(state);
     state
         .jobs

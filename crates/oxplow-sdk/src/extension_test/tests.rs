@@ -527,6 +527,28 @@ expect:
     );
 }
 
+/// `observe: { turn: { write } }` writes one file or several, and the
+/// turn's snapshot records them.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_given_turn_writes_its_files_into_the_turns_snapshot() {
+    let dir = tempfile::tempdir().unwrap();
+    crate::scaffold(dir.path(), crate::Kind::Command, "notes", None).unwrap();
+    write(
+        dir.path(),
+        ".oxplow/extensions/notes/fixtures/wrote.yaml",
+        "given:
+  - observe: { turn: { prompt: one, write: { path: site/one.txt, body: \"1\" } } }
+  - observe: { turn: { prompt: two, write: [{ path: web/a.txt, body: a }, { path: web/b.txt, body: b }] } }
+when:
+  sql: SELECT path FROM v_turn_file WHERE path LIKE 'site/%' OR path LIKE 'web/%' ORDER BY path
+expect:
+  rows: [{ path: site/one.txt }, { path: web/a.txt }, { path: web/b.txt }]
+",
+    );
+    let report = test_extension(dir.path(), "notes", false).await.unwrap();
+    assert!(report.ok, "{:?}", report.errors);
+}
+
 /// `observe: { event }` logs an event and lets the effects react, so a
 /// scenario reads what they did.
 #[tokio::test(flavor = "multi_thread")]

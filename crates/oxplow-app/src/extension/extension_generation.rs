@@ -27,7 +27,7 @@ pub struct PreparedExtensionDatabase {
     listing: oxplow_db::catalog_listing_store::CatalogListing,
     capabilities: Option<PreparedCapabilities>,
     /// The enabled extensions' `file_kinds:` as `v_file_kind_rule` rows:
-    /// `(kind, glob, label, extension, ignored)`.
+    /// `(kind, glob, label, extension)`.
     file_kinds: Vec<oxplow_db::model_store::FileKindRuleRow>,
     /// Every language every loaded extension declares, on or off
     /// (`v_language`).
@@ -255,7 +255,6 @@ impl PreparedExtensionDatabase {
                             glob.clone(),
                             k.label.clone(),
                             extension.name.clone(),
-                            k.ignored,
                         )
                     })
                 })
