@@ -307,7 +307,9 @@ them, in one transaction:
   whole folder name: `time` is never `oxplow-runtime`; the first by path
   when two folders share a name). Only the importer's own module is in
   scope (never the crate root's from a submodule), `::name` is always
-  another crate, and a file is never its own candidate; `dotted_path` for
+  another crate, an item of a module file itself (`crate::Services` in
+  `lib.rs` or `main.rs`, `super::Handler` in the parent module's file) is
+  the last candidate, and a file is never its own candidate; `dotted_path` for
   `a/b.py` or `a/b/__init__.py`, relative dots from the importer's folder,
   else from the root. One with nothing to look for (`std::fs`, `react`) is
   `external`; a pack with no `resolve:` leaves its imports `unresolved`.
@@ -324,10 +326,14 @@ A relation's target is resolved **when it is collected**, not when it is
 read: after each snapshot's collection and after a backfill,
 `symbol_collector::resolve_relations` reads the stream's current files (the
 snapshot log's latest row per path, deleted ones left out — any file, not
-only one with definitions) and its type-like definitions, resolves every
+only one with definitions; a candidate it doesn't keep, a generated or
+ignored file, is looked for in the stream's worktree) and its type-like
+definitions, resolves every
 relation of the stream and writes only the ones whose result changed. An
 import is `exact` (its first candidate the stream has, else the crate root
-its suffix names), `unresolved` (candidates, none there) or `external`; an
+its suffix names), `external` (nothing to look for, or a Rust name that is
+no local module and no workspace crate: a dependency) or `unresolved`
+(candidates, none there); an
 implements or extends target is `name` (one of that name), `ambiguous`
 (several; the first by path) or `external` (none) — both approximate,
 since a name isn't a resolved path. An import with nothing to look for

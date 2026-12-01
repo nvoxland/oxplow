@@ -165,6 +165,15 @@ pub async fn resolve_relations(svc: &Services, stream: StreamId) -> Result<(), D
             .or_default()
             .push((kind, path, uri));
     }
+    // The stream's worktree, for a candidate the snapshot log doesn't keep;
+    // each path looked at once a pass.
+    let root = crate::change_analysis::stream_root(&svc.worktrees, stream.value()).await;
+    let mut seen: std::collections::HashMap<String, bool> = Default::default();
+    let mut on_disk = |path: &String| {
+        *seen
+            .entry(path.clone())
+            .or_insert_with(|| root.join(path).is_file())
+    };
     let mut changed = Vec::new();
     for r in rows {
         let found: (Option<String>, Option<String>, &str) = if r.kind == "import" {
@@ -173,6 +182,9 @@ pub async fn resolve_relations(svc: &Services, stream: StreamId) -> Result<(), D
                 .iter()
                 .find(|c| files.contains(*c))
                 .cloned()
+                // A file the snapshot log doesn't keep (generated, ignored)
+                // that the worktree has.
+                .or_else(|| r.candidates.iter().find(|c| on_disk(c)).cloned())
                 .or_else(|| {
                     r.candidate_suffix
                         .as_ref()
@@ -184,6 +196,9 @@ pub async fn resolve_relations(svc: &Services, stream: StreamId) -> Result<(), D
                 None if r.candidates.is_empty() && r.candidate_suffix.is_none() => {
                     (None, None, r.certainty.as_str())
                 }
+                // A name another crate could have: no local module and no
+                // workspace crate folder of it, so a dependency outside.
+                None if r.candidate_suffix.is_some() => (None, None, "external"),
                 None => (None, None, "unresolved"),
             }
         } else {
@@ -233,7 +248,7 @@ pub async fn resolve_relations(svc: &Services, stream: StreamId) -> Result<(), D
 /// What the index was filled with: the language set, and what one pass
 /// reads from a file (its version), so a pass that reads more — relations
 /// beside definitions — restates every file once.
-const INDEX_READS: &str = "definitions+imports+implements+resolved-when-collected";
+const INDEX_READS: &str = "definitions+imports+implements+resolved-when-collected+module-items";
 
 fn index_fingerprint(languages: &oxplow_code_metrics::Languages) -> String {
     format!("{:016x}:{INDEX_READS}", languages.fingerprint())

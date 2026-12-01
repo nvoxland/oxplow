@@ -144,6 +144,15 @@ fn rust_module(importer: &str, module: &str) -> Candidates {
         exact.push(format!("{module}.rs"));
         exact.push(format!("{module}/mod.rs"));
     }
+    // An item of the module file itself (`crate::Services` in `lib.rs`,
+    // `super::Handler` in the parent module's file) is last.
+    if base == root.trim_end_matches('/') {
+        exact.push(format!("{base}/lib.rs"));
+        exact.push(format!("{base}/main.rs"));
+    } else {
+        exact.push(format!("{base}.rs"));
+        exact.push(format!("{base}/mod.rs"));
+    }
     // A file never names itself.
     exact.retain(|c| c != importer);
     Candidates {

@@ -57,6 +57,8 @@ fn a_rust_use_is_a_module_file_of_its_crate() {
             "crates/app/src/store/Store/mod.rs",
             "crates/app/src/store.rs",
             "crates/app/src/store/mod.rs",
+            "crates/app/src/lib.rs",
+            "crates/app/src/main.rs",
         ])
     );
     // `pages/runner.rs` is `pages::runner`: its `super` is `pages`.
@@ -136,6 +138,29 @@ fn a_rust_use_is_a_module_file_of_its_crate() {
     assert_eq!(
         candidates(ImportResolve::RustModule, "src/lib.rs", "std::fs"),
         Candidates::external()
+    );
+    // An item of the module file itself is last: `crate::Services` in
+    // `lib.rs` (or `main.rs`), `super::Handler` in the parent module's file.
+    let item = candidates(
+        ImportResolve::RustModule,
+        "crates/app/src/pages/runner.rs",
+        "crate::Services",
+    );
+    assert_eq!(
+        item.exact[2..],
+        exact(&["crates/app/src/lib.rs", "crates/app/src/main.rs"])[..]
+    );
+    let parent = candidates(
+        ImportResolve::RustModule,
+        "crates/app/src/commands/bus.rs",
+        "super::Handler",
+    );
+    assert_eq!(
+        parent.exact[2..],
+        exact(&[
+            "crates/app/src/commands.rs",
+            "crates/app/src/commands/mod.rs"
+        ])[..]
     );
 }
 
