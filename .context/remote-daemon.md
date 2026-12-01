@@ -400,7 +400,12 @@ keeps a watchdog fed by every frame (`createWatchdog` in `transport.ts`,
 `SOCKET_SILENCE_MS`): 50 s with nothing, and the page drops the socket at
 once (`dropSocket`: its handlers go, it closes in the background) and
 reconnects, without waiting for the close handshake, which a dead path never
-finishes. The daemon also closes a socket whose window missed a call's answer
+finishes. A watchdog timer that runs late says the page was paused (macOS
+pauses a window in the background), not that the socket went silent: its
+timer and the frames that waited run when it wakes, the timer often first.
+So a late timer waits `SOCKET_RESUME_GRACE_MS` (5 s) more for those frames
+and drops the socket only if none comes; without that, coming back to the
+window dropped a healthy socket and showed "Connection restored". The daemon also closes a socket whose window missed a call's answer
 (a normal close, not 4001; `ClientDevices::close`): the window stops hosting,
 and a live page reconnects and registers again, so one slow answer does not
 end its hosting. A frozen page is then away, and the tabs agents open for it

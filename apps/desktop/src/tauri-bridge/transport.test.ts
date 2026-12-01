@@ -317,11 +317,12 @@ test("a REPLACED answer is the replaced page load's", () => {
   expect(isReplacedError(null)).toBe(false);
 });
 
-// The page's watchdog: every frame feeds it; silence for its time runs
-// `silent` once, and a fed watchdog waits again.
-test("a watchdog runs once nothing came for its time, and every frame puts it off", () => {
+/// Fake timers for a watchdog: `timers` it set, the clock it reads (`at`).
+function watchdogTimers() {
   const timers: Array<{ f: () => void; ms: number; live: boolean }> = [];
+  const clock = { at: 0 };
   const fake = {
+    now: () => clock.at,
     set: (f: () => void, ms: number) => {
       const t = {
         f: () => {
@@ -338,16 +339,50 @@ test("a watchdog runs once nothing came for its time, and every frame puts it of
       (t as { live: boolean }).live = false;
     },
   };
+  const live = () => timers.filter((t) => t.live);
+  return { fake, clock, live };
+}
+
+// The page's watchdog: every frame feeds it; silence for its time runs
+// `silent` once, and a fed watchdog waits again.
+test("a watchdog runs once nothing came for its time, and every frame puts it off", () => {
+  const { fake, clock, live } = watchdogTimers();
   let silent = 0;
   const dog = createWatchdog(50, () => (silent += 1), fake);
   dog.feed();
   dog.feed();
-  const live = () => timers.filter((t) => t.live);
+  clock.at = 50;
   expect(live()).toHaveLength(1);
   live()[0]!.f();
   expect(silent).toBe(1);
   dog.feed();
   dog.stop();
+  expect(live()).toHaveLength(0);
+});
+
+// A page the system paused (a window in the background) runs no timer and
+// hears no frame; when it runs again its late timer can come before the
+// frames that waited. A late timer proves nothing about the socket, so the
+// watchdog waits a short grace for them; only silence through it drops it.
+test("a watchdog that runs late waits a grace for the frames that waited", () => {
+  const { fake, clock, live } = watchdogTimers();
+  let silent = 0;
+  const dog = createWatchdog(50, () => (silent += 1), fake, 5);
+  // Late, then the frames that waited come: the socket stays.
+  dog.feed();
+  clock.at = 600;
+  live()[0]!.f();
+  expect(silent).toBe(0);
+  expect(live().map((t) => t.ms)).toEqual([5]);
+  dog.feed();
+  expect(live().map((t) => t.ms)).toEqual([50]);
+  // Late, and nothing comes through the grace: the socket goes.
+  clock.at = 1_000;
+  live()[0]!.f();
+  expect(silent).toBe(0);
+  clock.at = 1_005;
+  live()[0]!.f();
+  expect(silent).toBe(1);
   expect(live()).toHaveLength(0);
 });
 
