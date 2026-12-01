@@ -41002,5 +41002,52 @@
       ],
       "key": []
     }
+  },
+  "tree_file": {
+    "1": {
+      "columns": [
+        {
+          "name": "stream_id",
+          "type": "INTEGER",
+          "doc": "The stream whose worktree it is in (v_stream.id)."
+        },
+        {
+          "name": "path",
+          "type": "TEXT",
+          "doc": "Repo-relative file path."
+        },
+        {
+          "name": "name",
+          "type": "TEXT",
+          "doc": "Its last path segment (`lib.rs`)."
+        },
+        {
+          "name": "storage",
+          "type": "TEXT",
+          "doc": "`oxplow` (bytes in oxplow's blob store), `git` (a clean file, read from git) or `oversize` (too large to keep)."
+        },
+        {
+          "name": "size_bytes",
+          "type": "INTEGER",
+          "doc": "Its size in bytes."
+        },
+        {
+          "name": "content_hash",
+          "type": "TEXT",
+          "doc": "The identity of its bytes: two rows with the same hash hold the same content, in any stream. NULL when oversize, and for a `git` row not yet compared."
+        },
+        {
+          "name": "snapshot_id",
+          "type": "INTEGER",
+          "doc": "The snapshot that recorded this version (v_snapshot.id)."
+        },
+        {
+          "name": "file_snapshot_id",
+          "type": "INTEGER",
+          "doc": "Its row in the snapshot log (v_snapshot_file.id)."
+        }
+      ],
+      "key": []
+    }
   }
 }

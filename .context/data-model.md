@@ -811,6 +811,19 @@ draft of this doc described a single `snapshot_entry` table with a
   content_hash`. Each points back at its `snapshot_id`. `storage` (V37)
   is the explicit class telling you where the bytes live and how to read
   `blob_hash` back — see "Storage classes" below.
+- **`file_snapshot_latest`** (V97) — the log's latest row per
+  `(stream_id, path)`, tombstones included: each stream's current tree
+  without reading its history (the live log's backfill: 0.17 s; reading a
+  stream's tree from the log instead took 225 ms and grew with history). A
+  projection, never a second truth: triggers on `file_snapshot` keep it
+  (insert: a newer row replaces; update: a git row's `content_hash` filled
+  in reaches it; delete: the path's row before it comes back), so every
+  writer reaches it. `name` is the last path segment (index
+  `(stream_id, name)`), `content_hash` falls back to an `oxplow` row's
+  address, and `(path, content_hash)` is indexed: a fact about current
+  code stored once per file version joins to it there. `v_tree_file` is
+  its live rows. A sparse worktree's rows hold only the files it touched
+  (below), so its tree is incomplete there too.
 - **`snapshot.tree_hash`** (V96) — whole-tree identity: the xxh3-128 of
   the sorted manifest `path \0 identity \n` of the reconstructed tree
   (`oxplow_db::snapshot_tree::manifest_hash`), set by every capture. Equal
@@ -1149,9 +1162,9 @@ row, an offline edit and a new file record as anywhere else.
 
 **A take costs what changed.** It reads the latest row of only the paths it
 looks at (`latest_stat_for_paths`), and a rescan of a directory only those under
-it (`latest_stat_under`), each a seek on `idx_file_snapshot_stream_path`. Only a
-stream's first sweep reads every path. `latest_stat_per_path` over all history
-took 15.8 s at 5 million rows.
+it (`latest_stat_under`), each a seek on `file_snapshot_latest`'s key. Only a
+stream's first sweep reads every path (`latest_stat_per_path`, one row per path
+since V97; over all history it took 15.8 s at 5 million rows).
 
 **Ignoring generated directories.** The fs-watcher and the snapshot
 seeder share one filter: `shouldIgnoreWorkspaceWatchPath` in

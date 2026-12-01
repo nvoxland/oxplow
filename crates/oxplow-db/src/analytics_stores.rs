@@ -919,14 +919,12 @@ pub struct LatestStat {
 /// (SQLite's variable limit is 999 in old builds, 32766 in new).
 const LATEST_STAT_BIND_CHUNK: usize = 500;
 
-/// The latest row (by id) of each path, for one stream (`?1`) and a
-/// condition on `s.path`. Both the outer row and the inner `MAX(id)` seek
-/// `idx_file_snapshot_stream_path`.
+/// The latest row of each path, for one stream (`?1`): read from
+/// `file_snapshot_latest`, the log's own projection (V97), so the cost
+/// follows the paths asked for, not the history. Seeks its primary key.
 const LATEST_STAT_SELECT: &str =
     "SELECT s.path, s.blob_hash, s.size_bytes, s.mtime_ms, s.storage, s.content_hash
-     FROM file_snapshot s WHERE s.stream_id = ?1 AND";
-const LATEST_STAT_IS_LATEST: &str = "AND s.id = (SELECT MAX(i.id) FROM file_snapshot i
-       WHERE i.stream_id = s.stream_id AND i.path = s.path)";
+     FROM file_snapshot_latest s WHERE s.stream_id = ?1";
 
 /// `?1` the stream, `?2..` the `n` paths.
 fn latest_stat_for_paths_sql(n: usize) -> String {
@@ -934,15 +932,13 @@ fn latest_stat_for_paths_sql(n: usize) -> String {
         .map(|i| format!("?{}", i + 2))
         .collect::<Vec<_>>()
         .join(",");
-    format!("{LATEST_STAT_SELECT} s.path IN ({marks}) {LATEST_STAT_IS_LATEST}")
+    format!("{LATEST_STAT_SELECT} AND s.path IN ({marks})")
 }
 
 /// `?1` the stream, `?2` the first path, `?3` the first path past the range.
 const LATEST_STAT_UNDER_SQL: &str =
     "SELECT s.path, s.blob_hash, s.size_bytes, s.mtime_ms, s.storage, s.content_hash
-     FROM file_snapshot s WHERE s.stream_id = ?1 AND s.path >= ?2 AND s.path < ?3
-       AND s.id = (SELECT MAX(i.id) FROM file_snapshot i
-         WHERE i.stream_id = s.stream_id AND i.path = s.path)";
+     FROM file_snapshot_latest s WHERE s.stream_id = ?1 AND s.path >= ?2 AND s.path < ?3";
 
 /// A [`LatestStat`] row, as the lookups above select it.
 fn latest_stat_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<(String, LatestStat)> {
@@ -2322,35 +2318,8 @@ impl SqliteSnapshotStore {
     ) -> Result<std::collections::HashMap<String, LatestStat>, DomainError> {
         self.db
             .call(move |conn| {
-                let mut stmt = conn.prepare(
-                    "SELECT s.path, s.blob_hash, s.size_bytes, s.mtime_ms, s.storage, s.content_hash
-                     FROM file_snapshot s
-                     JOIN (
-                       SELECT path, MAX(id) AS max_id
-                       FROM file_snapshot WHERE stream_id = ?1 GROUP BY path
-                     ) m ON m.path = s.path AND m.max_id = s.id",
-                )?;
-                let rows = stmt.query_map(params![stream_id.value()], |row| {
-                    let path: String = row.get(0)?;
-                    let storage = SnapshotStorage::from_db_str(&row.get::<_, String>(4)?);
-                    let blob_hash: Option<String> = row.get(1)?;
-                    let content_hash: Option<String> =
-                        row.get::<_, Option<String>>(5)?.or_else(|| {
-                            (storage == SnapshotStorage::Oxplow)
-                                .then(|| blob_hash.clone())
-                                .flatten()
-                        });
-                    Ok((
-                        path,
-                        LatestStat {
-                            blob_hash,
-                            size_bytes: row.get(2)?,
-                            mtime_ms: row.get(3)?,
-                            storage,
-                            content_hash,
-                        },
-                    ))
-                })?;
+                let mut stmt = conn.prepare_cached(LATEST_STAT_SELECT)?;
+                let rows = stmt.query_map(params![stream_id.value()], latest_stat_row)?;
                 rows.collect::<rusqlite::Result<std::collections::HashMap<_, _>>>()
             })
             .await
@@ -2462,11 +2431,11 @@ impl SqliteSnapshotStore {
         self.db
             .call(move |conn| {
                 let mut stmt = conn.prepare(
-                    "SELECT DISTINCT blob_hash FROM file_snapshot
-                      WHERE blob_hash IS NOT NULL
-                        AND (captured_at >= ?1
-                             OR id IN (SELECT MAX(id) FROM file_snapshot
-                                        GROUP BY stream_id, path))",
+                    "SELECT blob_hash FROM file_snapshot
+                      WHERE blob_hash IS NOT NULL AND captured_at >= ?1
+                     UNION
+                     SELECT blob_hash FROM file_snapshot_latest
+                      WHERE blob_hash IS NOT NULL",
                 )?;
                 let rows = stmt.query_map(params![cutoff_str], |row| row.get::<_, String>(0))?;
                 rows.collect::<rusqlite::Result<std::collections::HashSet<_>>>()
@@ -3152,6 +3121,132 @@ mod tests {
         assert_eq!(root["gone.txt"].storage, SnapshotStorage::Deleted);
     }
 
+    /// `(stream, path, storage, content hash, blob, row id)`.
+    type LatestRow = (i64, String, String, Option<String>, Option<String>, i64);
+
+    /// The log's latest row per (stream, path), as `file_snapshot_latest` must hold
+    /// it: `(stream, path, storage, content hash, blob, row id)`, sorted.
+    fn log_latest(db: &Database) -> Vec<LatestRow> {
+        let conn = db.conn().unwrap();
+        let mut stmt = conn
+            .prepare(
+                "SELECT f.stream_id, f.path, f.storage,
+                        coalesce(f.content_hash, CASE WHEN f.storage = 'oxplow' THEN f.blob_hash END),
+                        f.blob_hash, f.id
+                 FROM file_snapshot f
+                 JOIN (SELECT stream_id, path, max(id) AS id FROM file_snapshot GROUP BY stream_id, path) m
+                   ON m.id = f.id
+                 ORDER BY 1, 2",
+            )
+            .unwrap();
+        stmt.query_map([], |r| {
+            Ok((
+                r.get(0)?,
+                r.get(1)?,
+                r.get(2)?,
+                r.get(3)?,
+                r.get(4)?,
+                r.get(5)?,
+            ))
+        })
+        .unwrap()
+        .map(Result::unwrap)
+        .collect()
+    }
+
+    fn latest_table(db: &Database) -> Vec<LatestRow> {
+        let conn = db.conn().unwrap();
+        let mut stmt = conn
+            .prepare(
+                "SELECT stream_id, path, storage, content_hash, blob_hash, file_snapshot_id
+                 FROM file_snapshot_latest ORDER BY 1, 2",
+            )
+            .unwrap();
+        stmt.query_map([], |r| {
+            Ok((
+                r.get(0)?,
+                r.get(1)?,
+                r.get(2)?,
+                r.get(3)?,
+                r.get(4)?,
+                r.get(5)?,
+            ))
+        })
+        .unwrap()
+        .map(Result::unwrap)
+        .collect()
+    }
+
+    /// `file_snapshot_latest` is the log's latest row per (stream, path) whatever
+    /// writes the log — a take, a capture, a raw insert, a tombstone, a
+    /// git row's content hash filled in later, a row deleted — because the
+    /// log's own triggers keep it, so no writer can leave it behind.
+    #[tokio::test]
+    async fn the_latest_table_is_the_logs_latest_row_per_path() {
+        let db = Database::in_memory();
+        let paths = ["a.rs", "b.rs", "dir/c.ts", "dir/d.json"];
+        // A fixed pseudo-random walk over streams, paths and storages.
+        let mut x: u64 = 0x9e37_79b9_7f4a_7c15;
+        let mut next = |n: u64| {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            x % n
+        };
+        for snap in 1..=40_i64 {
+            let stream = 1 + next(3) as i64;
+            let mut rows = Vec::new();
+            for _ in 0..(1 + next(3)) {
+                let path = paths[next(paths.len() as u64) as usize];
+                let blob = format!("h{}", next(5));
+                let seeded = match next(4) {
+                    0 => seed(snap, stream, path, "deleted", None, None),
+                    1 => seed(
+                        snap,
+                        stream,
+                        path,
+                        "git",
+                        Some(Box::leak(blob.into_boxed_str())),
+                        None,
+                    ),
+                    _ => {
+                        let b: &'static str = Box::leak(blob.into_boxed_str());
+                        seed(snap, stream, path, "oxplow", Some(b), Some(b))
+                    }
+                };
+                rows.push(seeded);
+            }
+            seed_typed(&db, &rows).await;
+            assert_eq!(latest_table(&db), log_latest(&db), "after snapshot {snap}");
+        }
+        // A git row's content hash, filled in later, reaches it.
+        db.conn()
+            .unwrap()
+            .execute(
+                "UPDATE file_snapshot SET content_hash = 'filled' WHERE storage = 'git'",
+                [],
+            )
+            .unwrap();
+        assert_eq!(
+            latest_table(&db),
+            log_latest(&db),
+            "after a content-hash fill"
+        );
+        // A deleted row falls back to the path's row before it (or none).
+        db.conn()
+            .unwrap()
+            .execute(
+                "DELETE FROM file_snapshot WHERE id IN (SELECT max(id) FROM file_snapshot GROUP BY stream_id, path LIMIT 3)",
+                [],
+            )
+            .unwrap();
+        assert_eq!(
+            latest_table(&db),
+            log_latest(&db),
+            "after deleting latest rows"
+        );
+    }
+
     /// The plan text of `sql` with `args`, one line per step.
     async fn plan(store: &SqliteSnapshotStore, sql: String, args: Vec<String>) -> Vec<String> {
         store
@@ -3174,8 +3269,8 @@ mod tests {
             "expected a SEARCH:\n{text}"
         );
         assert!(
-            text.contains("idx_file_snapshot_stream_path"),
-            "expected idx_file_snapshot_stream_path:\n{text}"
+            text.contains("PRIMARY KEY (stream_id=?"),
+            "expected the latest table's (stream_id, path) key:\n{text}"
         );
         assert!(
             !plan.iter().any(|l| l.starts_with("SCAN")),
@@ -3184,7 +3279,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_latest_stat_lookups_seek_the_stream_path_index() {
+    async fn the_latest_stat_lookups_seek_the_latest_table() {
         let store = lookup_store().await;
         assert_seeks(
             &plan(
@@ -3636,7 +3731,13 @@ mod tests {
         );
         bad.rows[1].stream_id = StreamId::new(999);
         assert!(store.record_take(bad).await.is_err());
-        for table in ["snapshot", "file_snapshot", "snapshot_op", "event_log"] {
+        for table in [
+            "snapshot",
+            "file_snapshot",
+            "file_snapshot_latest",
+            "snapshot_op",
+            "event_log",
+        ] {
             assert_eq!(
                 count(&db, &format!("SELECT count(*) FROM {table}")),
                 0,
