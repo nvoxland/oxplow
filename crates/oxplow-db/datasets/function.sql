@@ -22,7 +22,7 @@ SELECT t.stream_id,
   CROSS JOIN source('code_def') s ON s.uri = t.subject
   CROSS JOIN source('code_file') c ON c.id = s.file
   CROSS JOIN source('streams') st ON st.id = t.stream_id AND st.archived_at IS NULL
-  CROSS JOIN source('stream_file') l
+  CROSS JOIN source('recorded_file') l
     ON l.stream_id = t.stream_id AND l.path = c.path AND l.current_hash = c.content_hash
  WHERE t.subject_kind = 'oxplow/symbol'
    AND t.measure_key IN ('oxplow.complexity', 'oxplow.fn_length', 'oxplow.parameter_count')

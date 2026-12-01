@@ -924,7 +924,7 @@ impl EventType for SnapshotTaken {
 
 /// `stream.head_tree_changed@1`: a worktree stream's HEAD part — the files
 /// as its HEAD commit has them, under what the stream recorded itself — was
-/// set or moved, so its current tree (`v_tree_file`) changed in files it
+/// set or moved, so its current tree (`v_recorded_file`) changed in files it
 /// never changed itself. What follows a stream's current files (the symbol
 /// index) reads them again.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

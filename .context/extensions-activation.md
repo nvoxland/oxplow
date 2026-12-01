@@ -31,7 +31,7 @@ so turning one off sticks (unsetting it lets detection decide again).
 
 - at the start of `ExtensionActivation::initialize`, before the first
   activation, so before the first watch and sweep. Files come from git's HEAD
-  and the primary stream's `stream_file` tree from the last session (no full
+  and the primary stream's `recorded_file` tree from the last session (no full
   status: it is on the boot path).
 - on each `snapshot.taken` (pump consumer `extension.auto_enable`, in
   `CORE_CONSUMERS`; V102 starts its checkpoint at the log's head, so an

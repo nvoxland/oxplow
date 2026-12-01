@@ -1,4 +1,4 @@
--- A stream's current tree (`stream_file`, V99): each path's snapshot part
+-- A stream's recorded tree (`recorded_file`, V103): each path's snapshot part
 -- (the log's latest row) when the stream recorded it, else its HEAD part.
 -- A tombstone, or a path HEAD dropped, is not in it.
 SELECT f.stream_id, f.path, f.name,
@@ -9,5 +9,5 @@ SELECT f.stream_id, f.path, f.name,
        CAST(CASE WHEN f.file_snapshot_id IS NULL THEN f.head_oid
                  WHEN f.storage = 'git' THEN f.blob_hash END AS TEXT) AS oid,
        f.snapshot_id, f.file_snapshot_id
-  FROM source('stream_file') f
+  FROM source('recorded_file') f
  WHERE f.present

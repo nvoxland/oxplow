@@ -1306,9 +1306,9 @@ datasets:
     - { not_null: id }
     - { unique: id }
     - { not_null: path }
-- name: tree_file
-  version: 2
-  description: "Each stream's current files: one row per file in its worktree as oxplow knows it, with the identity of its bytes. A file the stream's snapshots recorded is as they last recorded it (`origin = 'snapshot'`); every other file is as the stream's HEAD commit has it (`origin = 'head'`): a worktree's takes record only what changed in it. What a fact about current code (definitions, relations) joins to by (`path`, `content_hash`): equal hashes are equal bytes in any stream. For the files on disk now, with folders and change status, read `v_file`; for every version a file had, `v_snapshot_file`. (v2: the HEAD layer, `origin`, `oid`.)"
+- name: recorded_file
+  version: 1
+  description: "Each stream's files as oxplow last recorded them (they can trail the disk by a take's settle time; `v_file` is the disk now): one row per file, with the identity of its bytes. A file the stream's snapshots recorded is as they last recorded it (`origin = 'snapshot'`); every other file is as the stream's HEAD commit has it (`origin = 'head'`): a worktree's takes record only what changed in it. What a fact about current code (definitions, relations) joins to by (`path`, `content_hash`): equal hashes are equal bytes in any stream. For the files on disk now, with folders and change status, read `v_file`; for every version a file had, `v_snapshot_file`. (v2: the HEAD layer, `origin`, `oid`.)"
   fields:
     - { name: "stream_id", type: "INTEGER", doc: "The stream whose worktree it is in (v_stream.id)." }
     - { name: "path", type: "TEXT", doc: "Repo-relative file path." }
@@ -1322,7 +1322,7 @@ datasets:
     - { name: "file_snapshot_id", type: "INTEGER", doc: "Its row in the snapshot log (v_snapshot_file.id); NULL for a `head` file." }
   tests:
     - { not_null: path }
-    - { sql: "SELECT 1 FROM v_tree_file GROUP BY stream_id, path HAVING count(*) > 1" }
+    - { sql: "SELECT 1 FROM v_recorded_file GROUP BY stream_id, path HAVING count(*) > 1" }
 - name: snapshot_op
   version: 7
   description: "The snapshot operation log: one row per take that captured files (why it ran, what it is anchored to, the snapshot it left the worktree at and its parent). A request that found nothing waiting logs no row: it answers the stream's current snapshot, which is the newest row's. (A snapshot provider's mark is the exception: it logs a row for the state it marked, changed or not.)"
@@ -1382,7 +1382,7 @@ datasets:
     - { unique: uri }
 - name: symbol
   version: 6
-  description: "What each live stream's files define — functions, methods, types, fields, constants, modules — as oxplow's own tree-sitter extraction reads them (every supported language, no language server needed): the stream's whole current tree (`v_tree_file`: what its snapshots recorded, and every other file as its HEAD commit has it), each file read once per version of its content and shared by every stream that has that version. A file edited since its last parse has no rows until it is parsed (moments after its snapshot). `v_symbol_capture` says what each snapshot's collection covered. (v6: a worktree's files it never changed are in, with no snapshot.)"
+  description: "What each live stream's files define — functions, methods, types, fields, constants, modules — as oxplow's own tree-sitter extraction reads them (every supported language, no language server needed): the stream's whole recorded tree (`v_recorded_file`: what its snapshots recorded, and every other file as its HEAD commit has it), each file read once per version of its content and shared by every stream that has that version. A file edited since its last parse has no rows until it is parsed (moments after its snapshot). `v_symbol_capture` says what each snapshot's collection covered. (v6: a worktree's files it never changed are in, with no snapshot.)"
   fields:
     - { name: "uri", type: "TEXT", doc: "`oxplow:oxplow/symbol?path=<path>&symbol=<id>`, the current symbol (no revision; pin one with `@snap:<id>` / `@git:<sha>`). The id is the containers and the name joined by `::` (`Parser::parse`, `<Parser as Display>::fmt`), the parameter types in languages that overload by them (`Parser::parse(String,int)`), and `~n` for the nth same id in a file (`main~2`). Unique per stream." }
     - { name: "snapshot_id", type: "INTEGER", doc: "The snapshot that recorded the file's current version in this stream; NULL for a file as the stream's HEAD commit has it (one it never changed)." }
@@ -1405,7 +1405,7 @@ datasets:
     - { sql: "SELECT 1 FROM v_symbol GROUP BY stream_id, uri HAVING count(*) > 1" }
 - name: code_relation
   version: 5
-  description: "Relations between code elements in each live stream's files, read by oxplow's own tree-sitter extraction in the same pass as `v_symbol`, once per version of a file's content: what each file imports, and what each type implements or extends. Targets are resolved when read, against the reading stream's whole current tree (`v_tree_file`: its snapshots' files and its HEAD's) and types, so a target added or removed shows at once. A file the snapshot doesn't keep (generated, ignored) is never a target. A page draws a graph or a walkthrough from these rows, never from edges an agent wrote. (v5: a worktree's files it never changed are in, and are targets.)"
+  description: "Relations between code elements in each live stream's files, read by oxplow's own tree-sitter extraction in the same pass as `v_symbol`, once per version of a file's content: what each file imports, and what each type implements or extends. Targets are resolved when read, against the reading stream's whole recorded tree (`v_recorded_file`: its snapshots' files and its HEAD's) and types, so a target added or removed shows at once. A file the snapshot doesn't keep (generated, ignored) is never a target. A page draws a graph or a walkthrough from these rows, never from edges an agent wrote. (v5: a worktree's files it never changed are in, and are targets.)"
   fields:
     - { name: "stream_id", type: "INTEGER", doc: "The stream (v_stream.id)." }
     - { name: "snapshot_id", type: "INTEGER", doc: "The snapshot that recorded the file's current version in this stream; NULL for a file as the stream's HEAD commit has it." }
@@ -1414,7 +1414,7 @@ datasets:
     - { name: "kind", type: "TEXT", doc: "`import` (the file names another module or file it uses), `implements` (a type implements a trait or interface) or `extends` (a class or interface extends another)." }
     - { name: "from_symbol", type: "TEXT", doc: "For an import, the id of the definition it is written inside (`v_symbol.uri`'s `symbol`), NULL at file level (most imports); for implements and extends, the type that implements or extends, as its bare name (no path, no generics), not a symbol id." }
     - { name: "target_name", type: "TEXT", doc: "What it names, as written: an import's module (`std::fs`, `./store`, `foo.bar`)." }
-    - { name: "target_path", type: "TEXT", doc: "The workspace file the target resolves to in this stream's current tree; NULL when it isn't found or is outside the workspace." }
+    - { name: "target_path", type: "TEXT", doc: "The workspace file the target resolves to in this stream's recorded tree; NULL when it isn't found or is outside the workspace." }
     - { name: "target_symbol", type: "TEXT", doc: "For implements and extends, the `v_symbol.uri` of the type the target was found by name as; NULL for an import." }
     - { name: "line", type: "INTEGER", doc: "Where the relation is written, 1-based." }
     - { name: "end_line", type: "INTEGER", doc: "Where it ends, 1-based." }
@@ -2280,7 +2280,7 @@ datasets:
     - { sql: "SELECT 1 FROM v_function GROUP BY stream_id, symbol HAVING count(*) > 1" }
 - name: file_metric
   version: 2
-  description: "Per-file code facts in the current tree, one row per file, measure and stream (TODO markers, doc coverage, and any per-path measure a gauge reports per file; over `v_tree_fact`)."
+  description: "Per-file code facts in the recorded tree, one row per file, measure and stream (TODO markers, doc coverage, and any per-path measure a gauge reports per file; over `v_tree_fact`)."
   fields:
     - { name: "stream_id", type: "INTEGER", doc: "The stream (worktree) whose tree it's in." }
     - { name: "path", type: "TEXT", doc: "The file." }

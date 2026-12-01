@@ -2,7 +2,7 @@
 //! content gives — its definitions (`code_def`) and its relations to other
 //! code (`code_ref`) — keyed by `(path, content hash)` in `code_file`, with
 //! no stream in it. A stream's index is its current tree
-//! (`stream_file`) joined to the versions: `v_symbol`,
+//! (`recorded_file`) joined to the versions: `v_symbol`,
 //! `v_code_relation` (whose targets resolve against the stream's tree when
 //! read). Streams that are worktrees of the same code share every version
 //! they agree on. `symbol_capture` (`v_symbol_capture`) records what each
@@ -85,10 +85,10 @@ pub struct SqliteSymbolStore {
     db: Database,
 }
 
-/// That no live stream's current tree (`stream_file`) names version `c`.
+/// That no live stream's current tree (`recorded_file`) names version `c`.
 /// An archived stream's rows name nothing.
 const UNNAMED: &str = "NOT EXISTS (
-         SELECT 1 FROM stream_file t JOIN streams s ON s.id = t.stream_id
+         SELECT 1 FROM recorded_file t JOIN streams s ON s.id = t.stream_id
           WHERE t.path = c.path AND t.current_hash = c.content_hash
             AND s.archived_at IS NULL)";
 
@@ -320,7 +320,7 @@ impl SqliteSymbolStore {
             .await
     }
 
-    /// `stream_id`'s current files with no version stored (`v_tree_file`:
+    /// `stream_id`'s current files with no version stored (`v_recorded_file`:
     /// what it recorded and the files as its HEAD has them), by path. A git object not hashed yet has no hash; the
     /// collector hashes it (once, kept) to look it up.
     pub async fn unparsed_files(&self, stream_id: i64) -> Result<Vec<UnparsedFile>, DomainError> {
@@ -331,7 +331,7 @@ impl SqliteSymbolStore {
                         "SELECT t.path, t.content_hash, t.storage,
                                 CASE t.storage WHEN 'git' THEN t.oid ELSE t.content_hash END,
                                 t.snapshot_id
-                           FROM v_tree_file t
+                           FROM v_recorded_file t
                           WHERE t.stream_id = ?1 AND t.storage IN ('oxplow', 'git')
                             AND NOT EXISTS (SELECT 1 FROM code_file c
                                              WHERE c.path = t.path AND c.content_hash = t.content_hash)
@@ -796,7 +796,7 @@ mod tests {
                 "{sql} without the tree's key:\n{text}"
             );
             if sql.contains("v_code_relation") {
-                let index = "stream_file_by_name (stream_id=? AND name=?)";
+                let index = "recorded_file_by_name (stream_id=? AND name=?)";
                 assert!(text.contains(index), "{sql} without {index}:\n{text}");
             }
         }

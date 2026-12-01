@@ -198,7 +198,7 @@ async fn project_paths(svc: &Services) -> Vec<String> {
             .db
             .read(move |c| {
                 let mut st = c
-                    .prepare("SELECT path FROM stream_file WHERE stream_id = ?1 AND present")
+                    .prepare("SELECT path FROM recorded_file WHERE stream_id = ?1 AND present")
                     .map_err(oxplow_db::map_sql_err)?;
                 let rows = st
                     .query_map([stream], |r| r.get::<_, String>(0))
@@ -388,7 +388,7 @@ impl AsyncEventConsumer for AutoEnable {
                     // and gone since is no evidence.
                     .prepare(
                         "SELECT f.path FROM file_snapshot f
-                           JOIN stream_file t ON t.stream_id = f.stream_id AND t.path = f.path AND t.present
+                           JOIN recorded_file t ON t.stream_id = f.stream_id AND t.path = f.path AND t.present
                           WHERE f.snapshot_id = ?1 AND f.storage <> 'deleted'",
                     )
                     .map_err(oxplow_db::map_sql_err)?;

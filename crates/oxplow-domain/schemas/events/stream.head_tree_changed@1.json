@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "additionalProperties": false,
-  "description": "`stream.head_tree_changed@1`: a worktree stream's HEAD part — the files\nas its HEAD commit has them, under what the stream recorded itself — was\nset or moved, so its current tree (`v_tree_file`) changed in files it\nnever changed itself. What follows a stream's current files (the symbol\nindex) reads them again.",
+  "description": "`stream.head_tree_changed@1`: a worktree stream's HEAD part — the files\nas its HEAD commit has them, under what the stream recorded itself — was\nset or moved, so its current tree (`v_recorded_file`) changed in files it\nnever changed itself. What follows a stream's current files (the symbol\nindex) reads them again.",
   "properties": {
     "changed": {
       "description": "Paths whose HEAD file changed (added, changed or gone).",

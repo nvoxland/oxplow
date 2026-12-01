@@ -927,7 +927,7 @@ pub type HeadChange = (String, Option<(String, Option<String>)>);
 /// (SQLite's variable limit is 999 in old builds, 32766 in new).
 const LATEST_STAT_BIND_CHUNK: usize = 500;
 
-/// Each path's file in one stream (`?1`), read from `stream_file` so the
+/// Each path's file in one stream (`?1`), read from `recorded_file` so the
 /// cost follows the paths asked for, not the history: the log's latest row
 /// of the path, else the object its HEAD has there (a worktree stream
 /// records only what changed in it). Seeks the primary key.
@@ -936,7 +936,7 @@ const LATEST_STAT_SELECT: &str = "SELECT s.path,
             coalesce(s.size_bytes, 0), s.mtime_ms,
             CASE WHEN s.file_snapshot_id IS NOT NULL THEN s.storage ELSE 'git' END,
             CASE WHEN s.file_snapshot_id IS NOT NULL THEN s.content_hash ELSE s.head_content_hash END
-     FROM stream_file s WHERE s.stream_id = ?1";
+     FROM recorded_file s WHERE s.stream_id = ?1";
 
 /// `?1` the stream, `?2..` the `n` paths.
 fn latest_stat_for_paths_sql(n: usize) -> String {
@@ -1343,7 +1343,7 @@ fn record_take_tx(
         let deletes_head_file = {
             let mut st = tx
                 .prepare_cached(
-                    "SELECT EXISTS (SELECT 1 FROM stream_file
+                    "SELECT EXISTS (SELECT 1 FROM recorded_file
                                      WHERE stream_id = ?1 AND path = ?2 AND head_oid IS NOT NULL)",
                 )
                 .map_err(map_sql_err)?;
@@ -2238,10 +2238,10 @@ impl SqliteSnapshotStore {
                 // A HEAD part written before its object could be hashed.
                 tx.execute(
                     "WITH m(oid, hash) AS MATERIALIZED (SELECT key, value FROM json_each(?1))
-                     UPDATE stream_file SET head_content_hash = m.hash
+                     UPDATE recorded_file SET head_content_hash = m.hash
                        FROM m
-                      WHERE stream_file.head_content_hash IS NULL
-                        AND stream_file.head_oid = m.oid",
+                      WHERE recorded_file.head_content_hash IS NULL
+                        AND recorded_file.head_oid = m.oid",
                     params![json],
                 )
                 .map_err(crate::database::map_sql_err)?;
@@ -2508,7 +2508,7 @@ impl SqliteSnapshotStore {
         self.db
             .read(move |tx| {
                 tx.query_row(
-                    "SELECT commit_oid FROM stream_file_head WHERE stream_id = ?1",
+                    "SELECT commit_oid FROM recorded_file_head WHERE stream_id = ?1",
                     [stream.value()],
                     |r| r.get(0),
                 )
@@ -2529,7 +2529,7 @@ impl SqliteSnapshotStore {
             .read(move |tx| {
                 let commit: Option<String> = tx
                     .query_row(
-                        "SELECT commit_oid FROM stream_file_head WHERE stream_id = ?1",
+                        "SELECT commit_oid FROM recorded_file_head WHERE stream_id = ?1",
                         [stream.value()],
                         |r| r.get(0),
                     )
@@ -2540,7 +2540,7 @@ impl SqliteSnapshotStore {
                 };
                 let mut st = tx
                     .prepare_cached(
-                        "SELECT path, head_oid FROM stream_file
+                        "SELECT path, head_oid FROM recorded_file
                           WHERE stream_id = ?1 AND head_oid IS NOT NULL",
                     )
                     .map_err(crate::database::map_sql_err)?;
@@ -2570,7 +2570,7 @@ impl SqliteSnapshotStore {
             .transaction(move |tx| {
                 let mut set = tx
                     .prepare_cached(
-                        "INSERT INTO stream_file (stream_id, path, name, head_oid, head_content_hash)
+                        "INSERT INTO recorded_file (stream_id, path, name, head_oid, head_content_hash)
                          VALUES (?1, ?2, substr(?2, length(rtrim(?2, replace(?2, '/', ''))) + 1), ?3, ?4)
                          ON CONFLICT (stream_id, path) DO UPDATE SET
                              head_oid = excluded.head_oid,
@@ -2579,7 +2579,7 @@ impl SqliteSnapshotStore {
                     .map_err(crate::database::map_sql_err)?;
                 let mut unset = tx
                     .prepare_cached(
-                        "UPDATE stream_file SET head_oid = NULL, head_content_hash = NULL
+                        "UPDATE recorded_file SET head_oid = NULL, head_content_hash = NULL
                           WHERE stream_id = ?1 AND path = ?2",
                     )
                     .map_err(crate::database::map_sql_err)?;
@@ -2591,13 +2591,13 @@ impl SqliteSnapshotStore {
                     .map_err(crate::database::map_sql_err)?;
                 }
                 tx.execute(
-                    "DELETE FROM stream_file
+                    "DELETE FROM recorded_file
                       WHERE stream_id = ?1 AND file_snapshot_id IS NULL AND head_oid IS NULL",
                     [stream.value()],
                 )
                 .map_err(crate::database::map_sql_err)?;
                 tx.execute(
-                    "INSERT INTO stream_file_head (stream_id, commit_oid, updated_at) VALUES (?1, ?2, ?3)
+                    "INSERT INTO recorded_file_head (stream_id, commit_oid, updated_at) VALUES (?1, ?2, ?3)
                      ON CONFLICT (stream_id) DO UPDATE SET
                          commit_oid = excluded.commit_oid, updated_at = excluded.updated_at",
                     params![stream.value(), commit, now],
@@ -2630,19 +2630,19 @@ impl SqliteSnapshotStore {
         self.db
             .transaction(move |tx| {
                 tx.execute(
-                    "UPDATE stream_file SET head_oid = NULL, head_content_hash = NULL
+                    "UPDATE recorded_file SET head_oid = NULL, head_content_hash = NULL
                       WHERE stream_id = ?1 AND head_oid IS NOT NULL",
                     [stream.value()],
                 )
                 .map_err(crate::database::map_sql_err)?;
                 tx.execute(
-                    "DELETE FROM stream_file
+                    "DELETE FROM recorded_file
                       WHERE stream_id = ?1 AND file_snapshot_id IS NULL AND head_oid IS NULL",
                     [stream.value()],
                 )
                 .map_err(crate::database::map_sql_err)?;
                 tx.execute(
-                    "DELETE FROM stream_file_head WHERE stream_id = ?1",
+                    "DELETE FROM recorded_file_head WHERE stream_id = ?1",
                     [stream.value()],
                 )
                 .map_err(crate::database::map_sql_err)?;
@@ -2699,7 +2699,7 @@ impl SqliteSnapshotStore {
                     "SELECT blob_hash FROM file_snapshot
                       WHERE blob_hash IS NOT NULL AND captured_at >= ?1
                      UNION
-                     SELECT blob_hash FROM stream_file
+                     SELECT blob_hash FROM recorded_file
                       WHERE blob_hash IS NOT NULL",
                 )?;
                 let rows = stmt.query_map(params![cutoff_str], |row| row.get::<_, String>(0))?;
@@ -3397,7 +3397,7 @@ mod tests {
         String,
     );
 
-    /// The log's latest row per (stream, path), as `stream_file`'s snapshot part must hold
+    /// The log's latest row per (stream, path), as `recorded_file`'s snapshot part must hold
     /// it: `(stream, path, storage, content hash, blob, row id)`, sorted.
     fn log_latest(db: &Database) -> Vec<LatestRow> {
         let conn = db.conn().unwrap();
@@ -3438,7 +3438,7 @@ mod tests {
                 "SELECT stream_id, path, storage, content_hash, blob_hash, file_snapshot_id,
                         name || ':' || size_bytes || ':' || coalesce(mtime_ms, '-')
                           || ':' || coalesce(snapshot_id, '-')
-                 FROM stream_file WHERE file_snapshot_id IS NOT NULL ORDER BY 1, 2",
+                 FROM recorded_file WHERE file_snapshot_id IS NOT NULL ORDER BY 1, 2",
             )
             .unwrap();
         stmt.query_map([], |r| {
@@ -3457,7 +3457,7 @@ mod tests {
         .collect()
     }
 
-    /// `stream_file`'s snapshot part is the log's latest row per (stream, path) whatever
+    /// `recorded_file`'s snapshot part is the log's latest row per (stream, path) whatever
     /// writes the log — a take, a capture, a raw insert, a tombstone, a
     /// git row's content hash filled in later, a row deleted — because the
     /// log's own triggers keep it, so no writer can leave it behind.
@@ -3557,7 +3557,7 @@ mod tests {
         let current = |db: Database| async move {
             let conn = db.conn().unwrap();
             let mut st = conn
-                .prepare("SELECT path, current_hash FROM stream_file WHERE stream_id = 2 AND present ORDER BY path")
+                .prepare("SELECT path, current_hash FROM recorded_file WHERE stream_id = 2 AND present ORDER BY path")
                 .unwrap();
             st.query_map([], |r| {
                 Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?))
@@ -3622,7 +3622,7 @@ mod tests {
             .conn()
             .unwrap()
             .query_row(
-                "SELECT count(*) FROM stream_file WHERE stream_id = 2",
+                "SELECT count(*) FROM recorded_file WHERE stream_id = 2",
                 [],
                 |r| r.get(0),
             )
@@ -4155,7 +4155,7 @@ mod tests {
         assert_eq!(
             count(
                 &db,
-                "SELECT count(*) FROM stream_file WHERE path = 'a.rs' AND current_hash = 'h-o1'"
+                "SELECT count(*) FROM recorded_file WHERE path = 'a.rs' AND current_hash = 'h-o1'"
             ),
             1
         );
@@ -4215,7 +4215,7 @@ mod tests {
         for table in [
             "snapshot",
             "file_snapshot",
-            "stream_file",
+            "recorded_file",
             "snapshot_op",
             "event_log",
         ] {

@@ -1,8 +1,8 @@
 //! Each worktree stream's HEAD part (`.context/data-model.md` "A stream's
-//! current tree"): the files as its HEAD commit has them, in `stream_file`
+//! recorded tree"): the files as its HEAD commit has them, in `recorded_file`
 //! under what the stream recorded itself. A worktree's log is sparse — it
 //! holds only what changed in that worktree — so this is what makes its
-//! current tree (`v_tree_file`) whole. The primary stream's log holds every
+//! recorded tree (`v_recorded_file`) whole. The primary stream's log holds every
 //! file and has no HEAD part.
 //!
 //! The `tree.head` pump consumer moves a stream's HEAD part when its HEAD
@@ -148,6 +148,18 @@ pub async fn reconcile(svc: &Services, stream: StreamId) -> Result<bool, DomainE
         })
         .filter(|(path, oid)| oid.is_some() || before.contains_key(path))
         .collect();
+    // A file the new HEAD doesn't have but that is still on disk (`git rm
+    // --cached`, a reset to a commit without it) keeps its row, as git last
+    // gave it, until the take below says what it is: the recorded tree trails
+    // the disk, but never drops a file that is there.
+    let (moved, kept): (Vec<_>, Vec<_>) = moved.into_iter().partition(|(path, oid)| {
+        oid.is_some()
+            || !ws
+                .join(path)
+                .symlink_metadata()
+                .is_ok_and(|m| m.file_type().is_file())
+    });
+    let kept: Vec<String> = kept.into_iter().map(|(path, _)| path).collect();
     let hashes = store
         .git_content_hashes(moved.iter().filter_map(|(_, o)| o.clone()).collect())
         .await?;
@@ -161,7 +173,7 @@ pub async fn reconcile(svc: &Services, stream: StreamId) -> Result<bool, DomainE
             (path, object)
         })
         .collect();
-    let paths: Vec<String> = moved.iter().map(|(p, _)| p.clone()).collect();
+    let paths: Vec<String> = moved.iter().map(|(p, _)| p.clone()).chain(kept).collect();
     store.set_head_tree(stream, commit, moved).await?;
     // A HEAD can move without the files changing (`git reset --soft`), and
     // a take before the move compared with the old HEAD: take the paths
@@ -264,7 +276,7 @@ mod tests {
             .read(move |tx| {
                 let mut st = tx
                     .prepare(
-                        "SELECT path, origin, content_hash FROM v_tree_file
+                        "SELECT path, origin, content_hash FROM v_recorded_file
                           WHERE stream_id = ?1 ORDER BY path",
                     )
                     .map_err(oxplow_db::map_sql_err)?;
@@ -447,6 +459,55 @@ mod tests {
                 Some(crate::blob_store::BlobStore::hash(b"v2\n"))
             )
         );
+    }
+
+    /// A file the new HEAD doesn't have but that is still on disk (`git rm
+    /// --cached`, a reset to a commit without it) stays in the recorded tree
+    /// until a take says what it is: never out and back in. One gone from
+    /// both goes.
+    #[tokio::test]
+    async fn a_file_head_dropped_but_still_on_disk_stays_in_the_tree() {
+        let dir = tempfile::tempdir().unwrap();
+        crate::test_fixtures::init_git_repo(dir.path());
+        let svc = Services::in_memory(dir.path()).await.unwrap();
+        for name in ["a.py", "kept.py", "gone.py"] {
+            std::fs::write(dir.path().join(name), format!("{name}\n")).unwrap();
+        }
+        crate::test_fixtures::commit_all(dir.path(), "three");
+        svc.streams.ensure_primary().await.unwrap();
+        crate::test_fixtures::add_worktree_stream(&svc, 2, dir.path()).await;
+        let stream = svc
+            .stream_store
+            .get(&StreamId::new(2))
+            .await
+            .unwrap()
+            .unwrap();
+        svc.snapshot_captures.register(&stream).unwrap();
+        assert!(reconcile(&svc, stream.id).await.unwrap());
+        // A commit without `kept.py` (still on disk) and `gone.py` (deleted).
+        std::fs::remove_file(dir.path().join("gone.py")).unwrap();
+        let repo = git2::Repository::open(dir.path()).unwrap();
+        let mut index = repo.index().unwrap();
+        index.remove_path(std::path::Path::new("kept.py")).unwrap();
+        index.remove_path(std::path::Path::new("gone.py")).unwrap();
+        index.write().unwrap();
+        let tree_id = index.write_tree().unwrap();
+        let sig = git2::Signature::now("t", "t@t").unwrap();
+        let parent = repo.head().unwrap().peel_to_commit().unwrap();
+        repo.commit(
+            Some("HEAD"),
+            &sig,
+            &sig,
+            "untrack",
+            &repo.find_tree(tree_id).unwrap(),
+            &[&parent],
+        )
+        .unwrap();
+        assert!(reconcile(&svc, stream.id).await.unwrap());
+        let paths: Vec<String> = tree(&svc, 2).await.into_iter().map(|(p, _, _)| p).collect();
+        assert!(paths.contains(&"kept.py".to_string()), "{paths:?}");
+        assert!(!paths.contains(&"gone.py".to_string()), "{paths:?}");
+        assert!(paths.contains(&"a.py".to_string()), "{paths:?}");
     }
 
     /// An archived stream's HEAD part is cleared.

@@ -1,5 +1,5 @@
--- Each live stream's relations: the versions its current tree names
--- (`stream_file`), each target resolved against that stream's own tree
+-- Each live stream's relations: the versions its recorded tree names
+-- (`recorded_file`), each target resolved against that stream's own tree
 -- when read. An import is the first of its candidate files the stream has,
 -- else the file its suffix names (another crate's root), `exact`; with a
 -- suffix and neither, a dependency outside (`external`); with nothing to
@@ -22,14 +22,14 @@ SELECT t.stream_id, t.snapshot_id, t.path, c.language, f.kind, f.from_symbol, f.
                    JOIN source('code_file') dc ON dc.id = d.file
                   WHERE d.name = f.candidate_name AND dc.language = c.language
                     AND (d.kind IN ('trait', 'interface') OR (f.kind = 'extends' AND d.kind = 'class'))
-                    AND EXISTS (SELECT 1 FROM source('stream_file') o
+                    AND EXISTS (SELECT 1 FROM source('recorded_file') o
                                  WHERE o.stream_id = t.stream_id AND o.path = dc.path
                                    AND o.current_hash = dc.content_hash)
                   LIMIT 2)) = 2 THEN 'ambiguous'
          ELSE 'name'
        END AS TEXT) AS certainty,
        f.raw
-FROM source('stream_file') t
+FROM source('recorded_file') t
 JOIN source('streams') s ON s.id = t.stream_id AND s.archived_at IS NULL
 JOIN source('code_file') c ON c.path = t.path AND c.content_hash = t.current_hash
 JOIN source('code_ref') f ON f.file = c.id
@@ -38,10 +38,10 @@ JOIN source('code_ref') f ON f.file = c.id
 -- without statistics SQLite would walk the key).
 LEFT JOIN json_each(json_array(CASE WHEN f.kind = 'import' THEN coalesce(
   (SELECT j.value FROM json_each(f.candidates) j
-    WHERE EXISTS (SELECT 1 FROM source('stream_file') o
+    WHERE EXISTS (SELECT 1 FROM source('recorded_file') o
                    WHERE o.stream_id = t.stream_id AND o.path = j.value AND o.present)
     ORDER BY j.key LIMIT 1),
-  (SELECT min(o.path) FROM source('stream_file') o INDEXED BY stream_file_by_name
+  (SELECT min(o.path) FROM source('recorded_file') o INDEXED BY recorded_file_by_name
     WHERE f.candidate_suffix IS NOT NULL AND o.stream_id = t.stream_id
       AND o.name = substr(f.candidate_suffix, length(rtrim(f.candidate_suffix, replace(f.candidate_suffix, '/', ''))) + 1)
       AND o.present
@@ -53,7 +53,7 @@ LEFT JOIN source('code_def') td
                 JOIN source('code_file') dc ON dc.id = d.file
                WHERE d.name = f.candidate_name AND dc.language = c.language
                  AND (d.kind IN ('trait', 'interface') OR (f.kind = 'extends' AND d.kind = 'class'))
-                 AND EXISTS (SELECT 1 FROM source('stream_file') o
+                 AND EXISTS (SELECT 1 FROM source('recorded_file') o
                               WHERE o.stream_id = t.stream_id AND o.path = dc.path
                                 AND o.current_hash = dc.content_hash)
                ORDER BY dc.path, d.id LIMIT 1)

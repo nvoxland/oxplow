@@ -273,7 +273,7 @@ named function. `FunctionMetrics` carries the definition's `id`.
 consumer on `snapshot.taken` (after `search.index`). The index is stored
 **once per file version** — a path and the xxh3 content hash its snapshot
 row already carries — and read per stream through the stream's current
-tree (`stream_file`; tables in `data-model.md` "Code structure by
+tree (`recorded_file`; tables in `data-model.md` "Code structure by
 file version"). Streams that are worktrees of the same code share every
 version they agree on, and a new worktree parses nothing it shares.
 
@@ -300,9 +300,9 @@ the index current: what is missing is computed each run, so an error or a
 quit leaves it for the next. The first activation at boot and each one
 that changes the set run it (`extension_activation`).
 
-A stream's index covers its whole current tree (`v_tree_file`): what its
+A stream's index covers its whole recorded tree (`v_recorded_file`): what its
 snapshots recorded and every other file as its HEAD has it (`data-model.md`
-"A stream's current tree"). A moved HEAD part (`stream.head_tree_changed`) has
+"A stream's recorded tree"). A moved HEAD part (`stream.head_tree_changed`) has
 the collector parse what it brings with no version; a worktree near another
 stream's code parses almost nothing.
 
@@ -342,7 +342,7 @@ per file version:
 
 A relation's target is resolved **when it is read**, in the dataset
 (`crates/oxplow-db/datasets/code_relation.sql`), against the reading
-stream's current tree: an import is `exact` (its first candidate the
+stream's recorded tree: an import is `exact` (its first candidate the
 stream has — any file, not only one with definitions — else the crate root
 its suffix names), `external` (nothing to look for, or a Rust name that is
 no local module and no workspace crate: a dependency) or `unresolved`
@@ -354,7 +354,7 @@ path. An import with nothing to look for keeps what collection decided.
 So the same stored version resolves differently in two worktrees, and a
 target added or removed shows at once. A file the snapshot doesn't keep
 (generated, ignored) is never a target. A lookup seeks the stream's tree
-rows (`stream_file`) by key, or by name for a crate root. Each lookup is a join condition,
+rows (`recorded_file`) by key, or by name for a crate root. Each lookup is a join condition,
 so it runs once per row; a stream's whole relation set reads in tens of
 milliseconds (`performance.md` "Code structure by file version"). Stored,
 not live: a page draws a graph from these rows in the reader's stream; the

@@ -1813,7 +1813,7 @@ doesn't help): that CTE is computed for every change first. `v_change_fact`
 ## Code structure by file version (measured 2026-12-01)
 
 The symbol index and code relations are stored once per file version and
-read per stream through `stream_file` (`data-model.md` "Code
+read per stream through `recorded_file` (`data-model.md` "Code
 structure by file version"). Measured read-only on this repository's live
 rows (3 streams), replicated in memory (scripts kept locally):
 
@@ -1826,11 +1826,11 @@ rows (3 streams), replicated in memory (scripts kept locally):
   (Hotspots) 4–5 ms, a stream's relations resolved when read 60–66 ms.
 - **A stream's tree from the log** (latest row per path over 66,327
   history rows for 3,416 files) took 225 ms and grew with history; that is
-  why the current-tree table (`file_snapshot_latest`, V97; `stream_file`
+  why the current-tree table (`file_snapshot_latest`, V97; `recorded_file`
   since V99) exists. Its V97 backfill took 0.17–0.48 s on the live log.
 - **The crate-root lookup** walked the stream's key in path order (`min`
   and `ORDER BY path` match the key) until it named
-  the name index (`stream_file_by_name`): the live database has no `sqlite_stat1`,
+  the name index (`recorded_file_by_name`): the live database has no `sqlite_stat1`,
   and with statistics SQLite picks the name index by itself.
 - **The projection's triggers** cost a take about 2× on its row writes
   (synthetic 200k-row first sweep: 0.71 → 1.67 s; 20k-path take 0.09 →
@@ -1845,6 +1845,6 @@ rows (3 streams), replicated in memory (scripts kept locally):
   0.017 against 40 ms at 24 streams). The layered views had plan cliffs (one
   relation read: 133 ms one way, 40.7 s another), and a per-row value
   pushed into a union view only when every arm's column types matched. So
-  `stream_file` holds both parts in one row. Resolving every relation of
+  `recorded_file` holds both parts in one row. Resolving every relation of
   one stream at 51k files took 3–7 s in either design: the crate-root
   lookup by name.
