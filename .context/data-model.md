@@ -851,9 +851,10 @@ Everything that compares content goes through typed trees
 content_hash, … }`, `TreeEntry::identity()`), never through an address:
 `diff_snapshots`, `Trees` (`.context/vcs.md`; it knows each cell's class
 instead of guessing from the string's length), change analysis, diff coverage
-and knowledge page drift. `stats_for_snapshot` / `list_changes_for_snapshot`
-classify by the same identity, so a row whose bytes equal its
-predecessor's is not a change.
+and knowledge page drift. `stats_for_snapshot` counts what
+`v_snapshot_file`'s `kind` says (one classifier, which knows a worktree's first
+row replaced a HEAD file), so a row whose bytes equal its predecessor's is not a
+change.
 
 **`stream_id` is NOT NULL** (V16). Every captured row belongs to a
 specific stream's worktree — different streams have independent

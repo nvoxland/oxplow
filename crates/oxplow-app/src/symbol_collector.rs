@@ -107,6 +107,11 @@ pub async fn collect(
 ) -> Result<usize, DomainError> {
     let mut changed = svc.snapshot_store.list_files_for_snapshot(snapshot).await?;
     changed.sort_by(|a, b| a.path.cmp(&b.path));
+    // Under the backfill's lock, from reading the language set to storing
+    // what it parsed: a collect holding the set from before an activation
+    // would otherwise store versions under the old set's fingerprint after
+    // the backfill restated it, and they'd stay until the next one.
+    let _one_at_a_time = svc.symbol_backfill.lock().await;
     let languages = svc.languages.current();
     let paths: Vec<String> = changed.iter().map(|f| f.path.clone()).collect();
     let wanted: Vec<Wanted> = changed

@@ -848,24 +848,6 @@ pub struct SnapshotStats {
     pub total: i64,
 }
 
-/// One row per file captured under a snapshot, in the shape the
-/// renderer's change-analysis pipeline expects. `status` mirrors
-/// `BranchChangeEntry`'s set (`added`/`modified`/`deleted`) so the
-/// shared SummaryCard / ChangeAnalysisPanel can render snapshot
-/// changes alongside git ones. `current_file_id` is the row in
-/// `file_snapshot` captured for this snapshot; `prior_file_id` is
-/// the most recent prior capture of the same `(stream_id, path)`,
-/// used to pull the "before" blob bytes for diff + function
-/// analysis.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
-pub struct SnapshotChangeEntry {
-    pub path: String,
-    pub status: String,
-    pub current_file_id: i64,
-    pub prior_file_id: Option<i64>,
-    pub oversize: bool,
-}
-
 /// `snapshot` row — one per `request_snapshot()` call that had
 /// dirty files. Groups the `file_snapshot` rows captured in that
 /// batch. See [[crates/oxplow-db/migrations/V1__baseline.sql]].
@@ -1035,40 +1017,6 @@ pub struct StampedSnapshot {
     pub commit: String,
     pub created_at: Timestamp,
 }
-
-/// Every row captured under snapshot `?1`, classified against the most
-/// recent prior row for the same `(stream_id, path)` by content identity:
-/// `kind` is `added` / `modified` / `deleted`, or NULL when the row is not
-/// a change (same bytes as before, or a tombstone for a path already
-/// absent). Columns: `id, path, storage, prior_id, kind`.
-const CLASSIFIED_CHANGES: &str = "
-    SELECT c.id, c.path, c.storage, c.prior_id,
-           CASE
-             WHEN c.storage = 'deleted' THEN
-               CASE WHEN p.storage IS NULL OR p.storage = 'deleted' THEN NULL ELSE 'deleted' END
-             WHEN p.storage IS NULL OR p.storage = 'deleted' THEN 'added'
-             WHEN c.ident = COALESCE(p.content_hash,
-                            CASE p.storage
-                              WHEN 'oxplow' THEN p.blob_hash
-                              WHEN 'git' THEN 'git:' || p.blob_hash
-                              WHEN 'oversize' THEN 'oversize:' || p.size_bytes || ':' || COALESCE(p.mtime_ms, 0)
-                            END) THEN NULL
-             ELSE 'modified'
-           END AS kind
-      FROM (
-        SELECT f.id, f.path, f.storage, COALESCE(f.content_hash,
-                            CASE f.storage
-                              WHEN 'oxplow' THEN f.blob_hash
-                              WHEN 'git' THEN 'git:' || f.blob_hash
-                              WHEN 'oversize' THEN 'oversize:' || f.size_bytes || ':' || COALESCE(f.mtime_ms, 0)
-                            END) AS ident,
-               (SELECT q.id FROM file_snapshot q
-                 WHERE q.stream_id = f.stream_id AND q.path = f.path AND q.id < f.id
-                 ORDER BY q.id DESC LIMIT 1) AS prior_id
-          FROM file_snapshot f
-         WHERE f.snapshot_id = ?1
-      ) c
-      LEFT JOIN file_snapshot p ON p.id = c.prior_id";
 
 /// [`SqliteSnapshotStore::tree_at`] on a connection (also used inside
 /// transactions that need the tree).
@@ -2023,12 +1971,10 @@ impl SqliteSnapshotStore {
     }
 
     /// Created / modified / deleted counts for the rows captured under one
-    /// snapshot, each compared with the most recent prior row for the same
-    /// `(stream_id, path)` by **content identity** : a row whose bytes
-    /// equal its predecessor's is not a change and isn't counted (nor in
-    /// `total`). A git row not yet hashed compares as `git:<oid>`, so it can
-    /// read as modified against a hashed predecessor — conservative. The
-    /// `idx_file_snapshot_stream_path` index covers the prior-row lookup.
+    /// snapshot, as `v_snapshot_file`'s `kind` says (one classifier): each
+    /// row against the path's prior row, or the HEAD file a worktree's
+    /// first row replaced, by content identity. A row whose bytes equal
+    /// what it replaced isn't counted (nor in `total`).
     pub async fn stats_for_snapshot(&self, snapshot_id: i64) -> Result<SnapshotStats, DomainError> {
         self.db
             .call(move |conn| {
@@ -2039,7 +1985,7 @@ impl SqliteSnapshotStore {
                            COALESCE(SUM(kind = 'added'), 0),
                            COALESCE(SUM(kind = 'modified'), 0),
                            COUNT(*)
-                         FROM ({CLASSIFIED_CHANGES}) WHERE kind IS NOT NULL"
+                         FROM v_snapshot_file WHERE snapshot_id = ?1 AND kind IS NOT NULL"
                     ),
                     params![snapshot_id],
                     |row| {
@@ -2051,37 +1997,6 @@ impl SqliteSnapshotStore {
                         })
                     },
                 )
-            })
-            .await
-    }
-
-    /// `SnapshotChangeEntry` rows for one snapshot: every captured row that
-    /// is a change against the path's prior row (same classification as
-    /// [`Self::stats_for_snapshot`]), labelled `added`/`modified`/`deleted`
-    /// so the renderer can feed the same shape into the shared
-    /// change-analysis pipeline used by Git commits.
-    pub async fn list_changes_for_snapshot(
-        &self,
-        snapshot_id: i64,
-    ) -> Result<Vec<SnapshotChangeEntry>, DomainError> {
-        self.db
-            .call(move |conn| {
-                let mut stmt = conn.prepare(&format!(
-                    "SELECT id, path, storage, prior_id, kind
-                       FROM ({CLASSIFIED_CHANGES}) WHERE kind IS NOT NULL
-                      ORDER BY path ASC"
-                ))?;
-                let rows = stmt.query_map(params![snapshot_id], |row| {
-                    let storage = SnapshotStorage::from_db_str(&row.get::<_, String>(2)?);
-                    Ok(SnapshotChangeEntry {
-                        current_file_id: row.get(0)?,
-                        path: row.get(1)?,
-                        prior_file_id: row.get(3)?,
-                        status: row.get(4)?,
-                        oversize: storage.is_oversize(),
-                    })
-                })?;
-                rows.collect::<rusqlite::Result<Vec<_>>>()
             })
             .await
     }
@@ -3275,7 +3190,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn stats_and_changes_ignore_rows_whose_content_did_not_change() {
+    async fn stats_ignore_rows_whose_content_did_not_change() {
         let db = Database::in_memory();
         seed_typed(
             &db,
@@ -3299,21 +3214,6 @@ mod tests {
                 deleted: 1,
                 total: 3
             }
-        );
-        let changes: Vec<(String, String)> = store
-            .list_changes_for_snapshot(2)
-            .await
-            .unwrap()
-            .into_iter()
-            .map(|c| (c.path, c.status))
-            .collect();
-        assert_eq!(
-            changes,
-            vec![
-                ("edit.txt".into(), "modified".into()),
-                ("gone.txt".into(), "deleted".into()),
-                ("new.txt".into(), "added".into()),
-            ]
         );
     }
 
@@ -4312,6 +4212,42 @@ mod tests {
         );
     }
 
+    /// A snapshot's stats count what `v_snapshot_file` says: a worktree's
+    /// first edit of a HEAD file is modified, its delete of one deleted.
+    #[tokio::test]
+    async fn a_snapshots_stats_read_as_its_files_do() {
+        let db = Database::in_memory();
+        seed_typed(&db, &[seed(1, 2, "x.rs", "oxplow", Some("x"), Some("x"))]).await;
+        let store = SqliteSnapshotStore::new(db.clone());
+        let obj = |oid: &str, h: &str| Some((oid.to_string(), Some(h.to_string())));
+        store
+            .set_head_tree(
+                StreamId::new(2),
+                "c1".into(),
+                vec![
+                    ("b.rs".into(), obj("o2", "h2")),
+                    ("c.rs".into(), obj("o3", "h3")),
+                ],
+                vec![],
+            )
+            .await
+            .unwrap();
+        seed_typed(
+            &db,
+            &[
+                seed(2, 2, "b.rs", "oxplow", Some("y"), Some("y")),
+                seed(2, 2, "c.rs", "deleted", None, None),
+                seed(2, 2, "new.rs", "oxplow", Some("n"), Some("n")),
+            ],
+        )
+        .await;
+        let stats = store.stats_for_snapshot(2).await.unwrap();
+        assert_eq!(
+            (stats.created, stats.modified, stats.deleted, stats.total),
+            (1, 1, 1, 3)
+        );
+    }
+
     /// When a worktree's HEAD part moves, a row whose file is the new HEAD's
     /// stops counting: its tree falls back to HEAD's file and its log keeps
     /// the row. So does a path the caller names (its disk is already HEAD's
@@ -5203,100 +5139,6 @@ mod tests {
         assert_eq!(p1_summary.modified, 0);
         assert_eq!(p1_summary.deleted, 0);
         assert_eq!(p1_summary.total, 3);
-    }
-
-    #[tokio::test]
-    async fn list_changes_for_snapshot_carries_status_and_prior_id() {
-        let db = Database::in_memory();
-        seed_stream(&db, 1);
-        let store = SqliteSnapshotStore::new(db);
-        let stream = StreamId::new(1);
-
-        // p1: a and b baselined.
-        let p1 = store.create_snapshot(stream).await.unwrap();
-        let a1 = store
-            .capture(FileSnapshot {
-                id: 0,
-                stream_id: stream,
-                path: "a.txt".into(),
-                blob_hash: Some("h-a-v1".into()),
-                size_bytes: 1,
-                captured_at: Timestamp::now(),
-                storage: SnapshotStorage::Oxplow,
-                snapshot_id: Some(p1),
-                mtime_ms: None,
-                content_hash: None,
-            })
-            .await
-            .unwrap();
-        store
-            .capture(FileSnapshot {
-                id: 0,
-                stream_id: stream,
-                path: "b.txt".into(),
-                blob_hash: Some("h-b-v1".into()),
-                size_bytes: 1,
-                captured_at: Timestamp::now(),
-                storage: SnapshotStorage::Oxplow,
-                snapshot_id: Some(p1),
-                mtime_ms: None,
-                content_hash: None,
-            })
-            .await
-            .unwrap();
-
-        // p2: a modified, c added, b deleted.
-        let p2 = store.create_snapshot(stream).await.unwrap();
-        for snap in [
-            FileSnapshot {
-                id: 0,
-                stream_id: stream,
-                path: "a.txt".into(),
-                blob_hash: Some("h-a-v2".into()),
-                size_bytes: 1,
-                captured_at: Timestamp::now(),
-                storage: SnapshotStorage::Oxplow,
-                snapshot_id: Some(p2),
-                mtime_ms: None,
-                content_hash: None,
-            },
-            FileSnapshot {
-                id: 0,
-                stream_id: stream,
-                path: "c.txt".into(),
-                blob_hash: Some("h-c-v1".into()),
-                size_bytes: 1,
-                captured_at: Timestamp::now(),
-                storage: SnapshotStorage::Oxplow,
-                snapshot_id: Some(p2),
-                mtime_ms: None,
-                content_hash: None,
-            },
-            FileSnapshot {
-                id: 0,
-                stream_id: stream,
-                path: "b.txt".into(),
-                blob_hash: None,
-                size_bytes: 0,
-                captured_at: Timestamp::now(),
-                storage: SnapshotStorage::Deleted,
-                snapshot_id: Some(p2),
-                mtime_ms: None,
-                content_hash: None,
-            },
-        ] {
-            store.capture(snap).await.unwrap();
-        }
-
-        let entries = store.list_changes_for_snapshot(p2).await.unwrap();
-        let by_path: std::collections::HashMap<_, _> =
-            entries.iter().map(|e| (e.path.clone(), e)).collect();
-        assert_eq!(by_path["a.txt"].status, "modified");
-        assert_eq!(by_path["a.txt"].prior_file_id, Some(a1));
-        assert_eq!(by_path["c.txt"].status, "added");
-        assert_eq!(by_path["c.txt"].prior_file_id, None);
-        assert_eq!(by_path["b.txt"].status, "deleted");
-        assert!(by_path["b.txt"].prior_file_id.is_some());
     }
 
     fn seed_stream(db: &Database, id: i64) {
