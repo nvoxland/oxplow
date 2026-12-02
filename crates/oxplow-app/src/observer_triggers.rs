@@ -900,6 +900,11 @@ mod tests {
         let root = dir.path().canonicalize().unwrap();
         std::fs::create_dir_all(root.join(".oxplow/oxwiki")).unwrap();
         std::fs::write(root.join(".oxplow/.gitignore"), "*\n").unwrap();
+        // FSEvents can deliver writes made just before a watch began: a late
+        // `.oxplow/.gitignore` asks for a rescan of `.oxplow`, which takes in
+        // the page written beside it (a `Start`, not the page's own trigger).
+        // Let the setup's events pass first.
+        tokio::time::sleep(Duration::from_millis(1500)).await;
         let watch = oxplow_fs_watch::FsWatcher::watch_workspace(
             &root,
             oxplow_fs_watch::WorkspaceFilter::for_project(
