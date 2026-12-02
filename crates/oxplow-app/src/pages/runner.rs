@@ -177,6 +177,9 @@ pub struct Draft {
     pub extension: String,
     pub checkout: std::path::PathBuf,
     pub pages: Vec<Page>,
+    /// Page files of the draft that didn't parse: (page id, the file's
+    /// diagnostic rendered). A run of one answers with it, not "no page".
+    pub broken: Vec<(String, String)>,
 }
 
 type Memo = HashMap<String, LoaderRun>;
@@ -232,6 +235,17 @@ impl<'a> PageRunner<'a> {
             )));
         }
         let pages = loaded.page_files.clone();
+        let root = loaded.source.clone().unwrap_or_else(|| loaded.path.clone());
+        let broken = loaded
+            .errors
+            .iter()
+            .filter(|d| d.code == "page.invalid")
+            .filter_map(|d| {
+                let file = d.file.as_deref()?;
+                let slug = file.rsplit('/').next()?.strip_suffix(".yaml")?;
+                Some((format!("{}/{slug}", loaded.namespace), d.render(&root)))
+            })
+            .collect();
         let overlay = crate::extension::extensions::draft_overlay(
             &svc.sql,
             &svc.extension_catalog,
@@ -245,6 +259,7 @@ impl<'a> PageRunner<'a> {
             extension: extension.to_string(),
             checkout: checkout.to_path_buf(),
             pages,
+            broken,
         });
         Ok(runner)
     }
@@ -287,6 +302,19 @@ impl<'a> PageRunner<'a> {
             .and_then(|d| d.pages.iter().find(|p| p.id == id))
         {
             Some(page) => page.clone(),
+            None if self
+                .draft
+                .as_ref()
+                .is_some_and(|d| d.broken.iter().any(|(b, _)| b == id)) =>
+            {
+                let broken = self.draft.as_ref().and_then(|d| {
+                    d.broken
+                        .iter()
+                        .find(|(b, _)| b == id)
+                        .map(|(_, m)| m.clone())
+                });
+                return Err(DomainError::Invalid(broken.unwrap_or_default()));
+            }
             None => self
                 .catalog
                 .find_page(self.root, id)

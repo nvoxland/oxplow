@@ -1603,3 +1603,30 @@ fn a_section_may_take_its_title_from_its_row() {
     assert_eq!(a.title_from.as_deref(), Some("heading"));
     assert_eq!(a.title.as_deref(), Some("A"));
 }
+
+/// A column alias or a plain column named like a later loader is no read
+/// of that loader: only a table position (`FROM`, `JOIN`) is.
+#[test]
+fn a_column_alias_named_like_a_later_loader_is_not_a_read_of_it() {
+    let p = page(
+        "title: T\nloaders:\n  by_extension:\n    sql: \"SELECT extension, count(*) AS rules FROM v_file_kind_rule GROUP BY extension\"\n  rules:\n    sql: \"SELECT extension AS source FROM v_file_kind_rule\"\nview: { viz: table, from: rules }\n",
+    )
+    .expect("loads");
+    assert!(p.loaders[0].reads_loaders.is_empty());
+}
+
+/// Reading a later loader as a table is still refused, in a join or a
+/// comma list too.
+#[test]
+fn a_later_loader_read_as_a_table_is_still_refused() {
+    for sql in [
+        "SELECT * FROM rules",
+        "SELECT * FROM v_file_kind_rule a JOIN rules b ON a.id = b.id",
+        "SELECT * FROM v_file_kind_rule a, rules b",
+    ] {
+        let why = refused(&format!(
+            "title: T\nloaders:\n  first:\n    sql: \"{sql}\"\n  rules:\n    sql: \"SELECT 1 AS n\"\nview: {{ viz: table, from: rules }}\n"
+        ));
+        assert!(why.contains("declared after it"), "{sql}: {why}");
+    }
+}

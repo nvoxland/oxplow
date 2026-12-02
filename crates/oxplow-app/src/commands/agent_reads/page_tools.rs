@@ -2063,6 +2063,51 @@ mod draft_tests {
         let err = run("acme-co/fresh").await.unwrap_err().to_string();
         assert!(err.contains("`acme_co/fresh`"), "{err}");
     }
+
+    /// A draft page whose file exists but doesn't parse answers with that
+    /// file's parse error, not "no page".
+    #[tokio::test]
+    async fn a_draft_page_that_does_not_parse_reports_its_parse_error() {
+        let (_dir, svc) = fixture().await;
+        let wt = tempfile::tempdir().unwrap();
+        write(
+            wt.path(),
+            ".oxplow/extensions/acme-co/extension.yaml",
+            "manifest: 2\nname: acme-co\nintent:\n  purpose: test\n",
+        );
+        write(
+            wt.path(),
+            ".oxplow/extensions/acme-co/pages/broken.yaml",
+            "title: Broken\nkeywords: [a, b]\nloaders:\n  big: { sql: \"SELECT 1 AS n\" }\nview: { viz: table, from: big }\n",
+        );
+        let mut other = svc.stream_store.list().await.unwrap().pop().unwrap();
+        other.id = StreamId::placeholder();
+        other.title = "other".into();
+        other.branch = "broken".into();
+        other.kind = StreamKind::Worktree;
+        other.worktree_path = wt.path().to_string_lossy().into_owned();
+        let stream = svc.stream_store.upsert(&other).await.unwrap();
+        let thread = crate::test_fixtures::new_thread(&svc, stream, "t").await;
+        let agent = Actor::Agent {
+            session_id: None,
+            thread_id: Some(thread.id),
+            stream_id: Some(stream),
+        };
+        let err = svc
+            .commands
+            .run(
+                &agent,
+                "oxplow.page.run",
+                json!({ "page": "acme_co/broken", "draft": true, "format": "json" }),
+                false,
+            )
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(!err.contains("no page"), "{err}");
+        assert!(err.contains("pages/broken.yaml"), "{err}");
+        assert!(err.contains("keywords"), "{err}");
+    }
 }
 
 #[cfg(test)]

@@ -1399,26 +1399,62 @@ fn loader_name_problem(name: &str) -> Option<String> {
     None
 }
 
-/// The identifiers `sql` names as tables or columns, not functions or
-/// qualified columns: what an earlier loader's name is looked for among.
-/// Read with the one SQL tokenizer, so a string, a comment or a quoted
-/// identifier's quotes never hide or invent a name.
+/// The names `sql` reads as tables: a name in table position, after `FROM`
+/// or `JOIN` or after a comma of a `FROM` list. A column, an alias or a
+/// function name is no table, so no read of a loader.
 fn sql_names(sql: &str) -> Result<Vec<String>, String> {
     use oxplow_db::sql_tokens::{significant, tokenize, TokenKind};
     let tokens = tokenize(sql).map_err(|e| e.to_string())?;
     let sig: Vec<_> = significant(&tokens).collect();
     let mut out = Vec::new();
+    // In a FROM list (until another clause starts), and about to name a table.
+    let (mut in_from, mut expect) = (false, false);
     for (i, t) in sig.iter().enumerate() {
         let name = match t.kind {
             TokenKind::Word => t.text,
             TokenKind::QuotedIdent => &t.text[1..t.text.len() - 1],
-            _ => continue,
+            TokenKind::Punct if t.is_punct(',') => {
+                expect = in_from;
+                continue;
+            }
+            _ => {
+                expect = false;
+                continue;
+            }
         };
+        let keyword = t.kind == TokenKind::Word;
+        if keyword && (t.is_word("from") || t.is_word("join")) {
+            (in_from, expect) = (true, true);
+            continue;
+        }
+        if keyword
+            && [
+                "select",
+                "where",
+                "group",
+                "order",
+                "having",
+                "limit",
+                "union",
+                "intersect",
+                "except",
+                "on",
+                "using",
+                "window",
+            ]
+            .iter()
+            .any(|k| t.is_word(k))
+        {
+            (in_from, expect) = (false, false);
+            continue;
+        }
         let qualified = i > 0 && sig[i - 1].is_punct('.');
         let call = sig.get(i + 1).is_some_and(|n| n.is_punct('('));
-        if !qualified && !call {
+        if expect && !qualified && !call {
             out.push(name.to_ascii_lowercase());
         }
+        // `LEFT`, `INNER`, `OUTER`, `NATURAL`, `CROSS` come before `JOIN`.
+        expect = false;
     }
     Ok(out)
 }
