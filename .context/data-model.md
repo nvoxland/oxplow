@@ -1330,14 +1330,15 @@ version is what parsing one file's content gives, with no stream in it:
   `kind`, `container`, `signature` (parameter types or dispatch value, NULL
   where the language doesn't overload), 1-based `line`/`col` (the name) and
   `start_*`/`end_*` (the extent). Indexed by `file`, `uri`, `name`.
-- `code_ref` — a version's relations: `kind` (`import`, `implements`,
-  `extends`), `from_symbol` (an import's enclosing definition, NULL at file
-  level; the implementing type), `target_name` (as written), `line`,
-  `end_line`, `raw`, what the target is found by — `candidates` (a JSON
-  array of files), `candidate_suffix` (a path ending, another crate's
-  `/<name>/src/lib.rs`), `candidate_name` (a bare type name) — and
-  `collected_certainty` (`external` by the pack's rule, else `unresolved`).
-  Indexed by `file`.
+- `code_ref` — a version's imports: `kind` (`import`), `from_symbol` (the
+  enclosing definition, NULL at file level), `target_name` (as written),
+  `line`, `end_line`, `raw`, what the target is found by — `candidates` (a
+  JSON array of files) and `candidate_suffix` (a path ending, another
+  crate's `/<name>/src/lib.rs`) — and `collected_certainty` (`external` by
+  the pack's rule, else `unresolved`). Indexed by `file`. Calls,
+  implementations and references are not stored: the language servers
+  answer them on request (`language-support.md` "What oxplow reads from
+  code itself").
 
 A stream's index is its recorded tree (`recorded_file`, above) joined
 to the versions on `(path, current_hash)`, for live (not archived) streams:

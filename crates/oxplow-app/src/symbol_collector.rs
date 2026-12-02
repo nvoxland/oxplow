@@ -5,7 +5,7 @@
 //! snapshot changed in a supported language, a version another stream (or
 //! an earlier snapshot) already parsed is neither read nor parsed again.
 //! Otherwise it reads the file as the snapshot captured it and extracts its
-//! definitions and relations with oxplow's own tree-sitter queries
+//! definitions and imports with oxplow's own tree-sitter queries
 //! (`oxplow_code_metrics::extract`). A snapshot that kept no contents
 //! ("Track changes only") is read from the working tree, and only when its
 //! bytes are still the ones the snapshot hashed. Versions no live tree
@@ -224,7 +224,7 @@ async fn parse_unknown(
 
 /// What one pass reads from a file: part of each version's fingerprint, so
 /// a pass that reads more restates every version once.
-const INDEX_READS: &str = "definitions+imports+implements+module-items";
+const INDEX_READS: &str = "definitions+imports+module-items";
 
 /// What a version of `language`'s files is parsed with: the language's own
 /// fingerprint (its pack's declaration and files) and what a pass reads. A
@@ -294,7 +294,7 @@ async fn fill_stream(
 }
 
 /// What parsing `text` (the version of `path` whose bytes hash to `hash`)
-/// gives: its definitions, and its relations with what each may name.
+/// gives: its definitions, and its imports with what each may name.
 fn file_version(
     path: &str,
     hash: String,
@@ -330,40 +330,10 @@ fn file_version(
                 _ => "unresolved".into(),
             },
             raw: Some(e.raw),
-            candidate_name: None,
             candidate_suffix: found.as_ref().and_then(|c| c.suffix.clone()),
             candidates: found.map(|c| c.exact).unwrap_or_default(),
         })
         .collect();
-    // Implements and extends, as the pack's query captures them: from the
-    // type (its name without generics), to the target found by name when
-    // read (`candidate_name`, its last path segment).
-    let bare = |t: &str| t.split('<').next().unwrap_or(t).trim().to_string();
-    let mut relations: Vec<RelationRow> = relations;
-    relations.extend(
-        oxplow_code_metrics::extract_relations_with_language(text, language)
-            .into_iter()
-            .map(|r| {
-                let target = bare(&r.target);
-                let name = target
-                    .rsplit(['.', ':'])
-                    .next()
-                    .unwrap_or(&target)
-                    .to_string();
-                RelationRow {
-                    kind: r.kind,
-                    from_symbol: Some(bare(&r.source)),
-                    target_name: r.target,
-                    line: r.line.into(),
-                    end_line: r.end_line.into(),
-                    certainty: "unresolved".into(),
-                    raw: None,
-                    candidates: Vec::new(),
-                    candidate_suffix: None,
-                    candidate_name: Some(name),
-                }
-            }),
-    );
     let rows = defs
         .into_iter()
         .map(|d| SymbolRow {

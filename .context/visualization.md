@@ -55,9 +55,13 @@ nodes"), with a parsed example in the skill's `view-nodes.md`.
   runs (`data-model.md`, `work-tracking.md`) — the request summary's
   Timeline (`spans`) and Where its time went (`flame`).
 - **Code relations**: `v_code_relation`, what each stream's files import,
-  implement and extend, stored once per file version with the symbol index
-  and resolved against the reading stream's tree when read
-  (`language-support.md` "Relations"). The Crate map is a `graph` of it.
+  stored once per file version with the symbol index and resolved against
+  the reading stream's tree when read (`language-support.md` "Relations").
+  The Crate map is a `graph` of it. oxplow fills only symbols and imports
+  itself; calls, implementations and references come from the language
+  servers on request (`language-support.md` "What oxplow reads from code
+  itself"), so a view never draws a call or implements edge guessed by
+  name.
 - **Anchors**: a loader's `anchors: <column>` resolves symbol and file-range
   URIs in the reader's worktree and says whether the code changed since its
   pin (`language-support.md` "Resolving a ref", `pages/anchors.rs`).
@@ -79,7 +83,9 @@ has the view runs.
 
 ## Not yet built
 
-- Relations beyond imports, implements and extends: calls by name
-  (approximate).
+- Calls, implementations and references as read models the language
+  servers fill on request, and a call-graph view on them. oxplow does not
+  extract these by name (`language-support.md` "What oxplow reads from
+  code itself").
 - A `matrix` view (tests against runs).
 - Read-only pages that send the reader's choice back to the agent.

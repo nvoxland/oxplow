@@ -49,9 +49,9 @@ pub struct FileVersion {
     pub relations: Vec<RelationRow>,
 }
 
-/// A relation written in a file (`code_ref`): an import, or a type that
-/// implements or extends another. What it names is resolved when read
-/// (`v_code_relation`), against the reading stream's tree.
+/// A relation written in a file (`code_ref`): an import. What it names is
+/// resolved when read (`v_code_relation`), against the reading stream's
+/// tree.
 #[derive(Debug, Clone, PartialEq)]
 pub struct RelationRow {
     pub kind: String,
@@ -67,9 +67,6 @@ pub struct RelationRow {
     /// ending for one in any folder (another crate's `/<name>/src/lib.rs`).
     pub candidates: Vec<String>,
     pub candidate_suffix: Option<String>,
-    /// The bare name an implements or extends relation's target is found
-    /// by (its trait, base or interface).
-    pub candidate_name: Option<String>,
 }
 
 /// What one snapshot's collection covered.
@@ -178,9 +175,8 @@ impl SqliteSymbolStore {
                     for r in &v.relations {
                         tx.execute(
                             "INSERT INTO code_ref (file, kind, from_symbol, target_name, line,
-                               end_line, raw, candidates, candidate_suffix, candidate_name,
-                               collected_certainty)
-                             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+                               end_line, raw, candidates, candidate_suffix, collected_certainty)
+                             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
                             rusqlite::params![
                                 file,
                                 r.kind,
@@ -191,7 +187,6 @@ impl SqliteSymbolStore {
                                 r.raw,
                                 serde_json::to_string(&r.candidates).unwrap_or_else(|_| "[]".into()),
                                 r.candidate_suffix,
-                                r.candidate_name,
                                 r.certainty,
                             ],
                         )
@@ -419,7 +414,6 @@ mod tests {
             raw: Some("use m;".into()),
             candidates: candidates.iter().map(|c| c.to_string()).collect(),
             candidate_suffix: suffix.map(Into::into),
-            candidate_name: None,
         }
     }
 
@@ -632,10 +626,7 @@ mod tests {
 
     /// A crate root resolves an import by its suffix when no candidate is
     /// there; a name with a suffix and nothing to resolve to is `external`;
-    /// one with nothing to look for keeps what collection said. An
-    /// implements target is found by name among the stream's traits of the
-    /// same language: `name` for one, `ambiguous` (first by path) for
-    /// several, `external` for none.
+    /// one with nothing to look for keeps what collection said.
     #[tokio::test]
     async fn relations_resolve_against_the_streams_tree_when_read() {
         let db = Database::in_memory();
@@ -643,31 +634,10 @@ mod tests {
         for (p, h) in [
             ("crates/app/src/main.rs", "m"),
             ("crates/oxplow-db/src/lib.rs", "db"),
-            ("a/t.rs", "t1"),
-            ("b/t.rs", "t2"),
-            ("c/one.rs", "o1"),
         ] {
             snap(&db, 1, 1, p, Some(h)).await;
         }
         let store = SqliteSymbolStore::new(db.clone());
-        let mut trait_row = row("Store", 1);
-        trait_row.kind = "trait".into();
-        trait_row.container = None;
-        let mut only = row("Only", 1);
-        only.kind = "trait".into();
-        only.container = None;
-        let implements = |name: &str| RelationRow {
-            kind: "implements".into(),
-            from_symbol: Some("Widget".into()),
-            target_name: name.into(),
-            line: 9,
-            end_line: 9,
-            certainty: "unresolved".into(),
-            raw: None,
-            candidates: vec![],
-            candidate_suffix: None,
-            candidate_name: Some(name.into()),
-        };
         store
             .record_versions(vec![
                 version(
@@ -686,28 +656,31 @@ mod tests {
                             "unresolved",
                         ),
                         import(&[], None, "external"),
-                        implements("Store"),
-                        implements("Only"),
-                        implements("Missing"),
                     ],
                 ),
                 version("crates/oxplow-db/src/lib.rs", "db", vec![], vec![]),
-                version("a/t.rs", "t1", vec![trait_row.clone()], vec![]),
-                version("b/t.rs", "t2", vec![trait_row], vec![]),
-                version("c/one.rs", "o1", vec![only], vec![]),
             ])
             .await
             .unwrap();
         assert_eq!(
-            rows(&db, "SELECT kind, target_name, target_path, target_symbol, certainty FROM v_code_relation ORDER BY line, target_name, certainty").await,
+            rows(&db, "SELECT kind, target_name, target_path, certainty FROM v_code_relation ORDER BY line, target_name, certainty").await,
             vec![
-                vec!["import".to_string(), "m".into(), "crates/oxplow-db/src/lib.rs".into(), "-".into(), "exact".into()],
-                vec!["import".to_string(), "m".into(), "-".into(), "-".into(), "external".into()],
-                vec!["import".to_string(), "m".into(), "-".into(), "-".into(), "external".into()],
-                vec!["implements".to_string(), "Missing".into(), "-".into(), "-".into(), "external".into()],
-                vec!["implements".to_string(), "Only".into(), "c/one.rs".into(), "oxplow:oxplow/symbol?path=c/one.rs&symbol=Only".into(), "name".into()],
-                vec!["implements".to_string(), "Store".into(), "a/t.rs".into(), "oxplow:oxplow/symbol?path=a/t.rs&symbol=Store".into(), "ambiguous".into()],
+                vec!["import".to_string(), "m".into(), "crates/oxplow-db/src/lib.rs".into(), "exact".into()],
+                vec!["import".to_string(), "m".into(), "-".into(), "external".into()],
+                vec!["import".to_string(), "m".into(), "-".into(), "external".into()],
             ]
+        );
+        // Implements, extends and calls are a language server's to answer on
+        // request: the dataset holds imports alone, with no symbol target.
+        let columns = rows(&db, "SELECT name FROM pragma_table_info('v_code_relation')").await;
+        assert!(
+            !columns.iter().any(|c| c[0] == "target_symbol"),
+            "{columns:?}"
+        );
+        let stored = rows(&db, "SELECT name FROM pragma_table_info('code_ref')").await;
+        assert!(
+            !stored.iter().any(|c| c[0] == "candidate_name"),
+            "{stored:?}"
         );
     }
 
