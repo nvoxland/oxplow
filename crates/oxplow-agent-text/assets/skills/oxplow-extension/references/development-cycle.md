@@ -21,7 +21,9 @@ edits change nothing on the person's screen until you deploy.
    fixture makes, only the extensions yours declares (a fixture adds more with `requires:`) — so they need no
    deploy and nothing in the project's database affects them.
    `oxplow_run_page` (`draft: true` in a worktree) shows a page over the
-   project's real data: a look before you deploy, not a test.
+   project's real data: a look before you deploy, not a test. A draft that
+   fails to load answers with its file's error; if another error is unclear,
+   `oxplow_validate_extension` names the file and line.
 4. When a step is complete, run `oxplow.extension.deploy { name }` with
    `run_command`. It deploys the source in the main stream's checkout,
    uncommitted changes included: deploy to let the person see a change,

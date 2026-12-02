@@ -57,7 +57,8 @@ the param.
 ## Anchors
 
 A symbol's URI is its `v_symbol.uri`, exactly as stored (copy it; don't
-build it); add `&rev=` to pin it. Some are percent-encoded, a trait
+build it); add `&rev=` to pin it. The query parameters (`path`, `symbol`,
+`rev`) may come in any order: URIs are compared in one sorted form. Some are percent-encoded, a trait
 implementation's method for one:
 `oxplow:p/symbol?path=src/a.rs&symbol=%3CFoo%20as%20Bar%3E::run`. The commit
 you are on: `git rev-parse HEAD`.
@@ -184,4 +185,7 @@ expect:
   (a spec) and read `oxplow_run_page`'s text: it is what the person's
   picture says, in words. Every step should have its code; no anchor should
   be `missing` or `invalid` in the stream you wrote it in.
+- To see each anchor's state, run `oxplow_run_page { format: json }` and read
+  the `anchor_state` field of the steps loader's rows (`current`, `changed`,
+  `missing`, `unpinned`, `pin_gone`, `invalid`).
 - Say in one line what the page answers and how to read it.

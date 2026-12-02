@@ -1,0 +1,72 @@
+title: How oxplow decides a file is build output
+description: The rules that mark files as build output, where they come from, and the code that applies them so those files are not tracked.
+category: Code
+keywords: build output, not tracked, ignore, file kind, target, node_modules
+answers:
+  - { question: "How does oxplow decide which files are build output and not tracked?" }
+  - { question: "Why is a folder like target or node_modules not tracked?" }
+params:
+- { name: step, role: view, default: '0' }
+loaders:
+  steps:
+    anchors: anchor
+    rows:
+    - title: A rule is a glob, plus an optional neighbour file
+      body: |
+        A build-output rule has a glob and may have a `beside` file name. With `beside: Cargo.toml`, the glob `**/target/**` counts only where the folder above `target` holds a `Cargo.toml`. Another tool's `target` folder stays tracked.
+      anchor: "oxplow:oxplow/symbol?path=crates/oxplow-fs-watch/src/filter.rs&rev=git:5c75d46a37013503224b605220eae61286ecaeeb&symbol=BuildOutputRule"
+    - title: Rules come from the project settings and from extensions
+      body: |
+        The project writes its own rules in `oxplow.files.kinds` (kind, glob, optional beside). Extensions declare theirs as `file_kinds:` in their manifest. Both end up as rows of `v_file_kind_rule`, listed in the table below. A kind name is lowercase words joined by dashes. Only the kind `build-output` may use `beside`.
+      anchor: "oxplow:oxplow/symbol?path=crates/oxplow-config/src/lib.rs&rev=git:5c75d46a37013503224b605220eae61286ecaeeb&symbol=FileKindRule"
+    - title: The check on `beside`
+      body: The name must be one file name with no slash, and only a `build-output` rule may carry it. A project rule that fails this is refused when the setting is read.
+      anchor: "oxplow:oxplow/symbol?path=crates/oxplow-config/src/core_settings.rs&rev=git:5c75d46a37013503224b605220eae61286ecaeeb&symbol=check_beside"
+    - title: A change to the project rules is copied into the rule table
+      body: When `oxplow.files.kinds` changes, this function rewrites the project's rows in `v_file_kind_rule`, then asks for the rules to be applied.
+      anchor: "oxplow:oxplow/symbol?path=crates/oxplow-app/src/config_reactors.rs&rev=git:5c75d46a37013503224b605220eae61286ecaeeb&symbol=restate_file_kinds"
+    - title: The rule table is loaded into the live filter
+      body: |
+        This function reads every `build-output` rule from `v_file_kind_rule` and hands them to the shared set of globs. If the set changed, each stream's watch looks again. Rules of kind `generated`, `vendored` and `lockfile`, and rules with no `beside`, also go to the language set, so code metrics leave those files out.
+      anchor: "oxplow:oxplow/symbol?path=crates/oxplow-app/src/extension/language_set.rs&rev=git:5c75d46a37013503224b605220eae61286ecaeeb&symbol=refresh_file_kinds"
+    - title: The glob set judges one path
+      body: |
+        A file is named when a plain glob matches it. A folder is named when a glob matches everything in it at any depth, so `out/**` prunes the whole folder. A rule with `beside` also checks the disk for that file next to the named folder.
+      anchor: "oxplow:oxplow/symbol?path=crates/oxplow-fs-watch/src/filter.rs&rev=git:5c75d46a37013503224b605220eae61286ecaeeb&symbol=BuildOutputGlobs::names"
+    - title: One filter answers "is this path out?"
+      body: |
+        `WorkspaceFilter::ignore` walks the path. `.git` is always out. Under the root `.oxplow`, most folders are out, but extension sources and watched folders are in, still subject to build-output rules. Everything else is in unless a build-output rule names it. `.gitignore` plays no part: a file git ignores is still tracked.
+      anchor: "oxplow:oxplow/symbol?path=crates/oxplow-fs-watch/src/filter.rs&rev=git:5c75d46a37013503224b605220eae61286ecaeeb&symbol=WorkspaceFilter::ignore"
+    - title: A burst of changes is cheap
+      body: For a path a watch reports, folders judged to be out are remembered, so a build that writes thousands of files under `target/` costs one lookup each. The memory is cleared when the rules change.
+      anchor: "oxplow:oxplow/symbol?path=crates/oxplow-fs-watch/src/filter.rs&rev=git:5c75d46a37013503224b605220eae61286ecaeeb&symbol=WorkspaceFilter::ignore_change"
+  by_extension:
+    sql: |
+      SELECT extension AS source, count(*) AS n
+      FROM v_file_kind_rule WHERE kind = 'build-output'
+      GROUP BY extension ORDER BY n DESC, extension
+  rules:
+    sql: |
+      SELECT extension AS source, glob, label
+      FROM v_file_kind_rule WHERE kind = 'build-output'
+      ORDER BY extension, glob
+view:
+  stack:
+  - id: walk
+    title: From a rule to an untracked file
+    description: Eight steps, in the order a rule travels. Each step shows the code in your stream.
+    viz: walkthrough
+    from: steps
+    walkthrough: { title: title, body: body, step: step }
+  - id: sources
+    title: Who contributes rules
+    description: The number of build-output rules each source adds now. "project-settings" is the project's own oxplow.files.kinds.
+    viz: bar
+    from: by_extension
+    chart: { x: source, y: n }
+  - id: rules
+    title: Build-output rules now
+    description: Every rule the filter uses in this project, with where it comes from.
+    viz: table
+    from: rules
+    empty: No build-output rules.

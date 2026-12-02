@@ -83,7 +83,8 @@ examples.
   `|short`, `|basename`, `|url`), `icon`, `category` (the launcher
   section: `Work`, `Code`, `Git`, `Activity`, `Knowledge`, `Data`,
   `Dashboards`, `System`; none means opened only from elsewhere),
-  `keywords`. (A page with `for:` takes none of `category`,
+  `keywords` (one string, not a list: `keywords: build output, untracked`).
+  (A page with `for:` takes none of `category`,
   `keywords` or `badge`: see "Renderers".)
 - `description` says what the page is: what it shows, for what, over which
   scope, in which order. A page whose purpose is an action (a form that
