@@ -250,7 +250,9 @@ the heading too (a commit: its subject heads, its body is the lead).
   folders, crates) and filter. Build edges from data — `v_code_relation`
   (imports, resolved to `target_path`), `v_event.cause`,
   `v_contribution_run.parent_run_id`, task links — never from edges you
-  write by hand.
+  write by hand. There is no dataset of calls or implementations: the
+  `oxplow_code_call_hierarchy` and `oxplow_code_references` tools answer
+  them on request.
 
   ```yaml page
   title: Folder imports

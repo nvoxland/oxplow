@@ -177,27 +177,7 @@ enum Role {
     Container,
     ContainerName,
     ContainerTrait,
-    /// `@relation.<kind>`: the node a relation is written in.
-    Relation(&'static str),
-    /// `@relation.source`: what relates (the type that implements).
-    RelationSource,
-    /// `@relation.target`: what it relates to (the trait, the base).
-    RelationTarget,
     Predicate,
-}
-
-/// The relation kinds a pack's query may capture (`@relation.<kind>`).
-pub const RELATION_KINDS: [&str; 2] = ["implements", "extends"];
-
-/// A relation written in a file: `source` implements or extends `target`,
-/// as written, at `line`..`end_line` (1-based).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct CodeRelation {
-    pub kind: String,
-    pub source: String,
-    pub target: String,
-    pub line: u32,
-    pub end_line: u32,
 }
 
 /// A language's compiled symbol query and spec.
@@ -244,18 +224,6 @@ fn role(name: &str) -> Result<Role, String> {
         "container" => Ok(Role::Container),
         "container.name" => Ok(Role::ContainerName),
         "container.trait" => Ok(Role::ContainerTrait),
-        "relation.source" => Ok(Role::RelationSource),
-        "relation.target" => Ok(Role::RelationTarget),
-        n if n.starts_with("relation.") => RELATION_KINDS
-            .iter()
-            .find(|k| n == format!("relation.{k}"))
-            .map(|k| Role::Relation(k))
-            .ok_or_else(|| {
-                format!(
-                    "symbols.scm: `{n}` isn't a relation (relation.<{}>, relation.source, relation.target)",
-                    RELATION_KINDS.join("|")
-                )
-            }),
         n if n.starts_with('_') => Ok(Role::Predicate),
         n => Err(format!(
             "symbols.scm: `{n}` isn't a symbol capture (definition.<kind>, name, scope, \
@@ -283,53 +251,6 @@ pub fn extract_with_language(source: &str, language: &Language) -> Vec<Definitio
         .into_iter()
         .map(|(d, _)| d)
         .collect()
-}
-
-/// The relations in `source`, a file at `path`, in source order: what its
-/// pack's query captures as `@relation.<kind>` with a `@relation.source`
-/// and a `@relation.target`. Empty for a file no pack reads.
-pub fn extract_relations(languages: &Languages, path: &str, source: &str) -> Vec<CodeRelation> {
-    let Some(language) = languages.for_path(path) else {
-        return Vec::new();
-    };
-    extract_relations_with_language(source, language)
-}
-
-/// [`extract_relations`] with the language given.
-pub fn extract_relations_with_language(source: &str, language: &Language) -> Vec<CodeRelation> {
-    let Ok(spec) = language.symbol_spec() else {
-        return Vec::new();
-    };
-    let Some(tree) = crate::parse(source, language) else {
-        return Vec::new();
-    };
-    let src = source.as_bytes();
-    let mut out = Vec::new();
-    let mut cursor = QueryCursor::new();
-    let mut matches = cursor.matches(&spec.query, tree.root_node(), src);
-    while let Some(m) = matches.next() {
-        let (mut at, mut from, mut to) = (None, None, None);
-        for cap in m.captures() {
-            match spec.roles[cap.index as usize] {
-                Role::Relation(kind) => at = Some((kind, cap.node)),
-                Role::RelationSource => from = Some(normalize(text(cap.node, src))),
-                Role::RelationTarget => to = Some(normalize(text(cap.node, src))),
-                _ => {}
-            }
-        }
-        if let (Some((kind, node)), Some(source), Some(target)) = (at, from, to) {
-            out.push(CodeRelation {
-                kind: kind.to_string(),
-                source,
-                target,
-                line: node.start_position().row as u32 + 1,
-                end_line: node.end_position().row as u32 + 1,
-            });
-        }
-    }
-    out.sort_by(|a, b| (a.line, &a.target).cmp(&(b.line, &b.target)));
-    out.dedup();
-    out
 }
 
 /// One captured definition or nesting-only container, before nesting.
@@ -469,7 +390,7 @@ fn raw_of<'t>(
             Role::Signature => signature = Some(normalize(text(node, src))),
             Role::ContainerName => container_name = Some(type_name(text(node, src))),
             Role::ContainerTrait => container_trait = Some(normalize(text(node, src))),
-            Role::Relation(_) | Role::RelationSource | Role::RelationTarget | Role::Predicate => {}
+            Role::Predicate => {}
         }
     }
     let (node, kind) = def?;

@@ -310,51 +310,57 @@ snapshots recorded and every other file as its HEAD has it (`data-model.md`
 the collector parse what it brings with no version; a worktree near another
 stream's code parses almost nothing.
 
+### What oxplow reads from code itself, and what it leaves to the language servers
+
+oxplow provides one standard shape for code data and joins it with what
+only oxplow has (worktree state, changes, metrics, tests, tasks, agent
+work). It fills that data itself only where nothing better exists cheaply
+or oxplow needs it: **symbols** (anchors, pins, sizes, per-function
+metrics) and **import edges** (whole-repo graphs at file and folder level,
+which a language server can't serve cheaply and manifests give only per
+package; each language's import rules stay in its pack's data). Language
+meaning that a language server knows — calls, implementations,
+references, an import's exact target — oxplow does not guess by name: the
+server answers it on request (the `oxplow_code_*` tools today; read models
+filled by the servers later). Extensions and the person's own tools can
+fill the same relations model with what only they know. Don't add
+by-name extraction of calls, implements or extends to a pack or to core.
+
 ### Relations
 
-`v_code_relation` (`code_ref`, V98) is what each stream's files
-relate to, read by the symbol collector in the same pass and parse as their
+`v_code_relation` (`code_ref`, V98) is what each stream's files import,
+read by the symbol collector in the same pass and parse as their
 definitions (`symbol_collector::file_version`) and stored with them, once
-per file version:
+per file version. Its one kind is `import`, from
+`oxplow_code_deps::extract_with_language` (the pack's `imports`
+strategy), each attributed to the innermost definition whose lines hold
+it (`from_symbol`, NULL at file level). A pack whose `imports` says
+`resolve:` gets each import's candidate files stored with it
+(`resolve::candidates`): `relative_file` for `./x` beside the importer
+with the script extensions and `index` files; `rust_module` for
+`crate::`/`self::`/`super::` module files under the crate's `src/`, and
+for another name first a module of the importer's own crate, then a crate
+folder of exactly that name (`candidate_suffix` `/<name>/src/lib.rs`, a
+whole folder name: `time` is never `oxplow-runtime`; the first by path
+when two folders share a name). Only the importer's own module is in
+scope (never the crate root's from a submodule), `::name` is always
+another crate, an item of a module file itself (`crate::Services` in
+`lib.rs` or `main.rs`, `super::Handler` in the parent module's file) is
+the last candidate, and a file is never its own candidate; `dotted_path` for
+`a/b.py` or `a/b/__init__.py`, relative dots from the importer's folder,
+else from the root. One with nothing to look for (`std::fs`, `react`) is
+`external`; a pack with no `resolve:` leaves its imports `unresolved`.
+A pack's `symbols.scm` captures definitions only: a `@relation.*` capture
+is refused like any unknown one.
 
-- **Imports**, from `oxplow_code_deps::extract_with_language` (the pack's
-  `imports` strategy), each attributed to the innermost definition whose
-  lines hold it (`from_symbol`, NULL at file level). A pack whose `imports`
-  says `resolve:` gets each import's candidate files stored with it
-  (`resolve::candidates`): `relative_file` for `./x` beside the importer
-  with the script extensions and `index` files; `rust_module` for
-  `crate::`/`self::`/`super::` module files under the crate's `src/`, and
-  for another name first a module of the importer's own crate, then a crate
-  folder of exactly that name (`candidate_suffix` `/<name>/src/lib.rs`, a
-  whole folder name: `time` is never `oxplow-runtime`; the first by path
-  when two folders share a name). Only the importer's own module is in
-  scope (never the crate root's from a submodule), `::name` is always
-  another crate, an item of a module file itself (`crate::Services` in
-  `lib.rs` or `main.rs`, `super::Handler` in the parent module's file) is
-  the last candidate, and a file is never its own candidate; `dotted_path` for
-  `a/b.py` or `a/b/__init__.py`, relative dots from the importer's folder,
-  else from the root. One with nothing to look for (`std::fs`, `react`) is
-  `external`; a pack with no `resolve:` leaves its imports `unresolved`.
-- **Implements and extends**, captured by the pack's `symbols.scm` as
-  `@relation.implements` / `@relation.extends` with `@relation.source` and
-  `@relation.target` (`extract_relations`; Rust's `impl Trait for Type`,
-  TypeScript's and TSX's `extends` and `implements` on classes, abstract
-  classes and interfaces; JavaScript and the other packs capture none yet):
-  from the type (its bare name, no generics — not a symbol id) to the
-  target found by its bare name (`candidate_name`) among the stream's
-  traits and interfaces (extends: also classes) of the same language.
-
-A relation's target is resolved **when it is read**, in the dataset
+An import's target is resolved **when it is read**, in the dataset
 (`crates/oxplow-db/datasets/code_relation.sql`), against the reading
 stream's recorded tree: an import is `exact` (its first candidate the
 stream has — any file, not only one with definitions — else the crate root
 its suffix names), `external` (nothing to look for, or a Rust name that is
 no local module and no workspace crate: a dependency) or `unresolved`
-(candidates, none there); an implements or extends target is `name` (one
-of that name among the stream's traits and interfaces, extends: also
-classes, of the same language), `ambiguous` (several; the first by path)
-or `external` (none) — both approximate, since a name isn't a resolved
-path. An import with nothing to look for keeps what collection decided.
+(candidates, none there). An import with nothing to look for keeps what
+collection decided.
 So the same stored version resolves differently in two worktrees, and a
 target added or removed shows at once. A file the snapshot doesn't keep
 (generated, ignored) is never a target. A lookup seeks the stream's tree

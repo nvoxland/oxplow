@@ -41856,6 +41856,71 @@
         }
       ],
       "key": []
+    },
+    "7": {
+      "columns": [
+        {
+          "name": "stream_id",
+          "type": "INTEGER",
+          "doc": "The stream (v_stream.id)."
+        },
+        {
+          "name": "snapshot_id",
+          "type": "INTEGER",
+          "doc": "The snapshot that recorded the file's current version in this stream; NULL for a file as the stream's HEAD commit has it."
+        },
+        {
+          "name": "path",
+          "type": "TEXT",
+          "doc": "Workspace-relative file the relation is written in."
+        },
+        {
+          "name": "language",
+          "type": "TEXT",
+          "doc": "The file's language (`rust`, `typescript`, …)."
+        },
+        {
+          "name": "kind",
+          "type": "TEXT",
+          "doc": "`import`: the file names another module or file it uses."
+        },
+        {
+          "name": "from_symbol",
+          "type": "TEXT",
+          "doc": "The id of the definition the import is written inside (`v_symbol.uri`'s `symbol`); NULL at file level (most imports)."
+        },
+        {
+          "name": "target_name",
+          "type": "TEXT",
+          "doc": "What it names, as written: an import's module (`std::fs`, `./store`, `foo.bar`)."
+        },
+        {
+          "name": "target_path",
+          "type": "TEXT",
+          "doc": "The workspace file the target resolves to in this stream's recorded tree; NULL when it isn't found or is outside the workspace."
+        },
+        {
+          "name": "line",
+          "type": "INTEGER",
+          "doc": "Where the relation is written, 1-based."
+        },
+        {
+          "name": "end_line",
+          "type": "INTEGER",
+          "doc": "Where it ends, 1-based."
+        },
+        {
+          "name": "certainty",
+          "type": "TEXT",
+          "doc": "How sure the target is: `exact` (resolved to `target_path`), `unresolved` (it may name workspace files, none are there) or `external` (nothing in the workspace to look for). A reader shows all but `exact` as approximate."
+        },
+        {
+          "name": "raw",
+          "type": "TEXT",
+          "doc": "The import's declaration as written."
+        }
+      ],
+      "key": []
     }
   },
   "tree_file": {

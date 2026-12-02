@@ -16,8 +16,12 @@ changes after.
 2. **The answer is visible with no click.** The first view says it; clicks
    (a pick, a zoom, a step) add detail. Most readers don't click.
 3. **Every element comes from data.** Code from anchors (`anchors:`),
-   edges from `v_code_relation` or recorded runs, sizes from datasets. Write
-   prose only for what data can't say: why, and in what order to read.
+   edges from `v_code_relation` (imports) or recorded runs, sizes from
+   datasets. Write prose only for what data can't say: why, and in what
+   order to read. Calls and implementations are not in a dataset: ask the
+   `oxplow_code_call_hierarchy`, `oxplow_code_references` and
+   `oxplow_code_definition` tools while you write, and anchor what they
+   find.
 4. **Small enough to read.** Aggregate and filter in SQL first: folders,
    not files; the 50 most connected nodes; one request, not all of them.
    A view says what it left out; plan for it not to.

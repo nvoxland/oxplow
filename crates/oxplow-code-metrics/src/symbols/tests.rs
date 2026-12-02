@@ -54,62 +54,19 @@ fn a_query_capturing_an_unknown_name_is_refused() {
     assert!(err.contains("`title`"), "{err}");
 }
 
-/// A Rust `impl Trait for Type` is an implements relation from the type to
-/// the trait; an inherent `impl Type` is none.
+/// Relations between types are not oxplow's to guess by name: a language
+/// server answers them on request. A query capturing one is refused like
+/// any other unknown capture.
 #[test]
-fn a_rust_trait_impl_is_an_implements_relation() {
-    let src = "struct LocalFs;\n\nimpl FileSystem for LocalFs {\n    fn read(&self) {}\n}\n\nimpl LocalFs {\n    fn new() {}\n}\n\nimpl<T> crate::fs::Store for Cache<T> {}\n";
-    let rels = extract_relations(&crate::for_tests::shipped(), "a.rs", src);
-    assert_eq!(
-        rels.iter()
-            .map(|r| (
-                r.kind.as_str(),
-                r.source.as_str(),
-                r.target.as_str(),
-                r.line
-            ))
-            .collect::<Vec<_>>(),
-        vec![
-            ("implements", "LocalFs", "FileSystem", 3),
-            ("implements", "Cache<T>", "crate::fs::Store", 11)
-        ]
-    );
-}
-
-/// A TypeScript class extends its base and implements its interfaces; an
-/// interface extends the interfaces it names.
-#[test]
-fn typescript_extends_and_implements_are_relations() {
-    let src = "class Cache extends Store implements Reader, Writer {}\ninterface Reader extends Base {}\nabstract class Shape extends Base {}\n";
-    let rels = extract_relations(&crate::for_tests::shipped(), "a.ts", src);
-    let mut got: Vec<_> = rels
-        .iter()
-        .map(|r| (r.kind.as_str(), r.source.as_str(), r.target.as_str()))
-        .collect();
-    got.sort();
-    assert_eq!(
-        got,
-        vec![
-            ("extends", "Cache", "Store"),
-            ("extends", "Reader", "Base"),
-            ("extends", "Shape", "Base"),
-            ("implements", "Cache", "Reader"),
-            ("implements", "Cache", "Writer"),
-        ]
-    );
-}
-
-/// A query capturing an unknown relation kind is refused, like a symbol's.
-#[test]
-fn a_query_capturing_an_unknown_relation_is_refused() {
+fn a_query_capturing_a_relation_is_refused() {
     let err = SymbolSpec::compile(
         &crate::for_tests::lang("rust")
             .tree_sitter_language()
             .unwrap(),
-        "(impl_item trait: (_) @relation.target type: (_) @relation.source) @relation.mixes",
+        "(impl_item trait: (_) @relation.target type: (_) @relation.source) @relation.implements",
         None,
     )
     .err()
     .unwrap();
-    assert!(err.contains("`relation.mixes`"), "{err}");
+    assert!(err.contains("`relation."), "{err}");
 }
