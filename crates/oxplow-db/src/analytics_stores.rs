@@ -2090,6 +2090,48 @@ impl SqliteSnapshotStore {
             .await
     }
 
+    /// The tree before the changes after `snapshot_id` (up to `upto`, or all
+    /// of them): [`Self::tree_at`], with what a worktree's first row of a
+    /// file that came from HEAD replaced (its `prior_*`, HEAD's file). A
+    /// worktree's log is sparse, so without it a first edit reads as added
+    /// and a delete of a HEAD file as nothing. Such a row is its path's first,
+    /// so its path isn't in the log's tree before it.
+    pub async fn tree_before(
+        &self,
+        snapshot_id: i64,
+        upto: Option<i64>,
+    ) -> Result<SnapshotTree, DomainError> {
+        self.db
+            .call(move |conn| {
+                let mut tree = tree_at_conn(conn, snapshot_id)?;
+                let mut st = conn.prepare(
+                    "SELECT f.path, f.prior_blob_hash, f.prior_content_hash
+                       FROM file_snapshot f
+                      WHERE f.stream_id = (SELECT stream_id FROM snapshot WHERE id = ?1)
+                        AND f.snapshot_id > ?1 AND (?2 IS NULL OR f.snapshot_id <= ?2)
+                        AND f.prior_storage IS NOT NULL",
+                )?;
+                let priors = st.query_map(params![snapshot_id, upto], |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        TreeEntry {
+                            address: r.get(1)?,
+                            storage: SnapshotStorage::Git,
+                            size_bytes: 0,
+                            mtime_ms: None,
+                            content_hash: r.get(2)?,
+                        },
+                    ))
+                })?;
+                for prior in priors {
+                    let (path, entry) = prior?;
+                    tree.entry(path).or_insert(entry);
+                }
+                Ok(tree)
+            })
+            .await
+    }
+
     /// Make two trees comparable: hash (lazily, once, persisted) every
     /// un-hashed git entry that sits opposite an entry with a different
     /// identity — the only case where the OID-vs-xxh3 split could call
@@ -2259,7 +2301,7 @@ impl SqliteSnapshotStore {
         to: i64,
     ) -> Result<Vec<FileChange>, DomainError> {
         let mut before = match from {
-            Some(f) => self.tree_at(f).await?,
+            Some(f) => self.tree_before(f, Some(to)).await?,
             None => SnapshotTree::new(),
         };
         let mut after = self.tree_at(to).await?;
@@ -3531,6 +3573,75 @@ mod tests {
     /// a snapshot row (a take, a tombstone) is the file over it, and the
     /// HEAD part is the file again when that row goes. A HEAD that drops a
     /// path drops it from the tree; a recorded path stays.
+    /// A worktree's first row of a file that came from HEAD keeps what it
+    /// replaced (HEAD's file), so a diff between snapshots says the first
+    /// edit modified it and the delete deleted it, not "added" and nothing.
+    #[tokio::test]
+    async fn a_first_row_over_a_head_file_keeps_what_it_replaced() {
+        let db = Database::in_memory();
+        seed_typed(&db, &[seed(1, 2, "a.rs", "oxplow", Some("x"), Some("x"))]).await;
+        let store = SqliteSnapshotStore::new(db.clone());
+        let s = StreamId::new(2);
+        let obj = |oid: &str, h: &str| Some((oid.to_string(), Some(h.to_string())));
+        store
+            .set_head_tree(
+                s,
+                "c1".into(),
+                vec![
+                    ("b.rs".into(), obj("o2", "h2")),
+                    ("c.rs".into(), obj("o3", "h3")),
+                ],
+            )
+            .await
+            .unwrap();
+        seed_typed(
+            &db,
+            &[
+                seed(2, 2, "b.rs", "oxplow", Some("y"), Some("y")),
+                seed(2, 2, "c.rs", "deleted", None, None),
+                seed(2, 2, "new.rs", "oxplow", Some("n"), Some("n")),
+            ],
+        )
+        .await;
+        let prior: Vec<(String, Option<String>, Option<String>)> = {
+            let conn = db.conn().unwrap();
+            let mut st = conn
+                .prepare("SELECT path, prior_blob_hash, prior_content_hash FROM file_snapshot WHERE snapshot_id = 2 ORDER BY path")
+                .unwrap();
+            st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+                .unwrap()
+                .map(Result::unwrap)
+                .collect()
+        };
+        let row = |p: &str, o: Option<&str>, h: Option<&str>| {
+            (p.to_string(), o.map(str::to_string), h.map(str::to_string))
+        };
+        assert_eq!(
+            prior,
+            vec![
+                row("b.rs", Some("o2"), Some("h2")),
+                row("c.rs", Some("o3"), Some("h3")),
+                row("new.rs", None, None),
+            ]
+        );
+        let mut changes: Vec<(String, String)> = store
+            .diff_snapshots(Some(1), 2)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|c| (c.path, format!("{:?}", c.status)))
+            .collect();
+        changes.sort();
+        assert_eq!(
+            changes,
+            vec![
+                ("b.rs".to_string(), "Modified".to_string()),
+                ("c.rs".to_string(), "Deleted".to_string()),
+                ("new.rs".to_string(), "Added".to_string()),
+            ]
+        );
+    }
+
     #[tokio::test]
     async fn a_streams_head_part_is_its_file_where_it_recorded_nothing() {
         let db = Database::in_memory();

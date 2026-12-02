@@ -1288,7 +1288,7 @@ datasets:
     - { not_null: id }
     - { unique: id }
 - name: snapshot_file
-  version: 3
+  version: 4
   description: "Every captured version of a file. A snapshot records only the files that changed since the stream's previous one, so a file's history is its rows by `captured_at`, and what a snapshot changed is its rows."
   fields:
     - { name: "id", type: "INTEGER", doc: "The captured file's id (a `file_snapshot` id, as `get_file_snapshot` takes)." }

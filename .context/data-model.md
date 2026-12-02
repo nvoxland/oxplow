@@ -1182,6 +1182,18 @@ keeps its row, as git last gave it, until the HEAD-moved take records what
 it is (V103 renamed `stream_file` to `recorded_file`, and `v_tree_file` to
 `v_recorded_file`, to say so).
 
+A worktree's log is sparse, so the first row of a file that came from HEAD
+(its first edit, or its delete) would say nothing of what it replaced: a first
+edit read as `added` and a delete of a HEAD file as nothing. Since V104 that
+row keeps what it replaced, HEAD's file as the recorded tree had it when the
+row was written (`file_snapshot.prior_storage`, `prior_blob_hash`,
+`prior_content_hash`, set by the `recorded_file_ai` trigger, only on a path's
+first row). `v_snapshot_file.kind` compares with it when no row came before,
+and a diff between snapshots (`SqliteSnapshotStore::tree_before`, used by
+`diff_snapshots` and `Trees::diff` from a snapshot) puts it on the "before"
+side, so a later HEAD move never changes an old diff. Rows written before
+V104 have none: their HEAD of the time isn't known.
+
 A tree holds the real files: every file `WorkspaceFilter` tracks, not git's
 view, so it works without git and includes what git ignores, watched folders such
 as oxwiki and extension sources. Left out: `.git`, oxplow's own `.oxplow/`

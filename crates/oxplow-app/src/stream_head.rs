@@ -510,6 +510,74 @@ mod tests {
         assert!(paths.contains(&"a.py".to_string()), "{paths:?}");
     }
 
+    /// A worktree's diff between snapshots reads its first edit of a file
+    /// from HEAD as modified (counted against HEAD's version) and its delete
+    /// of one as deleted, though its log had no row of either before.
+    #[tokio::test]
+    async fn a_worktrees_first_edit_and_delete_of_head_files_show_in_diffs() {
+        use crate::trees::DiffEntry;
+        use oxplow_domain::snapshot::SnapshotTrigger;
+        use oxplow_domain::vcs::FileStatus;
+        use oxplow_domain::vcs::Revision;
+        let dir = tempfile::tempdir().unwrap();
+        crate::test_fixtures::init_git_repo(dir.path());
+        let svc = Services::in_memory(dir.path()).await.unwrap();
+        std::fs::write(dir.path().join("a.py"), "one\ntwo\n").unwrap();
+        std::fs::write(dir.path().join("b.py"), "b\n").unwrap();
+        crate::test_fixtures::commit_all(dir.path(), "two files");
+        svc.streams.ensure_primary().await.unwrap();
+        crate::test_fixtures::add_worktree_stream(&svc, 2, dir.path()).await;
+        let stream = svc
+            .stream_store
+            .get(&StreamId::new(2))
+            .await
+            .unwrap()
+            .unwrap();
+        let capture = svc.snapshot_captures.register(&stream).unwrap();
+        assert!(reconcile(&svc, stream.id).await.unwrap());
+        let take = |_changed: &'static str| {
+            let capture = capture.clone();
+            async move {
+                capture.enqueue_startup_diff().await.unwrap();
+                capture
+                    .request_snapshot(SnapshotTrigger::Manual)
+                    .await
+                    .unwrap()
+                    .unwrap()
+            }
+        };
+        std::fs::write(dir.path().join("notes.txt"), "n\n").unwrap();
+        let s1 = take("notes.txt").await;
+        std::fs::write(dir.path().join("a.py"), "one\nTWO\n").unwrap();
+        let s2 = take("a.py").await;
+        std::fs::remove_file(dir.path().join("b.py")).unwrap();
+        let s3 = take("b.py").await;
+        let diff = |a: i64, b: i64| {
+            let svc = svc.clone();
+            let ws = dir.path().to_path_buf();
+            async move {
+                svc.trees
+                    .diff(&ws, Some(&Revision::Snapshot(a)), &Revision::Snapshot(b))
+                    .await
+                    .unwrap()
+            }
+        };
+        let entry = |path: &str, status: FileStatus, additions: u32, deletions: u32| DiffEntry {
+            path: path.into(),
+            status,
+            additions,
+            deletions,
+        };
+        assert_eq!(
+            diff(s1, s2).await,
+            [entry("a.py", FileStatus::Modified, 1, 1)]
+        );
+        assert_eq!(
+            diff(s2, s3).await,
+            [entry("b.py", FileStatus::Deleted, 0, 1)]
+        );
+    }
+
     /// An archived stream's HEAD part is cleared.
     #[tokio::test]
     async fn an_archived_streams_head_part_is_cleared() {
