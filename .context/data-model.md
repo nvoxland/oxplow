@@ -1200,7 +1200,14 @@ as oxwiki and extension sources. Left out: `.git`, oxplow's own `.oxplow/`
 state (a file directly in it only when `.oxplow/.gitignore` un-ignores it) and
 files of the `generated` file kind (foundation's, an enabled extension's
 `file_kinds:`, the project's `oxplow.files.kinds`). `.gitignore` is not asked.
-The HEAD part follows the same filter.
+The HEAD part follows the same filter, also when it changes: a change of what is
+generated (`language_set::refresh_file_kinds`) restates every worktree's HEAD part
+through the new filter first (`stream_head::follow_generated`, the same commit read
+again), then each watch rescans. So a HEAD file now generated leaves the HEAD part
+rather than reading as a delete the worktree made (a tombstone in its log), and one
+unmarked joins it at once rather than when HEAD next moves (a sparse worktree's sweep
+records no clean file it has no row for). A path the filter leaves out is never kept
+as "still on disk" and never taken again.
 
 The `tree.head` consumer moves a worktree stream's HEAD part when its HEAD moves
 (`vcs.head.moved`), when a stream is made (`oxplow.stream.create`'s

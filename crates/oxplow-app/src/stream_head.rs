@@ -51,7 +51,7 @@ impl crate::snapshot_capture::HeadSync for SyncBeforeTake {
             return;
         };
         // The take about to run records the moved paths itself.
-        match move_head(&svc, stream).await {
+        match move_head(&svc, stream, false).await {
             Ok(Some(retake)) => {
                 mark_dirty(&svc, stream, retake);
             }
@@ -135,7 +135,7 @@ pub async fn reconcile_all(svc: &Services) -> Result<usize, DomainError> {
 /// store logs `stream.head_tree_changed` when a path moved. Returns whether
 /// the commit moved.
 pub async fn reconcile(svc: &Services, stream: StreamId) -> Result<bool, DomainError> {
-    let Some(retake) = move_head(svc, stream).await? else {
+    let Some(retake) = move_head(svc, stream, false).await? else {
         return Ok(false);
     };
     // A HEAD can move without the files changing (`git reset --soft`), and
@@ -153,6 +153,32 @@ pub async fn reconcile(svc: &Services, stream: StreamId) -> Result<bool, DomainE
         }
     }
     Ok(true)
+}
+
+/// What is generated changed: each worktree's HEAD part is read again through
+/// the new filter first (a HEAD file now generated leaves it rather than
+/// reading as a delete the worktree made; one unmarked joins it), then each
+/// stream's watch looks again ([`crate::snapshot_capture_registry::
+/// SnapshotCaptureRegistry::refilter`]), whose rescan records the rest.
+pub async fn follow_generated(svc: &Services) {
+    match svc.stream_store.list().await {
+        Ok(streams) => {
+            for stream in streams {
+                match move_head(svc, stream.id, true).await {
+                    Ok(Some(retake)) => {
+                        mark_dirty(svc, stream.id, retake);
+                    }
+                    Ok(None) => {}
+                    Err(error) => tracing::warn!(
+                        %error, stream = %stream.id,
+                        "restating a stream's HEAD tree for the generated files failed"
+                    ),
+                }
+            }
+        }
+        Err(error) => tracing::warn!(%error, "listing streams to restate their HEAD trees failed"),
+    }
+    svc.snapshot_captures.refilter();
 }
 
 /// Mark `paths` dirty on `stream`'s capture, for the next take to look at;
@@ -175,7 +201,14 @@ fn mark_dirty(svc: &Services, stream: StreamId, paths: Vec<String>) -> bool {
 /// nothing: `None` when it didn't move; else the paths a take should look
 /// at again (none for a first HEAD part, which had no earlier one to
 /// compare with: the sweep covers what changed while oxplow was down).
-async fn move_head(svc: &Services, stream: StreamId) -> Result<Option<Vec<String>>, DomainError> {
+///
+/// `restate` reads the HEAD part again though HEAD is where it was: what the
+/// filter keeps changed ([`follow_generated`]).
+async fn move_head(
+    svc: &Services,
+    stream: StreamId,
+    restate: bool,
+) -> Result<Option<Vec<String>>, DomainError> {
     let _one_at_a_time = svc.stream_head_lock.lock().await;
     let store = &svc.snapshot_store;
     let Some(row) = svc.stream_store.get(&stream).await.ok().flatten() else {
@@ -196,7 +229,7 @@ async fn move_head(svc: &Services, stream: StreamId) -> Result<Option<Vec<String
         }
         return Ok(None);
     };
-    if current.as_deref() == Some(commit.as_str()) {
+    if current.as_deref() == Some(commit.as_str()) && !restate {
         return Ok(None);
     }
     let moved_from = current;
@@ -223,8 +256,12 @@ async fn move_head(svc: &Services, stream: StreamId) -> Result<Option<Vec<String
     // --cached`, a reset to a commit without it) keeps its row, as git last
     // gave it, until the take below says what it is: the recorded tree trails
     // the disk, but never drops a file that is there.
+    // A path the filter now leaves out (marked generated) goes, on disk or not.
+    let filter = svc.trees.filter(&ws);
+    let tracked = |path: &str| !filter.ignore(Path::new(path), false);
     let (moved, kept): (Vec<_>, Vec<_>) = moved.into_iter().partition(|(path, oid)| {
         oid.is_some()
+            || !tracked(path)
             || !ws
                 .join(path)
                 .symlink_metadata()
@@ -244,7 +281,13 @@ async fn move_head(svc: &Services, stream: StreamId) -> Result<Option<Vec<String
             (path, object)
         })
         .collect();
-    let paths: Vec<String> = moved.iter().map(|(p, _)| p.clone()).chain(kept).collect();
+    // What a take looks at again: never a path the filter leaves out.
+    let paths: Vec<String> = moved
+        .iter()
+        .map(|(p, _)| p.clone())
+        .chain(kept)
+        .filter(|p| tracked(p))
+        .collect();
     store.set_head_tree(stream, commit, moved).await?;
     Ok(Some(if moved_from.is_some() {
         paths
@@ -691,6 +734,94 @@ mod tests {
             recorded.contains(&"b.py".to_string()),
             "the worktree's: {recorded:?}"
         );
+    }
+
+    /// A worktree's HEAD part follows what is generated: a HEAD file that
+    /// becomes generated leaves it (not as a delete the worktree made), and
+    /// one unmarked joins it, without waiting for HEAD to move.
+    #[tokio::test]
+    async fn a_worktrees_head_part_follows_the_generated_rules() {
+        let dir = tempfile::tempdir().unwrap();
+        crate::test_fixtures::init_git_repo(dir.path());
+        let svc = Services::in_memory(dir.path()).await.unwrap();
+        std::fs::create_dir_all(dir.path().join("gen")).unwrap();
+        std::fs::write(dir.path().join("gen/a.py"), "a\n").unwrap();
+        std::fs::write(dir.path().join("b.py"), "b\n").unwrap();
+        crate::test_fixtures::commit_all(dir.path(), "one");
+        svc.streams.ensure_primary().await.unwrap();
+        crate::test_fixtures::add_worktree_stream(&svc, 2, dir.path()).await;
+        let stream = svc
+            .stream_store
+            .get(&StreamId::new(2))
+            .await
+            .unwrap()
+            .unwrap();
+        let capture = svc.snapshot_captures.register(&stream).unwrap();
+        register(&svc);
+        assert!(reconcile(&svc, stream.id).await.unwrap());
+        // The rescan a refilter starts, run here to its end.
+        let rescan = || {
+            let capture = capture.clone();
+            async move {
+                capture.enqueue_startup_diff().await.unwrap();
+                capture
+                    .request_snapshot(oxplow_domain::snapshot::SnapshotTrigger::Manual)
+                    .await
+                    .unwrap();
+            }
+        };
+        let tree = |svc: Arc<Services>| async move {
+            svc.db
+                .read(|c| {
+                    let mut st = c
+                        .prepare(
+                            "SELECT path || ':' || coalesce(storage, '') FROM v_recorded_file
+                              WHERE stream_id = 2 AND path NOT LIKE '.oxplow/%' ORDER BY path",
+                        )
+                        .map_err(oxplow_db::map_sql_err)?;
+                    let rows = st
+                        .query_map([], |r| r.get::<_, String>(0))
+                        .map_err(oxplow_db::map_sql_err)?;
+                    rows.collect::<Result<Vec<_>, _>>()
+                        .map_err(oxplow_db::map_sql_err)
+                })
+                .await
+                .unwrap()
+        };
+        let logged = |svc: Arc<Services>| async move {
+            svc.db
+                .read(|c| {
+                    c.query_row(
+                        "SELECT count(*) FROM file_snapshot WHERE stream_id = 2",
+                        [],
+                        |r| r.get::<_, i64>(0),
+                    )
+                    .map_err(oxplow_db::map_sql_err)
+                })
+                .await
+                .unwrap()
+        };
+        assert_eq!(tree(svc.clone()).await, ["b.py:git", "gen/a.py:git"]);
+
+        svc.generated.set(["gen/**".to_string()]);
+        follow_generated(&svc).await;
+        rescan().await;
+        assert_eq!(tree(svc.clone()).await, ["b.py:git"], "marked: out");
+        assert_eq!(
+            logged(svc.clone()).await,
+            0,
+            "not a delete the worktree made"
+        );
+
+        svc.generated.set(Vec::<String>::new());
+        follow_generated(&svc).await;
+        rescan().await;
+        assert_eq!(
+            tree(svc.clone()).await,
+            ["b.py:git", "gen/a.py:git"],
+            "unmarked: back"
+        );
+        assert_eq!(logged(svc.clone()).await, 0);
     }
 
     /// An archived stream's HEAD part is cleared.
