@@ -1404,8 +1404,8 @@ datasets:
     - { not_null: name }
     - { sql: "SELECT 1 FROM v_symbol GROUP BY stream_id, uri HAVING count(*) > 1" }
 - name: code_relation
-  version: 5
-  description: "Relations between code elements in each live stream's files, read by oxplow's own tree-sitter extraction in the same pass as `v_symbol`, once per version of a file's content: what each file imports, and what each type implements or extends. Targets are resolved when read, against the reading stream's whole recorded tree (`v_recorded_file`: its snapshots' files and its HEAD's) and types, so a target added or removed shows at once. A file the snapshot doesn't keep (generated, ignored) is never a target. A page draws a graph or a walkthrough from these rows, never from edges an agent wrote. (v5: a worktree's files it never changed are in, and are targets.)"
+  version: 6
+  description: "Relations between code elements in each live stream's files, read by oxplow's own tree-sitter extraction in the same pass as `v_symbol`, once per version of a file's content: what each file imports, and what each type implements or extends. Targets are resolved when read, against the reading stream's whole recorded tree (`v_recorded_file`: its snapshots' files and its HEAD's) and types, so a target added or removed shows at once. A file the snapshot doesn't keep (generated, ignored) is never a target. A page draws a graph or a walkthrough from these rows, never from edges an agent wrote. (v5: a worktree's files it never changed are in, and are targets. v6: `target_path` names the recorded tree.)"
   fields:
     - { name: "stream_id", type: "INTEGER", doc: "The stream (v_stream.id)." }
     - { name: "snapshot_id", type: "INTEGER", doc: "The snapshot that recorded the file's current version in this stream; NULL for a file as the stream's HEAD commit has it." }
