@@ -1386,7 +1386,8 @@ more than the stream would even when it's sometimes wrong.
   person. `HookIngestService::set_status` (the Codex observer's waits) is the
   only other writer. One lock spans each status-deciding transaction and
   its `AgentStatusChanged` emit, so announcements reach the UI in commit
-  order; the lock is per thread.
+  order; the lock is per thread. A status whose payload the retention sweep
+  expired (30 days) reads as no status: `last_status_tx` and `list_all` skip it.
 
 **Session tracking.** A session id a prompt or `SessionStart` names for
 the first time on a thread logs `agent.session.started` once (dedupe

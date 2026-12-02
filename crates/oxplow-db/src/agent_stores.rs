@@ -540,10 +540,15 @@ pub fn last_status_tx(
     session: Option<AgentSessionId>,
 ) -> Result<Option<AgentStatus>, DomainError> {
     conn.query_row(
-        "SELECT e.thread_id, e.agent_session_id, e.v, e.payload, e.at, th.stream_id
-           FROM event_log e JOIN threads th ON th.id = e.thread_id
-          WHERE e.thread_id = ?1 AND e.agent_session_id IS ?3 AND e.type = ?2
-          ORDER BY e.seq DESC LIMIT 1",
+        // An expired payload (the retention sweep) says nothing: the
+        // newest event decides, and if it expired there is no status.
+        "SELECT thread_id, agent_session_id, v, payload, at, stream_id FROM (
+           SELECT e.thread_id, e.agent_session_id, e.v, e.payload, e.at, th.stream_id,
+                  e.payload_expired_at
+             FROM event_log e JOIN threads th ON th.id = e.thread_id
+            WHERE e.thread_id = ?1 AND e.agent_session_id IS ?3 AND e.type = ?2
+            ORDER BY e.seq DESC LIMIT 1)
+          WHERE payload_expired_at IS NULL",
         params![
             thread.value(),
             AgentStatusChanged::TYPE,
@@ -569,6 +574,7 @@ fn all_statuses_tx(
               WHERE e.seq IN (SELECT MAX(seq) FROM event_log
                                WHERE type = ?1 AND thread_id IS NOT NULL
                                GROUP BY thread_id, agent_session_id)
+                AND e.payload_expired_at IS NULL
                 AND (e.agent_session_id IS NULL OR s.closed_at IS NULL)
               ORDER BY e.thread_id, e.agent_session_id IS NOT NULL, e.agent_session_id",
         )
@@ -942,6 +948,28 @@ mod tests {
         let all = store.list_all().await.unwrap();
         assert_eq!(all.len(), 1);
         assert_eq!(all[0], got);
+    }
+
+    /// The retention sweep blanks an old event's payload to `{}`. A thread
+    /// whose newest status expired reads as having none, not as an error:
+    /// `get` and `list_all` ignore the expired event.
+    #[tokio::test]
+    async fn an_expired_status_reads_as_no_status() {
+        use oxplow_domain::AgentStatusState as S;
+        let (db, tid) = fixture().await;
+        let vocabulary = VocabularyHandle::core();
+        let store = SqliteAgentStatusStore::new(db.clone(), vocabulary.clone());
+        log_status(&db, &vocabulary.current(), tid, S::Stopped, None);
+        db.conn()
+            .unwrap()
+            .execute(
+                "UPDATE event_log SET payload = '{}', payload_expired_at = at
+                  WHERE type = 'agent.status.changed'",
+                [],
+            )
+            .unwrap();
+        assert!(store.get(&tid, None).await.unwrap().is_none());
+        assert!(store.list_all().await.unwrap().is_empty());
     }
 
     /// Status is per agent session: each session's newest
