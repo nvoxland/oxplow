@@ -12,6 +12,7 @@ import { squarify } from "../components/charts/squarify.js";
 import { formatMetricValue } from "../components/format.js";
 import type { SqlCell, VizRun } from "../tauri-bridge/generated/bindings.js";
 import { type HTree, hierarchyColors, hierarchyTree, pathTo } from "./hierarchy.js";
+import { ScaleLegend } from "./ScaleLegend.js";
 import { formatCell } from "./vizModel.js";
 
 const W = 800;
@@ -115,17 +116,7 @@ export function HierarchyViz({ run, leaf, kind }: { run: VizRun; leaf: LeafAct; 
       ) : (
         <Flame tree={tree} at={at} color={colors.of} label={colors.labelOf} hint={hint} act={act} live={live} leaf={leaf} query={query.trim().toLowerCase()} />
       )}
-      {colors.legend.length > 0 ? (
-        <div style={{ display: "flex", gap: 12, flexWrap: "wrap", fontSize: "var(--text-xs)", color: "var(--text-secondary)", marginTop: 4 }}>
-          {colorName ? <span>{colorName}:</span> : null}
-          {colors.legend.map((l) => (
-            <span key={l.label}>
-              <span style={{ display: "inline-block", width: 10, height: 10, background: l.color, marginRight: 4 }} />
-              {l.label}
-            </span>
-          ))}
-        </div>
-      ) : null}
+      <ScaleLegend legend={colors.legend} name={colorName} />
     </div>
   );
 }

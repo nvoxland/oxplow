@@ -5,7 +5,7 @@
  * tree (`viz_text.rs` `hierarchy_nodes`).
  */
 import type { SqlCell, SqlQueryResult, VizConfig } from "../tauri-bridge/generated/bindings.js";
-import { formatCell } from "./vizModel.js";
+import { colorScale, num, text } from "./colorScale.js";
 
 export interface HNode {
   /** What it is across runs (its path, else its id): a drill keeps it when
@@ -36,13 +36,6 @@ function values(result: SqlQueryResult, column: string | null | undefined): SqlC
   const at = result.columns.indexOf(column);
   return at === -1 ? null : result.rows.map((r) => r[at] ?? null);
 }
-
-const text = (v: SqlCell | undefined): string | null => (v === null || v === undefined || v === "" ? null : String(v));
-const num = (v: SqlCell | undefined): number | null => {
-  if (typeof v === "number") return v;
-  if (typeof v === "string" && v.trim() !== "" && Number.isFinite(Number(v))) return Number(v);
-  return null;
-};
 
 /** The rows as a tree: over `path` every folder is a node; over `id` a
  *  parent missing from the result, or one that would make a cycle, leaves
@@ -141,9 +134,6 @@ export function pathTo(tree: HTree, at: number): number[] {
   return out;
 }
 
-const SEQ_STEPS = 5;
-const fmt = (v: number) => (Number.isInteger(v) ? String(v) : v.toFixed(Math.abs(v) < 10 ? 1 : 0));
-
 /** How a tree is coloured: each node's fill and the text drawn on it, and
  *  the legend that reads the fills. */
 export interface HColors {
@@ -152,75 +142,30 @@ export interface HColors {
   legend: { label: string; color: string }[];
 }
 
-/** The steps of `--chart-seq-*` bright enough that a label on them is dark. */
-const LIGHT_STEPS = new Set(["var(--chart-seq-4)", "var(--chart-seq-5)"]);
-
-/** Each node's fill, and the legend that reads it: numbers on a sequential
- *  scale of five steps (`--chart-seq-1..5`, low to high; whole numbers in
- *  whole steps); other values a series colour each, given from the leaves
- *  up front so a value keeps its colour at every level; no colour column:
- *  a series colour per top-level node, shared by everything under it, and
- *  one colour for a flat tree. */
+/** Each node's fill, and the legend that reads it: the shared scale
+ *  (`colorScale.ts`) over the leaves' colour values, given up front, the
+ *  largest leaves first, so a value keeps its colour at every level; no
+ *  colour column: a series colour per top-level node, shared by everything
+ *  under it, and one colour for a flat tree. */
 export function hierarchyColors(tree: HTree): HColors {
   const leaves = tree.nodes.filter((n) => n.children.length === 0);
-  const withLabels = (of: (at: number) => string, legend: HColors["legend"]): HColors => ({
-    of,
-    labelOf: (at) => (LIGHT_STEPS.has(of(at)) ? "var(--chart-label-on-light)" : "var(--chart-label)"),
-    legend,
-  });
-  const numbers = leaves.map((n) => num(n.color)).filter((v): v is number => v !== null);
-  if (numbers.length > 0) {
-    // With enough values the top is the 95th percentile, so one outlier
-    // (a generated file's churn) doesn't wash every other value out.
-    const sorted = [...numbers].sort((x, y) => x - y);
-    const lo = sorted[0]!;
-    const p95 = sorted[Math.floor(0.95 * (sorted.length - 1))]!;
-    const clamped = sorted.length >= 20 && p95 < sorted[sorted.length - 1]!;
-    const hi = clamped ? p95 : sorted[sorted.length - 1]!;
-    const whole = sorted.every(Number.isInteger);
-    // Whole numbers step by whole numbers: 100 and 101 are two steps of one.
-    const step = whole ? Math.max(1, Math.ceil((hi - lo + 1) / SEQ_STEPS)) : (hi - lo) / SEQ_STEPS || 1;
-    const steps = whole ? Math.min(SEQ_STEPS, Math.ceil((hi - lo + 1) / step)) : SEQ_STEPS;
-    const bin = (v: number) => Math.min(steps - 1, Math.max(0, Math.floor((v - lo) / step)));
-    // Few steps spread over the scale, low to high.
-    const tone = (b: number) => `var(--chart-seq-${steps === 1 ? SEQ_STEPS : Math.round((b / (steps - 1)) * (SEQ_STEPS - 1)) + 1})`;
-    const label = (i: number) => {
-      const from = lo + i * step;
-      if (clamped && i === steps - 1) return `${fmt(from)} and up`;
-      if (!whole) return `${fmt(from)} – ${fmt(from + step)}`;
-      const to = Math.min(from + step - 1, hi);
-      return to === from ? fmt(from) : `${fmt(from)} – ${fmt(to)}`;
-    };
-    return withLabels(
-      (at) => {
-        const v = num(tree.nodes[at]?.color);
-        return v === null ? tone(0) : tone(bin(v));
-      },
-      Array.from({ length: steps }, (_, i) => ({ label: label(i), color: tone(i) })),
-    );
+  const scale = colorScale([...leaves].sort((a, b) => b.size - a.size).map((n) => n.color));
+  if (scale.kind !== "none") {
+    return { of: (at) => scale.of(tree.nodes[at]?.color), labelOf: (at) => scale.labelOf(tree.nodes[at]?.color), legend: scale.legend };
   }
+  const withLabels = (of: (at: number) => string): HColors => ({
+    of,
+    labelOf: () => "var(--chart-label)",
+    legend: [],
+  });
+  // A flat tree: one colour, sizes alone carry the meaning.
+  if (tree.nodes.every((n) => n.children.length === 0)) return withLabels(() => "var(--chart-1)");
   const series = new Map<string, string>();
   const seriesOf = (key: string) => {
     if (!series.has(key)) series.set(key, `var(--chart-${(series.size % 8) + 1})`);
     return series.get(key)!;
   };
-  if (leaves.some((n) => text(n.color) !== null)) {
-    // Largest leaves first, so the biggest values take the first colours.
-    for (const n of [...leaves].sort((a, b) => b.size - a.size)) {
-      const v = text(n.color);
-      if (v !== null) seriesOf(formatCell(v));
-    }
-    return withLabels(
-      (at) => {
-        const v = text(tree.nodes[at]?.color);
-        return v === null ? "var(--surface-card)" : seriesOf(formatCell(v));
-      },
-      [...series.entries()].map(([label, color]) => ({ label, color })),
-    );
-  }
-  // A flat tree: one colour, sizes alone carry the meaning.
-  if (tree.nodes.every((n) => n.children.length === 0)) return withLabels(() => "var(--chart-1)", []);
   const top = (at: number) => pathTo(tree, at)[0]!;
   tree.roots.forEach((r) => seriesOf(String(r)));
-  return withLabels((at) => seriesOf(String(top(at))), []);
+  return withLabels((at) => seriesOf(String(top(at))));
 }
