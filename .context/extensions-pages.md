@@ -283,9 +283,10 @@ A loader's `anchors: <column>` (`pages/anchors.rs`, run after `live:`)
 resolves each row's anchor in the run's stream (`symbol_resolve::anchor`)
 and adds `anchor_path`, `anchor_from`, `anchor_to` and `anchor_state`
 (`ANCHOR_COLUMNS`), `invalid` for a row whose anchor isn't one; a loader
-that already returns one of those is refused. Its result reads `v_snapshot`
-and `v_symbol`, so an open page runs again when the worktree is next
-captured; the dry run adds the four columns, and the loader's cache key
+that already returns one of those is refused. Its result reads
+`v_snapshot_file` as a keyed read at the paths its anchors name, so an open
+page runs again when a capture changes one of those files, not any other
+(a row whose anchor names no path makes the read whole); the dry run adds the four columns, and the loader's cache key
 includes its `live:` and `anchors:`.
 
 - `sql`: one read-only statement over the `v_*` datasets and the extension's

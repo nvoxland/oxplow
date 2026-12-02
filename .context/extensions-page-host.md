@@ -167,6 +167,18 @@ the user guide is `docs/guide/pages.md`.
     A page re-runs on its own when the datasets it read change, so Refresh is
     for one that reads outside oxplow (an integration's list, a file on
     disk).
+  - **Keyed reads.** A run may read a dataset only at some keys
+    (`Reads.keyed`: dataset, key column, keys; an anchored loader reads
+    `v_snapshot_file` at its anchors' `path`s). A change signal may carry
+    the keys it changed (`oxplow_db::KeyedChange`, `PageRuns::notify_keyed`):
+    a keyed read re-runs only when a changed key matches, a read of the
+    dataset whole re-runs on any keyed change, and a plain dataset signal
+    (no keys) reaches every reader, keyed or not. Today the change loop
+    names keys for `v_snapshot_file` only: `datasets_changed::FileKeys`
+    reads the paths of the `file_snapshot` rows added since its last
+    look, and falls back to the whole dataset when there are none or
+    over 2,000. A dataset that reads it (`v_*` built on
+    `v_snapshot_file`) still changes whole.
   - The page re-runs when a dataset it read changed (`datasetsChanged`), when
     facts landed for a measure its `metric_grid()` read
     (`metricSamplesChanged`), when the live set changes, and after a

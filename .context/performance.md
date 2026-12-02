@@ -605,6 +605,15 @@ Used by measure-data (and its `measure_branches` loader) and
 dimension-data; the metric
 data page is not converted. The hidden-tab pause (above) removes the cost of tabs not on screen.
 
+### Anchored pages re-run for their own files only (2026-12-02)
+
+An explainer with `anchors:` read `v_snapshot` and `v_symbol`, so it re-ran
+on every snapshot (128 times in 3,000 log lines while an agent edited
+unrelated files). It now reads `v_snapshot_file` as a keyed read at its
+anchors' paths and re-runs only when a capture adds a row for one of them
+(`Reads.keyed`, `FileKeys`, "Keyed reads" in extensions-page-host.md; pinned
+by `a_keyed_read_re_runs_only_for_its_keys`).
+
 ### `v_dataset` no longer follows the assets (measured 2026-11-01)
 
 `v_dataset` joined `asset_state` for `computed_at`, `events_to` and

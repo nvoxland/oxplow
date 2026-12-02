@@ -51,6 +51,8 @@ type PanelRole = (
 #[derive(Debug, Clone)]
 enum Signal {
     Datasets(Vec<String>),
+    /// Datasets changed at these keys (`oxplow_db::KeyedChange`).
+    Keyed(Vec<oxplow_db::KeyedChange>),
     Measures(Vec<String>),
     Everything,
 }
@@ -63,6 +65,9 @@ struct Invalidations {
     everything: u64,
     datasets: HashMap<String, u64>,
     measures: HashMap<String, u64>,
+    /// `(dataset, column)` to each key changed and when. Bounded by the
+    /// distinct keys the dataset has.
+    keyed: HashMap<(String, String), HashMap<String, u64>>,
 }
 
 impl Invalidations {
@@ -78,6 +83,17 @@ impl Invalidations {
             Signal::Measures(names) => {
                 for name in names {
                     self.measures.insert(name.clone(), self.serial);
+                }
+            }
+            Signal::Keyed(changes) => {
+                for c in changes {
+                    let keys = self
+                        .keyed
+                        .entry((c.dataset.clone(), c.column.clone()))
+                        .or_default();
+                    for k in &c.keys {
+                        keys.insert(k.clone(), self.serial);
+                    }
                 }
             }
         }
@@ -99,6 +115,20 @@ impl Invalidations {
                     .filter(|(_, serial)| **serial > since)
                     .map(|(name, _)| name.clone())
                     .collect::<Vec<_>>(),
+                &self
+                    .keyed
+                    .iter()
+                    .map(|((dataset, column), keys)| oxplow_db::KeyedChange {
+                        dataset: dataset.clone(),
+                        column: column.clone(),
+                        keys: keys
+                            .iter()
+                            .filter(|(_, serial)| **serial > since)
+                            .map(|(k, _)| k.clone())
+                            .collect(),
+                    })
+                    .filter(|c| !c.keys.is_empty())
+                    .collect::<Vec<_>>(),
             )
     }
 }
@@ -119,6 +149,15 @@ struct OpenRun {
     hidden: bool,
     /// A change reached it while it was hidden: showing it runs it once.
     stale: bool,
+}
+
+/// What a change reached: datasets changed whole, measures whose facts
+/// landed, and datasets changed at named keys.
+#[derive(Clone, Copy)]
+struct Changed<'a> {
+    datasets: &'a [String],
+    measures: &'a [String],
+    keyed: &'a [oxplow_db::KeyedChange],
 }
 
 /// The open runs.
@@ -192,14 +231,16 @@ impl PageRuns {
                 } else {
                     let mut datasets = Vec::new();
                     let mut measures = Vec::new();
+                    let mut keyed = Vec::new();
                     for s in signals {
                         match s {
                             Signal::Datasets(m) => datasets.extend(m),
                             Signal::Measures(m) => measures.extend(m),
+                            Signal::Keyed(k) => keyed.extend(k),
                             Signal::Everything => {}
                         }
                     }
-                    runs.changed(&svc, &datasets, &measures).await
+                    runs.changed_keyed(&svc, &datasets, &measures, &keyed).await
                 };
                 for change in changes {
                     svc.events
@@ -224,6 +265,14 @@ impl PageRuns {
     pub fn notify_datasets(&self, datasets: &[String]) {
         if !datasets.is_empty() {
             self.signal(Signal::Datasets(datasets.to_vec()));
+        }
+    }
+
+    /// The change loop: these datasets changed at these keys, so a run that
+    /// read one only at other keys keeps its rows.
+    pub fn notify_keyed(&self, changes: &[oxplow_db::KeyedChange]) {
+        if !changes.is_empty() {
+            self.signal(Signal::Keyed(changes.to_vec()));
         }
     }
 
@@ -418,7 +467,7 @@ impl PageRuns {
         svc: &crate::Services,
         id: &str,
         params: BTreeMap<String, SqlCell>,
-        changed: Option<(&[String], &[String])>,
+        changed: Option<Changed<'_>>,
     ) -> Result<(PageRun, RunChange), DomainError> {
         let (revision, req, seed) = {
             let mut runs = self.runs.lock();
@@ -431,9 +480,7 @@ impl PageRuns {
             open.req.params.extend(params);
             open.revision = open.revision.wrapping_add(1);
             let seed = match changed {
-                Some((datasets, measures)) => {
-                    super::runner::unreached(&open.run, datasets, measures)
-                }
+                Some(c) => super::runner::unreached_by(&open.run, c.datasets, c.measures, c.keyed),
                 None => HashMap::new(),
             };
             (open.revision, open.req.clone(), seed)
@@ -482,13 +529,26 @@ impl PageRuns {
         datasets: &[String],
         measures: &[String],
     ) -> Vec<RunChange> {
+        self.changed_keyed(svc, datasets, measures, &[]).await
+    }
+
+    /// [`PageRuns::changed`], with datasets that changed at named keys: a
+    /// run that read one only at other keys is not re-run.
+    pub async fn changed_keyed(
+        &self,
+        svc: &crate::Services,
+        datasets: &[String],
+        measures: &[String],
+        keyed: &[oxplow_db::KeyedChange],
+    ) -> Vec<RunChange> {
         self.invalidate(&Signal::Datasets(datasets.to_vec()));
         self.invalidate(&Signal::Measures(measures.to_vec()));
+        self.invalidate(&Signal::Keyed(keyed.to_vec()));
         let ids: Vec<String> = {
             let mut runs = self.runs.lock();
             let mut live = Vec::new();
             for (id, r) in runs.iter_mut() {
-                if !reads_any(&r.run, datasets, measures) {
+                if !reads_any(&r.run, datasets, measures, keyed) {
                     continue;
                 }
                 if r.hidden {
@@ -499,8 +559,16 @@ impl PageRuns {
             }
             live
         };
-        self.rerun_changed(svc, ids, Some((datasets, measures)))
-            .await
+        self.rerun_changed(
+            svc,
+            ids,
+            Some(Changed {
+                datasets,
+                measures,
+                keyed,
+            }),
+        )
+        .await
     }
 
     /// Re-run every open run (the catalog changed, or the change loop
@@ -526,18 +594,20 @@ impl PageRuns {
         self.rerun_changed(svc, ids, None).await
     }
 
-    /// Re-run `ids`; with `changed` (datasets, measures), keeping the loaders
-    /// the change didn't reach.
+    /// Re-run `ids`; with `changed`, keeping the loaders the change didn't
+    /// reach.
     async fn rerun_changed(
         &self,
         svc: &crate::Services,
         ids: Vec<String>,
-        changed: Option<(&[String], &[String])>,
+        changed: Option<Changed<'_>>,
     ) -> Vec<RunChange> {
         let mut out = Vec::new();
         for id in ids {
             let started = std::time::Instant::now();
-            let outcome = self.rerun_with(svc, &id, BTreeMap::new(), changed).await;
+            let outcome = self
+                .rerun_with(svc, &id, BTreeMap::new(), changed.clone())
+                .await;
             let took = started.elapsed();
             if took >= SLOW_RERUN {
                 let loaders = match &outcome {
@@ -566,7 +636,12 @@ impl PageRuns {
 
 /// Whether a loader of `run` (or of a page embedded in it) read one of
 /// `datasets`: a query's reads, a command loader's declared `reads`.
-fn reads_any(run: &PageRun, datasets: &[String], measures: &[String]) -> bool {
+fn reads_any(
+    run: &PageRun,
+    datasets: &[String],
+    measures: &[String],
+    keyed: &[oxplow_db::KeyedChange],
+) -> bool {
     let own = run.page.loaders.iter().any(|decl| {
         decl.reads.iter().any(|m| datasets.contains(m))
             || decl.reads_params.iter().any(|p| {
@@ -580,14 +655,15 @@ fn reads_any(run: &PageRun, datasets: &[String], measures: &[String]) -> bool {
                     .datasets
                     .iter()
                     .any(|m| datasets.contains(m) && !r.result.reads.measure_scoped.contains(m))
+                    || r.result.reads.reached_by(datasets, keyed)
                     || r.result.reads.measures.iter().any(|m| measures.contains(m))
             })
     });
-    own || embeds(&run.tree).any(|e| reads_any(e, datasets, measures))
+    own || embeds(&run.tree).any(|e| reads_any(e, datasets, measures, keyed))
         || run
             .rail
             .as_ref()
-            .is_some_and(|r| embeds(r).any(|e| reads_any(e, datasets, measures)))
+            .is_some_and(|r| embeds(r).any(|e| reads_any(e, datasets, measures, keyed)))
 }
 
 fn embeds(node: &RunNode) -> Box<dyn Iterator<Item = &PageRun> + '_> {

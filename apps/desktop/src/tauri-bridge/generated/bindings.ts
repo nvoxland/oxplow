@@ -2556,6 +2556,11 @@ export type FileKindDecl = {
 	id: string,
 	kind: string,
 	globs: string[],
+	/**
+	 *  A file name each glob needs beside what it names (`Cargo.toml` for
+	 *  `**\/target/**`); `build-output` only. `None`: the glob alone decides.
+	 */
+	beside: string | null,
 	label: string | null,
 };
 
@@ -3079,6 +3084,18 @@ export type JobTool = {
 	 *  commands it composed are its own business).
 	 */
 	script: boolean,
+};
+
+/**
+ *  A read of `dataset` at the values `keys` of its `column`, as when a
+ *  page anchored to some files reads the stream's files only at their
+ *  paths.
+ */
+export type KeyedRead = {
+	dataset: string,
+	column: string,
+	/**  Sorted, distinct. */
+	keys: string[],
 };
 
 /**
@@ -4676,6 +4693,12 @@ export type Reads = {
 	 *  facts landing for one of its `measures`. Sorted, distinct.
 	 */
 	measureScoped?: string[],
+	/**
+	 *  Datasets (also in `datasets`) the query read only at some keys: a
+	 *  change to one reaches it only when the change carries a key it
+	 *  read (or carries no keys). Sorted by dataset, then column.
+	 */
+	keyed?: KeyedRead[],
 };
 
 /**  A recent-projects row plus a freshness flag for the UI. */

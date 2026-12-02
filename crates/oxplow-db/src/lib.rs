@@ -116,8 +116,8 @@ pub use provider_collector_store::{CollectorState, SqliteProviderCollectorStore}
 pub use request_analysis_store::{AnalysisSpan, Observation, SqliteRequestAnalysisStore};
 pub use search_store::{sanitize_query, SearchHit, SqliteSearchStore};
 pub use semantic_layer::{
-    DatasetFreshness, Reads, SemanticLayer, SqlCell, SqlParams, SqlQuery, SqlQueryResult,
-    TempTable, TempView,
+    DatasetFreshness, KeyedChange, KeyedRead, Reads, SemanticLayer, SqlCell, SqlParams, SqlQuery,
+    SqlQueryResult, TempTable, TempView,
 };
 pub use snapshot_tree::{ContentHasher, SnapshotTree, TreeEntry};
 pub use stream_store::SqliteStreamStore;

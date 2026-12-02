@@ -420,6 +420,15 @@ view: { viz: table, from: facts }
 "#,
     ),
     (
+        "anchored",
+        r#"
+title: Anchored
+loaders:
+  steps: { rows: [{ uri: "oxplow:oxplow/file?path=a.txt#lines=1-1" }], anchors: uri }
+view: { viz: table, from: steps }
+"#,
+    ),
+    (
         "mixed",
         r#"
 title: Mixed
