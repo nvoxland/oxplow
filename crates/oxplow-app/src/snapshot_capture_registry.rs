@@ -19,7 +19,7 @@ use oxplow_domain::{Stream, StreamId};
 use oxplow_fs_watch::WorkspaceFilter;
 
 use crate::blob_store::BlobStore;
-use crate::snapshot_capture::{ContentPolicy, SnapshotCaptureService};
+use crate::snapshot_capture::{ContentPolicy, HeadSync, SnapshotCaptureService};
 
 /// Why work that needs a snapshot's file bytes is skipped under "Track
 /// changes only" (the `snapshots.contents` feature is unmet).
@@ -59,6 +59,9 @@ pub struct SnapshotCaptureRegistry {
     /// The snapshot implementations these services take for (the
     /// built-ins over this pipeline), set as they're registered.
     serves: Arc<RwLock<std::collections::BTreeSet<String>>>,
+    /// What brings a worktree stream's HEAD part to its HEAD before a take:
+    /// every live service has it, and a service registered later.
+    head_sync: Arc<RwLock<Option<Arc<dyn HeadSync>>>>,
     /// Set while the active implementation is one it doesn't serve: every
     /// service, and a later one, takes nothing of its own.
     idle: Arc<std::sync::atomic::AtomicBool>,
@@ -73,6 +76,7 @@ impl SnapshotCaptureRegistry {
             content_policy: Arc::new(RwLock::new(ContentPolicy::default())),
             provider: Arc::default(),
             serves: Arc::default(),
+            head_sync: Arc::default(),
             idle: Arc::default(),
             config,
         }
@@ -113,6 +117,12 @@ impl SnapshotCaptureRegistry {
         .with_sparse_history(matches!(stream.kind, oxplow_domain::StreamKind::Worktree));
         let svc = Arc::new(svc);
         svc.set_content_policy(self.content_policy());
+        svc.set_head_sync(
+            self.head_sync
+                .read()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone(),
+        );
         svc.set_idle(self.idle.load(std::sync::atomic::Ordering::SeqCst));
         svc.set_provider(
             self.provider
@@ -143,6 +153,15 @@ impl SnapshotCaptureRegistry {
         };
         if let Some(svc) = removed {
             svc.shutdown();
+        }
+    }
+
+    /// Set what brings a worktree stream's HEAD part to its HEAD before a
+    /// take, on every live service and the ones registered later.
+    pub fn set_head_sync(&self, sync: Arc<dyn HeadSync>) {
+        *self.head_sync.write().unwrap_or_else(|e| e.into_inner()) = Some(sync.clone());
+        for svc in self.list() {
+            svc.set_head_sync(Some(sync.clone()));
         }
     }
 

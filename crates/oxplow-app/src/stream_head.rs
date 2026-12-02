@@ -31,6 +31,36 @@ pub fn register(svc: &Arc<Services>) {
     svc.event_pump.register_async(Arc::new(TreeHead {
         services: Arc::downgrade(svc),
     }));
+    // And each worktree take first: a merge moves files and HEAD together,
+    // and a take before the `vcs.head.moved` reached this consumer would
+    // record what HEAD brought as the worktree's own edits.
+    svc.snapshot_captures
+        .set_head_sync(Arc::new(SyncBeforeTake {
+            services: Arc::downgrade(svc),
+        }));
+}
+
+struct SyncBeforeTake {
+    services: Weak<Services>,
+}
+
+#[async_trait::async_trait]
+impl crate::snapshot_capture::HeadSync for SyncBeforeTake {
+    async fn sync(&self, stream: StreamId) {
+        let Some(svc) = self.services.upgrade() else {
+            return;
+        };
+        // The take about to run records the moved paths itself.
+        match move_head(&svc, stream).await {
+            Ok(Some(retake)) => {
+                mark_dirty(&svc, stream, retake);
+            }
+            Ok(None) => {}
+            Err(error) => {
+                tracing::warn!(%error, %stream, "syncing a stream's HEAD tree before a take failed")
+            }
+        }
+    }
 }
 
 struct TreeHead {
@@ -105,10 +135,51 @@ pub async fn reconcile_all(svc: &Services) -> Result<usize, DomainError> {
 /// store logs `stream.head_tree_changed` when a path moved. Returns whether
 /// the commit moved.
 pub async fn reconcile(svc: &Services, stream: StreamId) -> Result<bool, DomainError> {
+    let Some(retake) = move_head(svc, stream).await? else {
+        return Ok(false);
+    };
+    // A HEAD can move without the files changing (`git reset --soft`), and
+    // a take before the move compared with the old HEAD: take the paths
+    // that moved again, so each records whatever on disk differs from the
+    // new HEAD (most record nothing).
+    if mark_dirty(svc, stream, retake) {
+        if let Some(capture) = svc.snapshot_captures.get(&stream) {
+            if let Err(error) = capture
+                .request_snapshot(oxplow_domain::snapshot::SnapshotTrigger::HeadMoved)
+                .await
+            {
+                tracing::warn!(%error, %stream, "taking a stream's moved HEAD paths failed");
+            }
+        }
+    }
+    Ok(true)
+}
+
+/// Mark `paths` dirty on `stream`'s capture, for the next take to look at;
+/// whether there were any to mark.
+fn mark_dirty(svc: &Services, stream: StreamId, paths: Vec<String>) -> bool {
+    let Some(capture) = svc.snapshot_captures.get(&stream) else {
+        return false;
+    };
+    let any = !paths.is_empty();
+    for path in paths {
+        capture.mark_dirty(
+            capture.project_dir().join(path),
+            oxplow_fs_watch::WatchEventKind::Other,
+        );
+    }
+    any
+}
+
+/// Move `stream`'s HEAD part to its HEAD (see [`reconcile`]), taking
+/// nothing: `None` when it didn't move; else the paths a take should look
+/// at again (none for a first HEAD part, which had no earlier one to
+/// compare with: the sweep covers what changed while oxplow was down).
+async fn move_head(svc: &Services, stream: StreamId) -> Result<Option<Vec<String>>, DomainError> {
     let _one_at_a_time = svc.stream_head_lock.lock().await;
     let store = &svc.snapshot_store;
     let Some(row) = svc.stream_store.get(&stream).await.ok().flatten() else {
-        return Ok(false);
+        return Ok(None);
     };
     let current = store.head_commit(stream).await?;
     let clear = |current: &Option<String>| current.is_some();
@@ -116,17 +187,17 @@ pub async fn reconcile(svc: &Services, stream: StreamId) -> Result<bool, DomainE
         if clear(&current) {
             store.clear_head_tree(stream).await?;
         }
-        return Ok(false);
+        return Ok(None);
     }
     let ws = crate::change_analysis::stream_root(&svc.worktrees, stream.value()).await;
     let Some(commit) = svc.vcs.head(&ws).await.ok().and_then(|h| h.revision) else {
         if clear(&current) {
             store.clear_head_tree(stream).await?;
         }
-        return Ok(false);
+        return Ok(None);
     };
     if current.as_deref() == Some(commit.as_str()) {
-        return Ok(false);
+        return Ok(None);
     }
     let moved_from = current;
     let before = store
@@ -175,33 +246,11 @@ pub async fn reconcile(svc: &Services, stream: StreamId) -> Result<bool, DomainE
         .collect();
     let paths: Vec<String> = moved.iter().map(|(p, _)| p.clone()).chain(kept).collect();
     store.set_head_tree(stream, commit, moved).await?;
-    // A HEAD can move without the files changing (`git reset --soft`), and
-    // a take before the move compared with the old HEAD: take the paths
-    // that moved again, so each records whatever on disk differs from the
-    // new HEAD (most record nothing).
-    // A first HEAD part had no earlier one to compare with: nothing to take
-    // again (the sweep covers what changed while oxplow was down).
-    let capture = svc
-        .snapshot_captures
-        .get(&stream)
-        .filter(|_| moved_from.is_some());
-    if let Some(capture) = capture {
-        if !paths.is_empty() {
-            for path in paths {
-                capture.mark_dirty(
-                    capture.project_dir().join(path),
-                    oxplow_fs_watch::WatchEventKind::Other,
-                );
-            }
-            if let Err(error) = capture
-                .request_snapshot(oxplow_domain::snapshot::SnapshotTrigger::HeadMoved)
-                .await
-            {
-                tracing::warn!(%error, %stream, "taking a stream's moved HEAD paths failed");
-            }
-        }
-    }
-    Ok(true)
+    Ok(Some(if moved_from.is_some() {
+        paths
+    } else {
+        Vec::new()
+    }))
 }
 
 /// `commit`'s files as the stream's snapshots see them: what the project's
@@ -575,6 +624,72 @@ mod tests {
         assert_eq!(
             diff(s2, s3).await,
             [entry("b.py", FileStatus::Deleted, 0, 1)]
+        );
+    }
+
+    /// A merge (or a pull, a rebase) rewrites a worktree's files and moves
+    /// its HEAD: a take that runs before the HEAD move is reconciled first
+    /// syncs the HEAD part, so the files the merge brought are HEAD's, not
+    /// the worktree's own edits; what differs from the new HEAD still is.
+    #[tokio::test]
+    async fn a_take_after_a_merge_records_only_what_differs_from_the_new_head() {
+        use oxplow_domain::snapshot::SnapshotTrigger;
+        let dir = tempfile::tempdir().unwrap();
+        crate::test_fixtures::init_git_repo(dir.path());
+        let svc = Services::in_memory(dir.path()).await.unwrap();
+        std::fs::write(dir.path().join("a.py"), "a1\n").unwrap();
+        std::fs::write(dir.path().join("b.py"), "b1\n").unwrap();
+        crate::test_fixtures::commit_all(dir.path(), "one");
+        svc.streams.ensure_primary().await.unwrap();
+        crate::test_fixtures::add_worktree_stream(&svc, 2, dir.path()).await;
+        let stream = svc
+            .stream_store
+            .get(&StreamId::new(2))
+            .await
+            .unwrap()
+            .unwrap();
+        let capture = svc.snapshot_captures.register(&stream).unwrap();
+        register(&svc);
+        assert!(reconcile(&svc, stream.id).await.unwrap());
+        // What a merge does: the files and the commit move together.
+        std::fs::write(dir.path().join("a.py"), "a2\n").unwrap();
+        crate::test_fixtures::commit_all(dir.path(), "merged");
+        // And the worktree's own edit beside it.
+        std::fs::write(dir.path().join("b.py"), "b-mine\n").unwrap();
+        // As the watch hears it.
+        for path in ["a.py", "b.py"] {
+            capture.mark_dirty(
+                dir.path().join(path),
+                oxplow_fs_watch::WatchEventKind::Other,
+            );
+        }
+        capture
+            .request_snapshot(SnapshotTrigger::Manual)
+            .await
+            .unwrap();
+        let recorded: Vec<String> = svc
+            .db
+            .read(|c| {
+                let mut st = c
+                    .prepare(
+                        "SELECT DISTINCT path FROM file_snapshot WHERE stream_id = 2 ORDER BY path",
+                    )
+                    .map_err(oxplow_db::map_sql_err)?;
+                let rows = st
+                    .query_map([], |r| r.get::<_, String>(0))
+                    .map_err(oxplow_db::map_sql_err)?;
+                rows.collect::<Result<Vec<_>, _>>()
+                    .map_err(oxplow_db::map_sql_err)
+            })
+            .await
+            .unwrap();
+        assert!(
+            !recorded.contains(&"a.py".to_string()),
+            "the merge's: {recorded:?}"
+        );
+        assert!(
+            recorded.contains(&"b.py".to_string()),
+            "the worktree's: {recorded:?}"
         );
     }
 

@@ -1211,7 +1211,13 @@ writes only the paths whose object changed (`recorded_file_head` holds the commi
 from) and logs `stream.head_tree_changed@1 { stream, commit, changed }` in the same
 transaction; the symbol collector parses the files it brings. Then the paths that
 moved are taken again (`head_moved`): a HEAD can move without the files changing
-(`git reset --soft`), so each records whatever on disk differs from the new HEAD. A
+(`git reset --soft`), so each records whatever on disk differs from the new HEAD.
+**Every worktree take syncs the HEAD part first** (`stream_head::move_head`, through
+the `HeadSync` hook the registry gives each capture service, before the predrain and
+outside the take lock): a merge, pull or checkout rewrites the files and moves HEAD
+together, and a take that ran before `vcs.head.moved` reached the consumer would
+compare with the old HEAD and record what the merge brought as the worktree's own
+edits. The paths that moved are marked dirty for that same take. A
 path that is a symlink in the worktree is left out (a sweep never records one). A git object's content hash is in `git_blob_hash`, hashed once
 whichever stream asks (`SqliteSnapshotStore::git_content_hashes`), so a HEAD file
 joins what was parsed from the same bytes anywhere. A worktree with no commit has no

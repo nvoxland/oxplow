@@ -223,6 +223,14 @@ pub struct SnapshotCaptureService {
     inner: Arc<Inner>,
 }
 
+/// Brings a worktree stream's HEAD part to its HEAD (`stream_head`), which a
+/// take compares with: what core sets, so this pipeline needs no `Services`.
+#[async_trait::async_trait]
+pub trait HeadSync: Send + Sync {
+    /// Sync `stream`'s HEAD part; a failure is logged and the take goes on.
+    async fn sync(&self, stream: StreamId);
+}
+
 struct Inner {
     store: Arc<SqliteSnapshotStore>,
     blobs: BlobStore,
@@ -262,6 +270,9 @@ struct Inner {
     /// Whether takes keep file bytes; read at each take, set by the
     /// registry when the active snapshot implementation changes.
     content_policy: RwLock<ContentPolicy>,
+    /// Brings a worktree stream's HEAD part to its HEAD before a take
+    /// compares with it ([`HeadSync`]); set by the registry.
+    head_sync: RwLock<Option<Arc<dyn HeadSync>>>,
     /// The snapshot implementation its takes are recorded as (the active
     /// one), for a take whose request names none: its own quiet, git-refs
     /// and sweep takes.
@@ -365,6 +376,7 @@ impl SnapshotCaptureService {
                 next_marker: AtomicU64::new(0),
                 uncovered: Mutex::default(),
                 content_policy: RwLock::new(ContentPolicy::default()),
+                head_sync: RwLock::new(None),
                 provider: RwLock::new(None),
                 idle: std::sync::atomic::AtomicBool::new(false),
                 dirty: Mutex::new(HashMap::new()),
@@ -414,6 +426,38 @@ impl SnapshotCaptureService {
             .content_policy
             .write()
             .unwrap_or_else(|e| e.into_inner()) = policy;
+    }
+
+    /// What brings this stream's HEAD part to its HEAD before a take.
+    pub fn set_head_sync(&self, sync: Option<Arc<dyn HeadSync>>) {
+        *self
+            .inner
+            .head_sync
+            .write()
+            .unwrap_or_else(|e| e.into_inner()) = sync;
+    }
+
+    /// A worktree stream's take compares each file with its HEAD part where
+    /// it recorded nothing: a merge, a pull or a checkout rewrites the files
+    /// and moves HEAD together, and a take that ran before the move reached
+    /// the HEAD part would record what HEAD brought as this stream's own
+    /// edits. So the HEAD part follows HEAD first, before the predrain (whose
+    /// look at unwatched folders compares too) and outside the take lock (a
+    /// moved HEAD's own take waits for it). The primary stream's log holds
+    /// every file and has none.
+    async fn sync_head(&self) {
+        if !self.inner.sparse_history {
+            return;
+        }
+        let sync = self
+            .inner
+            .head_sync
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        if let Some(sync) = sync {
+            sync.sync(self.inner.stream_id).await;
+        }
     }
 
     /// The snapshot implementation a take whose request names none is
@@ -792,6 +836,7 @@ impl SnapshotCaptureService {
         // One lock from the drain to the stamp: a take slipping in between
         // would capture a fresh edit that the stamp would then call HEAD.
         let started = Instant::now();
+        self.sync_head().await;
         self.predrain().await;
         let _serialized = self.inner.take_lock.lock().await;
         let after_drain = self
@@ -1541,6 +1586,7 @@ impl SnapshotCaptureService {
         // The clock starts before the lock: waiting behind another take
         // counts against this one's budget.
         let started = Instant::now();
+        self.sync_head().await;
         self.predrain().await;
         let _serialized = self.inner.take_lock.lock().await;
         self.capture_inner(req, started).await
