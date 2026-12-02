@@ -15,19 +15,32 @@ WITH rel AS (
     JOIN source('measure') m2 ON m2.id = f2.measure_id
    WHERE m2.capture_scope = 'per-path'
 ),
-anchor_tree AS (
-  SELECT stream_id, anchor, path, storage FROM (
-    SELECT a.stream_id AS stream_id, a.snapshot_id AS anchor,
-           fs.path AS path, fs.storage AS storage,
+-- Each (stream, producer)'s latest full capture, picked once: a full capture
+-- restates the whole tree, so only the latest one counts. (A check per row
+-- of the anchored tree walked every capture of the producer each time.)
+latest_full AS (
+  SELECT id, stream_id, producer, captured_at, snapshot_id FROM (
+    SELECT c.id, c.stream_id, c.producer, c.captured_at, c.snapshot_id,
            ROW_NUMBER() OVER (
-             PARTITION BY a.stream_id, a.snapshot_id, fs.path
+             PARTITION BY c.stream_id, c.producer
+             ORDER BY c.captured_at DESC, c.id DESC
+           ) AS rn
+      FROM source('metric_capture') c
+     WHERE c.scan_kind = 'full' AND c.status = 'done'
+       AND c.producer IN (SELECT producer FROM rel)
+  ) WHERE rn = 1
+),
+-- The tree each of those restates: per capture, each path's row as of its
+-- snapshot.
+anchor_tree AS (
+  SELECT capture_id, stream_id, producer, captured_at, path, storage FROM (
+    SELECT a.id AS capture_id, a.stream_id AS stream_id, a.producer AS producer,
+           a.captured_at AS captured_at, fs.path AS path, fs.storage AS storage,
+           ROW_NUMBER() OVER (
+             PARTITION BY a.id, fs.path
              ORDER BY fs.snapshot_id DESC, fs.id DESC
            ) AS rn
-      FROM (SELECT DISTINCT stream_id, snapshot_id
-              FROM source('metric_capture')
-             WHERE scan_kind = 'full' AND status = 'done'
-               AND snapshot_id IS NOT NULL
-               AND producer IN (SELECT producer FROM rel)) a
+      FROM latest_full a
       JOIN source('file_snapshot') fs
         ON fs.stream_id = a.stream_id
        AND fs.snapshot_id IS NOT NULL
@@ -50,22 +63,10 @@ restated AS (
      AND NOT EXISTS (SELECT 1 FROM source('metric_capture_exclusion') x
                       WHERE x.capture_id = c.id AND x.path = fs.path)
   UNION
-  SELECT c.id, c.stream_id, c.producer, c.captured_at, t.path, t.storage
-    FROM source('metric_capture') c
-    JOIN anchor_tree t
-      ON t.stream_id = c.stream_id AND t.anchor = c.snapshot_id
-   WHERE c.scan_kind = 'full' AND c.status = 'done'
-     AND c.producer IN (SELECT producer FROM rel)
-     AND NOT EXISTS (SELECT 1 FROM source('metric_capture_exclusion') x
-                      WHERE x.capture_id = c.id AND x.path = t.path)
-     AND NOT EXISTS (
-       SELECT 1 FROM source('metric_capture') c3
-        WHERE c3.stream_id = c.stream_id
-          AND c3.producer = c.producer
-          AND c3.scan_kind = 'full' AND c3.status = 'done'
-          AND (c3.captured_at > c.captured_at
-               OR (c3.captured_at = c.captured_at AND c3.id > c.id))
-     )
+  SELECT t.capture_id, t.stream_id, t.producer, t.captured_at, t.path, t.storage
+    FROM anchor_tree t
+   WHERE NOT EXISTS (SELECT 1 FROM source('metric_capture_exclusion') x
+                      WHERE x.capture_id = t.capture_id AND x.path = t.path)
   UNION
   SELECT c.id, c.stream_id, c.producer, c.captured_at, fp.path, 'oxplow'
     FROM source('metric_capture') c
@@ -93,9 +94,14 @@ SELECT f.id, c.id AS capture_id, m.key AS measure_key, f.value, f.numerator,
        f.severity, f.rule, f.detail, d.json AS dims_json,
        c.stream_id, c.thread_id, c.turn_id, c.captured_at, c.branch
   FROM winners w
-  CROSS JOIN source('fact') f ON f.capture_id = w.capture_id AND f.path_id = w.path_id
+  -- By measure, path and capture (`idx_fact_measure_path`): the capture's
+  -- facts of this one path. By capture alone, a full capture's every fact was
+  -- read again for each path it won.
+  CROSS JOIN source('measure') m
+  CROSS JOIN source('fact') f INDEXED BY idx_fact_measure_path
+                      ON f.measure_id = m.id AND f.path_id = w.path_id
+                     AND f.capture_id = w.capture_id
   CROSS JOIN source('metric_capture') c ON c.id = f.capture_id
-  JOIN source('measure') m ON m.id = f.measure_id
   LEFT JOIN source('fact_subject') subj ON subj.id = f.subject_id
   LEFT JOIN source('fact_dims') d ON d.id = f.dims_id
  WHERE m.capture_scope = 'per-path'

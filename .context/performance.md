@@ -1734,6 +1734,35 @@ thread's first wasm parser (its `WasmStore`) costs ~4 ms, and a parse runs at
 compiled-module cache: a grammar loads once per activation and once per
 script worker that names it.
 
+## `v_tree_fact`: the latest full capture once, facts by path
+
+On a copy of the live database (265k captures, 2.3M facts, no statistics)
+`v_tree_fact` filtered by stream ran past 150 s, and `v_function`, which reads
+it, timed out under `query_sql`'s 5 s. Two things, each alone fine:
+
+- **"Is this the latest full capture?" ran per tree row.** Inside the
+  `restated` union the planner checked the `NOT EXISTS` (a later full capture
+  of the producer) once per anchored path, about 214k times, each walking
+  every capture of the stream and producer, delta ones included; the arm alone
+  checked it once per capture. `latest_full` picks each (stream, producer)'s
+  latest full capture once (a window), and `anchor_tree` starts from it, so
+  only the trees that count are rebuilt and no join to the captures is needed
+  (that join made SQLite build an automatic index, which the plan test
+  refuses).
+- **A winner's facts were read by capture.** `idx_fact_capture` read all of a
+  full capture's facts (44k) again for each of its paths (1.4k): by measure,
+  path and capture (`idx_fact_measure_path`, the per-path measures are six)
+  reads only the path's.
+
+| | before | after |
+|---|---|---|
+| `v_tree_fact`, stream 1, three measures | > 150 s | 3.7 s |
+| `v_function`, stream 1 | timed out | 4 s |
+
+The rows are identical (173,607, compared row by row). A tree shared by
+several producers' latest full captures (103 captures over 20 snapshots) is
+rebuilt per capture; sharing it saved about 1.4 s but needs the join above.
+
 ## `v_change_fact`: facts as of a change's head (V59)
 
 `v_change_fact` folds the facts as of a change's head snapshot for its changed
