@@ -135,6 +135,19 @@ handle (`Services::build_output`), which every filter it builds holds, so a
 change reaches them all (another throwaway oxplow in the same process has its
 own).
 
+A rule may carry **`beside: <file name>`** (`file_kinds:` and
+`oxplow.files.kinds`; `build-output` kinds only, one name, no `/`): it
+names a folder (or file) only where the folder above it holds that file.
+Rust's `{ globs: ['**/target/**'], beside: Cargo.toml }` leaves out a crate's
+`target` at any depth, and a `target` folder next to no `Cargo.toml` stays
+tracked. The filter (`BuildOutputRule`, `BuildOutputGlobs::names`) looks at
+the disk for the file, once per folder it judges (a folder already judged is
+remembered until the rules change, so a `Cargo.toml` added after its `target`
+was seen is noticed at the next rescan or rule change). `v_file_kind_rule`
+has the `beside` column; `glob_match` does not check it. A corpus matches
+paths by glob alone, so `refresh_file_kinds` gives it only the rules with no
+`beside`: a folder such a rule names is not tracked, so no corpus holds it.
+
 **`generated` is tracked.** Code a tool wrote that the project keeps (the
 tauri-specta bindings, protobuf or OpenAPI output, foundation's
 `**/generated/**`, `**/*.generated.*`, `**/*_generated.*`) is snapshotted,

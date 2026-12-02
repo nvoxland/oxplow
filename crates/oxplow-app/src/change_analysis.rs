@@ -2246,6 +2246,7 @@ mod tests {
                 oxplow_config::FileKindRule {
                     kind: kind.into(),
                     glob: glob.into(),
+                    beside: None,
                     label: None,
                 }
             }),

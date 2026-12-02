@@ -1,6 +1,9 @@
-# What Rust's tools write is build output: not tracked.
+# What Rust's tools write is build output: not tracked. A `target` folder is
+# Cargo's only where a `Cargo.toml` sits beside it, at any depth: a crate in
+# a nested folder has its own `target`, and another tool's `target` folder
+# stays tracked.
 when:
-  sql: "SELECT DISTINCT kind FROM v_file_kind_rule WHERE extension = 'oxplow-rust' AND kind = 'build-output' AND glob_match(glob, 'target/debug/build/a.rs')"
+  sql: "SELECT glob, beside FROM v_file_kind_rule WHERE extension = 'oxplow-rust' AND kind = 'build-output'"
 expect:
   rows:
-    - { kind: build-output }
+    - { glob: "**/target/**", beside: Cargo.toml }

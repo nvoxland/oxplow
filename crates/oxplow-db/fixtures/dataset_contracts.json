@@ -39721,6 +39721,36 @@
         }
       ],
       "key": []
+    },
+    "5": {
+      "columns": [
+        {
+          "name": "kind",
+          "type": "TEXT",
+          "doc": "The kind: `dependency-manifest`, `lockfile`, `test-harness`, `ci`, `lint-config`, `build-output` (not tracked: no watch, snapshot or tree has it), `generated` (tracked, left out of metrics), `vendored`, `migration`, `sensitive`, or any lowercase-dashed name."
+        },
+        {
+          "name": "glob",
+          "type": "TEXT",
+          "doc": "A repo-relative glob (`*` stays in a folder, `**` crosses folders), matched by `glob_match`."
+        },
+        {
+          "name": "beside",
+          "type": "TEXT",
+          "doc": "A file name the rule needs beside what its glob names: the rule holds for a folder (or file) only when its parent folder holds that file (`Cargo.toml` for `**/target/**`); NULL when the glob alone decides. `glob_match` does not check it."
+        },
+        {
+          "name": "label",
+          "type": "TEXT",
+          "doc": "What a person calls the kind, when the rule says; NULL otherwise."
+        },
+        {
+          "name": "extension",
+          "type": "TEXT",
+          "doc": "The extension that declares the rule; `project-settings` for the project's own."
+        }
+      ],
+      "key": []
     }
   },
   "language": {

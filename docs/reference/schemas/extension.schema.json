@@ -4240,6 +4240,14 @@
             "type": "string"
           }
         },
+        "beside": {
+          "description": "A file name the globs need beside what they name: a folder (or file)\nthey name counts only when the folder above it holds that file\n(`beside: Cargo.toml` on `**/target/**`: a `target` folder next to a\n`Cargo.toml`). One file name, no `/`; `build-output` kinds only.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
         "label": {
           "description": "What a person calls the kind.",
           "type": [

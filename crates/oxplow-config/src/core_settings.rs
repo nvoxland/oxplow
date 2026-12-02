@@ -174,8 +174,28 @@ fn file_kind_rules(value: Value) -> Result<Vec<crate::FileKindRule>, String> {
             .literal_separator(true)
             .build()
             .map_err(|e| format!("item {item} `{}` isn't a valid glob: {e}", rule.glob))?;
+        if let Some(beside) = &rule.beside {
+            check_beside(&rule.kind, beside).map_err(|e| format!("item {item} {e}"))?;
+        }
     }
     Ok(rules)
+}
+
+/// Whether a rule of `kind` may carry `beside`: the file name must be one
+/// path component, and only `build-output` rules (what oxplow tracks) are
+/// checked against the disk, so only they may name one.
+pub fn check_beside(kind: &str, beside: &str) -> Result<(), String> {
+    if beside.is_empty() || beside.contains('/') || beside == "." || beside == ".." {
+        return Err(format!(
+            "`beside: {beside}` must be a file name, with no `/` (`Cargo.toml`)"
+        ));
+    }
+    if kind != "build-output" {
+        return Err(format!(
+            "`beside` is read for `build-output` rules only, not `{kind}`"
+        ));
+    }
+    Ok(())
 }
 
 /// Whether `kind` is a file kind's name: lowercase letters and digits in
@@ -1067,6 +1087,7 @@ mod tests {
             [crate::FileKindRule {
                 kind: "generated".into(),
                 glob: "gen/**".into(),
+                beside: None,
                 label: Some("Generated".into())
             }]
         );

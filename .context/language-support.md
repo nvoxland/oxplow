@@ -28,7 +28,7 @@ its idiom metrics and their collectors (`oxplow.rust.*`, `oxplow.ts.*`,
 `oxplow.ast_hit` and dimension `oxplow.rule` are foundation's), its
 `test_conventions:`, its `file_kinds:` (dependency manifests, lockfiles,
 lint and test-harness config, and the folders its tools write as kind
-`build-output` — `**/node_modules/**`, Rust's `target/**`, Python's caches
+`build-output` — `**/node_modules/**`, Rust's `**/target/**` (beside a `Cargo.toml`), Python's caches
 and environments — so no watch, snapshot or tree has them, only while the pack is
 on; Go and C declare none), its `run_patterns:` (foundation keeps only
 `phpunit`, which no pack covers yet), report collectors with a

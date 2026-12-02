@@ -572,6 +572,12 @@ pub struct FileKindRule {
     pub kind: String,
     /// A glob (`literal_separator`, as `testPaths`): `deploy/**`.
     pub glob: String,
+    /// A file name the rule needs beside what `glob` names: it holds for a
+    /// folder (or file) only when the folder above it holds that file
+    /// (`Cargo.toml` for `**/target/**`). `build-output` rules only. Omit it
+    /// and the glob alone decides.
+    #[serde(default)]
+    pub beside: Option<String>,
     /// What a person calls the kind; optional.
     #[serde(default)]
     pub label: Option<String>,
