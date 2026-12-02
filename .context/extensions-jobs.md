@@ -366,8 +366,8 @@ scoped replace: `sync: upsert`, its script reads its entity's current keys
 with `scope("sql.read", …)` (`needs: [sql.read]`) and returns the ones it no
 longer produces in `deleted`.
 
-`excluded_path(path)` says whether a path is one the enabled `generated`,
-`vendored` or `lockfile` file kinds leave out of a corpus. `language_of(path)` says which language a path is in (`rust`), `None` when no
+`excluded_path(path)` says whether a path is one the enabled `build-output`,
+`generated`, `vendored` or `lockfile` file kinds leave out of a corpus. `language_of(path)` says which language a path is in (`rust`), `None` when no
 enabled pack parses it: what `code_metrics(text, language, path)` takes.
 
 `grep_tree(pattern, paths=None, max=200, regex=False)` (`tree.read`) searches

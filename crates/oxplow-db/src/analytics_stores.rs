@@ -1990,14 +1990,12 @@ impl SqliteSnapshotStore {
         self.db
             .call(move |conn| {
                 conn.query_row(
-                    &format!(
-                        "SELECT
-                           COALESCE(SUM(kind = 'deleted'), 0),
-                           COALESCE(SUM(kind = 'added'), 0),
-                           COALESCE(SUM(kind = 'modified'), 0),
-                           COUNT(*)
-                         FROM v_snapshot_file WHERE snapshot_id = ?1 AND kind IS NOT NULL"
-                    ),
+                    "SELECT
+                       COALESCE(SUM(kind = 'deleted'), 0),
+                       COALESCE(SUM(kind = 'added'), 0),
+                       COALESCE(SUM(kind = 'modified'), 0),
+                       COUNT(*)
+                     FROM v_snapshot_file WHERE snapshot_id = ?1 AND kind IS NOT NULL",
                     params![snapshot_id],
                     |row| {
                         Ok(SnapshotStats {

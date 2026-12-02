@@ -94,8 +94,8 @@ rules, `[{ kind, glob, label? }]`: a kind is lowercase words joined by dashes
 and a glob parses as `testing.testPaths` do (a bad one is refused when set).
 They are the `project-settings` rows of `v_file_kind_rule`, beside the enabled
 extensions' `file_kinds:`; `config_reactors::restate_file_kinds` restates them
-on a change and at boot. A `generated` rule there is what the workspace filter
-does not track (`refresh_file_kinds`; there is no separate generated-paths setting): `{ kind: generated, glob: "site/**", label: Built docs site }`.
+on a change and at boot. A `build-output` rule there is what the workspace filter
+does not track (`refresh_file_kinds`; there is no separate ignored-paths setting): `{ kind: build-output, glob: "site/**", label: Built docs site }`. A `generated` rule (committed code a tool wrote) is tracked, only left out of metrics.
 
 ## APIs and consumers
 
@@ -126,7 +126,7 @@ can still be replaced or removed; undo is withheld when it would restore that
 invalid value.
 
 **One write.** `config.set`, `config.unset`, `config.update` and every domain
-action (`file.mark_generated`, `capability.choose`, `replacement.choose`, the
+action (`file.mark_build_output`, `capability.choose`, `replacement.choose`, the
 agent settings, `metric.enable`, `ai.set_provider`, `ai.remove_provider`, `ai.set_role`) go
 through `settings_commands::write_changes`; a service that writes a setting
 outside a command (a deploy turning an extension on or off,

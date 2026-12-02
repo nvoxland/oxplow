@@ -506,8 +506,10 @@ run_patterns:
 ```
 
 - A file `kind` is `dependency-manifest`, `lockfile`, `test-harness`, `ci`,
-  `lint-config`, `generated`, `vendored`, `migration`, `sensitive`, or any
-  lowercase name with dashes. The change review reads these kinds.
+  `lint-config`, `build-output`, `generated`, `vendored`, `migration`,
+  `sensitive`, or any lowercase name with dashes. The change review reads
+  these kinds. `build-output` is not tracked at all; `generated` (committed
+  code a tool wrote) is tracked but left out of metrics.
   `v_file_kind_rule` lists the rules.
 - `*` in a glob stays in a folder. `**` crosses folders.
 - A run pattern `kind` is `test` or `analysis`. A pattern is a substring of

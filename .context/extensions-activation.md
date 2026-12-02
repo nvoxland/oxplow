@@ -40,7 +40,7 @@ so turning one off sticks (unsetting it lets detection decide again).
   unswitched; it then requests an activation.
 
 Evidence is the project's own files: a path any shipped extension marks
-`generated` (`node_modules`, `.venv`, `target/`), on or off, is a tool's
+`build-output` (`node_modules`, `.venv`, `target/`), on or off, is a tool's
 output and turns nothing on. Globs match regardless of case. Switches are
 per project, so a worktree stream's first `.go` file turns the Go pack on for
 the whole project. `oxplow-dev` reads a project without starting it through

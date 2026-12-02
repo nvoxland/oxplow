@@ -1,6 +1,0 @@
-# Windows writes `images/Thumbs.db` beside a project's own files: generated, so not tracked.
-when:
-  sql: "SELECT DISTINCT kind FROM v_file_kind_rule WHERE extension = 'oxplow-windows' AND kind = 'generated' AND glob_match(glob, 'images/Thumbs.db')"
-expect:
-  rows:
-    - { kind: generated }

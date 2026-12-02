@@ -37,8 +37,8 @@ pub struct SnapshotCaptureRegistryConfig {
     /// The VCS whose object store backs clean files.
     pub vcs: Arc<dyn oxplow_domain::vcs::Vcs>,
     pub max_file_bytes: u64,
-    /// The project's `generated` globs, which every stream's filter judges by.
-    pub generated: oxplow_fs_watch::GeneratedGlobs,
+    /// The project's `build-output` globs, which every stream's filter judges by.
+    pub build_output: oxplow_fs_watch::BuildOutputGlobs,
 }
 
 /// Per-stream registry of [`SnapshotCaptureService`]s. Look up by
@@ -104,7 +104,7 @@ impl SnapshotCaptureRegistry {
                 return Some(existing.clone());
             }
         }
-        let filter = WorkspaceFilter::for_project(&worktree, &self.config.generated);
+        let filter = WorkspaceFilter::for_project(&worktree, &self.config.build_output);
         let svc = SnapshotCaptureService::new(
             self.config.snapshot_store.clone(),
             self.config.blobs.clone(),
@@ -165,7 +165,7 @@ impl SnapshotCaptureRegistry {
         }
     }
 
-    /// What every filter judges by moved (the `generated` file kinds): every
+    /// What every filter judges by moved (the `build-output` file kinds): every
     /// live service's watch looks again. One registered later starts with it.
     pub fn refilter(&self) {
         for svc in self.list() {
@@ -193,9 +193,9 @@ impl SnapshotCaptureRegistry {
         }
     }
 
-    /// The project's `generated` globs.
-    pub fn generated(&self) -> &oxplow_fs_watch::GeneratedGlobs {
-        &self.config.generated
+    /// The project's `build-output` globs.
+    pub fn build_output(&self) -> &oxplow_fs_watch::BuildOutputGlobs {
+        &self.config.build_output
     }
 
     /// The size above which a file's bytes aren't kept (`oversize`).
@@ -304,7 +304,7 @@ mod tests {
             snapshot_store: Arc::new(SqliteSnapshotStore::new(db)),
             blobs: BlobStore::new(project.join(".oxplow/snapshots")),
             max_file_bytes: 1_000_000,
-            generated: Default::default(),
+            build_output: Default::default(),
         }
     }
 

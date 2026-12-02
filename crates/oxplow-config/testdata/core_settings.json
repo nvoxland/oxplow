@@ -136,7 +136,7 @@
   {
     "key": "oxplow.files.kinds",
     "title": "File kinds",
-    "description": "The project's own file-kind rules, on top of what the enabled extensions declare (`file_kinds:`): `[{ kind: generated, glob: \"gen/**\" }]`. A `generated` file is not tracked: no watch, snapshot or tree has it. A kind is lowercase letters, digits and dashes (`ci`, `sensitive`, `lockfile`, …).",
+    "description": "The project's own file-kind rules, on top of what the enabled extensions declare (`file_kinds:`): `[{ kind: build-output, glob: \"out/**\" }]`. A `build-output` file is not tracked: no watch, snapshot or tree has it. A `generated` file (code a tool wrote that the project keeps, such as bindings) is tracked and parsed, but left out of metrics and findings. A kind is lowercase letters, digits and dashes (`ci`, `sensitive`, `lockfile`, …).",
     "category": "files",
     "default": [],
     "secret": false,

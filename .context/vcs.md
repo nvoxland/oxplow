@@ -149,7 +149,7 @@ runtime, so terminal input and thread switches stalled.
 Snapshots read their blobs from the blob store and VCS-backed rows
 through the object store; the working tree reuses the head's object id
 for a file `status` calls clean and hashes the rest (`ObjectStore::id_of`). Every side honours the workspace filter
-(the one tracking rule: `.gitignore` does not count, `generated` kinds are out) — the working-tree corpus has
+(the one tracking rule: `.gitignore` does not count, `build-output` kinds are out) — the working-tree corpus has
 no skip list of its own. Only `Trees::diff_from_status` is git's view: an added file git ignores is left out there. Two VCS revisions diff like any other pair — their
 filtered `files_at` trees through `diff_trees` (a provider-side diff
 used to skip the filter); two snapshots settle un-hashed rows

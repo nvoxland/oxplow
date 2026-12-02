@@ -1,7 +1,7 @@
-# A folder row's Mark as Generated adds a project `generated` file kind for
-# every folder of its name: the folder is then not tracked, so the directory
-# no longer lists it, and Marked generated lists the rule, whose Unmark brings
-# it back. A file row's names files of its name; a glob's own characters in a
+# A folder row's Mark as Build Output adds a project `build-output` file kind
+# for every folder of its name: the folder is then not tracked, so the
+# directory no longer lists it, and Build output lists the rule, whose Unmark
+# brings it back. A file row's names files of its name; a glob's own characters in a
 # name are matched as themselves.
 given:
   - observe: { turn: { prompt: emu, write: { path: web/out/bundle.js, body: "x\n" } } }
@@ -13,13 +13,13 @@ expect:
     tree:
       rows:
         contains:
-          - { name: out, can_mark: 1, generated_glob: "**/out/**" }
-          - { name: owl.txt, can_mark: 1, generated_glob: "**/owl.txt" }
-          - { name: "[id]", generated_glob: "**/[[]id[]]/**" }
+          - { name: out, can_mark: 1, build_output_glob: "**/out/**" }
+          - { name: owl.txt, can_mark: 1, build_output_glob: "**/owl.txt" }
+          - { name: "[id]", build_output_glob: "**/[[]id[]]/**" }
 steps:
-  - press: { action: mark-generated, node: tree, row: { name: out } }
+  - press: { action: mark-build-output, node: tree, row: { name: out } }
     expect: { ok: true }
-  - when: { sql: "SELECT glob FROM v_file_kind_rule WHERE extension = 'project-settings' AND kind = 'generated'" }
+  - when: { sql: "SELECT glob FROM v_file_kind_rule WHERE extension = 'project-settings' AND kind = 'build-output'" }
     expect:
       rows: [{ glob: "**/out/**" }]
   - when: { page: oxplow/directory, params: { stream_id: 1, path: web } }
@@ -27,13 +27,13 @@ steps:
       loaders:
         tree:
           rows: [{ name: "[id]" }, { name: owl.txt }]
-  # Its rule is listed under Marked generated, which unmarks it: the folder is back.
+  # Its rule is listed under Build output, which unmarks it: the folder is back.
   - when: { page: oxplow/directory, params: { stream_id: 1, path: web } }
     expect:
       loaders:
-        generated:
+        build_output:
           rows: [{ glob: "**/out/**" }]
-  - press: { action: unmark-generated, node: generated, row: { glob: "**/out/**" } }
+  - press: { action: unmark-build-output, node: build-output, row: { glob: "**/out/**" } }
     expect: { ok: true }
   - when: { page: oxplow/directory, params: { stream_id: 1, path: web } }
     expect:
@@ -41,5 +41,5 @@ steps:
         tree:
           rows:
             contains: [{ name: out }, { name: owl.txt }]
-        generated:
+        build_output:
           rows: []

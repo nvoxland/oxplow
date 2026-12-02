@@ -2160,7 +2160,7 @@ metrics:                              # the read SPEC (the chartable metric)
       `markers()`), so the per-language knowledge lives in `oxplow-code-metrics`,
       not the metric. See "Language-agnostic capability layer" below.
       `source_files` **excludes codegen and vendored files**: the paths the
-      enabled `generated` and `vendored` file kinds name (foundation's,
+      enabled `build-output`, `generated`, `vendored` and `lockfile` file kinds name (foundation's,
       each pack's, the project's own `oxplow.files.kinds`; the language set
       carries their globs, `Languages::is_excluded`, and a script worker
       receives them with it), and a file whose first 10 lines carry a
@@ -2171,10 +2171,11 @@ metrics:                              # the read SPEC (the chartable metric)
       `files(glob)` reader does NOT filter — collectors choose their own
       corpus. The duplicate scan and the review's unused check leave the same
       files out (`Languages::is_excluded`; `excluded_path(path)` for a script).
-      A `generated` file is also **not tracked**: the workspace filter keeps it out
-      of every snapshot and tree, so nothing sees it. The `vendored` and
-      `lockfile` **file kinds** only keep a file out of analysis corpora (it is
-      still listed in a change, with its lines counted).
+      A `build-output` file is also **not tracked**: the workspace filter keeps it
+      out of every snapshot and tree, so nothing sees it. The `generated`,
+      `vendored` and `lockfile` **file kinds** only keep a file out of analysis
+      corpora (it is still tracked, parsed for symbols and imports, and listed
+      in a change with its lines counted).
     - **Language-idiom metrics** (`oxplow.<lang>.*`) — concepts specific to one
       language: **Rust** (`unsafe_blocks`, `unwrap_expect_calls`,
       `panic_macros`), **TypeScript** (`any_usage`, `non_null_assertions`,

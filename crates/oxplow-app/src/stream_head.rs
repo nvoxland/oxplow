@@ -881,7 +881,7 @@ mod tests {
         };
         assert_eq!(tree(svc.clone()).await, ["b.py:git", "gen/a.py:git"]);
 
-        svc.generated.set(["gen/**".to_string()]);
+        svc.build_output.set(["gen/**".to_string()]);
         rescan().await;
         assert_eq!(tree(svc.clone()).await, ["b.py:git"], "marked: out");
         assert_eq!(
@@ -890,7 +890,7 @@ mod tests {
             "not a delete the worktree made"
         );
 
-        svc.generated.set(Vec::<String>::new());
+        svc.build_output.set(Vec::<String>::new());
         rescan().await;
         assert_eq!(
             tree(svc.clone()).await,

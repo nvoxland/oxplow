@@ -44,12 +44,12 @@ The `oxplow-foundation` and `oxplow-bundled` extensions, the review packet, and 
   its files (`enabled_when: { files: [...] }`); `-json`, `-yaml` and `-web` are
   `enabled_when: always`. Three OS packs follow the machine
   (`enabled_when: { platform: [...] }`) and mark the files that OS litters as
-  `generated` file kinds: `oxplow-macos` (`.DS_Store`, `._*`, `.Spotlight-V100`,
+  `build-output` file kinds: `oxplow-macos` (`.DS_Store`, `._*`, `.Spotlight-V100`,
   `.Trashes`, `.fseventsd`), `oxplow-linux` (`.directory`, `*~`, `.nfs*`,
   `.Trash-*`) and `oxplow-windows` (`Thumbs.db`, `desktop.ini`,
   `$RECYCLE.BIN`); each has a README and a fixture, and room to grow with
   OS-specific behaviour. Foundation, which holds the agent harnesses, marks
-  what each writes in a project as it runs `generated` (`claude-code-runtime`:
+  what each writes in a project as it runs `build-output` (`claude-code-runtime`:
   `.claude/` worktrees, checkpoints, mailbox, scheduled tasks and the like;
   `opencode-installed-packages`: `.opencode/node_modules`), never its config
   (commands, skills, settings); Codex writes no such state in a project. All

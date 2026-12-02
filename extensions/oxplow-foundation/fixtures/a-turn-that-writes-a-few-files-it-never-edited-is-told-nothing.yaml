@@ -9,5 +9,5 @@ given:
           - { path: notes/n2.md, body: "n2\n" }
           - { path: notes/n3.md, body: "n3\n" }
           - { path: notes/n4.md, body: "n4\n" }
-when: { sql: "SELECT message FROM v_agent_nudge WHERE kind LIKE '%/churn-is-generated' AND message LIKE '%`notes%'" }
+when: { sql: "SELECT message FROM v_agent_nudge WHERE kind LIKE '%/churn-is-build-output' AND message LIKE '%`notes%'" }
 expect: { rows: [] }

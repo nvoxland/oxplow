@@ -10,10 +10,10 @@
 //!
 //! It runs before each start's first activation ([`at_start`]: the platform,
 //! and the files the project has, as git's head and the last session's tree
-//! say), so a pack's `generated` rules hold before the first sweep; and on
+//! say), so a pack's `build-output` rules hold before the first sweep; and on
 //! each take ([`AutoEnable`], `extension.auto_enable`), whose new files still
 //! in the tree can satisfy a `files:` condition. A file in a folder a shipped
-//! extension marks generated (`node_modules`, `.venv`), on or off, is a tool's
+//! extension marks build output (`node_modules`, `.venv`), on or off, is a tool's
 //! output, not the project's: no evidence.
 
 use std::collections::BTreeSet;
@@ -93,9 +93,10 @@ pub(crate) fn bundled_condition(name: &str) -> Option<EnabledWhen> {
     condition_of(text)
 }
 
-/// What any shipped extension marks generated (its `generated` file kinds),
-/// whether it is on or off: a tool's output, never evidence of what the
-/// project is.
+/// What any shipped extension marks build output (its `build-output` file
+/// kinds), whether it is on or off: a tool's output, never evidence of what
+/// the project is. (Committed `generated` code is: a binding in TypeScript is
+/// TypeScript the project has.)
 fn tool_output() -> &'static globset::GlobSet {
     static SET: std::sync::OnceLock<globset::GlobSet> = std::sync::OnceLock::new();
     SET.get_or_init(|| {
@@ -109,7 +110,7 @@ fn tool_output() -> &'static globset::GlobSet {
             };
             let kinds = doc.get("file_kinds").and_then(|k| k.as_sequence()).cloned();
             for kind in kinds.unwrap_or_default() {
-                if kind.get("kind").and_then(|k| k.as_str()) != Some("generated") {
+                if kind.get("kind").and_then(|k| k.as_str()) != Some("build-output") {
                     continue;
                 }
                 let globs = kind.get("globs").and_then(|g| g.as_sequence()).cloned();
@@ -486,7 +487,7 @@ mod tests {
 
     /// Evidence is what the project has now, and is its own: a file a take
     /// recorded but that is gone since (an old take read late), and a file
-    /// in a folder a shipped extension marks generated (`node_modules`,
+    /// in a folder a shipped extension marks build output (`node_modules`,
     /// though the TypeScript pack is off), turn nothing on.
     #[tokio::test]
     async fn a_gone_file_or_tool_output_is_no_evidence() {

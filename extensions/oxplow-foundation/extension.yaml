@@ -18,12 +18,15 @@ run_patterns:
 # Kinds of file that belong to no language (the language packs name the rest).
 file_kinds:
   - { kind: ci, label: CI, globs: ['.github/workflows/**', '.gitlab-ci.yml', '.circleci/**', 'azure-pipelines.yml', 'Jenkinsfile'] }
+  # Code a tool wrote, by name: tracked and parsed, only out of metrics (a
+  # wrong guess costs nothing more).
   - { kind: generated, label: Generated, globs: ['**/generated/**', '**/*.generated.*', '**/*_generated.*'] }
   - { kind: vendored, label: Vendored, globs: ['vendor/**', 'third_party/**', '**/node_modules/**'] }
   # What each agent harness writes in a project as it runs, not its config
-  # (commands, skills, settings stay the project's): generated, so not tracked.
-  - { id: claude-code-runtime, kind: generated, label: Claude Code runtime state, globs: ['**/.claude/worktrees/**', '**/.claude/checkpoints/**', '**/.claude/mailbox/**', '**/.claude/routines/.state/**', '**/.claude/scheduled_tasks.*', '**/.claude/agent-registry.json', '**/.claude/agent-memory-local', '**/.claude/agent-memory-local/**', '**/.claude/first-run', '**/.claude/assistant-daemon-state.json'] }
-  - { id: opencode-installed-packages, kind: generated, label: opencode's installed packages, globs: ['**/.opencode/node_modules/**'] }
+  # (commands, skills, settings stay the project's): build output, so not
+  # tracked.
+  - { id: claude-code-runtime, kind: build-output, label: Claude Code runtime state, globs: ['**/.claude/worktrees/**', '**/.claude/checkpoints/**', '**/.claude/mailbox/**', '**/.claude/routines/.state/**', '**/.claude/scheduled_tasks.*', '**/.claude/agent-registry.json', '**/.claude/agent-memory-local', '**/.claude/agent-memory-local/**', '**/.claude/first-run', '**/.claude/assistant-daemon-state.json'] }
+  - { id: opencode-installed-packages, kind: build-output, label: opencode's installed packages, globs: ['**/.opencode/node_modules/**'] }
   - { kind: migration, label: Migration, globs: ['**/migrations/**'] }
   - { kind: sensitive, label: Sensitive, globs: ['**/auth/**', '**/*secret*', '**/*credential*', '**/crypto/**', '**/.env*'] }
 # What makes a test, anywhere (the language packs add their own conventions).
@@ -448,9 +451,9 @@ advisories:
   # A turn changed many files under one folder that none of its tool calls
   # named (a build wrote them), and no other turn ran on the stream while they
   # changed (`sole`): the agent is told once per folder to mark it
-  # generated, so oxplow stops tracking it. The folder is the deepest that
+  # build output, so oxplow stops tracking it. The folder is the deepest that
   # holds all of them under their top-level folder.
-  - id: churn-is-generated
+  - id: churn-is-build-output
     on: turn-end
     once_per: row
     query: |
@@ -476,7 +479,7 @@ advisories:
         FROM top t
       )
       SELECT dir AS key,
-             n || ' files under `' || dir || '` changed this turn without your edits. If it is build output, mark it generated so oxplow stops tracking it: `oxplow.file.mark_generated { glob: "' || dir || '/**" }`.' AS message
+             n || ' files under `' || dir || '` changed this turn without your edits. If it is build output, mark it so oxplow stops tracking it: `oxplow.file.mark_build_output { glob: "' || dir || '/**" }`.' AS message
       FROM folder
       ORDER BY dir
 panels:
@@ -1204,10 +1207,10 @@ commands:
     scope: config.write
     op: set
     example: {"key": "oxplow.metrics.retentionDays", "value": 30, "level": "project"}
-  - name: file.mark_generated
-    summary: "Mark what a repo-relative glob names (`site/out/**`, `**/dist/**`, `**/*.min.js`) as generated, or with `generated: false` take the mark off. Adds a `generated` rule to `oxplow.files.kinds` in .oxplow/project.yaml (logged as config.changed, undoable); a generated file is not tracked: no snapshot, tree or change view has it."
+  - name: file.mark_build_output
+    summary: "Mark what a repo-relative glob names (`site/out/**`, `**/dist/**`, `**/*.min.js`) as build output, or with `build_output: false` take the mark off. Adds a `build-output` rule to `oxplow.files.kinds` in .oxplow/project.yaml, or .oxplow/local.yaml when that sets the key (logged as config.changed, undoable); build output is not tracked: no snapshot, tree or change view has it. (Code a tool wrote that the project commits, such as bindings, is `generated`: tracked, only left out of metrics.)"
     scope: config.write
-    op: mark_generated
+    op: mark_build_output
     example: {"glob": "site/out/**"}
   - name: capability.choose
     summary: "Choose a capability implementation at an explicit local, project or global level through the scalar oxplow.activeProviders.<capability> setting. Omit provider to remove that capability choice at the chosen level."

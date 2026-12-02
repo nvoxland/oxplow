@@ -422,7 +422,7 @@ async fn a_folder_listing_reads_that_folder_alone() {
     std::fs::write(root.join("src/a.rs"), "a").unwrap();
     std::fs::write(root.join("src/deep/x.rs"), "x").unwrap();
     std::fs::write(root.join("src/skipped/y.rs"), "y").unwrap();
-    fx.svc.generated.set(["src/skipped/**".to_string()]);
+    fx.svc.build_output.set(["src/skipped/**".to_string()]);
 
     let walked = "SELECT path, name, kind FROM v_file WHERE parent || '' = 'src' ORDER BY path";
     let expected = vec![

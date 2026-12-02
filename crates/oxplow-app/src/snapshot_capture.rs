@@ -4276,7 +4276,7 @@ mod tests {
                 blobs: BlobStore::new(project.path().join(".oxplow/snapshots")),
                 vcs: std::sync::Arc::new(crate::vcs::GitProvider::default()),
                 max_file_bytes: 1_000_000,
-                generated: Default::default(),
+                build_output: Default::default(),
             },
         );
         let stream = |id: i64| oxplow_domain::Stream {

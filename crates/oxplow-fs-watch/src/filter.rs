@@ -29,7 +29,7 @@ pub fn is_ignore_file(rel: &Path) -> bool {
 ///    (`extensions/`) and the folders extensions declare watched (oxwiki's);
 ///    its files, but those `.oxplow/.gitignore` un-ignores with a `!`
 ///    (`project.yaml`);
-/// 3. what a `generated` file kind names ([`GeneratedGlobs`]: the
+/// 3. what a `build-output` file kind names ([`BuildOutputGlobs`]: the
 ///    enabled extensions' and the project's own `oxplow.files.kinds`), a
 ///    folder with what is in it, in an extension source too.
 ///
@@ -51,11 +51,11 @@ struct Shared {
     /// `.oxplow/.gitignore`, as last read; `None` until first needed.
     policy: RwLock<Option<Arc<Gitignore>>>,
     /// Whether each directory judged by [`WorkspaceFilter::ignore_change`]
-    /// is out, so a burst under a generated folder costs a lookup each.
+    /// is out, so a burst under a build-output folder costs a lookup each.
     dirs: RwLock<HashMap<PathBuf, bool>>,
-    /// The project's `generated` globs.
-    generated: GeneratedGlobs,
-    /// The rules generation (`generated`, declared folders) `dirs` was judged
+    /// The project's `build-output` globs.
+    build_output: BuildOutputGlobs,
+    /// The rules generation (`build-output`, declared folders) `dirs` was judged
     /// under.
     generated_seen: AtomicU64,
 }
@@ -102,25 +102,25 @@ fn is_watched_folder(name: &str) -> bool {
     read(&DECLARED_FOLDERS).iter().any(|n| n == name)
 }
 
-/// The globs of a project's `generated` file kinds (`v_file_kind_rule`): what
+/// The globs of a project's `build-output` file kinds (`v_file_kind_rule`): what
 /// its filters leave out. A handle, cheap to clone: the project's services
 /// hold one and every filter they build judges by it, so a change reaches
 /// them all; another project's (another throwaway oxplow in the same
 /// process) is its own.
 #[derive(Clone, Default)]
-pub struct GeneratedGlobs {
-    inner: Arc<GeneratedInner>,
+pub struct BuildOutputGlobs {
+    inner: Arc<BuildOutputInner>,
 }
 
 #[derive(Default)]
-struct GeneratedInner {
+struct BuildOutputInner {
     /// The globs, sorted, and the set they make.
     set: RwLock<Option<(Vec<String>, globset::GlobSet)>>,
     /// Counts the changes, so a filter forgets what it judged under the last.
     generation: AtomicU64,
 }
 
-impl GeneratedGlobs {
+impl BuildOutputGlobs {
     /// Replace the globs. Whether they differ from before: if so, a watch
     /// should look again ([`crate::FsWatcher::refilter`]). A glob that doesn't
     /// parse is left out (the check that declared it says so).
@@ -146,7 +146,9 @@ impl GeneratedGlobs {
                     Ok(g) => {
                         set.add(g);
                     }
-                    Err(error) => tracing::warn!(%error, %glob, "a generated glob doesn't parse"),
+                    Err(error) => {
+                        tracing::warn!(%error, %glob, "a build-output glob doesn't parse")
+                    }
                 }
             }
             let set = set.build().unwrap_or_else(|_| globset::GlobSet::empty());
@@ -180,12 +182,12 @@ impl GeneratedGlobs {
 
 impl WorkspaceFilter {
     /// The filter of the worktree at `root` (absolute), leaving out what the
-    /// project's `generated` globs name.
-    pub fn for_project(root: &Path, generated: &GeneratedGlobs) -> Self {
+    /// project's `build-output` globs name.
+    pub fn for_project(root: &Path, build_output: &BuildOutputGlobs) -> Self {
         Self {
             shared: Arc::new(Shared {
                 root: root.to_path_buf(),
-                generated: generated.clone(),
+                build_output: build_output.clone(),
                 ..Shared::default()
             }),
         }
@@ -234,11 +236,11 @@ impl WorkspaceFilter {
         self.ignore(path, is_dir())
     }
 
-    /// What every remembered folder was judged under: the `generated` globs
+    /// What every remembered folder was judged under: the `build-output` globs
     /// and the declared watched folders, each counting its changes.
     fn rules_generation(&self) -> u64 {
         self.shared
-            .generated
+            .build_output
             .generation()
             .wrapping_add(DECLARED_FOLDERS_GENERATION.load(Ordering::Acquire) << 32)
     }
@@ -270,7 +272,7 @@ impl WorkspaceFilter {
     }
 
     /// True if `path` (from the root) is out of what oxplow tracks. `is_dir`
-    /// lets a generated folder prune its whole subtree: pass the real value
+    /// lets a build-output folder prune its whole subtree: pass the real value
     /// at walk sites; `false` for a file event.
     pub fn ignore(&self, path: &Path, is_dir: bool) -> bool {
         use std::path::Component;
@@ -307,7 +309,7 @@ impl WorkspaceFilter {
                     // A folder an extension declares watched (oxwiki's), and
                     // extension sources: the project's work.
                     Some(name) if is_watched_folder(name) || name == "extensions" => {
-                        self.shared.generated.names(rel, is_dir)
+                        self.shared.build_output.names(rel, is_dir)
                     }
                     // A file directly in `.oxplow/` (the live database): out,
                     // unless `.oxplow/.gitignore` un-ignores it with a `!`.
@@ -318,7 +320,7 @@ impl WorkspaceFilter {
                 };
             }
         }
-        !rel.as_os_str().is_empty() && self.shared.generated.names(rel, is_dir)
+        !rel.as_os_str().is_empty() && self.shared.build_output.names(rel, is_dir)
     }
 }
 
@@ -348,7 +350,7 @@ mod tests {
         let dir = tempdir().unwrap();
         let root = dir.path();
         std::fs::write(root.join(".gitignore"), "ideas/\n*.local.md\n").unwrap();
-        let f = WorkspaceFilter::for_project(root, &GeneratedGlobs::default());
+        let f = WorkspaceFilter::for_project(root, &BuildOutputGlobs::default());
         assert!(!f.ignore(Path::new("ideas/plan.md"), false));
         assert!(!f.ignore(Path::new("ideas"), true));
         assert!(!f.ignore(Path::new("notes.local.md"), false));
@@ -362,7 +364,7 @@ mod tests {
         let root = dir.path();
         std::fs::write(root.join(".gitignore"), ".oxplow/\n").unwrap();
         oxplow_policy(root);
-        let f = WorkspaceFilter::for_project(root, &GeneratedGlobs::default());
+        let f = WorkspaceFilter::for_project(root, &BuildOutputGlobs::default());
         assert!(!f.ignore(Path::new(".oxplow/project.yaml"), false));
         assert!(f.ignore(Path::new(".oxplow/state.sqlite"), false));
     }
@@ -376,7 +378,7 @@ mod tests {
         let dir = tempdir().unwrap();
         let root = dir.path();
         oxplow_policy(root);
-        let f = WorkspaceFilter::for_project(root, &GeneratedGlobs::default());
+        let f = WorkspaceFilter::for_project(root, &BuildOutputGlobs::default());
         for out in [
             ".git/index.lock",
             "crates/foo/.git/HEAD",
@@ -418,7 +420,7 @@ mod tests {
         set_declared_watched_folders(["oxwiki".to_string()]);
         let dir = tempdir().unwrap();
         std::fs::create_dir_all(dir.path().join(".oxplow")).unwrap();
-        let f = WorkspaceFilter::for_project(dir.path(), &GeneratedGlobs::default());
+        let f = WorkspaceFilter::for_project(dir.path(), &BuildOutputGlobs::default());
         assert!(f.ignore(Path::new(".oxplow/project.yaml"), false));
         assert!(!f.ignore(Path::new(".oxplow/oxwiki/page.md"), false));
     }
@@ -427,8 +429,8 @@ mod tests {
     /// (an installed skill's marker) is the project's.
     #[test]
     fn only_the_roots_oxplow_is_oxplows() {
-        let generated = GeneratedGlobs::default();
-        let f = WorkspaceFilter::for_project(Path::new("/nowhere"), &generated);
+        let build_output = BuildOutputGlobs::default();
+        let f = WorkspaceFilter::for_project(Path::new("/nowhere"), &build_output);
         assert!(!f.ignore(Path::new(".agents/skills/x/.oxplow"), false));
         assert!(!f.ignore(Path::new("docs/.oxplow/a.md"), false));
     }
@@ -460,17 +462,17 @@ mod tests {
         assert!(f.ignore_change(page, || false), "undeclared again");
     }
 
-    /// What a `generated` file kind names is out, folders and files, in an
+    /// What a `build-output` file kind names is out, folders and files, in an
     /// extension source too; a new set reaches what a filter already judged.
     #[test]
     fn what_a_generated_kind_names_is_out() {
-        let generated = GeneratedGlobs::default();
-        let f = WorkspaceFilter::for_project(Path::new("/nowhere"), &generated);
+        let build_output = BuildOutputGlobs::default();
+        let f = WorkspaceFilter::for_project(Path::new("/nowhere"), &build_output);
         let module = Path::new("web/node_modules/x/index.js");
         assert!(!f.ignore_change(module, || false), "nothing declared yet");
-        assert!(generated.set(["**/node_modules/**".to_string(), "target/**".to_string()]));
+        assert!(build_output.set(["**/node_modules/**".to_string(), "target/**".to_string()]));
         assert!(
-            !generated.set(["target/**".to_string(), "**/node_modules/**".to_string()]),
+            !build_output.set(["target/**".to_string(), "**/node_modules/**".to_string()]),
             "the same set"
         );
         assert!(f.ignore(Path::new("web/node_modules"), true));
@@ -490,7 +492,7 @@ mod tests {
             false
         ));
         assert!(!f.ignore(Path::new("web/src/a.ts"), false));
-        generated.set(Vec::<String>::new());
+        build_output.set(Vec::<String>::new());
         assert!(!f.ignore_change(module, || false), "taken back");
     }
 
@@ -499,9 +501,9 @@ mod tests {
     /// agrees whichever way it is asked.
     #[test]
     fn a_folder_is_pruned_only_when_everything_in_it_is_named() {
-        let generated = GeneratedGlobs::default();
-        generated.set(["build/*".to_string()]);
-        let f = WorkspaceFilter::for_project(Path::new("/nowhere"), &generated);
+        let build_output = BuildOutputGlobs::default();
+        build_output.set(["build/*".to_string()]);
+        let f = WorkspaceFilter::for_project(Path::new("/nowhere"), &build_output);
         assert!(f.ignore(Path::new("build/a.o"), false));
         assert!(!f.ignore(Path::new("build"), true), "walked");
         assert!(!f.ignore(Path::new("build/sub/a.txt"), false));
@@ -511,7 +513,7 @@ mod tests {
     /// Two projects' filters judge by their own globs.
     #[test]
     fn each_projects_globs_are_its_own() {
-        let (mine, theirs) = (GeneratedGlobs::default(), GeneratedGlobs::default());
+        let (mine, theirs) = (BuildOutputGlobs::default(), BuildOutputGlobs::default());
         mine.set(["out/**".to_string()]);
         let a = WorkspaceFilter::for_project(Path::new("/a"), &mine);
         let b = WorkspaceFilter::for_project(Path::new("/b"), &theirs);
@@ -523,9 +525,9 @@ mod tests {
     /// asking what it is, and remembered so a burst costs a lookup each.
     #[test]
     fn a_change_under_a_generated_directory_needs_no_stat() {
-        let generated = GeneratedGlobs::default();
-        generated.set(["**/target/**".to_string()]);
-        let f = WorkspaceFilter::for_project(Path::new("/nowhere"), &generated);
+        let build_output = BuildOutputGlobs::default();
+        build_output.set(["**/target/**".to_string()]);
+        let f = WorkspaceFilter::for_project(Path::new("/nowhere"), &build_output);
         let no_stat = || -> bool { panic!("asked what the path is") };
         assert!(f.ignore_change(Path::new("a/target/deep/x.o"), no_stat));
         assert_eq!(read(&f.shared.dirs).get(Path::new("a/target")), Some(&true));
@@ -540,7 +542,7 @@ mod tests {
         let dir = tempdir().unwrap();
         let root = dir.path();
         oxplow_policy(root);
-        let filter = WorkspaceFilter::for_project(root, &GeneratedGlobs::default());
+        let filter = WorkspaceFilter::for_project(root, &BuildOutputGlobs::default());
         let clone = filter.clone();
         let notes = Path::new(".oxplow/notes.md");
         assert!(clone.ignore(notes, false));

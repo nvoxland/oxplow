@@ -1199,10 +1199,10 @@ A tree holds the real files: every file `WorkspaceFilter` tracks, not git's
 view, so it works without git and includes what git ignores, watched folders such
 as oxwiki and extension sources. Left out: `.git`, oxplow's own `.oxplow/`
 state (a file directly in it only when `.oxplow/.gitignore` un-ignores it) and
-files of the `generated` file kind (foundation's, an enabled extension's
+files of the `build-output` file kind (foundation's, an enabled extension's
 `file_kinds:`, the project's `oxplow.files.kinds`). `.gitignore` is not asked.
 The HEAD part follows the same filter, also when it changes. Every change of
-the filter rescans (the generated kinds through `refilter`, a change of declared
+the filter rescans (the build-output kinds through `refilter`, a change of declared
 watched folders the same way, `.oxplow/.gitignore` through the watch), and every
 sweep (`enqueue_tree_diff`) first restates the worktree's HEAD part through the
 filter as it is now (`HeadSync::sync(stream, restate: true)`: the same commit read
@@ -1256,20 +1256,20 @@ it (`latest_stat_under`), each a seek on `recorded_file`'s key. Only a
 stream's first sweep reads every path (`latest_stat_per_path`, one row per path
 since V97; over all history it took 15.8 s at 5 million rows).
 
-**Ignoring generated files.** The watch, the snapshot seeder and a stream's tree
+**Ignoring build output.** The watch, the snapshot seeder and a stream's tree
 share one filter, `WorkspaceFilter` (`crates/oxplow-fs-watch/src/filter.rs`),
 with one rule: everything is tracked except `.git`, oxplow's own `.oxplow/`
-state and files of the `generated` file kind ([git-integration.md](./git-integration.md)
-"How a watch sits on the OS"). A project marks its own with `oxplow.files.kinds`
-entries (the Directory page's Mark as Generated →
-`oxplow.file.mark_generated`). A change takes effect immediately, no restart:
+state and files of the `build-output` file kind ([git-integration.md](./git-integration.md)
+"How a watch sits on the OS"; a `generated` file is tracked, only out of
+metrics). A project marks its own with `oxplow.files.kinds` entries (the
+Directory page's Mark as Build Output → `oxplow.file.mark_build_output`). A change takes effect immediately, no restart:
 `language_set::refresh_file_kinds` gives the globs to the filter, and every
 stream's watch rescans, recording what is now out as gone and what is back as
 new. Existing snapshots are not rewritten. What no rule names yet is caught
-by foundation's `churn-is-generated` advisory: a turn that changed 20 or more
-files under one top-level folder that none of its tool calls claimed
+by foundation's `churn-is-build-output` advisory: a turn that changed 20 or
+more files under one top-level folder that none of its tool calls claimed
 (`v_turn_file.claim IS NULL`) tells the agent to mark their deepest common
-folder generated.
+folder build output.
 
 ### Code structure by file version — `SqliteSymbolStore` (`crates/oxplow-db/src/symbol_store.rs`, migration `V98__code_structure_by_file_version.sql`)
 
@@ -1656,7 +1656,7 @@ and are registered by `crate::boot` — a test that wants them calls their
 | `tool_call.project` | sync | `agent.tool.requested`, `agent.tool.finished`, `agent.turn.ended` | the `agent_tool_call` row (one per call: opened at the request, closed at the finish, abandoned at its turn's end; V6) | boot |
 | `ui.push` | sync | `snapshot.taken` (that recorded files), `vcs.head.moved` | the renderer's `SnapshotTaken` on the UI bus (P7.B6) | boot |
 | `metrics.entity_states` | async | `snapshot.taken`, `collector.synced` | re-captures state entity metrics, throttled per metric (P7.B6) | boot |
-| `config.workspace_filter` | async | `config.changed` (`generated`) | the snapshot captures' filter | boot |
+| `config.workspace_filter` | async | `config.changed` (`build-output`) | the snapshot captures' filter | boot |
 | `thread.checkpoint` | async | `snapshot.taken` (`turn_end`) | logs `thread.checkpoint` (changed since the turn began, writing tool count) | `Services::new` |
 | `collection` | async | `agent.tool.finished` (Bash) | test / analysis / coverage captures, `test.*` events, nudges | boot |
 | `advisories.post_tool` | async | `agent.tool.finished` | post-tool advisories that follow collection, persisted as nudges | boot |

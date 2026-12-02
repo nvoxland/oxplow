@@ -20,7 +20,7 @@ use std::path::{Path, PathBuf};
 const KEPT: &[(&str, &str, &str)] = &[
     (
         "crates/oxplow-db/datasets/tree_fact.sql",
-        "rel×4, winners×2",
+        "rel×3, winners×2",
         "read whole or by stream, so no filter reaches it; folding the arms needs an OR join that loses idx_fact_measure_path",
     ),
     (

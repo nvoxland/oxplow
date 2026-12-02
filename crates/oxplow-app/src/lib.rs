@@ -717,9 +717,9 @@ pub struct Services {
     pub dup_cache: Arc<oxplow_code_dup::DupCache>,
     /// A stream's files: list, read, write.
     pub workspace_files: Arc<workspace_files::WorkspaceFiles>,
-    /// The project's `generated` file kinds' globs: what every workspace
+    /// The project's `build-output` file kinds' globs: what every workspace
     /// filter leaves out (`language_set::refresh_file_kinds` sets them).
-    pub generated: oxplow_fs_watch::GeneratedGlobs,
+    pub build_output: oxplow_fs_watch::BuildOutputGlobs,
     /// Keeps `stream.branch` equal to the checked-out branch; spawned at
     /// boot.
     pub branch_reconciler: Arc<branch_reconciler::BranchReconciler>,
@@ -1165,14 +1165,14 @@ impl Services {
                 (*diagnostic_store).clone(),
                 machine.lsp_request_timeout,
             ));
-        // The project's `generated` file kinds, which every filter judges by
+        // The project's `build-output` file kinds, which every filter judges by
         // (`language_set::refresh_file_kinds` sets them).
-        let generated = oxplow_fs_watch::GeneratedGlobs::default();
+        let build_output = oxplow_fs_watch::BuildOutputGlobs::default();
         let workspace_files = Arc::new(workspace_files::WorkspaceFiles::new(
             worktrees.clone(),
             vcs.clone(),
             event_bus.clone(),
-            generated.clone(),
+            build_output.clone(),
         ));
         let branch_reconciler = Arc::new(branch_reconciler::BranchReconciler::new(
             worktrees.clone(),
@@ -1185,7 +1185,7 @@ impl Services {
             vcs.clone(),
             snapshot_store.clone(),
             blobs.clone(),
-            generated.clone(),
+            build_output.clone(),
         ));
         let filesystems = Arc::new(oxplow_domain::filesystem::FileSystemRegistry::new());
         filesystems.register(Arc::new(filesystems::local::LocalFs::new(
@@ -1214,7 +1214,7 @@ impl Services {
                 snapshot_store: snapshot_store.clone(),
                 blobs: blobs.clone(),
                 max_file_bytes: max_bytes,
-                generated: generated.clone(),
+                build_output: build_output.clone(),
             },
         );
         let stream_watches = stream_watch::StreamWatchRegistry::new(
@@ -1928,7 +1928,7 @@ impl Services {
             vcs,
             worktrees,
             workspace_files,
-            generated,
+            build_output,
             branch_reconciler,
             ref_moves,
             trees,
@@ -2387,7 +2387,7 @@ mod tests {
                 "oxplow.file.create",
                 "oxplow.file.create_directory",
                 "oxplow.file.delete",
-                "oxplow.file.mark_generated",
+                "oxplow.file.mark_build_output",
                 "oxplow.file.rename",
                 "oxplow.file.save",
                 "oxplow.git.cherry_pick",

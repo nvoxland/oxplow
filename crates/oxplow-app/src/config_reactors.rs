@@ -183,8 +183,9 @@ pub async fn restate_file_kinds(svc: &crate::Services) -> Result<(), DomainError
     svc.db
         .transaction(move |tx| oxplow_db::model_store::replace_file_kind_rules_tx(tx, true, &rows))
         .await?;
-    // A project rule for `generated` changes what is tracked; one for
-    // `generated` or `vendored`, what a corpus leaves out.
+    // A project rule for `build-output` changes what is tracked; one for
+    // `build-output`, `generated`, `vendored` or `lockfile`, what a corpus
+    // leaves out.
     crate::extension::language_set::refresh_file_kinds(svc).await;
     Ok(())
 }
@@ -264,11 +265,11 @@ mod tests {
         assert!(svc.languages.current().is_excluded("pulled/a.rs"));
     }
 
-    /// What an enabled extension's `generated` file kind names is out of
+    /// What an enabled extension's `build-output` file kind names is out of
     /// every filter (no watch, snapshot or tree has it); another kind is
     /// not; when the extension stops declaring it, it is back.
     #[tokio::test]
-    async fn an_extensions_generated_kind_is_out_of_the_filter() {
+    async fn an_extensions_build_output_kind_is_out_of_the_filter() {
         let f = crate::test_fixtures::services_with_thread().await;
         let svc = &f.svc;
         register(svc);
@@ -280,14 +281,14 @@ mod tests {
         std::fs::write(
             dir.join("extension.yaml"),
             manifest(
-                "  - { kind: generated, globs: ['out/**'] }\n  - { kind: ci, globs: ['ci/**'] }\n",
+                "  - { kind: build-output, globs: ['out/**'] }\n  - { kind: ci, globs: ['ci/**'] }\n",
             ),
         )
         .unwrap();
         let problems = crate::test_fixtures::activate_with_problems(svc).await;
         assert!(problems.is_empty(), "{problems:?}");
         assert!(ignores(svc, "out/a.js"));
-        assert!(!ignores(svc, "ci/a.yml"), "not generated");
+        assert!(!ignores(svc, "ci/a.yml"), "not build output");
 
         std::fs::write(
             dir.join("extension.yaml"),
@@ -401,11 +402,12 @@ mod tests {
         );
     }
 
-    /// an agent's `oxplow.config.set` of a project `generated` file kind (not
-    /// only the Settings page) reaches the snapshot captures; unsetting it
-    /// tracks the folder again.
+    /// an agent's `oxplow.config.set` of a project `build-output` file kind
+    /// (not only the Settings page) reaches the snapshot captures; unsetting
+    /// it tracks the folder again. A `generated` rule (a tool wrote it, as a
+    /// committed binding) is tracked, only left out of the metrics' corpus.
     #[tokio::test]
-    async fn a_project_generated_kind_reaches_the_captures() {
+    async fn a_project_build_output_kind_reaches_the_captures() {
         let f = crate::test_fixtures::services_with_thread().await;
         let svc = &f.svc;
         register(svc);
@@ -419,7 +421,10 @@ mod tests {
             .run(
                 &agent,
                 "oxplow.config.set",
-                json!({ "key": "oxplow.files.kinds", "value": [{"kind": "generated", "glob": "out/**"}], "level": "project" }),
+                json!({ "key": "oxplow.files.kinds", "value": [
+                    {"kind": "build-output", "glob": "out/**"},
+                    {"kind": "generated", "glob": "bindings/**"}
+                ], "level": "project" }),
                 false,
             )
             .await
@@ -430,6 +435,10 @@ mod tests {
                 .await
         );
         assert!(ignores(svc, "out/bundle.js"));
+        assert!(!ignores(svc, "bindings/api.ts"), "generated is tracked");
+        let languages = svc.languages.current();
+        assert!(languages.is_excluded("bindings/api.ts"), "out of metrics");
+        assert!(languages.is_excluded("out/bundle.js"));
         svc.commands
             .run(
                 &agent,

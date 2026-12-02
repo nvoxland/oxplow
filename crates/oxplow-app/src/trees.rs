@@ -5,7 +5,7 @@
 //! read through here, so none of them knows where the bytes live.
 //!
 //! Every tree honours the workspace filter (`.git`, oxplow's `.oxplow`
-//! state, and the `generated` file kinds; `.gitignore` decides nothing), on
+//! state, and the `build-output` file kinds; `.gitignore` decides nothing), on
 //! every side of a diff: a path filtered on one side only would show as
 //! deleted. Git's own view (what it ignores) is applied only on git pages
 //! (`in_vcs_view`).
@@ -89,8 +89,8 @@ pub struct Trees {
     vcs: Arc<dyn Vcs>,
     snapshots: Arc<SqliteSnapshotStore>,
     blobs: BlobStore,
-    /// The project's `generated` globs, which every tree leaves out.
-    generated: oxplow_fs_watch::GeneratedGlobs,
+    /// The project's `build-output` globs, which every tree leaves out.
+    build_output: oxplow_fs_watch::BuildOutputGlobs,
 }
 
 fn invalid(m: impl Into<String>) -> DomainError {
@@ -121,18 +121,18 @@ impl Trees {
         vcs: Arc<dyn Vcs>,
         snapshots: Arc<SqliteSnapshotStore>,
         blobs: BlobStore,
-        generated: oxplow_fs_watch::GeneratedGlobs,
+        build_output: oxplow_fs_watch::BuildOutputGlobs,
     ) -> Self {
         Self {
             vcs,
             snapshots,
             blobs,
-            generated,
+            build_output,
         }
     }
 
     pub(crate) fn filter(&self, ws: &Path) -> WorkspaceFilter {
-        WorkspaceFilter::for_project(ws, &self.generated)
+        WorkspaceFilter::for_project(ws, &self.build_output)
     }
 
     /// The VCS revision `rev` names, refusing another VCS's.
@@ -749,7 +749,7 @@ mod tests {
             f.svc.stream_store.list().await.unwrap()[0].id,
             1_000_000,
             // The filter production captures with — what `Trees` reads by.
-            WorkspaceFilter::for_project(&ws, &f.svc.generated),
+            WorkspaceFilter::for_project(&ws, &f.svc.build_output),
         )
         .with_settle_duration(std::time::Duration::ZERO)
         .with_predrain_delay(std::time::Duration::ZERO);
@@ -963,7 +963,7 @@ mod tests {
 
     /// Asking git what changed gives what comparing the whole trees gives:
     /// every kind of change, a rename's two ends, a file git ignores, a file
-    /// touched with the same bytes, a generated one and a binary one; from
+    /// touched with the same bytes, a build-output one and a binary one; from
     /// another base too.
     #[tokio::test]
     async fn a_diff_from_status_is_what_a_full_diff_says() {
@@ -1039,8 +1039,8 @@ mod tests {
             "{d:?}"
         );
 
-        // What a `generated` kind names is out of both.
-        f.svc.generated.set(["out/**".to_string()]);
+        // What a `build-output` kind names is out of both.
+        f.svc.build_output.set(["out/**".to_string()]);
         let d = same(&f, rev.clone()).await;
         assert!(!by_path(&d).contains_key("out/gen.txt"));
 
@@ -1176,12 +1176,12 @@ mod tests {
     }
 
     /// a diff between two commits honours the workspace filter
-    /// like every other pair — a generated path isn't reported.
+    /// like every other pair — a build-output path isn't reported.
     #[tokio::test]
     async fn a_commit_diff_leaves_out_filtered_paths() {
         let f = services_with_thread().await;
         let ws = f.svc.layout.project_dir.clone();
-        f.svc.generated.set(["dist/**".to_string()]);
+        f.svc.build_output.set(["dist/**".to_string()]);
         std::fs::create_dir_all(ws.join("dist")).unwrap();
         std::fs::write(ws.join("dist/app.js"), "v1\n").unwrap();
         std::fs::write(ws.join("src.txt"), "a\n").unwrap();

@@ -12,9 +12,9 @@ intent:
     operating system's files.
   origin: null
   examples:
-    - name: linux-os-files-are-generated
+    - name: linux-os-files-are-build-output
       input: { sql: v_file_kind_rule }
-      expect: what Linux writes beside a project's files is generated, so not tracked
-# What Linux writes beside a project's own files: generated, so not tracked.
+      expect: what Linux writes beside a project's files is build output, so not tracked
+# What Linux writes beside a project's own files: build output, so not tracked.
 file_kinds:
-  - { id: linux-desktop-files, kind: generated, label: Desktop and editor files, globs: ['**/.directory', '**/*~', '**/.nfs*', '**/.Trash-*/**'] }
+  - { id: linux-desktop-files, kind: build-output, label: Desktop and editor files, globs: ['**/.directory', '**/*~', '**/.nfs*', '**/.Trash-*/**'] }

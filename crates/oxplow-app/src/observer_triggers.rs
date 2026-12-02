@@ -909,7 +909,7 @@ mod tests {
             &root,
             oxplow_fs_watch::WorkspaceFilter::for_project(
                 &root,
-                &oxplow_fs_watch::GeneratedGlobs::default(),
+                &oxplow_fs_watch::BuildOutputGlobs::default(),
             ),
         )
         .unwrap();

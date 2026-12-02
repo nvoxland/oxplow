@@ -12,9 +12,9 @@ intent:
     operating system's files.
   origin: null
   examples:
-    - name: macos-os-files-are-generated
+    - name: macos-os-files-are-build-output
       input: { sql: v_file_kind_rule }
-      expect: what macOS writes beside a project's files is generated, so not tracked
-# What macOS writes beside a project's own files: generated, so not tracked.
+      expect: what macOS writes beside a project's files is build output, so not tracked
+# What macOS writes beside a project's own files: build output, so not tracked.
 file_kinds:
-  - { id: macos-finder-files, kind: generated, label: Finder and Spotlight files, globs: ['**/.DS_Store', '**/._*', '.Spotlight-V100/**', '.Trashes/**', '.fseventsd/**'] }
+  - { id: macos-finder-files, kind: build-output, label: Finder and Spotlight files, globs: ['**/.DS_Store', '**/._*', '.Spotlight-V100/**', '.Trashes/**', '.fseventsd/**'] }

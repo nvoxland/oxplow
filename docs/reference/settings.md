@@ -211,24 +211,30 @@ oxplow tracks. A local plan file that git ignores is still tracked, so it gets
 Local History and request attribution like any other file. (Git views, such as
 the Git panel's working changes, still show git's view.)
 
-To stop tracking build output, give it the `generated` kind in
+To stop tracking build output, give it the `build-output` kind in
 `oxplow.files.kinds`:
 
 ```yaml
 # .oxplow/project.yaml
 oxplow.files.kinds:
-  - { kind: generated, glob: "site/**", label: Built docs site }
+  - { kind: build-output, glob: "site/**", label: Built docs site }
 ```
 
 You can also right-click a directory or file in the Directory page →
-**Mark as Generated**. It adds the rule for you (`**/<name>/**` for a
-folder, `**/<name>` for a file), and **Unmark as Generated** removes it.
+**Mark as Build Output**. It adds the rule for you (`**/<name>/**` for a
+folder, `**/<name>` for a file), and **Unmark as Build Output** removes it.
 A marked folder leaves the listing at once.
 
-Oxplow already counts these as generated, with no setup: `generated/`
-folders, `*.generated.*` and `*_generated.*` files, and what each language
-pack that is turned on declares for its tools' output (`node_modules/`,
-Rust's `target/`, Python's caches and virtual environments, and so on). To
+Oxplow already counts these as build output, with no setup: what each
+language pack that is turned on declares for its tools' output
+(`node_modules/`, Rust's `target/`, Python's caches and virtual
+environments, and so on), your OS's clutter files (`.DS_Store`), and what
+your agent harness writes as it runs.
+
+Code a tool wrote that you commit, such as API bindings, is the `generated`
+kind: oxplow tracks it and reads its symbols, but leaves it out of metrics
+and code-quality findings. `generated/` folders, `*.generated.*` and
+`*_generated.*` files count as generated with no setup. To
 override one of these rules, disable the extension or pack that declares it.
 
 Tracked files are the ones fs-watch, snapshot capture, the startup sweep,

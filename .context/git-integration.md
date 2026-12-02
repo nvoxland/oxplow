@@ -114,7 +114,7 @@ it has one rule: every file of the project is tracked except
   (extension sources, personal or shared) and the folders extensions declare
   watched (oxwiki's); a file directly in `.oxplow/` is out unless
   `.oxplow/.gitignore` un-ignores it with `!` (`project.yaml`);
-- files of the `generated` file kind (below).
+- files of the `build-output` file kind (below).
 
 **`.gitignore` does not count.** Not the root one, nested ones,
 `.git/info/exclude` or git's global excludes: a `.gitignore` says what git
@@ -124,15 +124,23 @@ own policy file. Snapshots, the watch, a stream's tree, the Files page, script
 `tree.read` and the diffs between snapshots all use this one rule; there is no
 second "git's view" variant of the filter.
 
-**`generated` means "not tracked".** Its globs are the `v_file_kind_rule`
-rows of kind `generated`: foundation's (`**/generated/**`, `**/*.generated.*`,
-`**/*_generated.*`), each enabled extension's `file_kinds:` (a language pack
-declares its tools' output there, and it applies only while the pack is on),
-and the project's own `oxplow.files.kinds` setting.
+**`build-output` means "not tracked".** Its globs are the `v_file_kind_rule`
+rows of kind `build-output`: foundation's (the agent harnesses' runtime
+state), each enabled extension's `file_kinds:` (a language pack declares its
+tools' output there, an OS pack the OS's clutter; each applies only while the
+pack is on), and the project's own `oxplow.files.kinds` setting.
 `language_set::refresh_file_kinds` reads them after either is restated and
-gives them to the filter: the project's one `oxplow_fs_watch::GeneratedGlobs`
-handle (`Services::generated`), which every filter it builds holds, so a change
-reaches them all (another throwaway oxplow in the same process has its own).
+gives them to the filter: the project's one `oxplow_fs_watch::BuildOutputGlobs`
+handle (`Services::build_output`), which every filter it builds holds, so a
+change reaches them all (another throwaway oxplow in the same process has its
+own).
+
+**`generated` is tracked.** Code a tool wrote that the project keeps (the
+tauri-specta bindings, protobuf or OpenAPI output, foundation's
+`**/generated/**`, `**/*.generated.*`, `**/*_generated.*`) is snapshotted,
+parsed and resolved like any file; it is only left out of the language set's
+corpus (metrics, findings, duplicates; `Languages::is_excluded`). A wrong
+guess by name costs nothing but a metric, which is why foundation may guess.
 A folder is pruned only when a glob names everything in it (`out/**`, not
 `out/*`).
 
@@ -182,7 +190,7 @@ read when a path is judged and kept until the watch notes an edit
 next is judged by the new rules, and the edit also asks for a rescan of the
 root. A filter costs what is judged, not the size of the tree. Each stream has
 its own filter, rooted at its own worktree; its capture and its watch hold the
-same one. A change to the `generated` globs reaches every stream's watch
+same one. A change to the `build-output` globs reaches every stream's watch
 (`FsWatcher::refilter`, which rescans the root: what is now out is recorded
 as gone, what is back as new).
 
@@ -323,8 +331,8 @@ direct write, a person's edit — into the knowledge model's rows. See
 to `.oxplow/project.yaml` or the personal file calls
 `Services::reload_config_from_disk`, which re-runs `load_project_config`, swaps
 the in-memory `Arc<RwLock<OxplowConfig>>`, restates the file kinds
-(`refresh_file_kinds`, so a `generated` rule in `oxplow.files.kinds` reaches the
-stream filters, as `oxplow.file.mark_generated` does), and emits
+(`refresh_file_kinds`, so a `build-output` rule in `oxplow.files.kinds` reaches the
+stream filters, as `oxplow.file.mark_build_output` does), and emits
 `OxplowEvent::ConfigChanged`. Exists because config is otherwise read only once
 at boot — without it, an out-of-band edit (notably the agent running
 `/oxplow:configure`, which writes a `testing:` block and report collectors)

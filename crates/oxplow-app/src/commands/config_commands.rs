@@ -1,4 +1,4 @@
-//! The domain settings actions (mark a file generated, choose a provider or
+//! The domain settings actions (mark a file build output, choose a provider or
 //! a replacement). Each writes registered keys through the one settings
 //! write that `config.*` uses.
 
@@ -44,15 +44,15 @@ pub struct NoInput {}
 
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct MarkGeneratedInput {
-    /// What is generated, as a repo-relative glob (`site/out/**`,
+pub struct MarkBuildOutputInput {
+    /// What is build output, as a repo-relative glob (`site/out/**`,
     /// `**/dist/**`, `**/*.min.js`): `*` stays in a folder, `**` crosses
     /// folders.
     pub glob: String,
-    /// Mark it generated (the default: not tracked, so out of snapshots,
+    /// Mark it build output (the default: not tracked, so out of snapshots,
     /// trees and the change views), or, `false`, take the mark off.
     #[serde(default = "mark")]
-    pub generated: bool,
+    pub build_output: bool,
 }
 
 fn mark() -> bool {
@@ -167,20 +167,20 @@ pub(super) fn settings_handler(
 /// The four `config.*` commands over `target`.
 pub fn ops(target: ConfigTarget) -> Vec<Op> {
     let target_for_settings = target.clone();
-    let mark_generated = {
+    let mark_build_output = {
         let t = target.clone();
         Op::new(
             "config.write",
-            "mark_generated",
-            schema::<MarkGeneratedInput>(),
+            "mark_build_output",
+            schema::<MarkBuildOutputInput>(),
             true,
             settings_handler(move |actor, input| {
-                let input: MarkGeneratedInput = parse(input)?;
+                let input: MarkBuildOutputInput = parse(input)?;
                 let glob = input.glob.trim().trim_start_matches('/').to_string();
                 if glob.is_empty() {
                     return Err(CommandError::Invalid {
                         field: Some("/glob".into()),
-                        message: "name what is generated".into(),
+                        message: "name what is build output".into(),
                     });
                 }
                 let key = oxplow_config::core_settings::keys::FILES_KINDS;
@@ -206,11 +206,11 @@ pub fn ops(target: ConfigTarget) -> Vec<Op> {
                         message: error.to_string(),
                     })?
                     .unwrap_or_default();
-                let at = kinds
-                    .iter()
-                    .position(|rule| rule["kind"] == "generated" && rule["glob"] == glob.as_str());
-                match (input.generated, at) {
-                    (true, None) => kinds.push(json!({ "kind": "generated", "glob": glob })),
+                let at = kinds.iter().position(|rule| {
+                    rule["kind"] == "build-output" && rule["glob"] == glob.as_str()
+                });
+                match (input.build_output, at) {
+                    (true, None) => kinds.push(json!({ "kind": "build-output", "glob": glob })),
                     (false, Some(i)) => {
                         kinds.remove(i);
                     }
@@ -317,7 +317,7 @@ pub fn ops(target: ConfigTarget) -> Vec<Op> {
         )
     };
     let mut ops = super::settings_commands::ops(target_for_settings);
-    ops.extend([mark_generated, choose_provider, choose_replacement]);
+    ops.extend([mark_build_output, choose_provider, choose_replacement]);
     ops
 }
 
@@ -605,7 +605,7 @@ mod tests {
         let first = bus
             .run(
                 &Actor::Human,
-                "oxplow.file.mark_generated",
+                "oxplow.file.mark_build_output",
                 mark.clone(),
                 false,
             )
@@ -613,7 +613,7 @@ mod tests {
             .unwrap();
         assert_eq!(first.result["level"], "project");
         let again = bus
-            .run(&Actor::Human, "oxplow.file.mark_generated", mark, false)
+            .run(&Actor::Human, "oxplow.file.mark_build_output", mark, false)
             .await
             .unwrap();
         assert_eq!(again.result["changed"], false);
@@ -755,12 +755,12 @@ mod tests {
         );
     }
 
-    /// Mark as Generated writes the level whose `oxplow.files.kinds` is in
+    /// Mark as Build Output writes the level whose `oxplow.files.kinds` is in
     /// effect: the project's (inherited rules copied there), or the local
     /// one when it sets the key, which would otherwise hide the mark.
     /// Unmarking takes only that rule off; other levels are untouched.
     #[tokio::test(flavor = "multi_thread")]
-    async fn generated_actions_change_the_effective_file_kinds() {
+    async fn build_output_actions_change_the_effective_file_kinds() {
         let (_dir, target, bus) = setup();
         let store = target.settings().unwrap();
         let key = "oxplow.files.kinds";
@@ -776,8 +776,8 @@ mod tests {
             async move {
                 bus.run(
                     &Actor::Human,
-                    "oxplow.file.mark_generated",
-                    json!({"glob": glob, "generated": on}),
+                    "oxplow.file.mark_build_output",
+                    json!({"glob": glob, "build_output": on}),
                     false,
                 )
                 .await
@@ -792,7 +792,7 @@ mod tests {
         assert_eq!(
             at(Level::Project),
             Some(
-                json!([{"kind": "ci", "glob": "ci/**"}, {"kind": "generated", "glob": "dist/**"}])
+                json!([{"kind": "ci", "glob": "ci/**"}, {"kind": "build-output", "glob": "dist/**"}])
             )
         );
         mark("dist/**", false).await;
@@ -804,7 +804,7 @@ mod tests {
         store
             .set(
                 key,
-                json!([{"kind": "generated", "glob": "private/**"}]),
+                json!([{"kind": "build-output", "glob": "private/**"}]),
                 Level::Local,
             )
             .unwrap();
@@ -813,7 +813,7 @@ mod tests {
         assert_eq!(
             at(Level::Local),
             Some(
-                json!([{"kind": "generated", "glob": "private/**"}, {"kind": "generated", "glob": "out/**"}])
+                json!([{"kind": "build-output", "glob": "private/**"}, {"kind": "build-output", "glob": "out/**"}])
             ),
             "the local level is in effect"
         );
@@ -830,7 +830,7 @@ mod tests {
             oxplow_domain::run::RunContext::core(Actor::Human, oxplow_domain::run::Mode::External);
         let op = ops(target)
             .into_iter()
-            .find(|op| op.name == "mark_generated")
+            .find(|op| op.name == "mark_build_output")
             .unwrap();
         let Handler::External(handler) = op.handler else {
             panic!("settings writes must run outside the database transaction")

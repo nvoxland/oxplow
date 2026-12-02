@@ -1,0 +1,27 @@
+# What an agent harness writes in a project as it runs (Claude Code's
+# worktrees, mailbox, checkpoints; opencode's installed packages) is
+# build output, so not tracked; its config (commands, skills) is the project's.
+when:
+  sql: |
+    SELECT p.path, EXISTS (SELECT 1 FROM v_file_kind_rule r
+                            WHERE r.extension = 'oxplow-foundation' AND r.kind = 'build-output'
+                              AND glob_match(r.glob, p.path)) AS build_output
+      FROM (SELECT '.claude/worktrees/x/src/a.rs' AS path
+            UNION ALL SELECT '.claude/mailbox/m.json'
+            UNION ALL SELECT '.claude/scheduled_tasks.json'
+            UNION ALL SELECT 'sub/.claude/checkpoints/c'
+            UNION ALL SELECT '.opencode/node_modules/x/index.js'
+            UNION ALL SELECT '.claude/commands/review.md'
+            UNION ALL SELECT '.claude/settings.local.json'
+            UNION ALL SELECT '.opencode/package.json') p
+     ORDER BY p.path
+expect:
+  rows:
+    - { path: .claude/commands/review.md, build_output: 0 }
+    - { path: .claude/mailbox/m.json, build_output: 1 }
+    - { path: .claude/scheduled_tasks.json, build_output: 1 }
+    - { path: .claude/settings.local.json, build_output: 0 }
+    - { path: .claude/worktrees/x/src/a.rs, build_output: 1 }
+    - { path: .opencode/node_modules/x/index.js, build_output: 1 }
+    - { path: .opencode/package.json, build_output: 0 }
+    - { path: sub/.claude/checkpoints/c, build_output: 1 }

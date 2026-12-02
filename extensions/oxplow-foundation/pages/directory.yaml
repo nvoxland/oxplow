@@ -99,17 +99,17 @@ loaders:
              (:is_local AND f.status = 'untracked') AS is_untracked,
              CASE WHEN f.is_dir THEN f.path || '/' ELSE rtrim(f.path, replace(f.path, '/', '')) END || 'new-file.txt' AS new_file_path,
              CASE WHEN f.is_dir THEN f.path || '/' ELSE rtrim(f.path, replace(f.path, '/', '')) END || 'new-folder' AS new_folder_path,
-             f.generated_glob,
+             f.build_output_glob,
              (:is_local AND NOT EXISTS (SELECT 1 FROM v_file_kind_rule k
-                     WHERE k.extension = 'project-settings' AND k.kind = 'generated' AND k.glob = f.generated_glob)) AS can_mark
+                     WHERE k.extension = 'project-settings' AND k.kind = 'build-output' AND k.glob = f.build_output_glob)) AS can_mark
       FROM (SELECT f.*,
-                   -- Every file or folder of this name, as Mark as Generated writes
+                   -- Every file or folder of this name, as Mark as Build Output writes
                    -- it: the name's glob characters matched as themselves.
                    '**/' || replace(replace(replace(replace(replace(replace(replace(replace(
                        substr(f.path, length(rtrim(f.path, replace(f.path, '/', ''))) + 1),
                        '[', char(1)), ']', char(2)), char(1), '[[]'), char(2), '[]]'),
                        '*', '[*]'), '?', '[?]'), '{', '[{]'), '}', '[}]')
-                     || CASE WHEN f.is_dir THEN '/**' ELSE '' END AS generated_glob
+                     || CASE WHEN f.is_dir THEN '/**' ELSE '' END AS build_output_glob
               FROM files f) f
       ORDER BY f.is_dir DESC, f.path
     params:
@@ -119,14 +119,14 @@ loaders:
         from: row.eff_compare
       is_local:
         from: row.is_local
-  # The folder above it (none at the top of the filesystem).
-  # What the project marks generated: not tracked, so in no listing above;
-  # unmarked from here.
-  generated:
+  # What the project marks build output: not tracked, so in no listing
+  # above; unmarked from here.
+  build_output:
     sql: |
       SELECT glob, label FROM v_file_kind_rule
-       WHERE extension = 'project-settings' AND kind = 'generated'
+       WHERE extension = 'project-settings' AND kind = 'build-output'
        ORDER BY glob
+  # The folder above it (none at the top of the filesystem).
   parent_folder:
     sql: |
       SELECT CASE WHEN :path LIKE '%/%' THEN rtrim(rtrim(:path, replace(:path, '/', '')), '/') ELSE '' END AS title,
@@ -221,16 +221,16 @@ view:
       input:
         stream: str{{param.stream_id}}
         paths: '{{row.paths_json|json}}'
-    - id: mark-generated
-      label: Mark as Generated
-      command: oxplow.file.mark_generated
+    - id: mark-build-output
+      label: Mark as Build Output
+      command: oxplow.file.mark_build_output
       row: true
       when: can_mark
       input:
-        glob: '{{row.generated_glob}}'
-  - id: generated
-    title: Marked generated
-    from: generated
+        glob: '{{row.build_output_glob}}'
+  - id: build-output
+    title: Build output
+    from: build_output
     viz: table
     fold: true
     columns:
@@ -238,14 +238,14 @@ view:
       label: Not tracked
     - key: label
       label: What it is
-    empty: This project marks nothing generated.
+    empty: This project marks nothing as build output.
     actions:
-    - id: unmark-generated
-      label: Unmark as Generated
-      command: oxplow.file.mark_generated
+    - id: unmark-build-output
+      label: Unmark as Build Output
+      command: oxplow.file.mark_build_output
       row: true
       input:
         glob: '{{row.glob}}'
-        generated: false
+        build_output: false
 see_also:
   - { from: parent_folder }

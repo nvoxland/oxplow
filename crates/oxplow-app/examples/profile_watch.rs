@@ -403,7 +403,7 @@ async fn main() {
 
     // What the generated tree's `.gitignore` keeps out of git is generated
     // here too, as a language pack's file kinds would say.
-    let globs = oxplow_fs_watch::GeneratedGlobs::default();
+    let globs = oxplow_fs_watch::BuildOutputGlobs::default();
     globs.set([
         "**/node_modules/**".to_string(),
         "**/target/**".to_string(),

@@ -4589,7 +4589,7 @@ mod tests {
                     snapshot_store: snapshots.clone(),
                     blobs: blobs.clone(),
                     max_file_bytes: 1_000_000,
-                    generated: Default::default(),
+                    build_output: Default::default(),
                 },
             );
             captures.insert_for_test(stream.id, capture.clone());

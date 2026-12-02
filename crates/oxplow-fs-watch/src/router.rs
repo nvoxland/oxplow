@@ -363,8 +363,8 @@ mod tests {
     /// it is a [`Registration::PerDirectory`] watch that has covered the tree.
     struct Rig {
         dir: TempDir,
-        /// The project's `generated` globs, which the rig's filter judges by.
-        generated: crate::GeneratedGlobs,
+        /// The project's `build-output` globs, which the rig's filter judges by.
+        build_output: crate::BuildOutputGlobs,
         router: Router,
         follower: Follower,
         messages: mpsc::Receiver<FollowMsg>,
@@ -375,11 +375,11 @@ mod tests {
 
     impl Rig {
         fn build(prepare: impl FnOnce(&Path), per_directory: bool, limit: Option<usize>) -> Self {
-            Self::build_generated(&[], prepare, per_directory, limit)
+            Self::build_with_output(&[], prepare, per_directory, limit)
         }
 
-        /// [`Self::build`] with the project's `generated` globs.
-        fn build_generated(
+        /// [`Self::build`] with the project's `build-output` globs.
+        fn build_with_output(
             globs: &[&str],
             prepare: impl FnOnce(&Path),
             per_directory: bool,
@@ -388,14 +388,14 @@ mod tests {
             let dir = tempdir().unwrap();
             let root = dir.path().to_path_buf();
             prepare(&root);
-            let generated = crate::GeneratedGlobs::default();
-            generated.set(globs.iter().map(|g| g.to_string()));
-            let filter = WorkspaceFilter::for_project(&root, &generated);
+            let build_output = crate::BuildOutputGlobs::default();
+            build_output.set(globs.iter().map(|g| g.to_string()));
+            let filter = WorkspaceFilter::for_project(&root, &build_output);
             let events = Subscribers::new(vec![root.clone()], vec![root.clone()]);
             let heard = events.subscribe(None);
             let (follower_tx, messages) = mpsc::channel();
             let mut rig = Self {
-                generated,
+                build_output,
                 router: Router {
                     events: events.clone(),
                     route: Some(Route {
@@ -506,7 +506,7 @@ mod tests {
     /// depth: what it costs follows what is kept.
     #[test]
     fn per_directory_watches_only_what_the_filter_keeps_at_any_depth() {
-        let rig = Rig::build_generated(
+        let rig = Rig::build_with_output(
             &["**/node_modules/**", "target/**"],
             |root| {
                 write(root, "src/deep/a.rs", "");
@@ -570,7 +570,7 @@ mod tests {
     /// A directory the filter drops stays unwatched when it appears.
     #[test]
     fn an_ignored_directory_that_appears_is_not_followed() {
-        let mut rig = Rig::build_generated(&["build/**"], |_| {}, true, None);
+        let mut rig = Rig::build_with_output(&["build/**"], |_| {}, true, None);
         rig.forget_registered();
         write(rig.root(), "build/out.js", "x");
         rig.event(EventKind::Create(CreateKind::Folder), "build");
@@ -614,7 +614,7 @@ mod tests {
     /// subscriber. What isn't ignored gets through, after the burst.
     #[test]
     fn a_burst_under_an_ignored_folder_never_reaches_a_subscriber() {
-        let mut rig = Rig::build_generated(
+        let mut rig = Rig::build_with_output(
             &["**/target/**"],
             |root| {
                 std::fs::create_dir_all(root.join(".claude/worktrees/x/target")).unwrap();
@@ -665,11 +665,11 @@ mod tests {
         assert_eq!(rig.heard(), [".oxplow/notes.md"]);
     }
 
-    /// With one watch per directory, a change of the generated kinds moves
+    /// With one watch per directory, a change of the build-output kinds moves
     /// them (the watch's refilter).
     #[test]
     fn a_generated_change_moves_per_directory_watches() {
-        let mut rig = Rig::build_generated(
+        let mut rig = Rig::build_with_output(
             &["built/**"],
             |root| {
                 write(root, "built/deep/out.js", "x");
@@ -681,14 +681,14 @@ mod tests {
         assert_eq!(rig.watched(), ["", "src"]);
         rig.forget_registered();
 
-        rig.generated.set(Vec::<String>::new());
+        rig.build_output.set(Vec::<String>::new());
         let root = rig.root().to_path_buf();
         rig.follower
             .handle(FollowMsg::Refilter(root.clone()), &rig.registrar);
         assert_eq!(rig.watched(), ["built", "built/deep"]);
         rig.forget_registered();
 
-        rig.generated.set(["src/**".to_string()]);
+        rig.build_output.set(["src/**".to_string()]);
         rig.follower
             .handle(FollowMsg::Refilter(root), &rig.registrar);
         assert_eq!(
@@ -778,7 +778,7 @@ mod tests {
     /// no one.
     #[test]
     fn dropped_events_under_an_ignored_folder_are_no_ones() {
-        let mut rig = Rig::build_generated(&["target/**"], |_| {}, false, None);
+        let mut rig = Rig::build_with_output(&["target/**"], |_| {}, false, None);
         let target = rig.root().join("target/deep");
         rig.router.handle(Ok(dropped_events(Some(&target))));
         rig.heard();

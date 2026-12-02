@@ -177,7 +177,7 @@ pub async fn refresh_file_kinds(svc: &crate::Services) {
         .read(|c| {
             let mut st = c
                 .prepare(
-                    "SELECT kind, glob FROM v_file_kind_rule WHERE kind IN ('generated', 'vendored', 'lockfile') ORDER BY glob",
+                    "SELECT kind, glob FROM v_file_kind_rule WHERE kind IN ('build-output', 'generated', 'vendored', 'lockfile') ORDER BY glob",
                 )
                 .map_err(oxplow_db::map_sql_err)?;
             let rows = st
@@ -193,11 +193,11 @@ pub async fn refresh_file_kinds(svc: &crate::Services) {
             return;
         }
     };
-    let generated = rows
+    let build_output = rows
         .iter()
-        .filter(|(kind, _)| kind == "generated")
+        .filter(|(kind, _)| kind == "build-output")
         .map(|(_, glob)| glob.clone());
-    if svc.generated.set(generated) {
+    if svc.build_output.set(build_output) {
         svc.snapshot_captures.refilter();
     }
     svc.languages
