@@ -48,7 +48,12 @@ The `oxplow-foundation` and `oxplow-bundled` extensions, the review packet, and 
   `.Trashes`, `.fseventsd`), `oxplow-linux` (`.directory`, `*~`, `.nfs*`,
   `.Trash-*`) and `oxplow-windows` (`Thumbs.db`, `desktop.ini`,
   `$RECYCLE.BIN`); each has a README and a fixture, and room to grow with
-  OS-specific behaviour.  All are in `BUNDLED` and `build.rs`'s list; one that is off is turned on
+  OS-specific behaviour. Foundation, which holds the agent harnesses, marks
+  what each writes in a project as it runs `generated` (`claude-code-runtime`:
+  `.claude/` worktrees, checkpoints, mailbox, scheduled tasks and the like;
+  `opencode-installed-packages`: `.opencode/node_modules`), never its config
+  (commands, skills, settings); Codex writes no such state in a project. All
+  are in `BUNDLED` and `build.rs`'s list; one that is off is turned on
   with its `oxplow.extensions.<name>.enabled` scalar. oxtask and oxwiki have
   `requires: [oxplow-bundled]`; a language pack requires nothing. `requires:` is by extension name, so it
   crosses namespaces (`oxtask` and `oxwiki` are not in `oxplow`'s). With

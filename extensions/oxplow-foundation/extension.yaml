@@ -20,6 +20,10 @@ file_kinds:
   - { kind: ci, label: CI, globs: ['.github/workflows/**', '.gitlab-ci.yml', '.circleci/**', 'azure-pipelines.yml', 'Jenkinsfile'] }
   - { kind: generated, label: Generated, globs: ['**/generated/**', '**/*.generated.*', '**/*_generated.*'] }
   - { kind: vendored, label: Vendored, globs: ['vendor/**', 'third_party/**', '**/node_modules/**'] }
+  # What each agent harness writes in a project as it runs, not its config
+  # (commands, skills, settings stay the project's): generated, so not tracked.
+  - { id: claude-code-runtime, kind: generated, label: Claude Code runtime state, globs: ['**/.claude/worktrees/**', '**/.claude/checkpoints/**', '**/.claude/mailbox/**', '**/.claude/routines/.state/**', '**/.claude/scheduled_tasks.*', '**/.claude/agent-registry.json', '**/.claude/agent-memory-local', '**/.claude/agent-memory-local/**', '**/.claude/first-run', '**/.claude/assistant-daemon-state.json'] }
+  - { id: opencode-installed-packages, kind: generated, label: opencode's installed packages, globs: ['**/.opencode/node_modules/**'] }
   - { kind: migration, label: Migration, globs: ['**/migrations/**'] }
   - { kind: sensitive, label: Sensitive, globs: ['**/auth/**', '**/*secret*', '**/*credential*', '**/crypto/**', '**/.env*'] }
 # What makes a test, anywhere (the language packs add their own conventions).
