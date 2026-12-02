@@ -4,9 +4,11 @@
 //! [`Revision`]. Diff views, change analysis and the code-quality scans
 //! read through here, so none of them knows where the bytes live.
 //!
-//! Every tree honours the workspace filter (the `generated` file kinds and
-//! `.gitignore`), on every side of a diff: a path filtered on one side
-//! only would show as deleted.
+//! Every tree honours the workspace filter (`.git`, oxplow's `.oxplow`
+//! state, and the `generated` file kinds; `.gitignore` decides nothing), on
+//! every side of a diff: a path filtered on one side only would show as
+//! deleted. Git's own view (what it ignores) is applied only on git pages
+//! (`in_vcs_view`).
 //!
 //! **Identity spaces.** A snapshot compares by content hash (xxh3); VCS
 //! trees and the working tree compare by the VCS's object ids. A diff of

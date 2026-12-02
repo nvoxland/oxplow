@@ -286,7 +286,11 @@ and address (`SnapshotFiles::read_bytes`; the working tree when snapshots
 keep no contents, "Track changes only" — and only when those bytes still
 hash to the row's, else the file counts as failed and its next snapshot
 has it) and parses it in `spawn_blocking`. Then it prunes the versions of
-the snapshot's paths that no live tree names. Between a file's snapshot
+the snapshot's paths that no live tree names. A stream's HEAD moving
+(`stream.head_tree_changed`) parses what its new HEAD files have no
+version for and prunes the whole index. A collect holds the backfill's
+lock, so it never stores a version under a language set a backfill
+already replaced. Between a file's snapshot
 and its parse the stream shows no symbols for it. There is no server and
 no budget.
 

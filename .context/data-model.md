@@ -1307,8 +1307,9 @@ per-stream read seeks (`symbol_store` test `the_per_stream_reads_seek`;
 the crate-root lookup names `recorded_file_by_name`, since without
 statistics SQLite would walk the stream's key in path order). Old versions
 go when no live tree names them (`prune`): after each snapshot's
-collection for its changed paths, on `stream.archived`, and after a
-backfill — there is no periodic sweep. `symbol_capture` has one row per
+collection for its changed paths, after each `stream.head_tree_changed`
+(the whole index), on `stream.archived`, and after a backfill — there is no
+periodic sweep. `symbol_capture` has one row per
 snapshot handled: `files_collected` and `files_failed` (content
 unreadable, or a working-tree read that no longer hashes to the
 snapshot's). V98 dropped `symbol`, `code_relation` and
