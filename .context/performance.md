@@ -1848,3 +1848,12 @@ rows (3 streams), replicated in memory (scripts kept locally):
   `recorded_file` holds both parts in one row. Resolving every relation of
   one stream at 51k files took 3–7 s in either design: the crate-root
   lookup by name.
+- **Crate roots once per suffix** (2026-12-02, this repository's live rows
+  grown to 51k files and 201k references in one stream, no statistics as in
+  the app). Each import of a crate looked up its root by file name
+  (`lib.rs`: ~500 files at 51k) and compared every one's path ending: about
+  46M comparisons, 7.75 s for one stream's `v_code_relation`. The root
+  depends only on the stream and the ending, a few dozen pairs: the dataset
+  finds them once (`root`, the distinct endings through `code_ref_by_suffix`,
+  V105) and joins. 0.71 s warm at 51k, 0.09 s at this repository's size
+  (was 0.15), the same rows (an `EXCEPT` both ways on the live copy).

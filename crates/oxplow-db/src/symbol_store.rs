@@ -778,17 +778,21 @@ mod tests {
         ] {
             let plan = plan_of(sql).await;
             let text = plan.join("\n");
+            // The crate roots (`root`, per distinct suffix: `s`) are a few
+            // dozen rows whatever the tree's size: scanned and indexed as such.
+            let small = |l: &str| l == "SCAN s" || l.contains(" rt ");
             let scans: Vec<&String> = plan
                 .iter()
                 .filter(|l| {
                     l.starts_with("SCAN")
                         && !l.contains("VIRTUAL TABLE")
                         && !l.starts_with("SCAN (subquery")
+                        && !small(l)
                 })
                 .collect();
             assert!(scans.is_empty(), "{sql} scans:\n{text}");
             assert!(
-                !text.contains("AUTOMATIC"),
+                !plan.iter().any(|l| l.contains("AUTOMATIC") && !small(l)),
                 "{sql} builds an index:\n{text}"
             );
             assert!(
@@ -798,6 +802,10 @@ mod tests {
             if sql.contains("v_code_relation") {
                 let index = "recorded_file_by_name (stream_id=? AND name=?)";
                 assert!(text.contains(index), "{sql} without {index}:\n{text}");
+                // A crate root is found once per stream and suffix, not once
+                // per import (an import of `lib.rs` matched every `lib.rs`).
+                assert!(text.contains("MATERIALIZE root"), "{sql}:\n{text}");
+                assert!(text.contains("code_ref_by_suffix"), "{sql}:\n{text}");
             }
         }
         let plan = plan_of("SELECT * FROM v_function WHERE stream_id = 1").await;
