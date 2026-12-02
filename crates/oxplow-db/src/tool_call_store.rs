@@ -554,4 +554,58 @@ mod tests {
             ]
         );
     }
+
+    /// Logging a take reads its files once per turn that could claim them,
+    /// never the stream's turns once per file: a take of 2,000 files on a
+    /// stream with 500 long-ended turns finds no turn and costs next to
+    /// nothing. (Turn-major, a startup take of 45k deletions on a worktree
+    /// held the write lock for 150 s.)
+    #[test]
+    fn logging_a_take_with_no_turn_to_claim_it_skips_its_files() {
+        let db = Database::in_memory();
+        let mut conn = db.conn().unwrap();
+        let mut seed = String::from(
+            "INSERT INTO streams (id, kind, title, branch, branch_ref, branch_source, worktree_path, created_at, updated_at)
+               VALUES (1, 'primary', 'a', 'main', 'r', 'r', '/r', '2026-01-01', '2026-01-01');
+             INSERT INTO threads (id, stream_id, title, created_at, updated_at)
+               VALUES (1, 1, 'one', '2026-01-01', '2026-01-01');
+             INSERT INTO snapshot (id, stream_id, created_at) VALUES (1, 1, '2026-06-01T00:00:00.000000Z');",
+        );
+        for t in 1..=500 {
+            seed += &format!(
+                "INSERT INTO agent_turn (id, thread_id, prompt, started_at, ended_at)
+                   VALUES ({t}, 1, 'go', '2026-01-02T00:00:00.000000Z', '2026-01-02T00:01:00.000000Z');"
+            );
+        }
+        for f in 0..2000 {
+            seed += &format!(
+                "INSERT INTO file_snapshot (stream_id, path, captured_at, snapshot_id, storage)
+                   VALUES (1, 'f{f}.rs', '2026-06-01T00:00:00.000000Z', 1, 'deleted');"
+            );
+        }
+        conn.execute_batch(&seed).unwrap();
+        let steps = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let counted = steps.clone();
+        conn.progress_handler(
+            100,
+            Some(move || {
+                counted.fetch_add(100, std::sync::atomic::Ordering::Relaxed);
+                false
+            }),
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO snapshot_op (stream_id, snapshot_id, trigger, at, elapsed_ms, file_count)
+               VALUES (1, 1, 'startup', '2026-06-01T00:00:00.000000Z', 0, 2000)",
+            [],
+        )
+        .unwrap();
+        conn.progress_handler(0, None::<fn() -> bool>).unwrap();
+        let turn_files: i64 = conn
+            .query_row("SELECT count(*) FROM turn_file", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(turn_files, 0);
+        let steps = steps.load(std::sync::atomic::Ordering::Relaxed);
+        assert!(steps < 50_000, "{steps} VM steps to log the take");
+    }
 }

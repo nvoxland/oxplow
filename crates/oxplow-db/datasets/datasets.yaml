@@ -398,7 +398,7 @@ datasets:
     - { not_null: base }
     - { not_null: head }
 - name: capture
-  version: 2
+  version: 3
   description: "Captures: one scan or run that produced facts, with its when/where/who context."
   fields:
     - { name: "id", type: "INTEGER", doc: "Capture id." }
@@ -411,7 +411,7 @@ datasets:
     - { name: "source", type: "TEXT", doc: "Source identifier." }
     - { name: "snapshot_id", type: "INTEGER", doc: "Snapshot it was taken against, if any." }
     - { name: "branch", type: "TEXT", doc: "Git branch at capture." }
-    - { name: "closest_vcs_rev", type: "TEXT", doc: "The VCS revision (a git sha) the capture's tree was at or nearest to." }
+    - { name: "closest_vcs_rev", type: "TEXT", doc: "The git commit HEAD was at when it was captured: the same moment, not the same contents (the snapshot can hold files git doesn't, such as ignored ones)." }
     - { name: "captured_at", type: "TEXT", doc: "RFC 3339 timestamp." }
     - { name: "ended_at", type: "TEXT", doc: "When the capture finished." }
     - { name: "scan_kind", type: "TEXT", doc: "`delta` or `full`." }
@@ -1288,7 +1288,7 @@ datasets:
     - { not_null: id }
     - { unique: id }
 - name: snapshot_file
-  version: 3
+  version: 4
   description: "Every captured version of a file. A snapshot records only the files that changed since the stream's previous one, so a file's history is its rows by `captured_at`, and what a snapshot changed is its rows."
   fields:
     - { name: "id", type: "INTEGER", doc: "The captured file's id (a `file_snapshot` id, as `get_file_snapshot` takes)." }
@@ -1306,9 +1306,9 @@ datasets:
     - { not_null: id }
     - { unique: id }
     - { not_null: path }
-- name: tree_file
-  version: 2
-  description: "Each stream's current files: one row per file in its worktree as oxplow knows it, with the identity of its bytes. A file the stream's snapshots recorded is as they last recorded it (`origin = 'snapshot'`); every other file is as the stream's HEAD commit has it (`origin = 'head'`): a worktree's takes record only what changed in it. What a fact about current code (definitions, relations) joins to by (`path`, `content_hash`): equal hashes are equal bytes in any stream. For the files on disk now, with folders and change status, read `v_file`; for every version a file had, `v_snapshot_file`. (v2: the HEAD layer, `origin`, `oid`.)"
+- name: recorded_file
+  version: 1
+  description: "Each stream's files as oxplow last recorded them (they can trail the disk by a take's settle time; `v_file` is the disk now): one row per file, with the identity of its bytes. A file the stream's snapshots recorded is as they last recorded it (`origin = 'snapshot'`); every other file is as the stream's HEAD commit has it (`origin = 'head'`): a worktree's takes record only what changed in it. What a fact about current code (definitions, relations) joins to by (`path`, `content_hash`): equal hashes are equal bytes in any stream. For the files on disk now, with folders and change status, read `v_file`; for every version a file had, `v_snapshot_file`. (v2: the HEAD layer, `origin`, `oid`.)"
   fields:
     - { name: "stream_id", type: "INTEGER", doc: "The stream whose worktree it is in (v_stream.id)." }
     - { name: "path", type: "TEXT", doc: "Repo-relative file path." }
@@ -1322,7 +1322,7 @@ datasets:
     - { name: "file_snapshot_id", type: "INTEGER", doc: "Its row in the snapshot log (v_snapshot_file.id); NULL for a `head` file." }
   tests:
     - { not_null: path }
-    - { sql: "SELECT 1 FROM v_tree_file GROUP BY stream_id, path HAVING count(*) > 1" }
+    - { sql: "SELECT 1 FROM v_recorded_file GROUP BY stream_id, path HAVING count(*) > 1" }
 - name: snapshot_op
   version: 7
   description: "The snapshot operation log: one row per take that captured files (why it ran, what it is anchored to, the snapshot it left the worktree at and its parent). A request that found nothing waiting logs no row: it answers the stream's current snapshot, which is the newest row's. (A snapshot provider's mark is the exception: it logs a row for the state it marked, changed or not.)"
@@ -1382,7 +1382,7 @@ datasets:
     - { unique: uri }
 - name: symbol
   version: 6
-  description: "What each live stream's files define — functions, methods, types, fields, constants, modules — as oxplow's own tree-sitter extraction reads them (every supported language, no language server needed): the stream's whole current tree (`v_tree_file`: what its snapshots recorded, and every other file as its HEAD commit has it), each file read once per version of its content and shared by every stream that has that version. A file edited since its last parse has no rows until it is parsed (moments after its snapshot). `v_symbol_capture` says what each snapshot's collection covered. (v6: a worktree's files it never changed are in, with no snapshot.)"
+  description: "What each live stream's files define — functions, methods, types, fields, constants, modules — as oxplow's own tree-sitter extraction reads them (every supported language, no language server needed): the stream's whole recorded tree (`v_recorded_file`: what its snapshots recorded, and every other file as its HEAD commit has it), each file read once per version of its content and shared by every stream that has that version. A file edited since its last parse has no rows until it is parsed (moments after its snapshot). `v_symbol_capture` says what each snapshot's collection covered. (v6: a worktree's files it never changed are in, with no snapshot.)"
   fields:
     - { name: "uri", type: "TEXT", doc: "`oxplow:oxplow/symbol?path=<path>&symbol=<id>`, the current symbol (no revision; pin one with `@snap:<id>` / `@git:<sha>`). The id is the containers and the name joined by `::` (`Parser::parse`, `<Parser as Display>::fmt`), the parameter types in languages that overload by them (`Parser::parse(String,int)`), and `~n` for the nth same id in a file (`main~2`). Unique per stream." }
     - { name: "snapshot_id", type: "INTEGER", doc: "The snapshot that recorded the file's current version in this stream; NULL for a file as the stream's HEAD commit has it (one it never changed)." }
@@ -1404,8 +1404,8 @@ datasets:
     - { not_null: name }
     - { sql: "SELECT 1 FROM v_symbol GROUP BY stream_id, uri HAVING count(*) > 1" }
 - name: code_relation
-  version: 5
-  description: "Relations between code elements in each live stream's files, read by oxplow's own tree-sitter extraction in the same pass as `v_symbol`, once per version of a file's content: what each file imports, and what each type implements or extends. Targets are resolved when read, against the reading stream's whole current tree (`v_tree_file`: its snapshots' files and its HEAD's) and types, so a target added or removed shows at once. A file the snapshot doesn't keep (generated, ignored) is never a target. A page draws a graph or a walkthrough from these rows, never from edges an agent wrote. (v5: a worktree's files it never changed are in, and are targets.)"
+  version: 6
+  description: "Relations between code elements in each live stream's files, read by oxplow's own tree-sitter extraction in the same pass as `v_symbol`, once per version of a file's content: what each file imports, and what each type implements or extends. Targets are resolved when read, against the reading stream's whole recorded tree (`v_recorded_file`: its snapshots' files and its HEAD's) and types, so a target added or removed shows at once. A file the snapshot doesn't keep (generated, ignored) is never a target. A page draws a graph or a walkthrough from these rows, never from edges an agent wrote. (v5: a worktree's files it never changed are in, and are targets. v6: `target_path` names the recorded tree.)"
   fields:
     - { name: "stream_id", type: "INTEGER", doc: "The stream (v_stream.id)." }
     - { name: "snapshot_id", type: "INTEGER", doc: "The snapshot that recorded the file's current version in this stream; NULL for a file as the stream's HEAD commit has it." }
@@ -1414,7 +1414,7 @@ datasets:
     - { name: "kind", type: "TEXT", doc: "`import` (the file names another module or file it uses), `implements` (a type implements a trait or interface) or `extends` (a class or interface extends another)." }
     - { name: "from_symbol", type: "TEXT", doc: "For an import, the id of the definition it is written inside (`v_symbol.uri`'s `symbol`), NULL at file level (most imports); for implements and extends, the type that implements or extends, as its bare name (no path, no generics), not a symbol id." }
     - { name: "target_name", type: "TEXT", doc: "What it names, as written: an import's module (`std::fs`, `./store`, `foo.bar`)." }
-    - { name: "target_path", type: "TEXT", doc: "The workspace file the target resolves to in this stream's current tree; NULL when it isn't found or is outside the workspace." }
+    - { name: "target_path", type: "TEXT", doc: "The workspace file the target resolves to in this stream's recorded tree; NULL when it isn't found or is outside the workspace." }
     - { name: "target_symbol", type: "TEXT", doc: "For implements and extends, the `v_symbol.uri` of the type the target was found by name as; NULL for an import." }
     - { name: "line", type: "INTEGER", doc: "Where the relation is written, 1-based." }
     - { name: "end_line", type: "INTEGER", doc: "Where it ends, 1-based." }
@@ -1455,7 +1455,7 @@ datasets:
     - { name: "time_ms", type: "", doc: "Its duration, when the report gave one." }
     - { name: "message", type: "", doc: "What a failed case's report said went wrong: its failure message, then its body (the assertion and where it happened). NULL for a case that didn't fail, one whose report said nothing, and a failure past the per-run cap (64 KB of messages per run, 4 KB each, a cut one ending in `…`)." }
 - name: test_run
-  version: 6
+  version: 7
   description: "Every test run oxplow saw (hook-observed or reported by an agent), with its counts."
   fields:
     - { name: "id", type: "INTEGER", doc: "Run id; `oxplow:oxplow/run?id=<id>` is how a run is cited." }
@@ -1471,7 +1471,7 @@ datasets:
     - { name: "provenance", type: "TEXT", doc: "`observed` (oxplow parsed a report) or `asserted` (an agent reported counts)." }
     - { name: "source", type: "TEXT", doc: "What recorded it (`hook`, `mcp`, …)." }
     - { name: "branch", type: "TEXT", doc: "Branch checked out when it ran." }
-    - { name: "closest_vcs_rev", type: "TEXT", doc: "The VCS revision (a git sha) the tested tree was at or nearest to." }
+    - { name: "closest_vcs_rev", type: "TEXT", doc: "The git commit HEAD was at when the tests ran: the same moment, not the same contents (the tested tree can hold files git doesn't)." }
     - { name: "captured_at", type: "TEXT", doc: "When it was recorded (RFC 3339)." }
     - { name: "turn_id", type: "INTEGER", doc: "The agent turn it ran in (v_agent_turn.id), if it ran in one." }
 - name: thread
@@ -1759,7 +1759,7 @@ datasets:
     - { not_null: key }
     - { unique: key }
 - name: page_ref
-  version: 6
+  version: 7
   description: "The cross-reference graph between pages and records: one row per edge `source → target`, each end a URI — a knowledge page naming a file, a commit touching a file or task, a turn naming what its prompt carried. Ask \"what points at X\" with `WHERE target_uri = uri('oxplow/file', 'path', 'src/app.rs')` and \"what does X point at\" with `WHERE source_uri = 'oxplow:oxplow/knowledge?id=intro&store=oxwiki'`. (v2: URIs and their resources in place of refs and kinds.)"
   fields:
     - { name: "source_uri", type: "TEXT", doc: "The page or record the edge starts at (`oxplow:oxplow/knowledge?id=intro&store=oxwiki`, a commit's, a task's)." }
@@ -1769,8 +1769,8 @@ datasets:
     - { name: "ref_type", type: "TEXT", doc: "How the source relates to the target (`touched_file`, `record_mention`: a body naming a record of a shared model, `impact`, `commit_mention`, `prompt_mention`: a turn whose prompt pointed at the target, …)." }
     - { name: "source_extra", type: "TEXT", doc: "Edge-specific extras as JSON (a line anchor, a version pin, a link sub-type), when the writer recorded any." }
     - { name: "local_snapshot_id", type: "INTEGER", doc: "The snapshot the edge was recorded at, when there is one (v_snapshot.id)." }
-    - { name: "closest_vcs_rev", type: "TEXT", doc: "The VCS revision nearest the edge when recorded." }
-    - { name: "vcs_rev_exact", type: "INTEGER", doc: "1 when that revision is exactly the state recorded." }
+    - { name: "closest_vcs_rev", type: "TEXT", doc: "The git commit HEAD was at when the edge was recorded: the same moment, not the same contents." }
+    - { name: "vcs_rev_exact", type: "INTEGER", doc: "1 when the snapshot was taken while the files git tracks were exactly that commit (the snapshot may hold more, such as files git ignores); 0 when the commit is only the nearest." }
   tests:
     - { not_null: source_uri }
     - { not_null: target_uri }
@@ -2053,10 +2053,10 @@ datasets:
     - { name: "values", type: "TEXT", doc: "An enum's values, as a JSON list; NULL otherwise." }
     - { name: "read_only", type: "INT", doc: "1 when screens show it but don't edit it." }
 - name: file_kind_rule
-  version: 3
+  version: 4
   description: "What kind of file a path is: one row per glob of every enabled extension's `file_kinds:` and of the project's own `oxplow.files.kinds`. Match a path with `glob_match(glob, path)`: `SELECT DISTINCT r.kind FROM v_file_kind_rule r WHERE glob_match(r.glob, 'src/auth/login.rs')`."
   fields:
-    - { name: "kind", type: "TEXT", doc: "The kind: `dependency-manifest`, `lockfile`, `test-harness`, `ci`, `lint-config`, `generated` (not tracked: no watch, snapshot or tree has it), `vendored`, `migration`, `sensitive`, or any lowercase-dashed name." }
+    - { name: "kind", type: "TEXT", doc: "The kind: `dependency-manifest`, `lockfile`, `test-harness`, `ci`, `lint-config`, `build-output` (not tracked: no watch, snapshot or tree has it), `generated` (tracked, left out of metrics), `vendored`, `migration`, `sensitive`, or any lowercase-dashed name." }
     - { name: "glob", type: "TEXT", doc: "A repo-relative glob (`*` stays in a folder, `**` crosses folders), matched by `glob_match`." }
     - { name: "label", type: "TEXT", doc: "What a person calls the kind, when the rule says; NULL otherwise." }
     - { name: "extension", type: "TEXT", doc: "The extension that declares the rule; `project-settings` for the project's own." }
@@ -2115,7 +2115,7 @@ datasets:
   tests:
     - { not_null: message }
 - name: ref_pin
-  version: 1
+  version: 2
   description: "Every pinned ref of any source (a shared model's pinned markdown column: `file_pin` / `dir_pin` edges) and how current it is: the generic definition of staleness. A reader filters on `source_resource`."
   fields:
     - { name: "source", type: "TEXT", doc: "What pins it (a model row's URI)." }
@@ -2124,7 +2124,7 @@ datasets:
     - { name: "kind", type: "TEXT", doc: "`file` or `dir`." }
     - { name: "pinned_snapshot_id", type: "INTEGER", doc: "The snapshot it was pinned to; NULL if never pinned." }
     - { name: "pinned_vcs_rev", type: "TEXT", doc: "The VCS revision nearest the pin; NULL without one." }
-    - { name: "pinned_vcs_rev_exact", type: "INT", doc: "1 when the pinned snapshot is exactly `pinned_vcs_rev`, else 0." }
+    - { name: "pinned_vcs_rev_exact", type: "INT", doc: "1 when the pinned snapshot was taken while the files git tracks were exactly `pinned_vcs_rev` (it may hold more, such as files git ignores), else 0." }
     - { name: "latest_snapshot_id", type: "INT", doc: "The latest primary-stream snapshot of the file (of any file under the directory); NULL if never captured there." }
     - { name: "stale", type: "INT", doc: "1 when it changed after the pin (or was captured but never pinned)." }
   tests:
@@ -2280,7 +2280,7 @@ datasets:
     - { sql: "SELECT 1 FROM v_function GROUP BY stream_id, symbol HAVING count(*) > 1" }
 - name: file_metric
   version: 2
-  description: "Per-file code facts in the current tree, one row per file, measure and stream (TODO markers, doc coverage, and any per-path measure a gauge reports per file; over `v_tree_fact`)."
+  description: "Per-file code facts in the recorded tree, one row per file, measure and stream (TODO markers, doc coverage, and any per-path measure a gauge reports per file; over `v_tree_fact`)."
   fields:
     - { name: "stream_id", type: "INTEGER", doc: "The stream (worktree) whose tree it's in." }
     - { name: "path", type: "TEXT", doc: "The file." }

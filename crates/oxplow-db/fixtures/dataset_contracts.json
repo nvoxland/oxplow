@@ -3724,6 +3724,86 @@
         }
       ],
       "key": []
+    },
+    "3": {
+      "columns": [
+        {
+          "name": "id",
+          "type": "INTEGER",
+          "doc": "Capture id."
+        },
+        {
+          "name": "stream_id",
+          "type": "INTEGER",
+          "doc": "Stream captured in."
+        },
+        {
+          "name": "thread_id",
+          "type": "INTEGER",
+          "doc": "Thread, if known."
+        },
+        {
+          "name": "producer",
+          "type": "TEXT",
+          "doc": "What produced it (collector, gauge, hook…)."
+        },
+        {
+          "name": "status",
+          "type": "TEXT",
+          "doc": "`running`, `done` or `failed`."
+        },
+        {
+          "name": "trigger",
+          "type": "TEXT",
+          "doc": "What started it."
+        },
+        {
+          "name": "provenance",
+          "type": "TEXT",
+          "doc": "`observed` (measured) or `asserted` (an agent claimed it)."
+        },
+        {
+          "name": "source",
+          "type": "TEXT",
+          "doc": "Source identifier."
+        },
+        {
+          "name": "snapshot_id",
+          "type": "INTEGER",
+          "doc": "Snapshot it was taken against, if any."
+        },
+        {
+          "name": "branch",
+          "type": "TEXT",
+          "doc": "Git branch at capture."
+        },
+        {
+          "name": "closest_vcs_rev",
+          "type": "TEXT",
+          "doc": "The git commit HEAD was at when it was captured: the same moment, not the same contents (the snapshot can hold files git doesn't, such as ignored ones)."
+        },
+        {
+          "name": "captured_at",
+          "type": "TEXT",
+          "doc": "RFC 3339 timestamp."
+        },
+        {
+          "name": "ended_at",
+          "type": "TEXT",
+          "doc": "When the capture finished."
+        },
+        {
+          "name": "scan_kind",
+          "type": "TEXT",
+          "doc": "`delta` or `full`."
+        },
+        {
+          "name": "turn_id",
+          "type": "INTEGER",
+          "doc": "The agent turn it was measured in (v_agent_turn.id), when one produced it."
+        }
+      ],
+      "key": []
     }
   },
   "change": {
@@ -12571,6 +12651,66 @@
         }
       ],
       "key": []
+    },
+    "4": {
+      "columns": [
+        {
+          "name": "id",
+          "type": "INTEGER",
+          "doc": "The captured file's id (a `file_snapshot` id, as `get_file_snapshot` takes)."
+        },
+        {
+          "name": "snapshot_id",
+          "type": "INTEGER",
+          "doc": "The snapshot that captured it (v_snapshot.id)."
+        },
+        {
+          "name": "stream_id",
+          "type": "INTEGER",
+          "doc": "The stream whose worktree it was captured in."
+        },
+        {
+          "name": "path",
+          "type": "TEXT",
+          "doc": "Repo-relative file path."
+        },
+        {
+          "name": "storage",
+          "type": "TEXT",
+          "doc": "`oxplow` (bytes in oxplow's blob store), `git` (a clean file, read from git), `oversize` (too large to keep) or `deleted` (the file was removed)."
+        },
+        {
+          "name": "size_bytes",
+          "type": "INTEGER",
+          "doc": "Its size in bytes."
+        },
+        {
+          "name": "content_hash",
+          "type": "TEXT",
+          "doc": "The identity of its bytes: two rows with the same hash hold the same content. NULL when oversize or deleted, and for a `git` row not yet compared."
+        },
+        {
+          "name": "captured_at",
+          "type": "TEXT",
+          "doc": "When it was captured (RFC 3339)."
+        },
+        {
+          "name": "first_changed_at",
+          "type": "TEXT",
+          "doc": "When the file watcher first reported the file changed since the stream's previous take (RFC 3339); NULL when the take found the change itself (the startup sweep, a file with no watcher event), which then lies only between the two takes. The watcher's time, so best effort. (v3)"
+        },
+        {
+          "name": "last_changed_at",
+          "type": "TEXT",
+          "doc": "When the watcher last reported it changed before this take (RFC 3339); NULL like `first_changed_at`. (v3)"
+        },
+        {
+          "name": "kind",
+          "type": "TEXT",
+          "doc": "What the snapshot did to the path against its previous row in the stream: `added` (new, or back after a deletion), `modified` (other bytes) or `deleted`; NULL when the row changed nothing (same bytes again, or a tombstone for a path already gone). (v2)"
+        }
+      ],
+      "key": []
     }
   },
   "snapshot_op": {
@@ -14734,6 +14874,91 @@
           "name": "closest_vcs_rev",
           "type": "TEXT",
           "doc": "The VCS revision (a git sha) the tested tree was at or nearest to."
+        },
+        {
+          "name": "captured_at",
+          "type": "TEXT",
+          "doc": "When it was recorded (RFC 3339)."
+        },
+        {
+          "name": "turn_id",
+          "type": "INTEGER",
+          "doc": "The agent turn it ran in (v_agent_turn.id), if it ran in one."
+        }
+      ],
+      "key": []
+    },
+    "7": {
+      "columns": [
+        {
+          "name": "id",
+          "type": "INTEGER",
+          "doc": "Run id; `oxplow:oxplow/run?id=<id>` is how a run is cited."
+        },
+        {
+          "name": "stream_id",
+          "type": "INTEGER",
+          "doc": "Stream it ran in (v_stream.id)."
+        },
+        {
+          "name": "thread_id",
+          "type": "INTEGER",
+          "doc": "Thread whose agent ran it, if known."
+        },
+        {
+          "name": "command",
+          "type": "",
+          "doc": "The command that was run."
+        },
+        {
+          "name": "exit_code",
+          "type": "",
+          "doc": "Its exit code, if known."
+        },
+        {
+          "name": "passed",
+          "type": "",
+          "doc": "Tests passed (NULL when not reported)."
+        },
+        {
+          "name": "failed",
+          "type": "",
+          "doc": "Tests failed (NULL when not reported)."
+        },
+        {
+          "name": "skipped",
+          "type": "",
+          "doc": "Tests skipped (NULL when not reported)."
+        },
+        {
+          "name": "total",
+          "type": "",
+          "doc": "Tests run in total (NULL when not reported)."
+        },
+        {
+          "name": "duration_ms",
+          "type": "",
+          "doc": "How long the run took, in milliseconds: the shell call's time as its harness measured it; NULL when the harness gave none. A command moved to the background has only the time until it moved. (v6: recorded)"
+        },
+        {
+          "name": "provenance",
+          "type": "TEXT",
+          "doc": "`observed` (oxplow parsed a report) or `asserted` (an agent reported counts)."
+        },
+        {
+          "name": "source",
+          "type": "TEXT",
+          "doc": "What recorded it (`hook`, `mcp`, …)."
+        },
+        {
+          "name": "branch",
+          "type": "TEXT",
+          "doc": "Branch checked out when it ran."
+        },
+        {
+          "name": "closest_vcs_rev",
+          "type": "TEXT",
+          "doc": "The git commit HEAD was at when the tests ran: the same moment, not the same contents (the tested tree can hold files git doesn't)."
         },
         {
           "name": "captured_at",
@@ -29401,6 +29626,56 @@
         }
       ],
       "key": []
+    },
+    "7": {
+      "columns": [
+        {
+          "name": "source_uri",
+          "type": "TEXT",
+          "doc": "The page or record the edge starts at (`oxplow:oxplow/knowledge?id=intro&store=oxwiki`, a commit's, a task's)."
+        },
+        {
+          "name": "target_uri",
+          "type": "TEXT",
+          "doc": "What it points at (`oxplow:oxplow/file?path=src/app.rs`, a task's, a knowledge page's)."
+        },
+        {
+          "name": "source_resource",
+          "type": "TEXT",
+          "doc": "The source's resource (`oxplow/knowledge`)."
+        },
+        {
+          "name": "target_resource",
+          "type": "TEXT",
+          "doc": "The target's resource (`oxplow/file`)."
+        },
+        {
+          "name": "ref_type",
+          "type": "TEXT",
+          "doc": "How the source relates to the target (`touched_file`, `record_mention`: a body naming a record of a shared model, `impact`, `commit_mention`, `prompt_mention`: a turn whose prompt pointed at the target, …)."
+        },
+        {
+          "name": "source_extra",
+          "type": "TEXT",
+          "doc": "Edge-specific extras as JSON (a line anchor, a version pin, a link sub-type), when the writer recorded any."
+        },
+        {
+          "name": "local_snapshot_id",
+          "type": "INTEGER",
+          "doc": "The snapshot the edge was recorded at, when there is one (v_snapshot.id)."
+        },
+        {
+          "name": "closest_vcs_rev",
+          "type": "TEXT",
+          "doc": "The git commit HEAD was at when the edge was recorded: the same moment, not the same contents."
+        },
+        {
+          "name": "vcs_rev_exact",
+          "type": "INTEGER",
+          "doc": "1 when the snapshot was taken while the files git tracks were exactly that commit (the snapshot may hold more, such as files git ignores); 0 when the commit is only the nearest."
+        }
+      ],
+      "key": []
     }
   },
   "ai_role": {
@@ -38565,6 +38840,56 @@
         }
       ],
       "key": []
+    },
+    "2": {
+      "columns": [
+        {
+          "name": "source",
+          "type": "TEXT",
+          "doc": "What pins it (a model row's URI)."
+        },
+        {
+          "name": "source_resource",
+          "type": "TEXT",
+          "doc": "The source's resource (`oxplow/knowledge`, `shelf/book`)."
+        },
+        {
+          "name": "path",
+          "type": "TEXT",
+          "doc": "The file or directory (workspace-relative)."
+        },
+        {
+          "name": "kind",
+          "type": "TEXT",
+          "doc": "`file` or `dir`."
+        },
+        {
+          "name": "pinned_snapshot_id",
+          "type": "INTEGER",
+          "doc": "The snapshot it was pinned to; NULL if never pinned."
+        },
+        {
+          "name": "pinned_vcs_rev",
+          "type": "TEXT",
+          "doc": "The VCS revision nearest the pin; NULL without one."
+        },
+        {
+          "name": "pinned_vcs_rev_exact",
+          "type": "INT",
+          "doc": "1 when the pinned snapshot was taken while the files git tracks were exactly `pinned_vcs_rev` (it may hold more, such as files git ignores), else 0."
+        },
+        {
+          "name": "latest_snapshot_id",
+          "type": "INT",
+          "doc": "The latest primary-stream snapshot of the file (of any file under the directory); NULL if never captured there."
+        },
+        {
+          "name": "stale",
+          "type": "INT",
+          "doc": "1 when it changed after the pin (or was captured but never pinned)."
+        }
+      ],
+      "key": []
     }
   },
   "model_field_decl": {
@@ -39353,6 +39678,31 @@
           "name": "kind",
           "type": "TEXT",
           "doc": "The kind: `dependency-manifest`, `lockfile`, `test-harness`, `ci`, `lint-config`, `generated` (not tracked: no watch, snapshot or tree has it), `vendored`, `migration`, `sensitive`, or any lowercase-dashed name."
+        },
+        {
+          "name": "glob",
+          "type": "TEXT",
+          "doc": "A repo-relative glob (`*` stays in a folder, `**` crosses folders), matched by `glob_match`."
+        },
+        {
+          "name": "label",
+          "type": "TEXT",
+          "doc": "What a person calls the kind, when the rule says; NULL otherwise."
+        },
+        {
+          "name": "extension",
+          "type": "TEXT",
+          "doc": "The extension that declares the rule; `project-settings` for the project's own."
+        }
+      ],
+      "key": []
+    },
+    "4": {
+      "columns": [
+        {
+          "name": "kind",
+          "type": "TEXT",
+          "doc": "The kind: `dependency-manifest`, `lockfile`, `test-harness`, `ci`, `lint-config`, `build-output` (not tracked: no watch, snapshot or tree has it), `generated` (tracked, left out of metrics), `vendored`, `migration`, `sensitive`, or any lowercase-dashed name."
         },
         {
           "name": "glob",
@@ -41436,6 +41786,76 @@
         }
       ],
       "key": []
+    },
+    "6": {
+      "columns": [
+        {
+          "name": "stream_id",
+          "type": "INTEGER",
+          "doc": "The stream (v_stream.id)."
+        },
+        {
+          "name": "snapshot_id",
+          "type": "INTEGER",
+          "doc": "The snapshot that recorded the file's current version in this stream; NULL for a file as the stream's HEAD commit has it."
+        },
+        {
+          "name": "path",
+          "type": "TEXT",
+          "doc": "Workspace-relative file the relation is written in."
+        },
+        {
+          "name": "language",
+          "type": "TEXT",
+          "doc": "The file's language (`rust`, `typescript`, …)."
+        },
+        {
+          "name": "kind",
+          "type": "TEXT",
+          "doc": "`import` (the file names another module or file it uses), `implements` (a type implements a trait or interface) or `extends` (a class or interface extends another)."
+        },
+        {
+          "name": "from_symbol",
+          "type": "TEXT",
+          "doc": "For an import, the id of the definition it is written inside (`v_symbol.uri`'s `symbol`), NULL at file level (most imports); for implements and extends, the type that implements or extends, as its bare name (no path, no generics), not a symbol id."
+        },
+        {
+          "name": "target_name",
+          "type": "TEXT",
+          "doc": "What it names, as written: an import's module (`std::fs`, `./store`, `foo.bar`)."
+        },
+        {
+          "name": "target_path",
+          "type": "TEXT",
+          "doc": "The workspace file the target resolves to in this stream's recorded tree; NULL when it isn't found or is outside the workspace."
+        },
+        {
+          "name": "target_symbol",
+          "type": "TEXT",
+          "doc": "For implements and extends, the `v_symbol.uri` of the type the target was found by name as; NULL for an import."
+        },
+        {
+          "name": "line",
+          "type": "INTEGER",
+          "doc": "Where the relation is written, 1-based."
+        },
+        {
+          "name": "end_line",
+          "type": "INTEGER",
+          "doc": "Where it ends, 1-based."
+        },
+        {
+          "name": "certainty",
+          "type": "TEXT",
+          "doc": "How sure the target is: an import is `exact` (resolved to `target_path`), `unresolved` (it may name workspace files, none are there) or `external` (nothing in the workspace to look for); an implements or extends target is `name` (one trait or interface of that name in the same language — for extends also a class), `ambiguous` (several; `target_path` is the first by path) or `external` (none). A reader shows all but `exact` as approximate."
+        },
+        {
+          "name": "raw",
+          "type": "TEXT",
+          "doc": "An import's declaration as written; NULL for implements and extends."
+        }
+      ],
+      "key": []
     }
   },
   "tree_file": {
@@ -41485,6 +41905,63 @@
       "key": []
     },
     "2": {
+      "columns": [
+        {
+          "name": "stream_id",
+          "type": "INTEGER",
+          "doc": "The stream whose worktree it is in (v_stream.id)."
+        },
+        {
+          "name": "path",
+          "type": "TEXT",
+          "doc": "Repo-relative file path."
+        },
+        {
+          "name": "name",
+          "type": "TEXT",
+          "doc": "Its last path segment (`lib.rs`)."
+        },
+        {
+          "name": "origin",
+          "type": "TEXT",
+          "doc": "`snapshot` (as the stream's snapshots last recorded it) or `head` (as the stream's HEAD commit has it: a file the stream never changed). (v2)"
+        },
+        {
+          "name": "storage",
+          "type": "TEXT",
+          "doc": "`oxplow` (bytes in oxplow's blob store), `git` (a clean file, read from git) or `oversize` (too large to keep)."
+        },
+        {
+          "name": "size_bytes",
+          "type": "INTEGER",
+          "doc": "Its size in bytes; NULL for a `head` file."
+        },
+        {
+          "name": "content_hash",
+          "type": "TEXT",
+          "doc": "The identity of its bytes: two rows with the same hash hold the same content, in any stream. NULL when oversize, and for a git object not hashed yet."
+        },
+        {
+          "name": "oid",
+          "type": "TEXT",
+          "doc": "Its git object id, for a `git` file; NULL otherwise. (v2)"
+        },
+        {
+          "name": "snapshot_id",
+          "type": "INTEGER",
+          "doc": "The snapshot that recorded this version (v_snapshot.id); NULL for a `head` file."
+        },
+        {
+          "name": "file_snapshot_id",
+          "type": "INTEGER",
+          "doc": "Its row in the snapshot log (v_snapshot_file.id); NULL for a `head` file."
+        }
+      ],
+      "key": []
+    }
+  },
+  "recorded_file": {
+    "1": {
       "columns": [
         {
           "name": "stream_id",

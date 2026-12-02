@@ -828,7 +828,7 @@ mod tests {
         check("a folder moved", &["dir", "elsewhere"]).await;
         std::fs::rename(root.join("elsewhere"), root.join("dir")).unwrap();
         check("a folder moved back", &["dir", "elsewhere"]).await;
-        svc.generated.set(["new/**".to_string()]);
+        svc.build_output.set(["new/**".to_string()]);
         check("what a generated kind names", &["new/deep/new.txt"]).await;
     }
 

@@ -32,16 +32,15 @@ documents each column.
   `upstream`, `ahead`, `behind`); **`v_tag`** — tags. A `v_stream` row's
   `head_sha` is where its workspace is. Uncommitted files: `v_change_file`
   of the `v_change` with `kind = 'working'` (`staged`, `untracked`).
-- **`v_file`** — a folder's entries (`references/code.md`).
-- **`v_file_kind_rule`** — what kind of file a path is, by glob (`glob_match(glob, path)`); a `generated` file is not tracked, so it isn't in `v_file` or a snapshot.
+- **`v_file`**, **`v_file_kind_rule`** — a folder's entries, what kind
+  of file a path is (`references/code.md`).
 - **`v_branch_divergence`**, **`v_commit_between`** — two revisions
   compared, the commits between (`references/history.md`).
 
 Changing history (commit, merge, rebase, push, checkout): the
-`oxplow.vcs.*` commands (`list_commands`) or `git` in your terminal. One
-commit's worth of change, from the commit page: `oxplow.git.cherry_pick {
-stream, rev }` applies a commit the branch doesn't carry, `oxplow.git.revert
-{ stream, rev }` undoes one it does.
+`oxplow.vcs.*` commands (`list_commands`) or `git` in your terminal. One commit:
+`oxplow.git.cherry_pick { stream, rev }` applies it to the branch,
+`oxplow.git.revert { stream, rev }` undoes it.
 
 ## Code (`v_symbol`, `v_diagnostic`, `v_lsp_server`, the `code_*` tools)
 

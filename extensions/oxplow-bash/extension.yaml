@@ -3,6 +3,8 @@ name: oxplow-bash
 namespace: oxplow
 description: "What oxplow knows about Bash: the language server to suggest. Ships with oxplow, off until a project uses Bash."
 engine: ">=0.7"
+# Turns on when the project has files in its languages.
+enabled_when: { files: ['**/*.sh', '**/*.bash'] }
 intent:
   purpose: >-
     Hold everything oxplow knows about Bash in one place, as an

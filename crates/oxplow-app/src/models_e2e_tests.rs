@@ -557,12 +557,16 @@ async fn a_model_need_is_met_while_the_model_has_a_live_store() {
             .capabilities
             .snapshot(&crate::config_service::read_config(&fx.svc.config))
     };
-    // oxtask is on by default and fills the model: turned off, no store does.
-    write(
-        fx._dir.path(),
-        ".oxplow/local.yaml",
-        "oxplow.extensions.oxtask.enabled: false\n",
-    );
+    // oxtask is on by default and fills the model: turned off, no store does
+    // (beside the switches the start wrote).
+    let local = fx._dir.path().join(".oxplow/local.yaml");
+    let before = std::fs::read_to_string(&local).unwrap_or_default();
+    std::fs::write(
+        &local,
+        format!("{before}oxplow.extensions.oxtask.enabled: false\n")
+            .replace("oxplow.extensions.oxtask.enabled: true\n", ""),
+    )
+    .unwrap();
     crate::test_fixtures::activate(&fx.svc).await;
     assert_eq!(active().unmet(&need), need, "no store fills it yet");
     write(

@@ -1,0 +1,20 @@
+manifest: 2
+name: oxplow-windows
+namespace: oxplow
+description: "What oxplow knows about Windows: the files it writes beside a project's own, which oxplow doesn't track. Ships with oxplow, on when it runs on Windows."
+engine: ">=0.7"
+# Turns on when oxplow runs on Windows.
+enabled_when: { platform: [windows] }
+intent:
+  purpose: >-
+    Hold what oxplow knows about Windows in one place, as an ordinary
+    extension that turns on on that operating system, so core names no
+    operating system's files.
+  origin: null
+  examples:
+    - name: windows-os-files-are-build-output
+      input: { sql: v_file_kind_rule }
+      expect: what Windows writes beside a project's files is build output, so not tracked
+# What Windows writes beside a project's own files: build output, so not tracked.
+file_kinds:
+  - { id: windows-explorer-files, kind: build-output, label: Explorer files, globs: ['**/Thumbs.db', '**/desktop.ini', '**/$RECYCLE.BIN/**'] }

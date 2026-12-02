@@ -624,7 +624,7 @@ Core keeps no tasks. A task is a row of the shared model `oxplow/task_record`, r
 
 The definitions and relations oxplow's own tree-sitter extraction finds in
 each file version (`code_file`, `code_def`, `code_ref`), read per stream
-through its current tree, and one `symbol_capture` row per snapshot saying
+through its recorded tree, and one `symbol_capture` row per snapshot saying
 what the collection covered. Read as `v_symbol` / `v_code_relation` /
 `v_symbol_capture`; details below ("Code structure by file version"),
 [language-support.md](./language-support.md) "The index" and
@@ -750,7 +750,10 @@ events) it ran in 12 s.
   path, stream, first and last change, `timed`, `shared`. It is a time
   join of a turn with its stream's snapshot line, stored. The
   `snapshot_op_turn_file` trigger writes it when a take is logged (a take
-  that changed nothing logs none); V21 backfilled it once. Several writers
+  that changed nothing logs none); V21 backfilled it once. The trigger
+  reads the turns that could claim the take first, then the take's files
+  per turn (V108, `CROSS JOIN`): files first ran the turns query once per
+  file, and a 45k-file take held the write lock for minutes. Several writers
   can change one worktree at once, so it is best-effort. `v_turn_file`
   adds the claim (`named` or `reported`, from `agent_tool_call_path`) and
   the confidence: `claimed` (a call of the turn named or reported the
@@ -812,10 +815,10 @@ draft of this doc described a single `snapshot_entry` table with a
   content_hash`. Each points back at its `snapshot_id`. `storage` (V37)
   is the explicit class telling you where the bytes live and how to read
   `blob_hash` back — see "Storage classes" below.
-- **`stream_file`** (V99; V97's `file_snapshot_latest` before it) — each
-  stream's current tree, one row per `(stream_id, path)`, read without the
+- **`recorded_file`** (V99; V97's `file_snapshot_latest` before it) — each
+  stream's recorded tree, one row per `(stream_id, path)`, read without the
   log's history (reading a stream's tree from the log took 225 ms and grew
-  with history). A row has two parts (see "A stream's current tree" below):
+  with history). A row has two parts (see "A stream's recorded tree" below):
   the **snapshot part**, the log's latest row of the path (tombstones
   included), and the **HEAD part** (`head_oid`, `head_content_hash`), the
   file as a worktree stream's HEAD has it. The snapshot part is a
@@ -828,7 +831,7 @@ draft of this doc described a single `snapshot_entry` table with a
   (the snapshot part when there is one, else the HEAD part). `name` is the
   last path segment (index `(stream_id, name)`), and `(path, current_hash)`
   is indexed: a fact about current code stored once per file version joins
-  there. `v_tree_file` is its present rows.
+  there. `v_recorded_file` is its present rows.
 - **`snapshot.tree_hash`** (V96) — whole-tree identity: the xxh3-128 of
   the sorted manifest `path \0 identity \n` of the reconstructed tree
   (`oxplow_db::snapshot_tree::manifest_hash`), set by every capture. Equal
@@ -851,9 +854,10 @@ Everything that compares content goes through typed trees
 content_hash, … }`, `TreeEntry::identity()`), never through an address:
 `diff_snapshots`, `Trees` (`.context/vcs.md`; it knows each cell's class
 instead of guessing from the string's length), change analysis, diff coverage
-and knowledge page drift. `stats_for_snapshot` / `list_changes_for_snapshot`
-classify by the same identity, so a row whose bytes equal its
-predecessor's is not a change.
+and knowledge page drift. `stats_for_snapshot` counts what
+`v_snapshot_file`'s `kind` says (one classifier, which knows a worktree's first
+row replaced a HEAD file), so a row whose bytes equal its predecessor's is not a
+change.
 
 **`stream_id` is NOT NULL** (V16). Every captured row belongs to a
 specific stream's worktree — different streams have independent
@@ -1165,34 +1169,118 @@ A row for each would be its whole tree "added" to a request's change. When git's
 same second as its index), the bytes are compared with HEAD first. A file with a
 row, an offline edit and a new file record as anywhere else.
 
-**A stream's current tree** (V99, `stream_file`, `SqliteSnapshotStore::set_head_tree`,
+**A stream's recorded tree** (V99, `recorded_file`, `SqliteSnapshotStore::set_head_tree`,
 `crates/oxplow-app/src/stream_head.rs`). A worktree's log is sparse, so its current
 tree is its own rows over its HEAD's files, in the one table: the snapshot part of a
 row, when there is one, is the file (a tombstone: no file), else its HEAD part. HEAD
 never overrides what the worktree recorded, and the log stays as sparse as it was.
 The primary stream's log holds every file, so it has no HEAD part.
 
+The recorded tree is what oxplow last recorded, not the disk: it can trail
+the disk by a take's settle time (`v_file` is the disk now). Readers that
+join code facts by content hash, the capture's own prior and anything
+anchored to snapshots read it; a file view of the disk reads `v_file`. It
+never drops a file that is on disk: a path a new HEAD doesn't have but the
+worktree still holds (`git rm --cached`, a reset to a commit without it)
+keeps its row, as git last gave it, until the HEAD-moved take records what
+it is (V103 renamed `stream_file` to `recorded_file`, and `v_tree_file` to
+`v_recorded_file`, to say so).
+
+A worktree's log is sparse, so the first row of a file that came from HEAD
+(its first edit, or its delete) would say nothing of what it replaced: a first
+edit read as `added` and a delete of a HEAD file as nothing. Since V104 that
+row keeps what it replaced, HEAD's file as the recorded tree had it when the
+row was written (`file_snapshot.prior_storage`, `prior_blob_hash`,
+`prior_content_hash`, set by the `recorded_file_ai` trigger on a row written
+while the tree read HEAD's file there: a path's first row, or one after its
+rows yielded to HEAD). `v_snapshot_file.kind` compares with it when it is
+set, else with the row before.
+Rows written before V104 have none: their HEAD of the time isn't known.
+
+**A worktree's tree at a past snapshot is whole** (V107). Its HEAD part has a
+history: `head_file_log` gets a row for each path a HEAD move or restate
+changes (`set_head_tree`; `clear_head_tree` logs every path as gone), with
+`after_snapshot`, the newest snapshot id then, so the change counts for the
+stream's snapshots after it. A row that yields to HEAD stays in the log, and
+every row of its path gets `yielded_after` (the same id), so snapshots up to
+then still read it and later ones read HEAD's file. The tree at snapshot S
+(`TREE_AT`: `tree_at`, `list_tree_files_at`) is one ranking per path: the
+latest log row up to S that still counted, else HEAD's latest entry before S
+(a `git` row with no size; HEAD having no file there drops the path, like a
+tombstone). `v_tree_fact`'s and the metric engine's full-capture trees
+(`fact_store::anchored_tree_sql`) rank the same way. So a diff between
+snapshots, or from one to the working tree, compares whole trees (HEAD moving
+between two snapshots shows in their diff), a full metric scan and the search
+index read the worktree's whole tree, and a take's `tree_hash` covers HEAD's
+files: a take that only deletes a HEAD file is a new snapshot, and the tree a
+take read before its lock is read again if HEAD moved since.
+
+**A HEAD move is a snapshot.** A take after HEAD moved (a pull, merge,
+checkout, `reset`) is a new snapshot even with no rows of its own (the git
+refs take that `record_head_moved` then stamps), and is never "unchanged":
+the same tree as its parent is then the worktree's rows keeping its files
+over a new HEAD (`git reset --soft`), which later trees need. Its files
+(`file_count`, `list_delta_files`) are its own rows plus what HEAD changed
+since the stream's snapshot before (`HEAD_DELTA`: each path's latest
+`head_file_log` entry in that span, unless a log row still counts for it), so
+`snapshot.taken` fires and a delta metric scan restates them;
+`list_span_files` adds the same over its span. The metric fold's delta arm
+restates them too (`fact_store::HEAD_CHANGED_AT_CAPTURE`, `v_tree_fact`,
+`v_change_fact`). Reading one file at a snapshot (`content_ref_for_path`,
+`contentless_take_for_path`) reads `TREE_AT` for that path. When a take's
+rows go with it (an unchanged take), `recorded_file_ad` puts back the path's
+row before only if it hasn't yielded. A HEAD that can't be read leaves the
+HEAD part as it is; only a HEAD with no commit clears it. The primary
+stream has no HEAD part, so its log is its tree. V107 seeded the history with
+the HEAD parts as they were (`after_snapshot` 0): older snapshots read today's
+HEAD under their rows.
+
 A tree holds the real files: every file `WorkspaceFilter` tracks, not git's
 view, so it works without git and includes what git ignores, watched folders such
 as oxwiki and extension sources. Left out: `.git`, oxplow's own `.oxplow/`
 state (a file directly in it only when `.oxplow/.gitignore` un-ignores it) and
-files of the `generated` file kind (foundation's, an enabled extension's
+files of the `build-output` file kind (foundation's, an enabled extension's
 `file_kinds:`, the project's `oxplow.files.kinds`). `.gitignore` is not asked.
-The HEAD part follows the same filter.
+The HEAD part follows the same filter, also when it changes. Every change of
+the filter rescans (the build-output kinds through `refilter`, a change of declared
+watched folders the same way, `.oxplow/.gitignore` through the watch), and every
+sweep (`enqueue_tree_diff`) first restates the worktree's HEAD part through the
+filter as it is now (`HeadSync::sync(stream, restate: true)`: the same commit read
+again). So a HEAD file now generated leaves the HEAD part rather than reading as a
+delete the worktree made, and one unmarked joins it at once rather than when HEAD
+next moves (a sparse worktree's sweep records no clean file it has no row for). A
+path the filter leaves out is never kept as "still on disk" and never taken again.
 
 The `tree.head` consumer moves a worktree stream's HEAD part when its HEAD moves
 (`vcs.head.moved`), when a stream is made (`oxplow.stream.create`'s
 `command.executed`), on a take of a stream with none, and clears it when the stream is
 archived. Boot reconciles every stream before its sweeps, so a sweep compares with the
 current HEAD (a pull while oxplow was down records nothing it didn't change). A move
-writes only the paths whose object changed (`stream_file_head` holds the commit it is
+writes only the paths whose object changed (`recorded_file_head` holds the commit it is
 from) and logs `stream.head_tree_changed@1 { stream, commit, changed }` in the same
 transaction; the symbol collector parses the files it brings. Then the paths that
 moved are taken again (`head_moved`): a HEAD can move without the files changing
-(`git reset --soft`), so each records whatever on disk differs from the new HEAD. A
+(`git reset --soft`), so each records whatever on disk differs from the new HEAD.
+**A row that is HEAD's file stops counting.** When a worktree's HEAD part moves or
+is restated (`set_head_tree`), each snapshot part whose object or content equals its
+HEAD file's is cleared: the tree falls back to HEAD's file, and the log keeps the row,
+marked `yielded_after` (so the recorded tree's snapshot part is the log's latest row
+unless that row became HEAD's, and a tree at a later snapshot reads HEAD's). So is each moved path whose file on disk is already the new HEAD's
+(`move_head` hashes it): a merge, pull or checkout rewrites files the worktree had
+edited, and those are HEAD's now, not its edits. **Every worktree take and sweep
+syncs the HEAD part first** (`stream_head::move_head`, through the `HeadSync` hook
+the registry gives each capture service, before the predrain and outside the take
+lock), so a take that runs before `vcs.head.moved` reached the consumer compares with
+the new HEAD. The paths that moved are marked dirty for that same take, and lose any
+staging a sweep made against the old HEAD (`mark_head_moved`). A take that runs in
+the middle of a merge, before HEAD moves, still sees the merged files as the
+worktree's; when HEAD moves they yield to it. A
 path that is a symlink in the worktree is left out (a sweep never records one). A git object's content hash is in `git_blob_hash`, hashed once
 whichever stream asks (`SqliteSnapshotStore::git_content_hashes`), so a HEAD file
-joins what was parsed from the same bytes anywhere. A worktree with no commit has no
+joins what was parsed from the same bytes anywhere. Hashing an object updates the
+log's unhashed git rows of it through `file_snapshot_unhashed_git` (V106), never by
+reading the whole log; a HEAD move does it under that stream's own HEAD lock
+(`Services::stream_head_locks`), so one worktree's commit holds up no other's takes. A worktree with no commit has no
 HEAD part. Rows are a few dozen bytes per stream and path; what is stored once is the
 facts parsed from each file version (below), which is where the size was.
 
@@ -1204,24 +1292,24 @@ its log tree equals its parent's (`snapshot.tree_hash` is the log tree's).
 
 **A take costs what changed.** It reads the latest row of only the paths it
 looks at (`latest_stat_for_paths`), and a rescan of a directory only those under
-it (`latest_stat_under`), each a seek on `stream_file`'s key. Only a
+it (`latest_stat_under`), each a seek on `recorded_file`'s key. Only a
 stream's first sweep reads every path (`latest_stat_per_path`, one row per path
 since V97; over all history it took 15.8 s at 5 million rows).
 
-**Ignoring generated files.** The watch, the snapshot seeder and a stream's tree
+**Ignoring build output.** The watch, the snapshot seeder and a stream's tree
 share one filter, `WorkspaceFilter` (`crates/oxplow-fs-watch/src/filter.rs`),
 with one rule: everything is tracked except `.git`, oxplow's own `.oxplow/`
-state and files of the `generated` file kind ([git-integration.md](./git-integration.md)
-"How a watch sits on the OS"). A project marks its own with `oxplow.files.kinds`
-entries (the Directory page's Mark as Generated →
-`oxplow.file.mark_generated`). A change takes effect immediately, no restart:
+state and files of the `build-output` file kind ([git-integration.md](./git-integration.md)
+"How a watch sits on the OS"; a `generated` file is tracked, only out of
+metrics). A project marks its own with `oxplow.files.kinds` entries (the
+Directory page's Mark as Build Output → `oxplow.file.mark_build_output`). A change takes effect immediately, no restart:
 `language_set::refresh_file_kinds` gives the globs to the filter, and every
 stream's watch rescans, recording what is now out as gone and what is back as
 new. Existing snapshots are not rewritten. What no rule names yet is caught
-by foundation's `churn-is-generated` advisory: a turn that changed 20 or more
-files under one top-level folder that none of its tool calls claimed
+by foundation's `churn-is-build-output` advisory: a turn that changed 20 or
+more files under one top-level folder that none of its tool calls claimed
 (`v_turn_file.claim IS NULL`) tells the agent to mark their deepest common
-folder generated.
+folder build output.
 
 ### Code structure by file version — `SqliteSymbolStore` (`crates/oxplow-db/src/symbol_store.rs`, migration `V98__code_structure_by_file_version.sql`)
 
@@ -1251,16 +1339,17 @@ version is what parsing one file's content gives, with no stream in it:
   `collected_certainty` (`external` by the pack's rule, else `unresolved`).
   Indexed by `file`.
 
-A stream's index is its current tree (`stream_file`, above) joined
+A stream's index is its recorded tree (`recorded_file`, above) joined
 to the versions on `(path, current_hash)`, for live (not archived) streams:
 `v_symbol` and `v_code_relation`, whose targets resolve when read against
 the reading stream's tree (`language-support.md` "Relations"). Every
 per-stream read seeks (`symbol_store` test `the_per_stream_reads_seek`;
-the crate-root lookup names `stream_file_by_name`, since without
+the crate-root lookup names `recorded_file_by_name`, since without
 statistics SQLite would walk the stream's key in path order). Old versions
 go when no live tree names them (`prune`): after each snapshot's
-collection for its changed paths, on `stream.archived`, and after a
-backfill — there is no periodic sweep. `symbol_capture` has one row per
+collection for its changed paths, after each `stream.head_tree_changed`
+(the whole index), on `stream.archived`, and after a backfill — there is no
+periodic sweep. `symbol_capture` has one row per
 snapshot handled: `files_collected` and `files_failed` (content
 unreadable, or a working-tree read that no longer hashes to the
 snapshot's). V98 dropped `symbol`, `code_relation` and
@@ -1302,8 +1391,12 @@ each reference is. `local_snapshot_id` always points at the
 is the closest known git commit at capture time
 (the id of `snapshot.revision` when the worktree was clean, else the
 head, via `Vcs::head`);
-`vcs_rev_exact = 1` when the local snapshot is byte-equal to
-that commit. Non-file edges leave all three columns NULL / 0. When a
+`vcs_rev_exact = 1` when the local snapshot was taken while the files git
+tracks were exactly that commit. A snapshot and a commit are independent
+records joined by the moment they describe, not by their contents: the
+snapshot can hold files git doesn't (ones it ignores, a local plan) and lack
+ones it does (generated kinds), so "exact" says git's own files matched,
+nothing about the rest. Non-file edges leave all three columns NULL / 0. When a
 revision lands on a snapshot later
 (e.g. the clean-restamp path in `SnapshotCaptureService`), the
 write cascades: `page_ref` rows
@@ -1603,7 +1696,7 @@ and are registered by `crate::boot` — a test that wants them calls their
 | `tool_call.project` | sync | `agent.tool.requested`, `agent.tool.finished`, `agent.turn.ended` | the `agent_tool_call` row (one per call: opened at the request, closed at the finish, abandoned at its turn's end; V6) | boot |
 | `ui.push` | sync | `snapshot.taken` (that recorded files), `vcs.head.moved` | the renderer's `SnapshotTaken` on the UI bus (P7.B6) | boot |
 | `metrics.entity_states` | async | `snapshot.taken`, `collector.synced` | re-captures state entity metrics, throttled per metric (P7.B6) | boot |
-| `config.workspace_filter` | async | `config.changed` (`generated`) | the snapshot captures' filter | boot |
+| `config.workspace_filter` | async | `config.changed` (`build-output`) | the snapshot captures' filter | boot |
 | `thread.checkpoint` | async | `snapshot.taken` (`turn_end`) | logs `thread.checkpoint` (changed since the turn began, writing tool count) | `Services::new` |
 | `collection` | async | `agent.tool.finished` (Bash) | test / analysis / coverage captures, `test.*` events, nudges | boot |
 | `advisories.post_tool` | async | `agent.tool.finished` | post-tool advisories that follow collection, persisted as nudges | boot |

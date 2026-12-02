@@ -564,26 +564,43 @@ export function dropSocket(
 /// (`oxplow-daemon` `Liveness`).
 export const SOCKET_SILENCE_MS = 50_000;
 
+/// How long a watchdog that ran late waits for the frames that waited.
+/// The system pauses a page in the background (a hidden window): its timers
+/// and its socket's frames wait, and when it runs again the late timer can
+/// come first. A late timer says the page was paused, not that the socket
+/// went silent, so the watchdog waits this much more before it drops it.
+export const SOCKET_RESUME_GRACE_MS = 5_000;
+
 /// A watchdog: `feed` it on every frame; `silent` runs once nothing came for
-/// `ms`. `stop` ends it. Exported for tests (`timers` is theirs).
+/// `ms`. A timer that runs more than `grace` late (the page was paused)
+/// waits `grace` more for the frames that waited before `silent` runs.
+/// `stop` ends it. Exported for tests (`timers` is theirs).
 export function createWatchdog(
   ms: number,
   silent: () => void,
-  timers: { set: (f: () => void, ms: number) => unknown; clear: (t: unknown) => void } = {
+  timers: {
+    now: () => number;
+    set: (f: () => void, ms: number) => unknown;
+    clear: (t: unknown) => void;
+  } = {
+    now: () => Date.now(),
     set: (f, delay) => setTimeout(f, delay),
     clear: (t) => clearTimeout(t as ReturnType<typeof setTimeout>),
   },
+  grace: number = SOCKET_RESUME_GRACE_MS,
 ) {
   let timer: unknown = null;
-  const arm = () => {
+  const arm = (delay: number) => {
     if (timer !== null) timers.clear(timer);
+    const due = timers.now() + delay;
     timer = timers.set(() => {
       timer = null;
-      silent();
-    }, ms);
+      if (timers.now() - due > grace) arm(grace);
+      else silent();
+    }, delay);
   };
   return {
-    feed: arm,
+    feed: () => arm(ms),
     stop() {
       if (timer !== null) timers.clear(timer);
       timer = null;

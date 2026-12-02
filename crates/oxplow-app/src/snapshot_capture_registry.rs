@@ -19,7 +19,7 @@ use oxplow_domain::{Stream, StreamId};
 use oxplow_fs_watch::WorkspaceFilter;
 
 use crate::blob_store::BlobStore;
-use crate::snapshot_capture::{ContentPolicy, SnapshotCaptureService};
+use crate::snapshot_capture::{ContentPolicy, HeadSync, SnapshotCaptureService};
 
 /// Why work that needs a snapshot's file bytes is skipped under "Track
 /// changes only" (the `snapshots.contents` feature is unmet).
@@ -37,8 +37,8 @@ pub struct SnapshotCaptureRegistryConfig {
     /// The VCS whose object store backs clean files.
     pub vcs: Arc<dyn oxplow_domain::vcs::Vcs>,
     pub max_file_bytes: u64,
-    /// The project's `generated` globs, which every stream's filter judges by.
-    pub generated: oxplow_fs_watch::GeneratedGlobs,
+    /// The project's `build-output` globs, which every stream's filter judges by.
+    pub build_output: oxplow_fs_watch::BuildOutputGlobs,
 }
 
 /// Per-stream registry of [`SnapshotCaptureService`]s. Look up by
@@ -59,6 +59,9 @@ pub struct SnapshotCaptureRegistry {
     /// The snapshot implementations these services take for (the
     /// built-ins over this pipeline), set as they're registered.
     serves: Arc<RwLock<std::collections::BTreeSet<String>>>,
+    /// What brings a worktree stream's HEAD part to its HEAD before a take:
+    /// every live service has it, and a service registered later.
+    head_sync: Arc<RwLock<Option<Arc<dyn HeadSync>>>>,
     /// Set while the active implementation is one it doesn't serve: every
     /// service, and a later one, takes nothing of its own.
     idle: Arc<std::sync::atomic::AtomicBool>,
@@ -73,6 +76,7 @@ impl SnapshotCaptureRegistry {
             content_policy: Arc::new(RwLock::new(ContentPolicy::default())),
             provider: Arc::default(),
             serves: Arc::default(),
+            head_sync: Arc::default(),
             idle: Arc::default(),
             config,
         }
@@ -100,7 +104,7 @@ impl SnapshotCaptureRegistry {
                 return Some(existing.clone());
             }
         }
-        let filter = WorkspaceFilter::for_project(&worktree, &self.config.generated);
+        let filter = WorkspaceFilter::for_project(&worktree, &self.config.build_output);
         let svc = SnapshotCaptureService::new(
             self.config.snapshot_store.clone(),
             self.config.blobs.clone(),
@@ -113,6 +117,12 @@ impl SnapshotCaptureRegistry {
         .with_sparse_history(matches!(stream.kind, oxplow_domain::StreamKind::Worktree));
         let svc = Arc::new(svc);
         svc.set_content_policy(self.content_policy());
+        svc.set_head_sync(
+            self.head_sync
+                .read()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone(),
+        );
         svc.set_idle(self.idle.load(std::sync::atomic::Ordering::SeqCst));
         svc.set_provider(
             self.provider
@@ -146,7 +156,16 @@ impl SnapshotCaptureRegistry {
         }
     }
 
-    /// What every filter judges by moved (the `generated` file kinds): every
+    /// Set what brings a worktree stream's HEAD part to its HEAD before a
+    /// take, on every live service and the ones registered later.
+    pub fn set_head_sync(&self, sync: Arc<dyn HeadSync>) {
+        *self.head_sync.write().unwrap_or_else(|e| e.into_inner()) = Some(sync.clone());
+        for svc in self.list() {
+            svc.set_head_sync(Some(sync.clone()));
+        }
+    }
+
+    /// What every filter judges by moved (the `build-output` file kinds): every
     /// live service's watch looks again. One registered later starts with it.
     pub fn refilter(&self) {
         for svc in self.list() {
@@ -174,9 +193,9 @@ impl SnapshotCaptureRegistry {
         }
     }
 
-    /// The project's `generated` globs.
-    pub fn generated(&self) -> &oxplow_fs_watch::GeneratedGlobs {
-        &self.config.generated
+    /// The project's `build-output` globs.
+    pub fn build_output(&self) -> &oxplow_fs_watch::BuildOutputGlobs {
+        &self.config.build_output
     }
 
     /// The size above which a file's bytes aren't kept (`oversize`).
@@ -285,7 +304,7 @@ mod tests {
             snapshot_store: Arc::new(SqliteSnapshotStore::new(db)),
             blobs: BlobStore::new(project.join(".oxplow/snapshots")),
             max_file_bytes: 1_000_000,
-            generated: Default::default(),
+            build_output: Default::default(),
         }
     }
 

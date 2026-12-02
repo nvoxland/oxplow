@@ -277,6 +277,11 @@ impl ExtensionActivation {
     /// First the live set starts (`extension_deploy::start`) from the
     /// deployments recorded active; boot deploys nothing.
     pub async fn initialize(&self, svc: Arc<Services>) -> Result<(), DomainError> {
+        // What turns itself on does so before the first activation, so a
+        // pack's `generated` rules hold before the first watch and sweep.
+        if let Err(error) = crate::extension::auto_enable::at_start(&svc).await {
+            tracing::warn!(%error, "turning extensions on by their enabled_when failed");
+        }
         let missing = match crate::extension::extension_deploy::start(&svc).await {
             Ok(missing) => missing,
             Err(error) => {
@@ -845,9 +850,14 @@ impl ExtensionActivation {
                         .expect("adapter candidate consumed only after successful commit")
                         .activate_maps(&svc);
                     svc.feeds.restate(activated.extensions());
-                    oxplow_fs_watch::set_declared_watched_folders(
+                    // A folder newly declared (or no longer) changes what
+                    // the watches keep: they look again, and their rescan
+                    // restates each worktree's HEAD part.
+                    if oxplow_fs_watch::set_declared_watched_folders(
                         crate::extension::extensions::storage::watched_names(activated.extensions()),
-                    );
+                    ) {
+                        svc.snapshot_captures.refilter();
+                    }
                     bundles
                         .lock()
                         .unwrap_or_else(|error| error.into_inner())

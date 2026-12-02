@@ -3,10 +3,11 @@
 Core names no language. Everything oxplow knows about one lives in the
 extension that declares it: a `languages:` entry of its manifest and its
 data files. oxplow's own are its **language packs**, shipped extensions that
-are off by default (`extensions/oxplow-rust`, `oxplow-typescript` (TypeScript,
+turn themselves on when the project has their files (`enabled_when: { files }`; extensions-activation.md "Turning on by itself") (`extensions/oxplow-rust`, `oxplow-typescript` (TypeScript,
 TSX, JavaScript), `oxplow-python`, `oxplow-go`, `oxplow-java`, `oxplow-c` (C,
-C++), `oxplow-csharp`, `oxplow-clojure`); a project turns on the ones it uses
-(`oxplow.extensions.oxplow-rust.enabled: true`). Everything about a language
+C++), `oxplow-csharp`, `oxplow-clojure`); a project can switch one either way
+(`oxplow.extensions.oxplow-rust.enabled`), and a switch set is never
+overridden. Everything about a language
 lives in its pack: **foundation declares no language** (a test holds it). The
 languages oxplow knows only by their language servers have packs too, with no
 grammar, so nothing parses them: `oxplow-lua`, `oxplow-ruby`, `oxplow-bash`
@@ -14,13 +15,10 @@ grammar, so nothing parses them: `oxplow-lua`, `oxplow-ruby`, `oxplow-bash`
 (HTML and CSS). Each declares its files and the Mason package of its server
 (`lsp:`), nothing else; `oxplow-ruby` also holds its `rspec` run pattern, its
 Gemfile, lockfile, RuboCop and RSpec file kinds and its spec-file test
-conventions. `oxplow-json`, `oxplow-yaml` and `oxplow-web` are **on by
-default** (in `DEFAULT_EXTENSIONS`), since nearly every project has those
-files and a suggestion for them would be noise; a project turns one off like
-any extension. The other server-only packs are off by default: a server
-is still suggested while it is off (`v_language` lists off packs), and the
-`language-pack` advisory says "Turn on the Ruby language pack to get its
-language server suggestion".
+conventions. `oxplow-json`, `oxplow-yaml` and `oxplow-web` declare `enabled_when: always`,
+since nearly every project has those files; a project turns one off like any
+extension. The other packs turn on when the project has files in their
+languages, before the first sweep (`v_language` lists packs on or off).
 
 ## What a pack holds
 
@@ -30,7 +28,7 @@ its idiom metrics and their collectors (`oxplow.rust.*`, `oxplow.ts.*`,
 `oxplow.ast_hit` and dimension `oxplow.rule` are foundation's), its
 `test_conventions:`, its `file_kinds:` (dependency manifests, lockfiles,
 lint and test-harness config, and the folders its tools write as kind
-`generated` — `**/node_modules/**`, Rust's `target/**`, Python's caches
+`build-output` — `**/node_modules/**`, Rust's `target/**`, Python's caches
 and environments — so no watch, snapshot or tree has them, only while the pack is
 on; Go and C declare none), its `run_patterns:` (foundation keeps only
 `phpunit`, which no pack covers yet), report collectors with a
@@ -275,7 +273,7 @@ named function. `FunctionMetrics` carries the definition's `id`.
 consumer on `snapshot.taken` (after `search.index`). The index is stored
 **once per file version** — a path and the xxh3 content hash its snapshot
 row already carries — and read per stream through the stream's current
-tree (`stream_file`; tables in `data-model.md` "Code structure by
+tree (`recorded_file`; tables in `data-model.md` "Code structure by
 file version"). Streams that are worktrees of the same code share every
 version they agree on, and a new worktree parses nothing it shares.
 
@@ -288,7 +286,11 @@ and address (`SnapshotFiles::read_bytes`; the working tree when snapshots
 keep no contents, "Track changes only" — and only when those bytes still
 hash to the row's, else the file counts as failed and its next snapshot
 has it) and parses it in `spawn_blocking`. Then it prunes the versions of
-the snapshot's paths that no live tree names. Between a file's snapshot
+the snapshot's paths that no live tree names. A stream's HEAD moving
+(`stream.head_tree_changed`) parses what its new HEAD files have no
+version for and prunes the whole index. A collect holds the backfill's
+lock, so it never stores a version under a language set a backfill
+already replaced. Between a file's snapshot
 and its parse the stream shows no symbols for it. There is no server and
 no budget.
 
@@ -302,9 +304,9 @@ the index current: what is missing is computed each run, so an error or a
 quit leaves it for the next. The first activation at boot and each one
 that changes the set run it (`extension_activation`).
 
-A stream's index covers its whole current tree (`v_tree_file`): what its
+A stream's index covers its whole recorded tree (`v_recorded_file`): what its
 snapshots recorded and every other file as its HEAD has it (`data-model.md`
-"A stream's current tree"). A moved HEAD part (`stream.head_tree_changed`) has
+"A stream's recorded tree"). A moved HEAD part (`stream.head_tree_changed`) has
 the collector parse what it brings with no version; a worktree near another
 stream's code parses almost nothing.
 
@@ -344,7 +346,7 @@ per file version:
 
 A relation's target is resolved **when it is read**, in the dataset
 (`crates/oxplow-db/datasets/code_relation.sql`), against the reading
-stream's current tree: an import is `exact` (its first candidate the
+stream's recorded tree: an import is `exact` (its first candidate the
 stream has — any file, not only one with definitions — else the crate root
 its suffix names), `external` (nothing to look for, or a Rust name that is
 no local module and no workspace crate: a dependency) or `unresolved`
@@ -356,7 +358,7 @@ path. An import with nothing to look for keeps what collection decided.
 So the same stored version resolves differently in two worktrees, and a
 target added or removed shows at once. A file the snapshot doesn't keep
 (generated, ignored) is never a target. A lookup seeks the stream's tree
-rows (`stream_file`) by key, or by name for a crate root. Each lookup is a join condition,
+rows (`recorded_file`) by key, or by name for a crate root. Each lookup is a join condition,
 so it runs once per row; a stream's whole relation set reads in tens of
 milliseconds (`performance.md` "Code structure by file version"). Stored,
 not live: a page draws a graph from these rows in the reader's stream; the
@@ -426,7 +428,7 @@ latest values by **package** (directory) or any per-file `dims_json` key
 slice by dimension is `metric_grid(…, dim)` in SQL; a per-package or
 per-language view is page or agent work.
 
-## `v_language` and the pack suggestion
+## `v_language`
 
 `v_language` (`language_decl`, V56) lists every language every *loaded*
 extension declares, on or off: `id`, `title`, `extension`, `enabled` (the
@@ -440,11 +442,6 @@ disabled extensions' declarations too), so a pack that is off is listed.
 - The desktop's Mason suggestion (`apps/desktop/src/lspSuggestions.ts`)
   and Settings → Extensions' suggested servers read `lsp_package` there;
   the hand-made mirrors are gone.
-- Foundation's advisory `language-pack` (`audience: person`, `once_per:
-  row`, on turn end) says once per pack that the project has files in a
-  language whose pack is off (the stream's `v_snapshot_file` paths joined
-  to `v_language.extensions`), with a link to the pack; Alerts' Notices
-  offers **Turn on** (`oxplow.extension.enable { name }`) on such a notice.
 
 ## Test conventions
 

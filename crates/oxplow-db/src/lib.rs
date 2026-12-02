@@ -79,9 +79,9 @@ pub use ai_call_store::{NewAiCall, SqliteAiCallStore};
 pub use ai_result_store::{AiResult, NewAiResult, SqliteAiResultStore};
 pub use analytics_stores::{
     CodeQualityFinding, CodeQualityScan, CodeQualityScanStatus, FileSnapshot, PageVisit,
-    PageVisitStore, Snapshot, SnapshotChangeEntry, SnapshotContentRef, SnapshotOp, SnapshotStats,
-    SnapshotStorage, SqliteCodeQualityStore, SqlitePageVisitStore, SqliteSnapshotStore,
-    SqliteUsageStore, StampedSnapshot, TakeOutcome, TakeRecord, UsageEvent,
+    PageVisitStore, Snapshot, SnapshotContentRef, SnapshotOp, SnapshotStats, SnapshotStorage,
+    SqliteCodeQualityStore, SqlitePageVisitStore, SqliteSnapshotStore, SqliteUsageStore,
+    StampedSnapshot, TakeOutcome, TakeRecord, UsageEvent,
 };
 pub use capability_store::{CapabilityProvider, SqliteCapabilityStore};
 pub use change_store::{

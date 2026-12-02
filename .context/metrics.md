@@ -78,11 +78,14 @@ welded to collection.
 > (`SqliteFactStore::latest_tree_facts`; per-capture trend via
 > `metric_engine::tree_state_series`). What a capture "scanned" is its
 > **`metric_capture.scan_kind`** (V58):
-> - **`delta`** (default) — the capture's own snapshot `file_snapshot` rows: the
+> - **`delta`** (default) — the capture's own snapshot `file_snapshot` rows,
+>   and in a worktree what HEAD changed since the snapshot before
+>   (`list_delta_files`; data-model.md "A HEAD move is a snapshot"): the
 >   ordinary incremental rescan of just-changed files.
 > - **`full`** — the **reconstructed tree as-of its snapshot** (`tree_at`'s
->   window: latest row per path ≤ the anchor, tombstones included so deletions
->   still drop out). This is what a **baseline** records — it restates the whole
+>   tree: latest row per path ≤ the anchor that still counted, else, in a
+>   worktree, HEAD's file then from `head_file_log`; tombstones and files HEAD
+>   dropped included so deletions still drop out). This is what a **baseline** records — it restates the whole
 >   tree while anchored to an ordinary delta snapshot, so no full-tree snapshot
 >   is ever fabricated.
 > - **`asserted`** — exactly the paths it emitted facts for (agent
@@ -508,8 +511,8 @@ welded to collection.
   path) it finds the producers that ever recorded a fact on the path, and per
   producer the winning capture among the captures at or before the head
   (`snapshot_id <= head`; a delta capture restates the paths of its own
-  snapshot, the latest such full capture the tree reconstructed as of its
-  anchor, an asserted one the paths it emitted — those bounded by the head
+  snapshot and what HEAD changed there, the latest such full capture the
+  path as the tree at its anchor has it (`TREE_AT`'s ranking), an asserted one the paths it emitted — those bounded by the head
   snapshot's `created_at`, none for `working`), minus exclusions and
   tombstones; a `git:<sha>` head has no snapshot and no rows. Tests hold it to
   `v_tree_fact` at the latest snapshot;
@@ -2160,7 +2163,7 @@ metrics:                              # the read SPEC (the chartable metric)
       `markers()`), so the per-language knowledge lives in `oxplow-code-metrics`,
       not the metric. See "Language-agnostic capability layer" below.
       `source_files` **excludes codegen and vendored files**: the paths the
-      enabled `generated` and `vendored` file kinds name (foundation's,
+      enabled `build-output`, `generated`, `vendored` and `lockfile` file kinds name (foundation's,
       each pack's, the project's own `oxplow.files.kinds`; the language set
       carries their globs, `Languages::is_excluded`, and a script worker
       receives them with it), and a file whose first 10 lines carry a
@@ -2171,10 +2174,11 @@ metrics:                              # the read SPEC (the chartable metric)
       `files(glob)` reader does NOT filter — collectors choose their own
       corpus. The duplicate scan and the review's unused check leave the same
       files out (`Languages::is_excluded`; `excluded_path(path)` for a script).
-      A `generated` file is also **not tracked**: the workspace filter keeps it out
-      of every snapshot and tree, so nothing sees it. The `vendored` and
-      `lockfile` **file kinds** only keep a file out of analysis corpora (it is
-      still listed in a change, with its lines counted).
+      A `build-output` file is also **not tracked**: the workspace filter keeps it
+      out of every snapshot and tree, so nothing sees it. The `generated`,
+      `vendored` and `lockfile` **file kinds** only keep a file out of analysis
+      corpora (it is still tracked, parsed for symbols and imports, and listed
+      in a change with its lines counted).
     - **Language-idiom metrics** (`oxplow.<lang>.*`) — concepts specific to one
       language: **Rust** (`unsafe_blocks`, `unwrap_expect_calls`,
       `panic_macros`), **TypeScript** (`any_usage`, `non_null_assertions`,

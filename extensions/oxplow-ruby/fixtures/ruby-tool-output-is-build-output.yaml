@@ -1,0 +1,6 @@
+# What Ruby's tools write is build output: not tracked.
+when:
+  sql: "SELECT DISTINCT kind FROM v_file_kind_rule WHERE extension = 'oxplow-ruby' AND kind = 'build-output' AND glob_match(glob, 'vendor/bundle/ruby/3.3.0/gems/rake/lib/rake.rb')"
+expect:
+  rows:
+    - { kind: build-output }

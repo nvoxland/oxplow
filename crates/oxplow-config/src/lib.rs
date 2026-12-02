@@ -733,7 +733,9 @@ pub struct OxplowConfig {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct ExtensionSettings {
     /// Each extension's effective switch: the first level (local, project,
-    /// global) that sets it, else on for the [`DEFAULT_EXTENSIONS`].
+    /// global) that sets it. An extension no level switches is off; it says
+    /// itself when to be turned on (`enabled_when:`), and detection then
+    /// writes its switch.
     pub switches: std::collections::BTreeMap<String, bool>,
     /// The effective `extensionSources`.
     pub sources: std::collections::BTreeMap<String, String>,
@@ -748,18 +750,6 @@ pub struct ExtensionSettings {
 
 /// The folder that holds extension sources by default, under a checkout.
 pub const EXTENSION_SOURCES_DIR: &str = ".oxplow/extensions";
-
-/// The extensions on when nothing sets their switch: oxplow's own, and the
-/// language packs for the files nearly every project has (JSON, YAML,
-/// HTML/CSS), so oxplow never asks to turn those on.
-pub const DEFAULT_EXTENSIONS: &[&str] = &[
-    "oxplow-bundled",
-    "oxtask",
-    "oxwiki",
-    "oxplow-json",
-    "oxplow-yaml",
-    "oxplow-web",
-];
 
 impl ExtensionSettings {
     /// Whether `name`'s switch was turned off on purpose.
@@ -778,6 +768,12 @@ impl ExtensionSettings {
 
     pub fn is_enabled(&self, name: &str) -> bool {
         self.switches.get(name) == Some(&true)
+    }
+
+    /// Whether a level switches `name`, on or off: the person's choice,
+    /// which detection (`enabled_when:`) never overrides.
+    pub fn is_switched(&self, name: &str) -> bool {
+        self.switches.contains_key(name)
     }
 
     /// Where `name`'s source is, in the checkout at `worktree`: its
@@ -805,10 +801,7 @@ pub fn extension_settings(project_dir: impl AsRef<Path>) -> ExtensionSettings {
 
 pub fn extension_settings_with_global(project: &Path, global: &Path) -> ExtensionSettings {
     let documents = settings::Documents::read_or_empty(project, global);
-    let mut switches = DEFAULT_EXTENSIONS
-        .iter()
-        .map(|name| (name.to_string(), true))
-        .collect::<std::collections::BTreeMap<_, _>>();
+    let mut switches = std::collections::BTreeMap::new();
     // Lowest precedence first, so the effective level is written last.
     for (_, document) in documents.levels().collect::<Vec<_>>().into_iter().rev() {
         for (key, value) in document {
@@ -2559,6 +2552,28 @@ mod tests {
         settings::level_path(dir, dir, settings::Level::Project)
     }
 
+    /// An extension is on only when a level switches it on: none is on by
+    /// default here (each says when it turns on, `enabled_when:`). A switch
+    /// set either way is the person's, which detection leaves alone.
+    #[test]
+    fn only_a_switch_turns_an_extension_on() {
+        let dir = tempfile::tempdir().unwrap();
+        let global = dir.path().join("global");
+        let settings = extension_settings_with_global(dir.path(), &global);
+        assert!(settings.enabled().is_empty(), "{:?}", settings.enabled());
+        assert!(!settings.is_switched("oxtask"));
+        std::fs::create_dir_all(dir.path().join(".oxplow")).unwrap();
+        std::fs::write(
+            project_file(dir.path()),
+            "oxplow.extensions.oxtask.enabled: false\noxplow.extensions.oxplow-rust.enabled: true\n",
+        )
+        .unwrap();
+        let settings = extension_settings_with_global(dir.path(), &global);
+        assert!(settings.is_switched("oxtask") && !settings.is_enabled("oxtask"));
+        assert!(settings.is_switched("oxplow-rust") && settings.is_enabled("oxplow-rust"));
+        assert!(!settings.is_switched("oxplow-go"));
+    }
+
     fn local_file(dir: &Path) -> PathBuf {
         settings::level_path(dir, dir, settings::Level::Local)
     }
@@ -3298,41 +3313,10 @@ oxplow.lsp.servers:
         )
         .unwrap();
         let settings = extension_settings(dir.path());
-        assert_eq!(
-            settings.enabled(),
-            [
-                "mine",
-                "oxplow-json",
-                "oxplow-web",
-                "oxplow-yaml",
-                "oxtask",
-                "oxwiki"
-            ]
-        );
+        assert_eq!(settings.enabled(), ["mine"]);
         assert!(settings.turned_off("triage"));
         assert!(settings.turned_off("oxplow-bundled"));
         assert!(!settings.turned_off("oxtask"));
-    }
-
-    /// The packs for the files nearly every project has (JSON, YAML,
-    /// HTML/CSS) are on by default, so oxplow never asks for them; a
-    /// project turns one off like any extension.
-    #[test]
-    fn the_common_file_packs_are_on_by_default_and_turn_off() {
-        let dir = tempdir().unwrap();
-        let settings = extension_settings(dir.path());
-        for name in ["oxplow-json", "oxplow-yaml", "oxplow-web"] {
-            assert!(settings.is_enabled(name), "{name} is on by default");
-        }
-        assert!(!settings.is_enabled("oxplow-ruby"));
-        std::fs::write(
-            cfg_path(dir.path()),
-            "oxplow.extensions.oxplow-yaml.enabled: false\n",
-        )
-        .unwrap();
-        let settings = extension_settings(dir.path());
-        assert!(settings.turned_off("oxplow-yaml"));
-        assert!(settings.is_enabled("oxplow-json"));
     }
 
     /// Where oxplow's own extensions run from is no setting: a dev build

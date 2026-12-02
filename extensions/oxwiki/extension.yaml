@@ -3,6 +3,8 @@ name: oxwiki
 namespace: oxwiki
 description: oxplow's own knowledge store, as an extension. A page is a markdown file in the project's .oxplow/oxwiki folder; its commands write the files, and a collector keeps the knowledge model in step with them, a hand edit included.
 engine: ">=0.7"
+# On unless a settings level turns it off.
+enabled_when: always
 requires: [oxplow-bundled]
 permissions: [files.read, files.write, agent.write, 'commands:oxplow.extension_files.write', 'commands:oxplow.extension_files.delete']
 intent:

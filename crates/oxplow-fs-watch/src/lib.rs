@@ -23,7 +23,7 @@ use std::sync::{Arc, Mutex};
 
 pub use filter::{
     is_ignore_file, set_declared_watched_folders, should_ignore_workspace_watch_path,
-    GeneratedGlobs, WorkspaceFilter,
+    BuildOutputGlobs, WorkspaceFilter,
 };
 pub use notify::RecursiveMode;
 use notify::{RecommendedWatcher, Watcher};
@@ -151,7 +151,7 @@ impl FsWatcher {
         })
     }
 
-    /// The filter changed other than by its policy file (the `generated`
+    /// The filter changed other than by its policy file (the `build-output`
     /// file kinds): what it stopped ignoring is looked for on the disk, and a
     /// per-directory watch moves to match.
     pub fn refilter(&self) {

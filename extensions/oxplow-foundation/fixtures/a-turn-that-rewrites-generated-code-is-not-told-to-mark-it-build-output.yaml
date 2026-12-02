@@ -1,0 +1,61 @@
+# A build rewrote 25 committed files under api/generated/, which foundation
+# marks `generated` (tracked code a tool writes): marking that folder build
+# output would untrack committed code, so the agent is not told to.
+given:
+  - observe:
+      turn:
+        prompt: regenerate the client
+        tools: [{ name: Bash, kind: shell, command: "npm run codegen" }]
+        write:
+          - { path: api/generated/g0.ts, body: "g0
+" }
+          - { path: api/generated/g1.ts, body: "g1
+" }
+          - { path: api/generated/g2.ts, body: "g2
+" }
+          - { path: api/generated/g3.ts, body: "g3
+" }
+          - { path: api/generated/g4.ts, body: "g4
+" }
+          - { path: api/generated/g5.ts, body: "g5
+" }
+          - { path: api/generated/g6.ts, body: "g6
+" }
+          - { path: api/generated/g7.ts, body: "g7
+" }
+          - { path: api/generated/g8.ts, body: "g8
+" }
+          - { path: api/generated/g9.ts, body: "g9
+" }
+          - { path: api/generated/g10.ts, body: "g10
+" }
+          - { path: api/generated/g11.ts, body: "g11
+" }
+          - { path: api/generated/g12.ts, body: "g12
+" }
+          - { path: api/generated/g13.ts, body: "g13
+" }
+          - { path: api/generated/g14.ts, body: "g14
+" }
+          - { path: api/generated/g15.ts, body: "g15
+" }
+          - { path: api/generated/g16.ts, body: "g16
+" }
+          - { path: api/generated/g17.ts, body: "g17
+" }
+          - { path: api/generated/g18.ts, body: "g18
+" }
+          - { path: api/generated/g19.ts, body: "g19
+" }
+          - { path: api/generated/g20.ts, body: "g20
+" }
+          - { path: api/generated/g21.ts, body: "g21
+" }
+          - { path: api/generated/g22.ts, body: "g22
+" }
+          - { path: api/generated/g23.ts, body: "g23
+" }
+          - { path: api/generated/g24.ts, body: "g24
+" }
+when: { sql: "SELECT message FROM v_agent_nudge WHERE kind LIKE '%/churn-is-build-output' AND message LIKE '%`api%'" }
+expect: { rows: [] }

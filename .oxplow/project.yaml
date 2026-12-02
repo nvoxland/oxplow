@@ -2,33 +2,23 @@
 # apart from the oxplow you're using to work on something else. macOS only.
 oxplow.iconTint: "#c2410c"
 # What this repo's builds and tools write: generated, so not tracked. (The
-# Rust and TypeScript packs already say `target/` and `node_modules/`, and
-# foundation says `**/generated/**`, which holds Tauri Specta's bindings.)
+# Rust and TypeScript packs already say `target/` and `node_modules/`;
+# foundation says `**/generated/**`, which holds Tauri Specta's bindings, and
+# each agent harness's runtime state, such as `.claude/worktrees`.)
 oxplow.files.kinds:
-- { kind: generated, glob: "**/dist/**", label: Build output }
-- { kind: generated, glob: "site/**", label: Built docs site }
-- { kind: generated, glob: "apps/desktop/src-tauri/gen/**", label: Tauri build output }
-- { kind: generated, glob: "apps/desktop/src-tauri/binaries/**", label: Staged binaries }
-- { kind: generated, glob: "tests-e2e/.output/**", label: Test output }
-- { kind: generated, glob: "**/*.profraw", label: Coverage data }
-- { kind: generated, glob: ".playwright-mcp/**", label: Browser tool output }
-- { kind: generated, glob: ".oxplow_home/**", label: A test oxplow home }
-- { kind: generated, glob: "apps/desktop/test-report.xml", label: Test output }
-- { kind: generated, glob: "tests-e2e/*.png", label: Test screenshots }
-- { kind: generated, glob: ".idea/**", label: IDE state }
-# A harness's worktrees and checkpoints: other checkouts, not this one's files.
-- { kind: generated, glob: "**/.claude/worktrees/**", label: Agent worktrees }
-- { kind: generated, glob: "**/.claude/checkpoints/**", label: Agent checkpoints }
-# The harness's own runtime state.
-- { kind: generated, glob: "**/.claude/scheduled_tasks.*", label: Agent runtime state }
-- { kind: generated, glob: "**/.claude/routines/.state/**", label: Agent runtime state }
-- { kind: generated, glob: "**/.claude/mailbox/**", label: Agent runtime state }
-- { kind: generated, glob: "**/.claude/agent-registry.json", label: Agent runtime state }
-- { kind: generated, glob: "{**/.claude/agent-memory-local,**/.claude/agent-memory-local/**}", label: Agent runtime state }
-- { kind: generated, glob: "**/.claude/first-run", label: Agent runtime state }
-- { kind: generated, glob: "**/.claude/assistant-daemon-state.json", label: Agent runtime state }
+- { kind: build-output, glob: "**/dist/**", label: Build output }
+- { kind: build-output, glob: "site/**", label: Built docs site }
+- { kind: build-output, glob: "apps/desktop/src-tauri/gen/**", label: Tauri build output }
+- { kind: build-output, glob: "apps/desktop/src-tauri/binaries/**", label: Staged binaries }
+- { kind: build-output, glob: "tests-e2e/.output/**", label: Test output }
+- { kind: build-output, glob: "**/*.profraw", label: Coverage data }
+- { kind: build-output, glob: ".playwright-mcp/**", label: Browser tool output }
+- { kind: build-output, glob: ".oxplow_home/**", label: A test oxplow home }
+- { kind: build-output, glob: "apps/desktop/test-report.xml", label: Test output }
+- { kind: build-output, glob: "tests-e2e/*.png", label: Test screenshots }
+- { kind: build-output, glob: ".idea/**", label: IDE state }
 # Another tool's scratch database.
-- { kind: generated, glob: "{.slopp,.slopp/**}", label: Scratch database }
+- { kind: build-output, glob: "{.slopp,.slopp/**}", label: Scratch database }
 oxplow.testing.command: bun run test:collect
 oxplow.testing.fastCommand: bun run test:fast
 oxplow.testing.runPatterns:
@@ -86,6 +76,9 @@ oxplow.extensionSources:
   oxplow-json: extensions/oxplow-json
   oxplow-yaml: extensions/oxplow-yaml
   oxplow-web: extensions/oxplow-web
+  oxplow-macos: extensions/oxplow-macos
+  oxplow-linux: extensions/oxplow-linux
+  oxplow-windows: extensions/oxplow-windows
 
 # Agent-managed tasks are this repository’s workflow.
 oxtask.tasks.workflow: agent_tracks

@@ -3,6 +3,8 @@ name: oxplow-bundled
 namespace: oxplow
 description: Oxplow's optional built-in features, including change review, code metrics, the Work board, Knowledge, Dashboards, Usage, Job Runs and Agent Interface.
 engine: ">=0.7"
+# On unless a settings level turns it off.
+enabled_when: always
 # Its `tasks` skill (reading the task model) is written to the agent's runtime.
 permissions: [files.read, agent.write, sql.read, 'commands:oxplow.model.set_fields', 'commands:oxplow.tasks.assign', 'commands:oxplow.window.open_url', 'commands:oxplow.window.copy_text']
 # Its Work board is a custom component in TypeScript (src/board/), built
@@ -463,8 +465,8 @@ datasets:
       - { name: last_ended_at, type: TEXT, doc: "When its latest turn ended; NULL while one runs." }
       - { name: request_id, type: INT, doc: "The request's id (`v_request.id`)." }
   - name: thread_work_badge
-    version: 1
-    description: "A label for each thread that worked on tasks: how many are done and how many still open (\"3 done · 1 open\"), over the tasks its requests worked on. Decorates thread rows (Closed Threads)."
+    version: 2
+    description: "A label for each closed thread that worked on tasks: how many are done and how many still open (\"3 done · 1 open\"), over the tasks its requests worked on. Decorates thread rows (Closed Threads)."
     fields:
       - { name: uri, type: TEXT, doc: "The thread's URI." }
       - { name: label, type: TEXT, doc: "\"3 done · 1 open\"." }

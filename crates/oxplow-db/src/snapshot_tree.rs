@@ -2,7 +2,8 @@
 //! `.context/data-model.md` "snapshot + file_snapshot").
 //!
 //! A snapshot row is a delta; the tree at snapshot `S` is the latest
-//! `file_snapshot` row per path with `snapshot_id <= S`
+//! `file_snapshot` row per path with `snapshot_id <= S` that still counts
+//! there, and in a worktree HEAD's files then under them
 //! ([`crate::SqliteSnapshotStore::tree_at`]). Each entry keeps its storage
 //! class and address (where the bytes live) apart from its content
 //! identity (what the bytes are), so a diff never compares a git blob OID

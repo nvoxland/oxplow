@@ -25,6 +25,7 @@ pub mod config_schema;
 pub mod custom_components;
 pub mod decorators;
 pub mod descriptors;
+pub mod enabled_when;
 pub mod file_kinds;
 pub mod implementations;
 pub mod imports;
@@ -1992,6 +1993,16 @@ fn load_one(files: &dyn ExtensionFiles, name: &str, rel: &str, origin: &str) -> 
                 format!("requires: {p}"),
             )),
             None => ext.requires.push(required.clone()),
+        }
+    }
+    if let Some(when) = m.enabled_when.as_ref() {
+        if let Err(problem) = enabled_when::parse(when) {
+            ext.errors.push(at(
+                "manifest.invalid_enabled_when",
+                man,
+                key_line(&manifest, "enabled_when"),
+                problem,
+            ));
         }
     }
     let (build, errors) = manifest_v2::build_of(&m, man, &manifest);
@@ -7298,6 +7309,7 @@ commands:
     #[tokio::test]
     async fn the_bundled_extensions_ship_and_load_clean() {
         let dir = tempfile::tempdir().unwrap();
+        crate::test_fixtures::switch_on_always(dir.path());
         let exts = load_extensions(dir.path());
         let bundled: Vec<&Extension> = exts.iter().filter(|e| e.origin == "bundled").collect();
         let mut shipped: Vec<&str> = crate::bundled_extensions::BUNDLED

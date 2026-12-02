@@ -1734,6 +1734,44 @@ thread's first wasm parser (its `WasmStore`) costs ~4 ms, and a parse runs at
 compiled-module cache: a grammar loads once per activation and once per
 script worker that names it.
 
+## `v_tree_fact`: the latest full capture once, facts by path
+
+On a copy of the live database (265k captures, 2.3M facts, no statistics)
+`v_tree_fact` filtered by stream ran past 150 s, and `v_function`, which reads
+it, timed out under `query_sql`'s 5 s. Two things, each alone fine:
+
+- **"Is this the latest full capture?" ran per tree row.** Inside the
+  `restated` union the planner checked the `NOT EXISTS` (a later full capture
+  of the producer) once per anchored path, about 214k times, each walking
+  every capture of the stream and producer, delta ones included; the arm alone
+  checked it once per capture. `latest_full` picks each (stream, producer)'s
+  latest full capture once (a window), and `anchor_tree` starts from it, so
+  only the trees that count are rebuilt and no join to the captures is needed
+  (that join made SQLite build an automatic index, which the plan test
+  refuses).
+- **A winner's facts were read by capture.** `idx_fact_capture` read all of a
+  full capture's facts (44k) again for each of its paths (1.4k): by measure,
+  path and capture (`idx_fact_measure_path`, the per-path measures are six)
+  reads only the path's.
+
+| | before | after |
+|---|---|---|
+| `v_tree_fact`, stream 1, three measures | > 150 s | 3.7 s |
+| `v_function`, stream 1 | timed out | 4 s |
+
+The rows are identical (173,607, compared row by row). A tree shared by
+several producers' latest full captures (103 captures over 20 snapshots) is
+rebuilt per capture; sharing it saved about 1.4 s but needs the join above.
+
+Since V107 `anchor_tree` also ranks a worktree's HEAD history
+(`head_file_log`) under each capture's log rows, one arm per table joined to
+`latest_full`, so each seeks its own index. On a later copy (3,430 HEAD files
+per worktree) `v_tree_fact` for stream 1 went from 7.0 to 7.7 s and for a
+worktree from 6.3 to 7.7 s, rows identical (no full capture had written facts
+for HEAD files yet), timed while a test suite ran. A worktree's whole tree at
+its latest snapshot (`TREE_AT`, what a take reads before its lock) is 0.28 s
+for 48,736 files; the primary's 0.19 s for 10,855.
+
 ## `v_change_fact`: facts as of a change's head (V59)
 
 `v_change_fact` folds the facts as of a change's head snapshot for its changed
@@ -1813,7 +1851,7 @@ doesn't help): that CTE is computed for every change first. `v_change_fact`
 ## Code structure by file version (measured 2026-12-01)
 
 The symbol index and code relations are stored once per file version and
-read per stream through `stream_file` (`data-model.md` "Code
+read per stream through `recorded_file` (`data-model.md` "Code
 structure by file version"). Measured read-only on this repository's live
 rows (3 streams), replicated in memory (scripts kept locally):
 
@@ -1826,11 +1864,11 @@ rows (3 streams), replicated in memory (scripts kept locally):
   (Hotspots) 4–5 ms, a stream's relations resolved when read 60–66 ms.
 - **A stream's tree from the log** (latest row per path over 66,327
   history rows for 3,416 files) took 225 ms and grew with history; that is
-  why the current-tree table (`file_snapshot_latest`, V97; `stream_file`
+  why the current-tree table (`file_snapshot_latest`, V97; `recorded_file`
   since V99) exists. Its V97 backfill took 0.17–0.48 s on the live log.
 - **The crate-root lookup** walked the stream's key in path order (`min`
   and `ORDER BY path` match the key) until it named
-  the name index (`stream_file_by_name`): the live database has no `sqlite_stat1`,
+  the name index (`recorded_file_by_name`): the live database has no `sqlite_stat1`,
   and with statistics SQLite picks the name index by itself.
 - **The projection's triggers** cost a take about 2× on its row writes
   (synthetic 200k-row first sweep: 0.71 → 1.67 s; 20k-path take 0.09 →
@@ -1845,6 +1883,15 @@ rows (3 streams), replicated in memory (scripts kept locally):
   0.017 against 40 ms at 24 streams). The layered views had plan cliffs (one
   relation read: 133 ms one way, 40.7 s another), and a per-row value
   pushed into a union view only when every arm's column types matched. So
-  `stream_file` holds both parts in one row. Resolving every relation of
+  `recorded_file` holds both parts in one row. Resolving every relation of
   one stream at 51k files took 3–7 s in either design: the crate-root
   lookup by name.
+- **Crate roots once per suffix** (2026-12-02, this repository's live rows
+  grown to 51k files and 201k references in one stream, no statistics as in
+  the app). Each import of a crate looked up its root by file name
+  (`lib.rs`: ~500 files at 51k) and compared every one's path ending: about
+  46M comparisons, 7.75 s for one stream's `v_code_relation`. The root
+  depends only on the stream and the ending, a few dozen pairs: the dataset
+  finds them once (`root`, the distinct endings through `code_ref_by_suffix`,
+  V105) and joins. 0.71 s warm at 51k, 0.09 s at this repository's size
+  (was 0.15), the same rows (an `EXCEPT` both ways on the live copy).

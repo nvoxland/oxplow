@@ -172,6 +172,13 @@ pub struct ManifestV2 {
     /// and turning one off refuses while this is on.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub requires: Vec<String>,
+    /// When it turns itself on, unless a settings level switches it:
+    /// `always`, or `{ platform?: [macos | linux | windows], files?: [glob] }`
+    /// (the machine's OS; the project has a file a glob matches). Turning on
+    /// writes its switch, so turning it off afterwards sticks.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "Option<super::enabled_when::EnabledWhenFile>")]
+    pub enabled_when: Option<serde_yaml::Value>,
     /// A command a deploy runs in the source folder before it copies.
     /// Read raw so a broken block is
     /// its own error at its line.

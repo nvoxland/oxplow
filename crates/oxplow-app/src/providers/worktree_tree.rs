@@ -58,7 +58,7 @@ impl TreeSource for WorktreeTree {
             ),
             None => (
                 self.project_dir.clone(),
-                WorkspaceFilter::for_project(&self.project_dir, self.captures.generated()),
+                WorkspaceFilter::for_project(&self.project_dir, self.captures.build_output()),
                 DEFAULT_MAX_BYTES,
             ),
         };

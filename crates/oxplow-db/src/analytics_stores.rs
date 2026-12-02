@@ -848,24 +848,6 @@ pub struct SnapshotStats {
     pub total: i64,
 }
 
-/// One row per file captured under a snapshot, in the shape the
-/// renderer's change-analysis pipeline expects. `status` mirrors
-/// `BranchChangeEntry`'s set (`added`/`modified`/`deleted`) so the
-/// shared SummaryCard / ChangeAnalysisPanel can render snapshot
-/// changes alongside git ones. `current_file_id` is the row in
-/// `file_snapshot` captured for this snapshot; `prior_file_id` is
-/// the most recent prior capture of the same `(stream_id, path)`,
-/// used to pull the "before" blob bytes for diff + function
-/// analysis.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
-pub struct SnapshotChangeEntry {
-    pub path: String,
-    pub status: String,
-    pub current_file_id: i64,
-    pub prior_file_id: Option<i64>,
-    pub oversize: bool,
-}
-
 /// `snapshot` row — one per `request_snapshot()` call that had
 /// dirty files. Groups the `file_snapshot` rows captured in that
 /// batch. See [[crates/oxplow-db/migrations/V1__baseline.sql]].
@@ -918,6 +900,88 @@ pub struct LatestStat {
     pub content_hash: Option<String>,
 }
 
+/// Give the log's unhashed git rows of each object in the JSON map `?1`
+/// (oid to content hash) its hash, seeking `file_snapshot_unhashed_git`
+/// (V106): the rows still to hash, not the whole log.
+const SET_GIT_CONTENT_HASH: &str =
+    "WITH m(oid, hash) AS MATERIALIZED (SELECT key, value FROM json_each(?1))
+     UPDATE file_snapshot SET content_hash = m.hash
+       FROM m
+      WHERE file_snapshot.storage = 'git'
+        AND file_snapshot.content_hash IS NULL
+        AND file_snapshot.blob_hash = m.oid";
+
+/// The rows of a stream's (`?1`) tree whose snapshot part may yield to
+/// their HEAD part ([`yield_to_head_tx`]).
+const YIELDING: &str = "stream_id = ?1 AND file_snapshot_id IS NOT NULL AND head_oid IS NOT NULL";
+
+/// Drop the snapshot part of each row of `stream`'s tree that has a HEAD
+/// part and matches `also` (more SQL over `recorded_file`; `?3` is `path`):
+/// the tree falls back to HEAD's file. The log keeps the path's rows, each
+/// marked as no longer counting after snapshot `mark` (`yielded_after`), so a
+/// tree at an earlier snapshot still reads them and a later one reads HEAD's
+/// file ([`SqliteSnapshotStore::set_head_tree`]).
+fn yield_to_head_tx(
+    tx: &rusqlite::Transaction<'_>,
+    stream: StreamId,
+    mark: i64,
+    also: &str,
+    path: Option<&str>,
+) -> rusqlite::Result<()> {
+    let mark_sql = format!(
+        "UPDATE file_snapshot SET yielded_after = ?2
+          WHERE stream_id = ?1 AND yielded_after IS NULL
+            AND path IN (SELECT path FROM recorded_file WHERE {YIELDING} {also})"
+    );
+    let clear_sql = format!(
+        "UPDATE recorded_file SET
+            file_snapshot_id = NULL, snapshot_id = NULL, storage = NULL, blob_hash = NULL,
+            content_hash = NULL, size_bytes = NULL, mtime_ms = NULL
+          WHERE {YIELDING} {also}"
+    );
+    for sql in [mark_sql, clear_sql] {
+        let mut st = tx.prepare_cached(&sql)?;
+        // `?2` (the mark) only where the statement sets it; `?3` (the path)
+        // only where `also` names it.
+        let args: [&dyn rusqlite::ToSql; 3] = [&stream.value(), &mark, &path];
+        let n = st.parameter_count();
+        st.execute(&args[..n])?;
+    }
+    Ok(())
+}
+
+/// The newest snapshot id: a change made now counts for snapshots after it
+/// (`head_file_log.after_snapshot`, `file_snapshot.yielded_after`).
+fn newest_snapshot_tx(tx: &rusqlite::Transaction<'_>) -> rusqlite::Result<i64> {
+    tx.query_row("SELECT coalesce(max(id), 0) FROM snapshot", [], |r| {
+        r.get(0)
+    })
+}
+
+/// Log a change of `stream`'s HEAD part (`head_file_log`, V107).
+fn log_head_change_tx(
+    tx: &rusqlite::Transaction<'_>,
+    stream: StreamId,
+    path: &str,
+    object: Option<(&str, Option<&str>)>,
+    mark: i64,
+    now: &str,
+) -> rusqlite::Result<()> {
+    tx.prepare_cached(
+        "INSERT INTO head_file_log (stream_id, path, oid, content_hash, after_snapshot, recorded_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+    )?
+    .execute(params![
+        stream.value(),
+        path,
+        object.map(|o| o.0),
+        object.and_then(|o| o.1),
+        mark,
+        now
+    ])?;
+    Ok(())
+}
+
 /// A path of a stream's HEAD part and the git object HEAD has there with
 /// its content hash (when known), or `None` for a path HEAD no longer has
 /// ([`SqliteSnapshotStore::set_head_tree`]).
@@ -927,7 +991,7 @@ pub type HeadChange = (String, Option<(String, Option<String>)>);
 /// (SQLite's variable limit is 999 in old builds, 32766 in new).
 const LATEST_STAT_BIND_CHUNK: usize = 500;
 
-/// Each path's file in one stream (`?1`), read from `stream_file` so the
+/// Each path's file in one stream (`?1`), read from `recorded_file` so the
 /// cost follows the paths asked for, not the history: the log's latest row
 /// of the path, else the object its HEAD has there (a worktree stream
 /// records only what changed in it). Seeks the primary key.
@@ -936,7 +1000,7 @@ const LATEST_STAT_SELECT: &str = "SELECT s.path,
             coalesce(s.size_bytes, 0), s.mtime_ms,
             CASE WHEN s.file_snapshot_id IS NOT NULL THEN s.storage ELSE 'git' END,
             CASE WHEN s.file_snapshot_id IS NOT NULL THEN s.content_hash ELSE s.head_content_hash END
-     FROM stream_file s WHERE s.stream_id = ?1";
+     FROM recorded_file s WHERE s.stream_id = ?1";
 
 /// `?1` the stream, `?2..` the `n` paths.
 fn latest_stat_for_paths_sql(n: usize) -> String {
@@ -1028,39 +1092,121 @@ pub struct StampedSnapshot {
     pub created_at: Timestamp,
 }
 
-/// Every row captured under snapshot `?1`, classified against the most
-/// recent prior row for the same `(stream_id, path)` by content identity:
-/// `kind` is `added` / `modified` / `deleted`, or NULL when the row is not
-/// a change (same bytes as before, or a tombstone for a path already
-/// absent). Columns: `id, path, storage, prior_id, kind`.
-const CLASSIFIED_CHANGES: &str = "
-    SELECT c.id, c.path, c.storage, c.prior_id,
-           CASE
-             WHEN c.storage = 'deleted' THEN
-               CASE WHEN p.storage IS NULL OR p.storage = 'deleted' THEN NULL ELSE 'deleted' END
-             WHEN p.storage IS NULL OR p.storage = 'deleted' THEN 'added'
-             WHEN c.ident = COALESCE(p.content_hash,
-                            CASE p.storage
-                              WHEN 'oxplow' THEN p.blob_hash
-                              WHEN 'git' THEN 'git:' || p.blob_hash
-                              WHEN 'oversize' THEN 'oversize:' || p.size_bytes || ':' || COALESCE(p.mtime_ms, 0)
-                            END) THEN NULL
-             ELSE 'modified'
-           END AS kind
-      FROM (
-        SELECT f.id, f.path, f.storage, COALESCE(f.content_hash,
-                            CASE f.storage
-                              WHEN 'oxplow' THEN f.blob_hash
-                              WHEN 'git' THEN 'git:' || f.blob_hash
-                              WHEN 'oversize' THEN 'oversize:' || f.size_bytes || ':' || COALESCE(f.mtime_ms, 0)
-                            END) AS ident,
-               (SELECT q.id FROM file_snapshot q
-                 WHERE q.stream_id = f.stream_id AND q.path = f.path AND q.id < f.id
-                 ORDER BY q.id DESC LIMIT 1) AS prior_id
-          FROM file_snapshot f
-         WHERE f.snapshot_id = ?1
-      ) c
-      LEFT JOIN file_snapshot p ON p.id = c.prior_id";
+/// A stream's (`?1`) tree at snapshot `?2`, as `file_snapshot` rows
+/// ([`row_to_snapshot`]'s columns): each path's latest log row up to it that
+/// still counted (not yielded to HEAD before it: `yielded_after`), else, in a
+/// worktree whose log holds only what it changed, HEAD's file then
+/// (`head_file_log`; a HEAD file reads as a `git` row with no id, snapshot or
+/// size). A tombstone, or HEAD having no file there, drops the path.
+/// Every log row that counts outranks every HEAD row. `/*one f*/` and
+/// `/*one h*/` mark where [`tree_entry_at_conn`] narrows it to one path.
+const TREE_AT: &str = "SELECT id, stream_id, path, blob_hash, size_bytes, captured_at, storage,
+             snapshot_id, mtime_ms, content_hash
+        FROM (
+          SELECT c.*, ROW_NUMBER() OVER (
+                   PARTITION BY c.path ORDER BY c.src DESC, c.ord DESC, c.seq DESC
+                 ) AS rn
+            FROM (
+              SELECT f.id, f.stream_id, f.path, f.blob_hash, f.size_bytes, f.captured_at,
+                     f.storage, f.snapshot_id, f.mtime_ms, f.content_hash,
+                     1 AS src, f.snapshot_id AS ord, f.id AS seq
+                FROM file_snapshot f
+               WHERE f.stream_id = ?1 AND f.snapshot_id IS NOT NULL AND f.snapshot_id <= ?2
+                 AND (f.yielded_after IS NULL OR f.yielded_after >= ?2)
+                 /*one f*/
+              UNION ALL
+              SELECT 0, h.stream_id, h.path, h.oid, 0, h.recorded_at,
+                     CASE WHEN h.oid IS NULL THEN 'deleted' ELSE 'git' END,
+                     NULL, NULL, h.content_hash,
+                     0, h.after_snapshot, h.id
+                FROM head_file_log h
+               WHERE h.stream_id = ?1 AND h.after_snapshot < ?2
+                 /*one h*/
+            ) c
+        ) WHERE rn = 1 AND storage <> 'deleted'";
+
+/// What HEAD changed in a stream's (`?1`) tree for snapshot `?3` since
+/// `?2`: each path whose HEAD entry changed with `after_snapshot` in
+/// `[?2, ?3)`, at its latest such entry, as a `git` row (a `deleted` one when
+/// HEAD no longer has the file), unless a row of the stream's own log still
+/// counts for it at `?3` (the tree reads that, which HEAD didn't change).
+/// With `?2` the stream's previous snapshot, what changed at `?3` besides
+/// its own rows ([`SqliteSnapshotStore::list_delta_files`]; the metric
+/// fold's delta arm spells the same).
+const HEAD_DELTA: &str = "SELECT 0, ?1, h.path, h.oid, 0, h.recorded_at,
+             CASE WHEN h.oid IS NULL THEN 'deleted' ELSE 'git' END,
+             NULL, NULL, h.content_hash
+        FROM (
+          SELECT h.*, ROW_NUMBER() OVER (
+                   PARTITION BY h.path ORDER BY h.after_snapshot DESC, h.id DESC
+                 ) AS rn
+            FROM head_file_log h
+           WHERE h.stream_id = ?1 AND h.after_snapshot >= ?2 AND h.after_snapshot < ?3
+        ) h
+       WHERE h.rn = 1
+         AND NOT EXISTS (SELECT 1 FROM file_snapshot f
+                          WHERE f.stream_id = ?1 AND f.path = h.path
+                            AND f.snapshot_id IS NOT NULL AND f.snapshot_id <= ?3
+                            AND (f.yielded_after IS NULL OR f.yielded_after >= ?3))";
+
+/// The stream's (`?1`) snapshot before `?2`, or 0.
+const PREVIOUS_SNAPSHOT: &str =
+    "(SELECT coalesce(max(id), 0) FROM snapshot WHERE stream_id = ?1 AND id < ?2)";
+
+/// [`HEAD_DELTA`] for `stream` at `to` since `since`.
+fn head_delta_conn(
+    conn: &rusqlite::Connection,
+    stream: i64,
+    since: i64,
+    to: i64,
+) -> rusqlite::Result<Vec<FileSnapshot>> {
+    let mut stmt = conn.prepare_cached(HEAD_DELTA)?;
+    let rows = stmt.query_map(params![stream, since, to], row_to_snapshot)?;
+    rows.collect()
+}
+
+/// [`TREE_AT`] for one path (`?3`): what it reads as at the snapshot.
+fn tree_entry_at_conn(
+    conn: &rusqlite::Connection,
+    snapshot_id: i64,
+    path: &str,
+) -> rusqlite::Result<Option<FileSnapshot>> {
+    let Some(stream_id) = stream_of_snapshot(conn, snapshot_id)? else {
+        return Ok(None);
+    };
+    let sql = TREE_AT
+        .replace("/*one f*/", "AND f.path = ?3")
+        .replace("/*one h*/", "AND h.path = ?3");
+    conn.prepare_cached(&sql)?
+        .query_row(params![stream_id, snapshot_id, path], row_to_snapshot)
+        .optional()
+}
+
+/// `snapshot_id`'s stream, or `None` when there is no such snapshot.
+fn stream_of_snapshot(
+    conn: &rusqlite::Connection,
+    snapshot_id: i64,
+) -> rusqlite::Result<Option<i64>> {
+    conn.query_row(
+        "SELECT stream_id FROM snapshot WHERE id = ?1",
+        params![snapshot_id],
+        |r| r.get(0),
+    )
+    .optional()
+}
+
+/// [`SqliteSnapshotStore::list_tree_files_at`] on a connection.
+fn tree_files_at_conn(
+    conn: &rusqlite::Connection,
+    snapshot_id: i64,
+) -> rusqlite::Result<Vec<FileSnapshot>> {
+    let Some(stream_id) = stream_of_snapshot(conn, snapshot_id)? else {
+        return Ok(Vec::new());
+    };
+    let mut stmt = conn.prepare_cached(&format!("{TREE_AT} ORDER BY path"))?;
+    let rows = stmt.query_map(params![stream_id, snapshot_id], row_to_snapshot)?;
+    rows.collect()
+}
 
 /// [`SqliteSnapshotStore::tree_at`] on a connection (also used inside
 /// transactions that need the tree).
@@ -1068,41 +1214,21 @@ pub(crate) fn tree_at_conn(
     conn: &rusqlite::Connection,
     snapshot_id: i64,
 ) -> rusqlite::Result<SnapshotTree> {
-    let stream_id: Option<i64> = conn
-        .query_row(
-            "SELECT stream_id FROM snapshot WHERE id = ?1",
-            params![snapshot_id],
-            |r| r.get(0),
-        )
-        .optional()?;
-    let Some(stream_id) = stream_id else {
-        return Ok(SnapshotTree::new());
-    };
-    let mut stmt = conn.prepare(
-        "SELECT path, blob_hash, storage, size_bytes, mtime_ms, content_hash FROM (
-            SELECT path, blob_hash, storage, size_bytes, mtime_ms, content_hash,
-                   ROW_NUMBER() OVER (
-                     PARTITION BY path ORDER BY snapshot_id DESC, id DESC
-                   ) AS rn
-            FROM file_snapshot
-            WHERE stream_id = ?1
-              AND snapshot_id IS NOT NULL
-              AND snapshot_id <= ?2
-         ) WHERE rn = 1 AND storage <> 'deleted'",
-    )?;
-    let rows = stmt.query_map(params![stream_id, snapshot_id], |row| {
-        Ok((
-            row.get::<_, String>(0)?,
-            TreeEntry {
-                address: row.get(1)?,
-                storage: SnapshotStorage::from_db_str(&row.get::<_, String>(2)?),
-                size_bytes: row.get(3)?,
-                mtime_ms: row.get(4)?,
-                content_hash: row.get(5)?,
-            },
-        ))
-    })?;
-    rows.collect()
+    Ok(tree_files_at_conn(conn, snapshot_id)?
+        .into_iter()
+        .map(|f| {
+            (
+                f.path,
+                TreeEntry {
+                    address: f.blob_hash,
+                    storage: f.storage,
+                    size_bytes: f.size_bytes,
+                    mtime_ms: f.mtime_ms,
+                    content_hash: f.content_hash,
+                },
+            )
+        })
+        .collect())
 }
 
 /// Insert `file_snapshot` rows, returning their ids in order. An `oxplow`
@@ -1267,7 +1393,24 @@ fn record_take_tx(
 ) -> Result<Option<TakeOutcome>, DomainError> {
     use crate::database::map_sql_err;
     let parent = current_snapshot_tx(tx, take.stream_id).map_err(map_sql_err)?;
-    let (snapshot_id, unchanged, file_count) = if take.rows.is_empty() {
+    // HEAD moved since `since` (a worktree's tree holds HEAD's files).
+    let head_moved_since = |since: i64| -> rusqlite::Result<bool> {
+        tx.query_row(
+            "SELECT EXISTS (SELECT 1 FROM head_file_log
+                             WHERE stream_id = ?1 AND after_snapshot >= ?2)
+                 OR EXISTS (SELECT 1 FROM file_snapshot
+                             WHERE stream_id = ?1 AND yielded_after >= ?2)",
+            params![take.stream_id.value(), since],
+            |r| r.get(0),
+        )
+    };
+    // A take with no rows is a new snapshot only when HEAD moved since the
+    // last one: the tree changed though the worktree didn't.
+    let head_moved = match parent {
+        Some(p) => head_moved_since(p).map_err(map_sql_err)?,
+        None => false,
+    };
+    let (snapshot_id, unchanged, file_count) = if take.rows.is_empty() && !head_moved {
         match parent {
             None => return Ok(None),
             Some(p) => (p, true, 0u32),
@@ -1318,10 +1461,15 @@ fn record_take_tx(
                 .map_err(map_sql_err)?;
             }
         }
-        // The tree read before the lock holds when no take landed since;
-        // otherwise it is read here.
+        // The tree read before the lock holds when no take landed since and
+        // HEAD didn't move after it; otherwise it is read here.
         let tree = match read_before {
-            Some((read_at, tree)) if Some(read_at) == parent => overlay(tree, &rows),
+            Some((read_at, tree))
+                if Some(read_at) == parent
+                    && !head_moved_since(read_at).map_err(map_sql_err)? =>
+            {
+                overlay(tree, &rows)
+            }
             _ => tree_at_conn(tx, sid).map_err(map_sql_err)?,
         };
         let hash = manifest_hash(&tree);
@@ -1337,32 +1485,13 @@ fn record_take_tx(
                 .flatten(),
             None => None,
         };
-        // A tombstone of a file the stream has from its HEAD part changes
-        // its current tree, though not its log's (a worktree's log never
-        // had the file).
-        let deletes_head_file = {
-            let mut st = tx
-                .prepare_cached(
-                    "SELECT EXISTS (SELECT 1 FROM stream_file
-                                     WHERE stream_id = ?1 AND path = ?2 AND head_oid IS NOT NULL)",
-                )
-                .map_err(map_sql_err)?;
-            let mut found = false;
-            for row in rows.iter().filter(|r| r.storage.is_deleted()) {
-                if st
-                    .query_row(params![take.stream_id.value(), row.path], |r| r.get(0))
-                    .map_err(map_sql_err)?
-                {
-                    found = true;
-                    break;
-                }
-            }
-            found
-        };
         match parent {
             // Same files as the parent (e.g. a change and its revert
             // landing in one take): no new snapshot. Its rows go with it.
-            Some(p) if parent_hash.as_deref() == Some(hash.as_str()) && !deletes_head_file => {
+            // Not after HEAD moved: the same tree is then the worktree's rows
+            // keeping its files over a new HEAD (`git reset --soft`), which
+            // later trees need.
+            Some(p) if parent_hash.as_deref() == Some(hash.as_str()) && !head_moved => {
                 tx.execute("DELETE FROM snapshot WHERE id = ?1", params![sid])
                     .map_err(map_sql_err)?;
                 (p, true, 0)
@@ -1373,7 +1502,15 @@ fn record_take_tx(
                     params![sid, hash],
                 )
                 .map_err(map_sql_err)?;
-                (sid, false, rows.len() as u32)
+                // Its files: its own rows and what HEAD changed since.
+                let from_head = if head_moved {
+                    head_delta_conn(tx, take.stream_id.value(), parent.unwrap_or(0), sid)
+                        .map_err(map_sql_err)?
+                        .len()
+                } else {
+                    0
+                };
+                (sid, false, (rows.len() + from_head) as u32)
             }
         }
     };
@@ -1781,20 +1918,18 @@ impl SqliteSnapshotStore {
         let path = path.to_string();
         self.db
             .call(move |conn| {
+                // HEAD's file (a worktree's) is git's, never a take's.
+                let Some(row) = tree_entry_at_conn(conn, snapshot_id, &path)? else {
+                    return Ok(None);
+                };
+                let Some(taken) = row.snapshot_id else {
+                    return Ok(None);
+                };
                 conn.query_row(
-                    "SELECT f.snapshot_id, o.provider
-                       FROM file_snapshot f
-                       JOIN snapshot s ON s.id = ?3
-                       JOIN snapshot_op o ON o.seq = (
-                              SELECT min(seq) FROM snapshot_op WHERE snapshot_id = f.snapshot_id)
-                      WHERE f.stream_id = s.stream_id AND f.path = ?1
-                        AND f.snapshot_id IS NOT NULL AND f.snapshot_id <= ?2
-                        AND o.contents = 0
-                        AND f.id = (SELECT id FROM file_snapshot
-                                     WHERE stream_id = s.stream_id AND path = ?1
-                                       AND snapshot_id IS NOT NULL AND snapshot_id <= ?2
-                                     ORDER BY snapshot_id DESC, id DESC LIMIT 1)",
-                    params![path, snapshot_id, snapshot_id],
+                    "SELECT o.snapshot_id, o.provider FROM snapshot_op o
+                      WHERE o.seq = (SELECT min(seq) FROM snapshot_op WHERE snapshot_id = ?1)
+                        AND o.contents = 0",
+                    params![taken],
                     |r| Ok((r.get(0)?, r.get(1)?)),
                 )
                 .optional()
@@ -2015,24 +2150,20 @@ impl SqliteSnapshotStore {
     }
 
     /// Created / modified / deleted counts for the rows captured under one
-    /// snapshot, each compared with the most recent prior row for the same
-    /// `(stream_id, path)` by **content identity** : a row whose bytes
-    /// equal its predecessor's is not a change and isn't counted (nor in
-    /// `total`). A git row not yet hashed compares as `git:<oid>`, so it can
-    /// read as modified against a hashed predecessor — conservative. The
-    /// `idx_file_snapshot_stream_path` index covers the prior-row lookup.
+    /// snapshot, as `v_snapshot_file`'s `kind` says (one classifier): each
+    /// row against the path's prior row, or the HEAD file a worktree's
+    /// first row replaced, by content identity. A row whose bytes equal
+    /// what it replaced isn't counted (nor in `total`).
     pub async fn stats_for_snapshot(&self, snapshot_id: i64) -> Result<SnapshotStats, DomainError> {
         self.db
             .call(move |conn| {
                 conn.query_row(
-                    &format!(
-                        "SELECT
-                           COALESCE(SUM(kind = 'deleted'), 0),
-                           COALESCE(SUM(kind = 'added'), 0),
-                           COALESCE(SUM(kind = 'modified'), 0),
-                           COUNT(*)
-                         FROM ({CLASSIFIED_CHANGES}) WHERE kind IS NOT NULL"
-                    ),
+                    "SELECT
+                       COALESCE(SUM(kind = 'deleted'), 0),
+                       COALESCE(SUM(kind = 'added'), 0),
+                       COALESCE(SUM(kind = 'modified'), 0),
+                       COUNT(*)
+                     FROM v_snapshot_file WHERE snapshot_id = ?1 AND kind IS NOT NULL",
                     params![snapshot_id],
                     |row| {
                         Ok(SnapshotStats {
@@ -2047,41 +2178,9 @@ impl SqliteSnapshotStore {
             .await
     }
 
-    /// `SnapshotChangeEntry` rows for one snapshot: every captured row that
-    /// is a change against the path's prior row (same classification as
-    /// [`Self::stats_for_snapshot`]), labelled `added`/`modified`/`deleted`
-    /// so the renderer can feed the same shape into the shared
-    /// change-analysis pipeline used by Git commits.
-    pub async fn list_changes_for_snapshot(
-        &self,
-        snapshot_id: i64,
-    ) -> Result<Vec<SnapshotChangeEntry>, DomainError> {
-        self.db
-            .call(move |conn| {
-                let mut stmt = conn.prepare(&format!(
-                    "SELECT id, path, storage, prior_id, kind
-                       FROM ({CLASSIFIED_CHANGES}) WHERE kind IS NOT NULL
-                      ORDER BY path ASC"
-                ))?;
-                let rows = stmt.query_map(params![snapshot_id], |row| {
-                    let storage = SnapshotStorage::from_db_str(&row.get::<_, String>(2)?);
-                    Ok(SnapshotChangeEntry {
-                        current_file_id: row.get(0)?,
-                        path: row.get(1)?,
-                        prior_file_id: row.get(3)?,
-                        status: row.get(4)?,
-                        oversize: storage.is_oversize(),
-                    })
-                })?;
-                rows.collect::<rusqlite::Result<Vec<_>>>()
-            })
-            .await
-    }
-
-    /// Reconstruct the tree as of `snapshot_id`: the most-recent
-    /// `file_snapshot` row per path with `snapshot_id <= snapshot_id`
-    /// (snapshots are incremental deltas). Deletion tombstones drop the
-    /// path. Entries keep storage/address apart from content identity
+    /// The whole tree at `snapshot_id` ([`TREE_AT`]): each path's latest
+    /// log row up to it that still counted, else, in a worktree, HEAD's file
+    /// then. Deletion tombstones drop the path. Entries keep storage/address apart from content identity
     /// ([`TreeEntry`]); to compare two trees, run
     /// [`Self::resolve_for_compare`] first (or use [`Self::diff_snapshots`]).
     pub async fn tree_at(&self, snapshot_id: i64) -> Result<SnapshotTree, DomainError> {
@@ -2225,23 +2324,25 @@ impl SqliteSnapshotStore {
                     params![json],
                 )
                 .map_err(crate::database::map_sql_err)?;
-                tx.execute(
-                    "WITH m(oid, hash) AS MATERIALIZED (SELECT key, value FROM json_each(?1))
-                     UPDATE file_snapshot SET content_hash = m.hash
-                       FROM m
-                      WHERE file_snapshot.storage = 'git'
-                        AND file_snapshot.content_hash IS NULL
-                        AND file_snapshot.blob_hash = m.oid",
-                    params![json],
-                )
-                .map_err(crate::database::map_sql_err)?;
+                tx.execute(SET_GIT_CONTENT_HASH, params![json])
+                    .map_err(crate::database::map_sql_err)?;
                 // A HEAD part written before its object could be hashed.
                 tx.execute(
                     "WITH m(oid, hash) AS MATERIALIZED (SELECT key, value FROM json_each(?1))
-                     UPDATE stream_file SET head_content_hash = m.hash
+                     UPDATE recorded_file SET head_content_hash = m.hash
                        FROM m
-                      WHERE stream_file.head_content_hash IS NULL
-                        AND stream_file.head_oid = m.oid",
+                      WHERE recorded_file.head_content_hash IS NULL
+                        AND recorded_file.head_oid = m.oid",
+                    params![json],
+                )
+                .map_err(crate::database::map_sql_err)?;
+                // ...and its history's entry (`head_file_log_unhashed`).
+                tx.execute(
+                    "WITH m(oid, hash) AS MATERIALIZED (SELECT key, value FROM json_each(?1))
+                     UPDATE head_file_log SET content_hash = m.hash
+                       FROM m
+                      WHERE head_file_log.content_hash IS NULL
+                        AND head_file_log.oid = m.oid",
                     params![json],
                 )
                 .map_err(crate::database::map_sql_err)?;
@@ -2315,10 +2416,42 @@ impl SqliteSnapshotStore {
             .await
     }
 
+    /// What changed at `snapshot_id`: its own rows, and in a worktree the
+    /// files HEAD changed since the stream's previous snapshot ([`HEAD_DELTA`]),
+    /// tombstones included — a metric's incremental scan.
+    pub async fn list_delta_files(
+        &self,
+        snapshot_id: i64,
+    ) -> Result<Vec<FileSnapshot>, DomainError> {
+        self.db
+            .call(move |conn| {
+                let Some(stream) = stream_of_snapshot(conn, snapshot_id)? else {
+                    return Ok(Vec::new());
+                };
+                let mut stmt = conn.prepare_cached(
+                    "SELECT id, stream_id, path, blob_hash, size_bytes, captured_at, storage,
+                            snapshot_id, mtime_ms, content_hash
+                     FROM file_snapshot WHERE snapshot_id = ?1 ORDER BY id ASC",
+                )?;
+                let mut rows = stmt
+                    .query_map(params![snapshot_id], row_to_snapshot)?
+                    .collect::<rusqlite::Result<Vec<_>>>()?;
+                let since: i64 = conn.query_row(
+                    &format!("SELECT {PREVIOUS_SNAPSHOT}"),
+                    params![stream, snapshot_id],
+                    |r| r.get(0),
+                )?;
+                rows.extend(head_delta_conn(conn, stream, since, snapshot_id)?);
+                Ok(rows)
+            })
+            .await
+    }
+
     /// The files recorded since `after` (exclusive) up to `to`, each at its
     /// latest row in that span — what an incremental scan would have seen
     /// had it run on every snapshot between (a paced collector's deferred
-    /// run). Deletions included, as a snapshot's own rows are.
+    /// run) — and in a worktree what HEAD changed in that span
+    /// ([`HEAD_DELTA`]). Deletions included, as a snapshot's own rows are.
     pub async fn list_span_files(
         &self,
         after: i64,
@@ -2341,54 +2474,29 @@ impl SqliteSnapshotStore {
                      ) WHERE rn = 1
                      ORDER BY id ASC",
                 )?;
-                let rows = stmt.query_map(params![after, to], row_to_snapshot)?;
-                rows.collect::<rusqlite::Result<Vec<_>>>()
+                let mut rows = stmt
+                    .query_map(params![after, to], row_to_snapshot)?
+                    .collect::<rusqlite::Result<Vec<_>>>()?;
+                if let Some(stream) = stream_of_snapshot(conn, to)? {
+                    rows.extend(head_delta_conn(conn, stream, after, to)?);
+                }
+                Ok(rows)
             })
             .await
     }
 
-    /// The RECONSTRUCTED tree as-of `snapshot_id`: the latest `file_snapshot`
-    /// row per path with `snapshot_id <= ?` (same window as [`Self::tree_at`]),
-    /// excluding paths whose latest row is a deletion tombstone. This is the
-    /// whole tree's file rows — content-addressable via `blob_hash`/`storage` —
-    /// even though the anchor snapshot itself only lists a delta. The baseline
-    /// gauge sweep builds its full-tree corpus from this instead of
-    /// requiring a fabricated full-tree snapshot.
+    /// The whole tree at `snapshot_id` as rows ([`TREE_AT`]; the same tree as
+    /// [`Self::tree_at`]): each path's latest log row that still counted,
+    /// else, in a worktree, HEAD's file then (a `git` row with id 0 and no
+    /// size). Content-addressable via `blob_hash`/`storage`, though the
+    /// snapshot itself lists only a delta. The full gauge sweep builds its
+    /// corpus from this.
     pub async fn list_tree_files_at(
         &self,
         snapshot_id: i64,
     ) -> Result<Vec<FileSnapshot>, DomainError> {
         self.db
-            .call(move |conn| {
-                let stream_id: Option<i64> = conn
-                    .query_row(
-                        "SELECT stream_id FROM snapshot WHERE id = ?1",
-                        params![snapshot_id],
-                        |r| r.get(0),
-                    )
-                    .optional()?;
-                let Some(stream_id) = stream_id else {
-                    return Ok(Vec::new());
-                };
-                let mut stmt = conn.prepare(
-                    "SELECT id, stream_id, path, blob_hash, size_bytes, captured_at, storage,
-                            snapshot_id, mtime_ms, content_hash
-                     FROM (
-                        SELECT id, stream_id, path, blob_hash, size_bytes, captured_at, storage,
-                               snapshot_id, mtime_ms, content_hash,
-                               ROW_NUMBER() OVER (
-                                 PARTITION BY path ORDER BY snapshot_id DESC, id DESC
-                               ) AS rn
-                        FROM file_snapshot
-                        WHERE stream_id = ?1
-                          AND snapshot_id IS NOT NULL
-                          AND snapshot_id <= ?2
-                     ) WHERE rn = 1 AND storage <> 'deleted'
-                     ORDER BY id ASC",
-                )?;
-                let rows = stmt.query_map(params![stream_id, snapshot_id], row_to_snapshot)?;
-                rows.collect::<rusqlite::Result<Vec<_>>>()
-            })
+            .call(move |conn| tree_files_at_conn(conn, snapshot_id))
             .await
     }
 
@@ -2508,7 +2616,7 @@ impl SqliteSnapshotStore {
         self.db
             .read(move |tx| {
                 tx.query_row(
-                    "SELECT commit_oid FROM stream_file_head WHERE stream_id = ?1",
+                    "SELECT commit_oid FROM recorded_file_head WHERE stream_id = ?1",
                     [stream.value()],
                     |r| r.get(0),
                 )
@@ -2529,7 +2637,7 @@ impl SqliteSnapshotStore {
             .read(move |tx| {
                 let commit: Option<String> = tx
                     .query_row(
-                        "SELECT commit_oid FROM stream_file_head WHERE stream_id = ?1",
+                        "SELECT commit_oid FROM recorded_file_head WHERE stream_id = ?1",
                         [stream.value()],
                         |r| r.get(0),
                     )
@@ -2540,7 +2648,7 @@ impl SqliteSnapshotStore {
                 };
                 let mut st = tx
                     .prepare_cached(
-                        "SELECT path, head_oid FROM stream_file
+                        "SELECT path, head_oid FROM recorded_file
                           WHERE stream_id = ?1 AND head_oid IS NOT NULL",
                     )
                     .map_err(crate::database::map_sql_err)?;
@@ -2558,11 +2666,20 @@ impl SqliteSnapshotStore {
     /// HEAD no longer has; paths not named keep theirs. Logs
     /// `stream.head_tree_changed` when a path moved, in the same
     /// transaction.
+    ///
+    /// A row of the stream's log whose file is HEAD's stops counting: the
+    /// tree falls back to HEAD's file, and the log keeps the row. That is
+    /// each snapshot part whose object or content equals its HEAD file's,
+    /// and each of `yielded` (paths whose file on disk the caller found is
+    /// already the new HEAD's, though the row says otherwise: what a merge
+    /// brought). So a take compares them with HEAD, and records nothing for
+    /// what HEAD brought.
     pub async fn set_head_tree(
         &self,
         stream: StreamId,
         commit: String,
         changes: Vec<HeadChange>,
+        yielded: Vec<String>,
     ) -> Result<(), DomainError> {
         let now = ts_to_string(Timestamp::now());
         let vocabulary = self.vocabulary.clone();
@@ -2570,7 +2687,7 @@ impl SqliteSnapshotStore {
             .transaction(move |tx| {
                 let mut set = tx
                     .prepare_cached(
-                        "INSERT INTO stream_file (stream_id, path, name, head_oid, head_content_hash)
+                        "INSERT INTO recorded_file (stream_id, path, name, head_oid, head_content_hash)
                          VALUES (?1, ?2, substr(?2, length(rtrim(?2, replace(?2, '/', ''))) + 1), ?3, ?4)
                          ON CONFLICT (stream_id, path) DO UPDATE SET
                              head_oid = excluded.head_oid,
@@ -2579,25 +2696,42 @@ impl SqliteSnapshotStore {
                     .map_err(crate::database::map_sql_err)?;
                 let mut unset = tx
                     .prepare_cached(
-                        "UPDATE stream_file SET head_oid = NULL, head_content_hash = NULL
+                        "UPDATE recorded_file SET head_oid = NULL, head_content_hash = NULL
                           WHERE stream_id = ?1 AND path = ?2",
                     )
                     .map_err(crate::database::map_sql_err)?;
+                let mark = newest_snapshot_tx(tx).map_err(crate::database::map_sql_err)?;
                 for (path, object) in &changes {
                     match object {
                         Some((oid, hash)) => set.execute(params![stream.value(), path, oid, hash]),
                         None => unset.execute(params![stream.value(), path]),
                     }
                     .map_err(crate::database::map_sql_err)?;
+                    let object = object.as_ref().map(|(oid, hash)| (oid.as_str(), hash.as_deref()));
+                    log_head_change_tx(tx, stream, path, object, mark, &now)
+                        .map_err(crate::database::map_sql_err)?;
                 }
+                for path in &yielded {
+                    yield_to_head_tx(tx, stream, mark, "AND path = ?3", Some(path))
+                        .map_err(crate::database::map_sql_err)?;
+                }
+                yield_to_head_tx(
+                    tx,
+                    stream,
+                    mark,
+                    "AND ((storage = 'git' AND blob_hash = head_oid)
+                          OR (content_hash IS NOT NULL AND content_hash = head_content_hash))",
+                    None,
+                )
+                .map_err(crate::database::map_sql_err)?;
                 tx.execute(
-                    "DELETE FROM stream_file
+                    "DELETE FROM recorded_file
                       WHERE stream_id = ?1 AND file_snapshot_id IS NULL AND head_oid IS NULL",
                     [stream.value()],
                 )
                 .map_err(crate::database::map_sql_err)?;
                 tx.execute(
-                    "INSERT INTO stream_file_head (stream_id, commit_oid, updated_at) VALUES (?1, ?2, ?3)
+                    "INSERT INTO recorded_file_head (stream_id, commit_oid, updated_at) VALUES (?1, ?2, ?3)
                      ON CONFLICT (stream_id) DO UPDATE SET
                          commit_oid = excluded.commit_oid, updated_at = excluded.updated_at",
                     params![stream.value(), commit, now],
@@ -2627,22 +2761,31 @@ impl SqliteSnapshotStore {
     /// Drop `stream`'s HEAD part (archived, or no commit): its tree is what
     /// it recorded.
     pub async fn clear_head_tree(&self, stream: StreamId) -> Result<(), DomainError> {
+        let now = ts_to_string(Timestamp::now());
         self.db
             .transaction(move |tx| {
+                let mark = newest_snapshot_tx(tx).map_err(crate::database::map_sql_err)?;
                 tx.execute(
-                    "UPDATE stream_file SET head_oid = NULL, head_content_hash = NULL
+                    "INSERT INTO head_file_log (stream_id, path, oid, content_hash, after_snapshot, recorded_at)
+                     SELECT stream_id, path, NULL, NULL, ?2, ?3 FROM recorded_file
+                      WHERE stream_id = ?1 AND head_oid IS NOT NULL",
+                    params![stream.value(), mark, now],
+                )
+                .map_err(crate::database::map_sql_err)?;
+                tx.execute(
+                    "UPDATE recorded_file SET head_oid = NULL, head_content_hash = NULL
                       WHERE stream_id = ?1 AND head_oid IS NOT NULL",
                     [stream.value()],
                 )
                 .map_err(crate::database::map_sql_err)?;
                 tx.execute(
-                    "DELETE FROM stream_file
+                    "DELETE FROM recorded_file
                       WHERE stream_id = ?1 AND file_snapshot_id IS NULL AND head_oid IS NULL",
                     [stream.value()],
                 )
                 .map_err(crate::database::map_sql_err)?;
                 tx.execute(
-                    "DELETE FROM stream_file_head WHERE stream_id = ?1",
+                    "DELETE FROM recorded_file_head WHERE stream_id = ?1",
                     [stream.value()],
                 )
                 .map_err(crate::database::map_sql_err)?;
@@ -2699,7 +2842,7 @@ impl SqliteSnapshotStore {
                     "SELECT blob_hash FROM file_snapshot
                       WHERE blob_hash IS NOT NULL AND captured_at >= ?1
                      UNION
-                     SELECT blob_hash FROM stream_file
+                     SELECT blob_hash FROM recorded_file
                       WHERE blob_hash IS NOT NULL",
                 )?;
                 let rows = stmt.query_map(params![cutoff_str], |row| row.get::<_, String>(0))?;
@@ -2722,12 +2865,11 @@ impl SqliteSnapshotStore {
             .await
     }
 
-    /// Return a readable content handle for `path` as it existed at
-    /// `snapshot_id`: the most-recent `file_snapshot` row for that path
-    /// whose `snapshot_id <= given`. Returns `Ok(None)` when the file
-    /// was absent, deleted, or oversize (no readable bytes) at that
-    /// point. The [`SnapshotContentRef::storage`] tells the caller where
-    /// to read the bytes from (oxplow blob store vs git odb).
+    /// A readable content handle for `path` as it is in the tree at
+    /// `snapshot_id` ([`TREE_AT`]: its log row, or in a worktree HEAD's file
+    /// then). `Ok(None)` when the file was absent, deleted, or oversize (no
+    /// readable bytes) there. [`SnapshotContentRef::storage`] tells the
+    /// caller where to read the bytes from (oxplow blob store vs git odb).
     pub async fn content_ref_for_path(
         &self,
         snapshot_id: i64,
@@ -2736,40 +2878,15 @@ impl SqliteSnapshotStore {
         let path = path.to_string();
         self.db
             .call(move |conn| {
-                let stream_id: Option<i64> = conn
-                    .query_row(
-                        "SELECT stream_id FROM snapshot WHERE id = ?1",
-                        params![snapshot_id],
-                        |r| r.get(0),
-                    )
-                    .optional()?;
-                let Some(stream_id) = stream_id else {
-                    return Ok(None);
-                };
-                // Latest file_snapshot for this path at or before snapshot_id.
-                // Only oxplow/git rows carry readable bytes; oversize and
-                // deletion tombstones resolve to None.
-                conn.query_row(
-                    "SELECT blob_hash, storage FROM file_snapshot
-                     WHERE stream_id = ?1
-                       AND path = ?2
-                       AND snapshot_id IS NOT NULL
-                       AND snapshot_id <= ?3
-                     ORDER BY snapshot_id DESC, id DESC
-                     LIMIT 1",
-                    params![stream_id, path, snapshot_id],
-                    |r| Ok((r.get::<_, Option<String>>(0)?, r.get::<_, String>(1)?)),
-                )
-                .optional()
-                .map(|opt| {
-                    opt.and_then(|(hash, storage)| {
-                        let storage = SnapshotStorage::from_db_str(&storage);
-                        match (storage.has_bytes(), hash) {
-                            (true, Some(hash)) => Some(SnapshotContentRef { storage, hash }),
-                            _ => None,
-                        }
-                    })
-                })
+                Ok(tree_entry_at_conn(conn, snapshot_id, &path)?.and_then(|f| {
+                    match (f.storage.has_bytes(), f.blob_hash) {
+                        (true, Some(hash)) => Some(SnapshotContentRef {
+                            storage: f.storage,
+                            hash,
+                        }),
+                        _ => None,
+                    }
+                }))
             })
             .await
     }
@@ -3197,7 +3314,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn stats_and_changes_ignore_rows_whose_content_did_not_change() {
+    async fn stats_ignore_rows_whose_content_did_not_change() {
         let db = Database::in_memory();
         seed_typed(
             &db,
@@ -3221,21 +3338,6 @@ mod tests {
                 deleted: 1,
                 total: 3
             }
-        );
-        let changes: Vec<(String, String)> = store
-            .list_changes_for_snapshot(2)
-            .await
-            .unwrap()
-            .into_iter()
-            .map(|c| (c.path, c.status))
-            .collect();
-        assert_eq!(
-            changes,
-            vec![
-                ("edit.txt".into(), "modified".into()),
-                ("gone.txt".into(), "deleted".into()),
-                ("new.txt".into(), "added".into()),
-            ]
         );
     }
 
@@ -3397,7 +3499,7 @@ mod tests {
         String,
     );
 
-    /// The log's latest row per (stream, path), as `stream_file`'s snapshot part must hold
+    /// The log's latest row per (stream, path), as `recorded_file`'s snapshot part must hold
     /// it: `(stream, path, storage, content hash, blob, row id)`, sorted.
     fn log_latest(db: &Database) -> Vec<LatestRow> {
         let conn = db.conn().unwrap();
@@ -3438,7 +3540,7 @@ mod tests {
                 "SELECT stream_id, path, storage, content_hash, blob_hash, file_snapshot_id,
                         name || ':' || size_bytes || ':' || coalesce(mtime_ms, '-')
                           || ':' || coalesce(snapshot_id, '-')
-                 FROM stream_file WHERE file_snapshot_id IS NOT NULL ORDER BY 1, 2",
+                 FROM recorded_file WHERE file_snapshot_id IS NOT NULL ORDER BY 1, 2",
             )
             .unwrap();
         stmt.query_map([], |r| {
@@ -3457,7 +3559,7 @@ mod tests {
         .collect()
     }
 
-    /// `stream_file`'s snapshot part is the log's latest row per (stream, path) whatever
+    /// `recorded_file`'s snapshot part is the log's latest row per (stream, path) whatever
     /// writes the log — a take, a capture, a raw insert, a tombstone, a
     /// git row's content hash filled in later, a row deleted — because the
     /// log's own triggers keep it, so no writer can leave it behind.
@@ -3531,6 +3633,78 @@ mod tests {
     /// a snapshot row (a take, a tombstone) is the file over it, and the
     /// HEAD part is the file again when that row goes. A HEAD that drops a
     /// path drops it from the tree; a recorded path stays.
+    /// A worktree's first row of a file that came from HEAD keeps what it
+    /// replaced (HEAD's file: what `v_snapshot_file` classifies it by), and a
+    /// diff between snapshots says the first edit modified it and the delete
+    /// deleted it, not "added" and nothing.
+    #[tokio::test]
+    async fn a_first_row_over_a_head_file_keeps_what_it_replaced() {
+        let db = Database::in_memory();
+        seed_stream(&db, 2);
+        let store = SqliteSnapshotStore::new(db.clone());
+        let s = StreamId::new(2);
+        let obj = |oid: &str, h: &str| Some((oid.to_string(), Some(h.to_string())));
+        store
+            .set_head_tree(
+                s,
+                "c1".into(),
+                vec![
+                    ("b.rs".into(), obj("o2", "h2")),
+                    ("c.rs".into(), obj("o3", "h3")),
+                ],
+                vec![],
+            )
+            .await
+            .unwrap();
+        seed_typed(&db, &[seed(1, 2, "a.rs", "oxplow", Some("x"), Some("x"))]).await;
+        seed_typed(
+            &db,
+            &[
+                seed(2, 2, "b.rs", "oxplow", Some("y"), Some("y")),
+                seed(2, 2, "c.rs", "deleted", None, None),
+                seed(2, 2, "new.rs", "oxplow", Some("n"), Some("n")),
+            ],
+        )
+        .await;
+        let prior: Vec<(String, Option<String>, Option<String>)> = {
+            let conn = db.conn().unwrap();
+            let mut st = conn
+                .prepare("SELECT path, prior_blob_hash, prior_content_hash FROM file_snapshot WHERE snapshot_id = 2 ORDER BY path")
+                .unwrap();
+            st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+                .unwrap()
+                .map(Result::unwrap)
+                .collect()
+        };
+        let row = |p: &str, o: Option<&str>, h: Option<&str>| {
+            (p.to_string(), o.map(str::to_string), h.map(str::to_string))
+        };
+        assert_eq!(
+            prior,
+            vec![
+                row("b.rs", Some("o2"), Some("h2")),
+                row("c.rs", Some("o3"), Some("h3")),
+                row("new.rs", None, None),
+            ]
+        );
+        let mut changes: Vec<(String, String)> = store
+            .diff_snapshots(Some(1), 2)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|c| (c.path, format!("{:?}", c.status)))
+            .collect();
+        changes.sort();
+        assert_eq!(
+            changes,
+            vec![
+                ("b.rs".to_string(), "Modified".to_string()),
+                ("c.rs".to_string(), "Deleted".to_string()),
+                ("new.rs".to_string(), "Added".to_string()),
+            ]
+        );
+    }
+
     #[tokio::test]
     async fn a_streams_head_part_is_its_file_where_it_recorded_nothing() {
         let db = Database::in_memory();
@@ -3547,6 +3721,7 @@ mod tests {
                     ("b.rs".into(), obj("o2", "h2")),
                     ("dir/c.rs".into(), obj("o3", "h3")),
                 ],
+                vec![],
             )
             .await
             .unwrap();
@@ -3557,7 +3732,7 @@ mod tests {
         let current = |db: Database| async move {
             let conn = db.conn().unwrap();
             let mut st = conn
-                .prepare("SELECT path, current_hash FROM stream_file WHERE stream_id = 2 AND present ORDER BY path")
+                .prepare("SELECT path, current_hash FROM recorded_file WHERE stream_id = 2 AND present ORDER BY path")
                 .unwrap();
             st.query_map([], |r| {
                 Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?))
@@ -3605,6 +3780,7 @@ mod tests {
                 s,
                 "c2".into(),
                 vec![("a.rs".into(), None), ("dir/c.rs".into(), None)],
+                vec![],
             )
             .await
             .unwrap();
@@ -3622,7 +3798,7 @@ mod tests {
             .conn()
             .unwrap()
             .query_row(
-                "SELECT count(*) FROM stream_file WHERE stream_id = 2",
+                "SELECT count(*) FROM recorded_file WHERE stream_id = 2",
                 [],
                 |r| r.get(0),
             )
@@ -3853,6 +4029,497 @@ mod tests {
             .unwrap()
             .unwrap();
         check(&db, out.snapshot_id);
+    }
+
+    /// A worktree's tree holds HEAD's files, so its hash does: a take after
+    /// HEAD moved hashes the tree as it is at its own snapshot, not its
+    /// parent's tree under its rows; a take that only deletes a HEAD file is
+    /// a new snapshot.
+    #[tokio::test]
+    async fn a_worktree_takes_hash_follows_its_head() {
+        let db = Database::in_memory();
+        seed_stream(&db, 1);
+        let store = SqliteSnapshotStore::new(db.clone());
+        let s = StreamId::new(1);
+        let obj = |oid: &str| Some((oid.to_string(), None));
+        let check = |db: &Database, id: i64| {
+            let conn = db.conn().unwrap();
+            let stored: String = conn
+                .query_row("SELECT tree_hash FROM snapshot WHERE id = ?1", [id], |r| {
+                    r.get(0)
+                })
+                .unwrap();
+            assert_eq!(stored, manifest_hash(&tree_at_conn(&conn, id).unwrap()));
+        };
+        store
+            .set_head_tree(s, "c1".into(), vec![("h.txt".into(), obj("o1"))], vec![])
+            .await
+            .unwrap();
+        let one = store
+            .record_take(take(1, vec![("a.txt", "a1")], SnapshotTrigger::Startup))
+            .await
+            .unwrap()
+            .unwrap();
+        check(&db, one.snapshot_id);
+        store
+            .set_head_tree(s, "c2".into(), vec![("h.txt".into(), obj("o2"))], vec![])
+            .await
+            .unwrap();
+        let two = store
+            .record_take(take(1, vec![("b.txt", "b1")], SnapshotTrigger::Manual))
+            .await
+            .unwrap()
+            .unwrap();
+        check(&db, two.snapshot_id);
+        let mut gone = take(1, vec![("h.txt", "x")], SnapshotTrigger::Manual);
+        gone.rows[0].blob_hash = None;
+        gone.rows[0].storage = SnapshotStorage::Deleted;
+        let three = store.record_take(gone).await.unwrap().unwrap();
+        assert!(!three.unchanged, "a HEAD file's delete is a change");
+        check(&db, three.snapshot_id);
+    }
+
+    /// A HEAD move changes a worktree's tree though the worktree changed
+    /// nothing: a take with no rows after it is a new snapshot, whose delta
+    /// (what a metric's incremental run scans) is the HEAD files that changed
+    /// since the stream's last snapshot, read from the tree, gone ones as
+    /// tombstones. A file the worktree has its own row for is still its own.
+    #[tokio::test]
+    async fn a_head_move_is_a_snapshot_whose_delta_is_what_head_changed() {
+        let db = Database::in_memory();
+        seed_stream(&db, 1);
+        let store = SqliteSnapshotStore::new(db.clone());
+        let s = StreamId::new(1);
+        let obj = |oid: &str| Some((oid.to_string(), None));
+        store
+            .set_head_tree(
+                s,
+                "c1".into(),
+                vec![
+                    ("a.rs".into(), obj("oa")),
+                    ("b.rs".into(), obj("ob1")),
+                    ("mine.rs".into(), obj("om1")),
+                ],
+                vec![],
+            )
+            .await
+            .unwrap();
+        let one = store
+            .record_take(take(
+                1,
+                vec![("mine.rs", "edited")],
+                SnapshotTrigger::Startup,
+            ))
+            .await
+            .unwrap()
+            .unwrap();
+        // Nothing moved: an empty take is no snapshot.
+        let same = store
+            .record_take(take(1, vec![], SnapshotTrigger::Manual))
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(same.unchanged);
+        store
+            .set_head_tree(
+                s,
+                "c2".into(),
+                vec![
+                    ("a.rs".into(), None),
+                    ("b.rs".into(), obj("ob2")),
+                    ("c.rs".into(), obj("oc")),
+                    ("mine.rs".into(), obj("om2")),
+                ],
+                vec![],
+            )
+            .await
+            .unwrap();
+        let two = store
+            .record_take(take(1, vec![], SnapshotTrigger::Manual))
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(!two.unchanged, "HEAD moved: {two:?}");
+        assert_ne!(two.snapshot_id, one.snapshot_id);
+        assert_eq!(two.file_count, 3);
+        let mut delta: Vec<(String, String, Option<String>)> = store
+            .list_delta_files(two.snapshot_id)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|f| (f.path, f.storage.as_db_str().to_string(), f.blob_hash))
+            .collect();
+        delta.sort();
+        let row = |p: &str, st: &str, o: Option<&str>| {
+            (p.to_string(), st.to_string(), o.map(str::to_string))
+        };
+        assert_eq!(
+            delta,
+            vec![
+                row("a.rs", "deleted", None),
+                row("b.rs", "git", Some("ob2")),
+                row("c.rs", "git", Some("oc")),
+            ]
+        );
+        // The first snapshot has no earlier one: HEAD's files are all new to
+        // it, under its own row.
+        let mut first: Vec<String> = store
+            .list_delta_files(one.snapshot_id)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|f| f.path)
+            .collect();
+        first.sort();
+        assert_eq!(first, vec!["a.rs", "b.rs", "mine.rs"]);
+        // A span over both says the same of HEAD's files.
+        let mut span: Vec<String> = store
+            .list_span_files(one.snapshot_id, two.snapshot_id)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|f| f.path)
+            .collect();
+        span.sort();
+        assert_eq!(span, vec!["a.rs", "b.rs", "c.rs"]);
+    }
+
+    fn current_file(db: &Database, path: &str) -> Option<String> {
+        db.conn()
+            .unwrap()
+            .query_row(
+                "SELECT CASE WHEN file_snapshot_id IS NOT NULL THEN blob_hash ELSE head_oid END
+                   FROM recorded_file WHERE stream_id = 1 AND path = ?1",
+                [path],
+                |r| r.get(0),
+            )
+            .unwrap()
+    }
+
+    /// A HEAD entry logged before its object was hashed gets the hash when
+    /// it is, as the HEAD part does: a compare never hashes it again.
+    #[tokio::test]
+    async fn a_head_entrys_content_hash_is_filled_when_hashed() {
+        let db = Database::in_memory();
+        seed_stream(&db, 1);
+        let store = SqliteSnapshotStore::new(db.clone());
+        store
+            .set_head_tree(
+                StreamId::new(1),
+                "c1".into(),
+                vec![("a.rs".into(), Some(("oa".to_string(), None)))],
+                vec![],
+            )
+            .await
+            .unwrap();
+        store
+            .set_git_content_hashes(vec![("oa".into(), "ha".into())])
+            .await
+            .unwrap();
+        let logged: Option<String> = db
+            .conn()
+            .unwrap()
+            .query_row(
+                "SELECT content_hash FROM head_file_log WHERE path = 'a.rs'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(logged.as_deref(), Some("ha"));
+    }
+
+    /// Commit, then `git reset --soft HEAD~1`: the retake's row (the disk
+    /// differs from the new HEAD) is a new snapshot, though the tree equals
+    /// its parent's, and later trees keep it.
+    #[tokio::test]
+    async fn a_soft_reset_after_a_commit_keeps_the_worktrees_file() {
+        let db = Database::in_memory();
+        seed_stream(&db, 1);
+        let store = SqliteSnapshotStore::new(db.clone());
+        let s = StreamId::new(1);
+        let obj = |oid: &str, h: &str| Some((oid.to_string(), Some(h.to_string())));
+        store
+            .set_head_tree(
+                s,
+                "c1".into(),
+                vec![
+                    ("a.py".into(), obj("oa1", "v1")),
+                    ("b.py".into(), obj("ob1", "b1")),
+                ],
+                vec![],
+            )
+            .await
+            .unwrap();
+        // The worktree edits a.py.
+        let p = store
+            .record_take(take(1, vec![("a.py", "mine")], SnapshotTrigger::Manual))
+            .await
+            .unwrap()
+            .unwrap();
+        // git commit: HEAD has a.py as the worktree does; its row yields.
+        store
+            .set_head_tree(
+                s,
+                "c2".into(),
+                vec![("a.py".into(), obj("oa2", "mine"))],
+                vec!["a.py".into()],
+            )
+            .await
+            .unwrap();
+        // git reset --soft HEAD~1: HEAD is c1 again, the disk still has "mine".
+        store
+            .set_head_tree(
+                s,
+                "c1".into(),
+                vec![("a.py".into(), obj("oa1", "v1"))],
+                vec![],
+            )
+            .await
+            .unwrap();
+        // The retake: a.py on disk differs from the new HEAD's.
+        let retake = store
+            .record_take(take(1, vec![("a.py", "mine")], SnapshotTrigger::HeadMoved))
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(!retake.unchanged && retake.snapshot_id > p.snapshot_id);
+        let later = store
+            .record_take(take(1, vec![("c.txt", "c")], SnapshotTrigger::Manual))
+            .await
+            .unwrap()
+            .unwrap();
+        let tree = store.tree_at(later.snapshot_id).await.unwrap();
+        assert_eq!(
+            tree["a.py"].address.as_deref(),
+            Some("mine"),
+            "the later snapshot's tree has the disk's a.py"
+        );
+    }
+
+    /// `git reset --soft` to a commit with another a.py, files unchanged: the
+    /// retake's row stays, so the recorded tree has the disk's file.
+    #[tokio::test]
+    async fn a_soft_reset_keeps_the_disks_file_in_the_tree() {
+        let db = Database::in_memory();
+        seed_stream(&db, 1);
+        let store = SqliteSnapshotStore::new(db.clone());
+        let s = StreamId::new(1);
+        let obj = |oid: &str, h: &str| Some((oid.to_string(), Some(h.to_string())));
+        store
+            .set_head_tree(
+                s,
+                "c2".into(),
+                vec![("a.py".into(), obj("oa2", "v2"))],
+                vec![],
+            )
+            .await
+            .unwrap();
+        let p = store
+            .record_take(take(1, vec![("n.txt", "n")], SnapshotTrigger::Manual))
+            .await
+            .unwrap()
+            .unwrap();
+        // git reset --soft c1: HEAD's a.py is v1, the disk still has v2.
+        store
+            .set_head_tree(
+                s,
+                "c1".into(),
+                vec![("a.py".into(), obj("oa1", "v1"))],
+                vec![],
+            )
+            .await
+            .unwrap();
+        let retake = store
+            .record_take(take(1, vec![("a.py", "v2")], SnapshotTrigger::HeadMoved))
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(!retake.unchanged && retake.snapshot_id > p.snapshot_id);
+        let later = store
+            .record_take(take(1, vec![("c.txt", "c")], SnapshotTrigger::Manual))
+            .await
+            .unwrap()
+            .unwrap();
+        let tree = store.tree_at(later.snapshot_id).await.unwrap();
+        assert_eq!(tree["a.py"].address.as_deref(), Some("v2"));
+        assert_eq!(
+            current_file(&db, "a.py").as_deref(),
+            Some("v2"),
+            "the current tree has the disk's a.py"
+        );
+    }
+
+    /// A pull that brings a HEAD file to a clean worktree: the take finds no
+    /// row of its own, yet the tree moved, so the current snapshot (stamped
+    /// with the new commit) has the new file.
+    #[tokio::test]
+    async fn a_pull_on_a_clean_worktree_is_a_snapshot_of_the_new_tree() {
+        let db = Database::in_memory();
+        seed_stream(&db, 1);
+        let store = SqliteSnapshotStore::new(db.clone());
+        let s = StreamId::new(1);
+        let obj = |oid: &str, h: &str| Some((oid.to_string(), Some(h.to_string())));
+        store
+            .set_head_tree(
+                s,
+                "c1".into(),
+                vec![("h.rs".into(), obj("oh1", "h1"))],
+                vec![],
+            )
+            .await
+            .unwrap();
+        let p = store
+            .record_take(take(1, vec![("n.txt", "n")], SnapshotTrigger::Manual))
+            .await
+            .unwrap()
+            .unwrap();
+        // git pull: HEAD and the disk get h.rs = h2; the take finds nothing.
+        store
+            .set_head_tree(
+                s,
+                "c2".into(),
+                vec![("h.rs".into(), obj("oh2", "h2"))],
+                vec![],
+            )
+            .await
+            .unwrap();
+        let after = store
+            .record_take(take(1, vec![], SnapshotTrigger::GitRefs))
+            .await
+            .unwrap()
+            .unwrap();
+        store
+            .record_head_moved(s, after.snapshot_id, Revision::git("c2"))
+            .await
+            .unwrap();
+        assert!(!after.unchanged && after.snapshot_id > p.snapshot_id);
+        let tree = store.tree_at(after.snapshot_id).await.unwrap();
+        assert_eq!(
+            tree["h.rs"].address.as_deref(),
+            Some("oh2"),
+            "the snapshot stamped c2 has c2's h.rs"
+        );
+    }
+
+    /// Reading one file at a snapshot reads the tree there: a HEAD file the
+    /// log never had, and HEAD's file over a row that yielded.
+    #[tokio::test]
+    async fn reading_one_file_at_a_snapshot_reads_the_tree_there() {
+        let db = Database::in_memory();
+        seed_stream(&db, 1);
+        let store = SqliteSnapshotStore::new(db.clone());
+        let s = StreamId::new(1);
+        let obj = |oid: &str, h: &str| Some((oid.to_string(), Some(h.to_string())));
+        store
+            .set_head_tree(
+                s,
+                "c1".into(),
+                vec![
+                    ("a.py".into(), obj("oa1", "v1")),
+                    ("h.rs".into(), obj("oh1", "h1")),
+                ],
+                vec![],
+            )
+            .await
+            .unwrap();
+        let one = store
+            .record_take(take(1, vec![("a.py", "mine")], SnapshotTrigger::Manual))
+            .await
+            .unwrap()
+            .unwrap();
+        // A merge brings another a.py: the row yields.
+        store
+            .set_head_tree(
+                s,
+                "c2".into(),
+                vec![("a.py".into(), obj("oa2", "merged"))],
+                vec!["a.py".into()],
+            )
+            .await
+            .unwrap();
+        let two = store
+            .record_take(take(1, vec![("n.txt", "n")], SnapshotTrigger::Manual))
+            .await
+            .unwrap()
+            .unwrap();
+        let tree = store.tree_at(two.snapshot_id).await.unwrap();
+        let h = store
+            .content_ref_for_path(one.snapshot_id, "h.rs")
+            .await
+            .unwrap();
+        let a = store
+            .content_ref_for_path(two.snapshot_id, "a.py")
+            .await
+            .unwrap();
+        assert_eq!(a.map(|r| r.hash), tree["a.py"].address.clone());
+        assert!(h.is_some());
+    }
+
+    /// A row over a HEAD file whose path has an older, yielded row compares
+    /// with HEAD's file it replaced: stats say what the diff says.
+    #[tokio::test]
+    async fn stats_compare_a_row_with_the_file_it_replaced_not_a_yielded_row() {
+        let db = Database::in_memory();
+        seed_stream(&db, 1);
+        let store = SqliteSnapshotStore::new(db.clone());
+        let s = StreamId::new(1);
+        let obj = |oid: &str, h: &str| Some((oid.to_string(), Some(h.to_string())));
+        store
+            .set_head_tree(
+                s,
+                "c1".into(),
+                vec![("a.py".into(), obj("oa1", "v1"))],
+                vec![],
+            )
+            .await
+            .unwrap();
+        store
+            .record_take(take(1, vec![("a.py", "mine")], SnapshotTrigger::Manual))
+            .await
+            .unwrap()
+            .unwrap();
+        // git commit: the row yields.
+        store
+            .set_head_tree(
+                s,
+                "c2".into(),
+                vec![("a.py".into(), obj("oa2", "mine"))],
+                vec!["a.py".into()],
+            )
+            .await
+            .unwrap();
+        store
+            .record_take(take(1, vec![("n.txt", "n")], SnapshotTrigger::Manual))
+            .await
+            .unwrap()
+            .unwrap();
+        // A pull brings theirs.
+        store
+            .set_head_tree(
+                s,
+                "c3".into(),
+                vec![("a.py".into(), obj("oa3", "theirs"))],
+                vec![],
+            )
+            .await
+            .unwrap();
+        let three = store
+            .record_take(take(1, vec![("m.txt", "m")], SnapshotTrigger::Manual))
+            .await
+            .unwrap()
+            .unwrap();
+        // The worktree puts its own version back.
+        let four = store
+            .record_take(take(1, vec![("a.py", "mine")], SnapshotTrigger::Manual))
+            .await
+            .unwrap()
+            .unwrap();
+        let stats = store.stats_for_snapshot(four.snapshot_id).await.unwrap();
+        let diff = store
+            .diff_snapshots(Some(three.snapshot_id), four.snapshot_id)
+            .await
+            .unwrap();
+        assert_eq!(stats.modified as usize, diff.len());
     }
 
     /// A provider's take records the name it gave the marked state on the
@@ -4148,6 +4815,7 @@ mod tests {
                 StreamId::new(2),
                 "c1".into(),
                 vec![("a.rs".into(), Some(("o1".into(), None)))],
+                vec![],
             )
             .await
             .unwrap();
@@ -4155,10 +4823,255 @@ mod tests {
         assert_eq!(
             count(
                 &db,
-                "SELECT count(*) FROM stream_file WHERE path = 'a.rs' AND current_hash = 'h-o1'"
+                "SELECT count(*) FROM recorded_file WHERE path = 'a.rs' AND current_hash = 'h-o1'"
             ),
             1
         );
+    }
+
+    /// Hashing a git object updates only the log's unhashed rows of it, by
+    /// index: never a scan of the whole log (it runs as a HEAD moves).
+    #[tokio::test]
+    async fn hashing_a_git_object_seeks_the_unhashed_rows() {
+        let db = Database::in_memory();
+        let plan: Vec<String> = {
+            let conn = db.conn().unwrap();
+            let mut st = conn
+                .prepare(&format!("EXPLAIN QUERY PLAN {SET_GIT_CONTENT_HASH}"))
+                .unwrap();
+            st.query_map(params!["{}"], |r| r.get::<_, String>(3))
+                .unwrap()
+                .map(Result::unwrap)
+                .collect()
+        };
+        let text = plan.join("\n");
+        assert!(!text.contains("SCAN file_snapshot"), "{text}");
+        assert!(text.contains("file_snapshot_unhashed_git"), "{text}");
+    }
+
+    /// A snapshot's stats count what `v_snapshot_file` says: a worktree's
+    /// first edit of a HEAD file is modified, its delete of one deleted.
+    #[tokio::test]
+    async fn a_snapshots_stats_read_as_its_files_do() {
+        let db = Database::in_memory();
+        seed_typed(&db, &[seed(1, 2, "x.rs", "oxplow", Some("x"), Some("x"))]).await;
+        let store = SqliteSnapshotStore::new(db.clone());
+        let obj = |oid: &str, h: &str| Some((oid.to_string(), Some(h.to_string())));
+        store
+            .set_head_tree(
+                StreamId::new(2),
+                "c1".into(),
+                vec![
+                    ("b.rs".into(), obj("o2", "h2")),
+                    ("c.rs".into(), obj("o3", "h3")),
+                ],
+                vec![],
+            )
+            .await
+            .unwrap();
+        seed_typed(
+            &db,
+            &[
+                seed(2, 2, "b.rs", "oxplow", Some("y"), Some("y")),
+                seed(2, 2, "c.rs", "deleted", None, None),
+                seed(2, 2, "new.rs", "oxplow", Some("n"), Some("n")),
+            ],
+        )
+        .await;
+        let stats = store.stats_for_snapshot(2).await.unwrap();
+        assert_eq!(
+            (stats.created, stats.modified, stats.deleted, stats.total),
+            (1, 1, 1, 3)
+        );
+    }
+
+    /// When a worktree's HEAD part moves, a row whose file is the new HEAD's
+    /// stops counting: its tree falls back to HEAD's file and its log keeps
+    /// the row. So does a path the caller names (its disk is already HEAD's
+    /// file: what a merge brought). A row that differs keeps counting.
+    #[tokio::test]
+    async fn a_row_that_is_heads_file_stops_counting_when_head_moves() {
+        let db = Database::in_memory();
+        let s = StreamId::new(2);
+        let store = SqliteSnapshotStore::new(db.clone());
+        let obj = |oid: &str, h: &str| Some((oid.to_string(), Some(h.to_string())));
+        seed_typed(
+            &db,
+            &[
+                seed(1, 2, "same.rs", "oxplow", Some("h2"), Some("h2")),
+                seed(1, 2, "merged.rs", "oxplow", Some("mine"), Some("mine")),
+                seed(1, 2, "edited.rs", "oxplow", Some("e"), Some("e")),
+                seed(1, 2, "gitrow.rs", "git", Some("o4"), None),
+            ],
+        )
+        .await;
+        store
+            .set_head_tree(
+                s,
+                "c1".into(),
+                vec![
+                    ("same.rs".into(), obj("o2", "h2")),
+                    ("merged.rs".into(), obj("o3", "h3")),
+                    ("edited.rs".into(), obj("o5", "h5")),
+                    ("gitrow.rs".into(), obj("o4", "h4")),
+                ],
+                vec!["merged.rs".into()],
+            )
+            .await
+            .unwrap();
+        let tree: Vec<(String, Option<i64>, Option<String>)> = {
+            let conn = db.conn().unwrap();
+            let mut st = conn
+                .prepare("SELECT path, file_snapshot_id, current_hash FROM recorded_file WHERE stream_id = 2 ORDER BY path")
+                .unwrap();
+            st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+                .unwrap()
+                .map(Result::unwrap)
+                .collect()
+        };
+        let counts = |t: &[(String, Option<i64>, Option<String>)], p: &str| {
+            t.iter().find(|r| r.0 == p).unwrap().1.is_some()
+        };
+        assert!(!counts(&tree, "same.rs"), "equal content: {tree:?}");
+        assert!(!counts(&tree, "gitrow.rs"), "equal object: {tree:?}");
+        assert!(!counts(&tree, "merged.rs"), "named: {tree:?}");
+        assert!(counts(&tree, "edited.rs"), "differs: {tree:?}");
+        assert_eq!(
+            tree.iter()
+                .find(|r| r.0 == "merged.rs")
+                .unwrap()
+                .2
+                .as_deref(),
+            Some("h3"),
+            "HEAD's file"
+        );
+        assert_eq!(
+            count(
+                &db,
+                "SELECT count(*) FROM file_snapshot WHERE stream_id = 2"
+            ),
+            4
+        );
+    }
+
+    /// A worktree's tree at a snapshot is HEAD's files as they were then,
+    /// under the rows that still counted then: a HEAD move counts from the
+    /// next snapshot on, and a row that became HEAD's file stops counting
+    /// from then on, while earlier snapshots keep reading it.
+    #[tokio::test]
+    async fn a_worktrees_tree_at_a_snapshot_is_its_head_then_under_its_rows() {
+        let db = Database::in_memory();
+        let s = StreamId::new(2);
+        let store = SqliteSnapshotStore::new(db.clone());
+        let obj = |oid: &str, h: &str| Some((oid.to_string(), Some(h.to_string())));
+        let tree = |at: i64| {
+            let store = store.clone();
+            async move {
+                let mut out: Vec<(String, String, String)> = store
+                    .tree_at(at)
+                    .await
+                    .unwrap()
+                    .into_iter()
+                    .map(|(p, e)| {
+                        (
+                            p,
+                            e.storage.as_db_str().to_string(),
+                            e.address.unwrap_or_default(),
+                        )
+                    })
+                    .collect();
+                out.sort();
+                out
+            }
+        };
+        let files = |at: i64| {
+            let store = store.clone();
+            async move {
+                let mut out: Vec<(String, String)> = store
+                    .list_tree_files_at(at)
+                    .await
+                    .unwrap()
+                    .into_iter()
+                    .map(|f| (f.path, f.blob_hash.unwrap_or_default()))
+                    .collect();
+                out.sort();
+                out
+            }
+        };
+        let row = |p: &str, st: &str, a: &str| (p.to_string(), st.to_string(), a.to_string());
+        seed_stream(&db, 2);
+        store
+            .set_head_tree(
+                s,
+                "c1".into(),
+                vec![
+                    ("a.rs".into(), obj("oa1", "ha1")),
+                    ("b.rs".into(), obj("ob1", "hb1")),
+                ],
+                vec![],
+            )
+            .await
+            .unwrap();
+        seed_typed(&db, &[seed(1, 2, "a.rs", "oxplow", Some("x"), Some("x"))]).await;
+        // HEAD moves: b.rs changes, c.rs comes.
+        store
+            .set_head_tree(
+                s,
+                "c2".into(),
+                vec![
+                    ("b.rs".into(), obj("ob2", "hb2")),
+                    ("c.rs".into(), obj("oc", "hc")),
+                ],
+                vec![],
+            )
+            .await
+            .unwrap();
+        seed_typed(&db, &[seed(2, 2, "d.txt", "oxplow", Some("d"), Some("d"))]).await;
+        // A merge makes HEAD's a.rs the worktree's: its row stops counting.
+        store
+            .set_head_tree(
+                s,
+                "c3".into(),
+                vec![("a.rs".into(), obj("oa3", "x"))],
+                vec![],
+            )
+            .await
+            .unwrap();
+        seed_typed(&db, &[seed(3, 2, "e.txt", "oxplow", Some("e"), Some("e"))]).await;
+
+        assert_eq!(
+            tree(1).await,
+            vec![row("a.rs", "oxplow", "x"), row("b.rs", "git", "ob1")]
+        );
+        assert_eq!(
+            tree(2).await,
+            vec![
+                row("a.rs", "oxplow", "x"),
+                row("b.rs", "git", "ob2"),
+                row("c.rs", "git", "oc"),
+                row("d.txt", "oxplow", "d"),
+            ]
+        );
+        assert_eq!(
+            tree(3).await,
+            vec![
+                row("a.rs", "git", "oa3"),
+                row("b.rs", "git", "ob2"),
+                row("c.rs", "git", "oc"),
+                row("d.txt", "oxplow", "d"),
+                row("e.txt", "oxplow", "e"),
+            ]
+        );
+        let pairs = |t: Vec<(String, String, String)>| -> Vec<(String, String)> {
+            t.into_iter().map(|(p, _, a)| (p, a)).collect()
+        };
+        assert_eq!(files(2).await, pairs(tree(2).await));
+        assert_eq!(files(3).await, pairs(tree(3).await));
+        // A diff between two snapshots sees the HEAD move between them.
+        let changes = store.diff_snapshots(Some(1), 2).await.unwrap();
+        let mut paths: Vec<String> = changes.iter().map(|c| c.path.clone()).collect();
+        paths.sort();
+        assert_eq!(paths, vec!["b.rs", "c.rs", "d.txt"]);
     }
 
     /// Moving a HEAD part logs `stream.head_tree_changed` with it, in its
@@ -4174,11 +5087,15 @@ mod tests {
                 s,
                 "c1".into(),
                 vec![("a.rs".into(), Some(("o1".into(), Some("h1".into()))))],
+                vec![],
             )
             .await
             .unwrap();
         assert_eq!(store.head_commit(s).await.unwrap().as_deref(), Some("c1"));
-        store.set_head_tree(s, "c2".into(), vec![]).await.unwrap();
+        store
+            .set_head_tree(s, "c2".into(), vec![], vec![])
+            .await
+            .unwrap();
         assert_eq!(store.head_commit(s).await.unwrap().as_deref(), Some("c2"));
         assert_eq!(
             count(
@@ -4215,7 +5132,7 @@ mod tests {
         for table in [
             "snapshot",
             "file_snapshot",
-            "stream_file",
+            "recorded_file",
             "snapshot_op",
             "event_log",
         ] {
@@ -4979,100 +5896,6 @@ mod tests {
         assert_eq!(p1_summary.modified, 0);
         assert_eq!(p1_summary.deleted, 0);
         assert_eq!(p1_summary.total, 3);
-    }
-
-    #[tokio::test]
-    async fn list_changes_for_snapshot_carries_status_and_prior_id() {
-        let db = Database::in_memory();
-        seed_stream(&db, 1);
-        let store = SqliteSnapshotStore::new(db);
-        let stream = StreamId::new(1);
-
-        // p1: a and b baselined.
-        let p1 = store.create_snapshot(stream).await.unwrap();
-        let a1 = store
-            .capture(FileSnapshot {
-                id: 0,
-                stream_id: stream,
-                path: "a.txt".into(),
-                blob_hash: Some("h-a-v1".into()),
-                size_bytes: 1,
-                captured_at: Timestamp::now(),
-                storage: SnapshotStorage::Oxplow,
-                snapshot_id: Some(p1),
-                mtime_ms: None,
-                content_hash: None,
-            })
-            .await
-            .unwrap();
-        store
-            .capture(FileSnapshot {
-                id: 0,
-                stream_id: stream,
-                path: "b.txt".into(),
-                blob_hash: Some("h-b-v1".into()),
-                size_bytes: 1,
-                captured_at: Timestamp::now(),
-                storage: SnapshotStorage::Oxplow,
-                snapshot_id: Some(p1),
-                mtime_ms: None,
-                content_hash: None,
-            })
-            .await
-            .unwrap();
-
-        // p2: a modified, c added, b deleted.
-        let p2 = store.create_snapshot(stream).await.unwrap();
-        for snap in [
-            FileSnapshot {
-                id: 0,
-                stream_id: stream,
-                path: "a.txt".into(),
-                blob_hash: Some("h-a-v2".into()),
-                size_bytes: 1,
-                captured_at: Timestamp::now(),
-                storage: SnapshotStorage::Oxplow,
-                snapshot_id: Some(p2),
-                mtime_ms: None,
-                content_hash: None,
-            },
-            FileSnapshot {
-                id: 0,
-                stream_id: stream,
-                path: "c.txt".into(),
-                blob_hash: Some("h-c-v1".into()),
-                size_bytes: 1,
-                captured_at: Timestamp::now(),
-                storage: SnapshotStorage::Oxplow,
-                snapshot_id: Some(p2),
-                mtime_ms: None,
-                content_hash: None,
-            },
-            FileSnapshot {
-                id: 0,
-                stream_id: stream,
-                path: "b.txt".into(),
-                blob_hash: None,
-                size_bytes: 0,
-                captured_at: Timestamp::now(),
-                storage: SnapshotStorage::Deleted,
-                snapshot_id: Some(p2),
-                mtime_ms: None,
-                content_hash: None,
-            },
-        ] {
-            store.capture(snap).await.unwrap();
-        }
-
-        let entries = store.list_changes_for_snapshot(p2).await.unwrap();
-        let by_path: std::collections::HashMap<_, _> =
-            entries.iter().map(|e| (e.path.clone(), e)).collect();
-        assert_eq!(by_path["a.txt"].status, "modified");
-        assert_eq!(by_path["a.txt"].prior_file_id, Some(a1));
-        assert_eq!(by_path["c.txt"].status, "added");
-        assert_eq!(by_path["c.txt"].prior_file_id, None);
-        assert_eq!(by_path["b.txt"].status, "deleted");
-        assert!(by_path["b.txt"].prior_file_id.is_some());
     }
 
     fn seed_stream(db: &Database, id: i64) {

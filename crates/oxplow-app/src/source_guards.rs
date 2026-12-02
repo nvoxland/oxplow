@@ -765,7 +765,6 @@ const SPECIAL_CASES: &[(&str, &str, &str)] = &[
     ("crates/oxplow-domain/src/contribution.rs", "== \"oxplow\"", "a contribution's resource is oxplow's"),
     ("crates/oxplow-domain/src/uri/build.rs", "!= \"oxplow\"", "a contribution's key param is its kind's name"),
     // What a project that names no extensions runs: the one that ships.
-    ("crates/oxplow-config/src/lib.rs", "\"oxplow-bundled\"", "the default team list"),
 ];
 
 /// Each `(file, pattern)` in production code, comments left out.

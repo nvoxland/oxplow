@@ -1,0 +1,11 @@
+# The notice that an extension turned itself on links to it, and Alerts
+# offers to turn it off (`oxplow.extension.disable`); another notice offers
+# nothing of the kind.
+given:
+  - observe: { nudge: { kind: oxplow/extension-turned-on, message: "Turned on [oxplow-python](oxplow:oxplow/extension?name=oxplow-python): this project has files matching `**/*.py`. Turn it off on its page if this project doesn't want it.", audience: person } }
+  - observe: { nudge: { kind: x/muted, message: "Muted x for the agent.", audience: person } }
+when: { query: alerts#notices }
+expect:
+  rows:
+    - { extension: null }
+    - { extension: oxplow-python }

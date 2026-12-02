@@ -89,7 +89,7 @@ async fn what_changes_on_disk_reaches_what_follows_it_with_no_restart() {
         count(&svc, &burst).await
     );
 
-    // A hand edit of the config goes live, and a project `generated` file
+    // A hand edit of the config goes live, and a project `build-output` file
     // kind applies: what it names leaves the file list, and goes out of the
     // next snapshot.
     let left_out = "SELECT count(*) FROM v_file WHERE path = 'left-out/before.txt'";
@@ -101,7 +101,7 @@ async fn what_changes_on_disk_reaches_what_follows_it_with_no_restart() {
     );
     let config = project.join(".oxplow/project.yaml");
     let mut text = std::fs::read_to_string(&config).unwrap_or_default();
-    text.push_str("\noxplow.files.kinds:\n  - { kind: generated, glob: \"left-out/**\" }\n");
+    text.push_str("\noxplow.files.kinds:\n  - { kind: build-output, glob: \"left-out/**\" }\n");
     std::fs::write(&config, text).unwrap();
     assert!(
         until(WAIT, || async { count(&svc, left_out).await == 0 }).await,
@@ -117,7 +117,7 @@ async fn what_changes_on_disk_reaches_what_follows_it_with_no_restart() {
         )
         .await,
         0,
-        "what a generated kind names is not snapshotted"
+        "what a build-output kind names is not snapshotted"
     );
 
     // A stream made now is followed like one that was there at boot: its

@@ -203,7 +203,7 @@ pub fn categories() -> Vec<crate::settings::SettingCategory> {
         ("project", "Project", "The project's name and icon colour."),
         ("agents", "Agents", "Which agent harnesses run, how each one is set up, and what every agent is told."),
         ("ai", "AI", "AI providers, and which model each role uses."),
-        ("files", "Files", "Which files are generated and left out of snapshots and changes."),
+        ("files", "Files", "What kind each file is: build output is left out of snapshots and changes; generated code is tracked but left out of metrics."),
         ("snapshots", "Snapshots", "How long snapshots are kept and which files they hold."),
         ("testing", "Testing", "How tests run and which files are tests."),
         ("metrics", "Metrics", "Which metrics are on and how long their facts are kept."),
@@ -424,7 +424,7 @@ pub fn table(fallback_name: &str) -> Vec<CoreSetting> {
             keys::FILES_KINDS,
             "File kinds",
             "files",
-            "The project's own file-kind rules, on top of what the enabled extensions declare (`file_kinds:`): `[{ kind: generated, glob: \"gen/**\" }]`. A `generated` file is not tracked: no watch, snapshot or tree has it. A kind is lowercase letters, digits and dashes (`ci`, `sensitive`, `lockfile`, …).",
+            "The project's own file-kind rules, on top of what the enabled extensions declare (`file_kinds:`): `[{ kind: build-output, glob: \"out/**\" }]`. A `build-output` file is not tracked: no watch, snapshot or tree has it. A `generated` file (code a tool wrote that the project keeps, such as bindings) is tracked and parsed, but left out of metrics and findings. A kind is lowercase letters, digits and dashes (`ci`, `sensitive`, `lockfile`, …).",
             json!({"type": ["array", "null"], "items": schema_of::<crate::FileKindRule>()}),
             Some(json!([])),
             |c, v| {
@@ -579,11 +579,6 @@ pub fn definitions(fallback_name: &str) -> Vec<SettingDefinition> {
             .iter()
             .map(|role| role_definition(role)),
     );
-    out.extend(
-        crate::DEFAULT_EXTENSIONS
-            .iter()
-            .map(|name| extension_definition(name)),
-    );
     out.sort_by(|a, b| a.key.cmp(&b.key));
     out
 }
@@ -621,10 +616,10 @@ pub fn extension_definition(name: &str) -> SettingDefinition {
     core_definition(
         format!("oxplow.extensions.{name}.enabled"),
         format!("Enable {name}"),
-        "Whether this extension is enabled. Deployment and permission approval are separate.",
+        "Whether this extension is enabled. Unset, it is off until it turns on by itself (its `enabled_when:`, which writes this switch). Deployment and permission approval are separate.",
         "extensions",
         json!({"type": "boolean"}),
-        Some(json!(true)),
+        Some(json!(false)),
     )
 }
 
@@ -662,7 +657,7 @@ pub fn retired_setting(key: &str) -> Option<&'static str> {
         }
         "oxplow.ai.roles" => Some("use one oxplow.ai.roles.<role> assignment per role"),
         "oxplow.generated.exclude" | "oxplow.generated.include" => Some(
-            "mark generated files with oxplow.files.kinds entries of kind `generated` (`.gitignore` no longer decides what oxplow tracks)",
+            "mark build output with oxplow.files.kinds entries of kind `build-output` (`.gitignore` no longer decides what oxplow tracks)",
         ),
         "oxplow.ai.roles.main" => Some(
             "use oxplow.ai.roles.default: the main role is now default, the model every role without one uses",

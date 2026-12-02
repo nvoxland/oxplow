@@ -151,8 +151,7 @@ impl Indexer {
             return Ok(Restated::default());
         }
         // Every file the stream has: its working tree as the stream's
-        // filter keeps it (what `v_file` lists). A worktree stream's
-        // snapshots hold only the files it touched, so they can't say.
+        // filter keeps it (what `v_file` lists).
         let stream = stream_id.to_string();
         let paths = svc
             .workspace_files
@@ -276,6 +275,10 @@ fn body(content: &crate::snapshot_content::SnapshotContent, f: &oxplow_db::FileS
     let Ok(bytes) = content.read(f.storage, hash) else {
         return String::new();
     };
+    // A HEAD file in a worktree's tree carries no size: its bytes say.
+    if bytes.len() as i64 > MAX_INDEX_FILE_BYTES {
+        return String::new();
+    }
     // Binary: a NUL byte is the cheap, reliable heuristic.
     if bytes.contains(&0) || longest_line_bytes(&bytes) > MAX_INDEX_LINE_BYTES {
         return String::new();

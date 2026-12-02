@@ -67,8 +67,8 @@ pub struct WorkspaceFiles {
     router: Arc<WorktreeRouter>,
     vcs: Arc<dyn Vcs>,
     events: EventBus,
-    /// The project's `generated` globs, which its filters judge by.
-    generated: oxplow_fs_watch::GeneratedGlobs,
+    /// The project's `build-output` globs, which its filters judge by.
+    build_output: oxplow_fs_watch::BuildOutputGlobs,
 }
 
 impl WorkspaceFiles {
@@ -76,13 +76,13 @@ impl WorkspaceFiles {
         router: Arc<WorktreeRouter>,
         vcs: Arc<dyn Vcs>,
         events: EventBus,
-        generated: oxplow_fs_watch::GeneratedGlobs,
+        build_output: oxplow_fs_watch::BuildOutputGlobs,
     ) -> Self {
         Self {
             router,
             vcs,
             events,
-            generated,
+            build_output,
         }
     }
 
@@ -127,7 +127,7 @@ impl WorkspaceFiles {
     /// The filter for `root`: rooted at that workspace (a stream's, not the
     /// primary's).
     fn filter_for(&self, root: &Path) -> oxplow_fs_watch::WorkspaceFilter {
-        oxplow_fs_watch::WorkspaceFilter::for_project(root, &self.generated)
+        oxplow_fs_watch::WorkspaceFilter::for_project(root, &self.build_output)
     }
 
     /// Every file, pruned by the stream's filter ([`Self::filter_for`]),
@@ -257,15 +257,15 @@ impl WorkspaceFiles {
 /// Recursive flatten — every file under `root_dir`, sorted by path.
 /// `ignore` is consulted with each entry's workspace-relative path;
 /// ignored directories are pruned (not descended), so the caller's
-/// `generated:` exclusions also bound the walk's cost — a node_modules
+/// `build-output` exclusions also bound the walk's cost — a node_modules
 /// tree is hundreds of thousands of entries the quick-open index has
 /// no use for.
 ///
-/// Exclusion is driven solely by `ignore` (the `generated:` config
+/// Exclusion is driven solely by `ignore` (the `build-output` file kinds
 /// list), matching fs-watch/snapshots. `.gitignore` is deliberately
 /// NOT consulted: a path being absent from git doesn't mean the user
 /// doesn't want to find it. The single source of truth for "don't
-/// index this" is the `generated:` list.
+/// index this" is the `build-output` file kinds.
 pub fn list_workspace_files(
     root_dir: &Path,
     statuses: &HashMap<String, FileStatus>,
@@ -648,7 +648,7 @@ mod tests {
     }
 
     /// a stream's file list and text search read its own workspace, every
-    /// file of it but what a `generated` kind names: what git ignores is in.
+    /// file of it but what a `build-output` kind names: what git ignores is in.
     #[tokio::test]
     async fn a_streams_files_are_its_own_but_the_generated() {
         let fx = crate::test_fixtures::services_with_thread().await;
@@ -658,7 +658,7 @@ mod tests {
         std::fs::write(other.path().join("kept.txt"), "needle\n").unwrap();
         std::fs::create_dir(other.path().join("gen")).unwrap();
         std::fs::write(other.path().join("gen/out.txt"), "needle\n").unwrap();
-        fx.svc.generated.set(["gen/**".to_string()]);
+        fx.svc.build_output.set(["gen/**".to_string()]);
         let path = other.path().display().to_string();
         fx.svc
             .db
@@ -835,9 +835,9 @@ mod tests {
 
     #[test]
     fn list_files_does_not_consult_gitignore() {
-        // `.gitignore` is deliberately NOT honored — the `generated:`
+        // `.gitignore` is deliberately NOT honored — the `build_output:`
         // list (the `ignore` closure) is the single source of truth for
-        // exclusions. A gitignored-but-not-generated path stays visible.
+        // exclusions. A gitignored-but-not-build-output path stays visible.
         let dir = tempdir().unwrap();
         crate::test_fixtures::init_git_repo(dir.path());
         write_workspace_file(dir.path(), ".gitignore", "dist/\nsecret.log\n").unwrap();

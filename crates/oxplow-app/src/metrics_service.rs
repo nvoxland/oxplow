@@ -1671,19 +1671,21 @@ impl MetricsService {
         }
     }
 
-    /// Build the snapshot file map (repo-relative path → UTF-8 content) for
-    /// `snapshot_id`, skipping deleted/oversize/binary/over-large files. The
-    /// blob reads are blocking I/O, so they run on a blocking thread.
+    /// Build the file map (repo-relative path → UTF-8 content) of what
+    /// changed at `snapshot_id` — its own rows and, in a worktree, the files
+    /// HEAD changed since the snapshot before (`list_delta_files`) — skipping
+    /// deleted/oversize/binary/over-large files. The blob reads are blocking
+    /// I/O, so they run on a blocking thread.
     async fn build_file_map(&self, snapshot_id: i64) -> Corpus {
         let files = self
             .snapshot_store
-            .list_files_for_snapshot(snapshot_id)
+            .list_delta_files(snapshot_id)
             .await
             .unwrap_or_default();
         self.file_map_from_rows(files).await
     }
 
-    /// The text of `snapshot_id`'s own files (none without a snapshot), the
+    /// The text of what changed at `snapshot_id` (none without a snapshot), the
     /// files left out logged as a warning naming `what` ran without them.
     async fn snapshot_files(
         &self,
@@ -1745,6 +1747,11 @@ impl MetricsService {
                     continue;
                 };
                 match content.read(f.storage, hash) {
+                    // A HEAD file in a worktree's tree carries no size: its
+                    // bytes say.
+                    Ok(bytes) if bytes.len() as u64 > max_bytes => {
+                        exclude(f.path, ExcludedReason::Oversize)
+                    }
                     // Skip binary blobs (NUL byte) — collectors read text.
                     Ok(bytes) if bytes.contains(&0) => exclude(f.path, ExcludedReason::Binary),
                     Ok(bytes) => {

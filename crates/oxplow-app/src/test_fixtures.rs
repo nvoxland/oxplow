@@ -14,6 +14,25 @@ pub(crate) fn optional_shipped_disabled() -> String {
         .collect()
 }
 
+/// Switch on, in the project at `dir` (its local level), what a start turns
+/// on there: the shipped extensions that are `enabled_when: always`. For a
+/// test that loads a catalog without starting services.
+pub(crate) fn switch_on_always(dir: &std::path::Path) {
+    let lines: String = crate::bundled_extensions::BUNDLED
+        .iter()
+        .filter(|b| {
+            matches!(
+                crate::extension::auto_enable::bundled_condition(b.name),
+                Some(crate::extension::extensions::enabled_when::EnabledWhen::Always)
+            )
+        })
+        .map(|b| format!("oxplow.extensions.{}.enabled: true\n", b.name))
+        .collect();
+    let path = oxplow_config::local_config_path(dir);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(path, lines).unwrap();
+}
+
 /// Turn on, in the project at `dir`, every shipped extension that declares
 /// languages (the language packs): a test of code analysis runs on the
 /// languages a project with them on has. Appends to its

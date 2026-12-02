@@ -3,6 +3,8 @@ name: oxplow-csharp
 namespace: oxplow
 description: "What oxplow knows about C#: its grammar, what code analysis reads (functions, complexity, symbols), and the language server to suggest. Ships with oxplow, off until a project uses C#."
 engine: ">=0.7"
+# Turns on when the project has files in its languages.
+enabled_when: { files: ['**/*.cs'] }
 intent:
   purpose: >-
     Hold everything oxplow knows about C# in one place, as an
@@ -10,9 +12,9 @@ intent:
     names no language and a project that doesn't use one sees none of it.
   origin: null
   examples:
-    - name: csharp-tool-output-is-generated
+    - name: csharp-tool-output-is-build-output
       input: { sql: v_file_kind_rule }
-      expect: what its tools write is generated, so not tracked
+      expect: what its tools write is build output, so not tracked
     - name: csharp-csproj-is-a-dependency-manifest
       input: { sql: v_file_kind_rule }
       expect: the kind the pack gives that path
@@ -66,7 +68,7 @@ file_kinds:
   - { id: csharp-dependency-manifest, kind: dependency-manifest, label: Dependency manifest, globs: ['**/*.csproj', '**/*.sln', '**/Directory.Packages.props'] }
   - { id: csharp-lockfile, kind: lockfile, label: Lockfile, globs: ['**/packages.lock.json'] }
   - { id: csharp-lint-config, kind: lint-config, label: Lint config, globs: ['**/.editorconfig'] }
-  - { id: csharp-build-output, kind: generated, label: Build output, globs: ['**/obj/**', '**/bin/Debug/**', '**/bin/Release/**'] }
+  - { id: csharp-build-output, kind: build-output, label: Build output, globs: ['**/obj/**', '**/bin/Debug/**', '**/bin/Release/**'] }
 # What its collectors read: the project's files. The skill is text for the agent.
 permissions: [files.read, agent.write]
 skills:

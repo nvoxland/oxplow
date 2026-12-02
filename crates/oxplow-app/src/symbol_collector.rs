@@ -107,6 +107,11 @@ pub async fn collect(
 ) -> Result<usize, DomainError> {
     let mut changed = svc.snapshot_store.list_files_for_snapshot(snapshot).await?;
     changed.sort_by(|a, b| a.path.cmp(&b.path));
+    // Under the backfill's lock, from reading the language set to storing
+    // what it parsed: a collect holding the set from before an activation
+    // would otherwise store versions under the old set's fingerprint after
+    // the backfill restated it, and they'd stay until the next one.
+    let _one_at_a_time = svc.symbol_backfill.lock().await;
     let languages = svc.languages.current();
     let paths: Vec<String> = changed.iter().map(|f| f.path.clone()).collect();
     let wanted: Vec<Wanted> = changed
@@ -230,7 +235,7 @@ fn language_fp(language: &oxplow_code_metrics::Language) -> String {
 
 /// Bring the index in line with the language set and the live trees: drop
 /// the versions of languages no longer in the set or parsed with another
-/// fingerprint, parse every file a live stream's current tree names that
+/// fingerprint, parse every file a live stream's recorded tree names that
 /// has no version (a new database, a pack changed while oxplow was off, a
 /// stream whose collection was missed), then prune what no tree names.
 /// Boot runs it, and so does each activation that changes the set. Returns
@@ -258,7 +263,7 @@ pub async fn backfill(svc: &Services) -> Result<usize, DomainError> {
     Ok(parsed)
 }
 
-/// Parse every file `stream`'s current tree names — its snapshot rows and
+/// Parse every file `stream`'s recorded tree names — its snapshot rows and
 /// the files as its HEAD has them — that has no version stored. Returns how
 /// many were parsed.
 async fn fill_stream(
@@ -562,7 +567,7 @@ mod tests {
         );
     }
 
-    /// An empty index is filled from each stream's current tree; a filled
+    /// An empty index is filled from each stream's recorded tree; a filled
     /// one is left alone.
     #[tokio::test]
     async fn backfill_fills_an_empty_index_from_the_latest_snapshot() {

@@ -3,6 +3,8 @@ name: oxplow-c
 namespace: oxplow
 description: "What oxplow knows about C and C++: their grammars, what code analysis reads (functions, complexity, symbols), and the language server to suggest. Ships with oxplow, off until a project uses C and C++."
 engine: ">=0.7"
+# Turns on when the project has files in its languages.
+enabled_when: { files: ['**/*.c', '**/*.h', '**/*.cc', '**/*.cxx', '**/*.cpp', '**/*.hpp', '**/*.hxx'] }
 permissions: [agent.write]
 intent:
   purpose: >-

@@ -1,6 +1,6 @@
 -- A badge for each thread that worked on tasks: how many are done and how
 -- many are still open, counted over the tasks its requests worked on
--- (`request_task`). Decorates `oxplow/thread` rows (closed threads).
+-- (`request_task`). Only closed threads: it sums up work that is over.
 SELECT CAST(th.uri AS TEXT) AS uri,
        CAST(trim(
          CASE WHEN n.done > 0 THEN n.done || ' done' ELSE '' END
@@ -15,4 +15,5 @@ FROM (
   GROUP BY rt.thread_id
 ) n
 JOIN ref('thread') th ON th.id = n.thread_id
-WHERE n.done > 0 OR n.open > 0
+-- A closed thread's summary: an open one is still working.
+WHERE th.closed_at IS NOT NULL AND (n.done > 0 OR n.open > 0)

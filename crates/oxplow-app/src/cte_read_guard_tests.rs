@@ -20,8 +20,8 @@ use std::path::{Path, PathBuf};
 const KEPT: &[(&str, &str, &str)] = &[
     (
         "crates/oxplow-db/datasets/tree_fact.sql",
-        "rel×4, winners×2",
-        "read whole or by stream, so no filter reaches it; folding the arms needs an OR join that loses idx_fact_measure_path",
+        "latest_full×2, rel×4, winners×2",
+        "read whole or by stream, so no filter reaches it; rel is the producers of a measure, a few rows, read by each restated arm (the delta capture's rows, what HEAD changed there, the full capture's tree); folding the arms needs an OR join that loses idx_fact_measure_path; latest_full is a row per (stream, producer), joined once per anchor_tree arm so each seeks its own table (one join over a union of file_snapshot and head_file_log would build the whole log)",
     ),
     (
         "extensions/oxplow-bundled/datasets/co_change_pair.sql",

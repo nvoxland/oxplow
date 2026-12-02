@@ -757,7 +757,9 @@ function RowsBody({
           </button>
         ) : null}
         {icon ? <VizIcon spec={icon} tone={tone} /> : null}
-        <span className="ox-cell-text" style={{ minWidth: 0 }}>
+        {/* Cut, not run on: on one line (a dense row) the text shrinks
+            before the badges beside it and ends in an ellipsis. */}
+        <span className="ox-cell-text" style={{ minWidth: 0, overflow: "hidden", textOverflow: "ellipsis" }}>
           {body}
         </span>
         {pills.length > 0 ? (

@@ -17,7 +17,7 @@ use crate::error::IpcError;
 /// filters going forward with the same filter; this is the read-side
 /// complement.
 fn current_filter(svc: &Services) -> WorkspaceFilter {
-    WorkspaceFilter::for_project(&svc.layout.project_dir, &svc.generated)
+    WorkspaceFilter::for_project(&svc.layout.project_dir, &svc.build_output)
 }
 
 /// The stream's snapshot operation log, newest first: every take — a new

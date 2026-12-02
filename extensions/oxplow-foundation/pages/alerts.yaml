@@ -17,10 +17,11 @@ loaders:
                   ELSE json_object('kind', 'agent', 'label', th.title,
                                    'uri', uri('oxplow/page', 'page', 'thread-tasks', 'thread', 'thr' || n.thread_id)) END AS source,
              n.created_at,
-             -- A language-pack notice names the pack it links to: Alerts offers to turn it on.
-             CASE WHEN n.kind = 'oxplow/language-pack' THEN
+             -- A notice that an extension turned itself on names it: Alerts
+             -- offers to turn it off.
+             CASE WHEN n.kind = 'oxplow/extension-turned-on' THEN
                uri_param(substr(n.message, instr(n.message, '(oxplow:') + 1,
-                                instr(n.message, ')') - instr(n.message, '(oxplow:') - 1), 'name') END AS pack
+                                instr(n.message, ')') - instr(n.message, '(oxplow:') - 1), 'name') END AS extension
       FROM v_agent_nudge n LEFT JOIN v_thread th ON th.id = n.thread_id
       WHERE n.audience = 'person' AND n.delivered_at IS NULL
       ORDER BY n.id DESC
@@ -43,7 +44,7 @@ view:
     viz: approvals
   - id: notices
     title: Notices
-    description: 'Things oxplow noticed about the work and tells you rather than an agent, such as a hint it muted for an agent after it kept firing. Most need only a read: Dismiss one from its right-click, or Clear notices. A notice about a language pack offers to turn it on.'
+    description: 'Things oxplow noticed about the work and tells you rather than an agent, such as a hint it muted for an agent after it kept firing. Most need only a read: Dismiss one from its right-click, or Clear notices. A notice that an extension turned itself on offers to turn it off.'
     from: notices
     viz: table
     columns:
@@ -60,13 +61,13 @@ view:
       width: 130
     empty: No notices.
     actions:
-    - id: turn-on
-      label: Turn on
-      command: oxplow.extension.enable
+    - id: turn-off
+      label: Turn off
+      command: oxplow.extension.disable
       input:
-        name: '{{row.pack}}'
+        name: '{{row.extension}}'
       row: true
-      when: pack
+      when: extension
     - id: dismiss
       label: Dismiss
       command: oxplow.hint.dismiss
