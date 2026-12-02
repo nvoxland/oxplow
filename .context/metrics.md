@@ -81,8 +81,9 @@ welded to collection.
 > - **`delta`** (default) — the capture's own snapshot `file_snapshot` rows: the
 >   ordinary incremental rescan of just-changed files.
 > - **`full`** — the **reconstructed tree as-of its snapshot** (`tree_at`'s
->   window: latest row per path ≤ the anchor, tombstones included so deletions
->   still drop out). This is what a **baseline** records — it restates the whole
+>   tree: latest row per path ≤ the anchor that still counted, else, in a
+>   worktree, HEAD's file then from `head_file_log`; tombstones and files HEAD
+>   dropped included so deletions still drop out). This is what a **baseline** records — it restates the whole
 >   tree while anchored to an ordinary delta snapshot, so no full-tree snapshot
 >   is ever fabricated.
 > - **`asserted`** — exactly the paths it emitted facts for (agent

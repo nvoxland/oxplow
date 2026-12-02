@@ -30,21 +30,34 @@ latest_full AS (
        AND c.producer IN (SELECT producer FROM rel)
   ) WHERE rn = 1
 ),
--- The tree each of those restates: per capture, each path's row as of its
--- snapshot.
+-- The tree each of those restates: per capture, each path's latest row as of
+-- its snapshot that still counted (`yielded_after`), else, in a worktree,
+-- HEAD's file then (`head_file_log`; HEAD having no file reads as deleted):
+-- `tree_at`'s tree, which the engine's `anchored_tree_sql` spells too.
 anchor_tree AS (
   SELECT capture_id, stream_id, producer, captured_at, path, storage FROM (
-    SELECT a.id AS capture_id, a.stream_id AS stream_id, a.producer AS producer,
-           a.captured_at AS captured_at, fs.path AS path, fs.storage AS storage,
-           ROW_NUMBER() OVER (
-             PARTITION BY a.id, fs.path
-             ORDER BY fs.snapshot_id DESC, fs.id DESC
+    SELECT t.*, ROW_NUMBER() OVER (
+             PARTITION BY t.capture_id, t.path
+             ORDER BY t.src DESC, t.ord DESC, t.seq DESC
            ) AS rn
-      FROM latest_full a
-      JOIN source('file_snapshot') fs
-        ON fs.stream_id = a.stream_id
-       AND fs.snapshot_id IS NOT NULL
-       AND fs.snapshot_id <= a.snapshot_id
+      FROM (
+        SELECT a.id AS capture_id, a.stream_id AS stream_id, a.producer AS producer,
+               a.captured_at AS captured_at, fs.path AS path, fs.storage AS storage,
+               1 AS src, fs.snapshot_id AS ord, fs.id AS seq
+          FROM latest_full a
+          JOIN source('file_snapshot') fs
+            ON fs.stream_id = a.stream_id
+           AND fs.snapshot_id IS NOT NULL
+           AND fs.snapshot_id <= a.snapshot_id
+         WHERE fs.yielded_after IS NULL OR fs.yielded_after >= a.snapshot_id
+        UNION ALL
+        SELECT a.id, a.stream_id, a.producer, a.captured_at, h.path,
+               CASE WHEN h.oid IS NULL THEN 'deleted' ELSE 'git' END,
+               0, h.after_snapshot, h.id
+          FROM latest_full a
+          JOIN source('head_file_log') h
+            ON h.stream_id = a.stream_id AND h.after_snapshot < a.snapshot_id
+      ) t
   ) WHERE rn = 1
 ),
 restated AS (

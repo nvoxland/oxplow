@@ -608,7 +608,9 @@ mod tests {
 
     /// A worktree's diff between snapshots reads its first edit of a file
     /// from HEAD as modified (counted against HEAD's version) and its delete
-    /// of one as deleted, though its log had no row of either before.
+    /// of one as deleted, though its log had no row of either before. Its
+    /// tree at a snapshot has the HEAD files it never touched, so a diff from
+    /// a snapshot to the working tree doesn't call them added.
     #[tokio::test]
     async fn a_worktrees_first_edit_and_delete_of_head_files_show_in_diffs() {
         use crate::trees::DiffEntry;
@@ -620,7 +622,8 @@ mod tests {
         let svc = Services::in_memory(dir.path()).await.unwrap();
         std::fs::write(dir.path().join("a.py"), "one\ntwo\n").unwrap();
         std::fs::write(dir.path().join("b.py"), "b\n").unwrap();
-        crate::test_fixtures::commit_all(dir.path(), "two files");
+        std::fs::write(dir.path().join("c.py"), "c\n").unwrap();
+        crate::test_fixtures::commit_all(dir.path(), "three files");
         svc.streams.ensure_primary().await.unwrap();
         crate::test_fixtures::add_worktree_stream(&svc, 2, dir.path()).await;
         let stream = svc
@@ -671,6 +674,24 @@ mod tests {
         assert_eq!(
             diff(s2, s3).await,
             [entry("b.py", FileStatus::Deleted, 0, 1)]
+        );
+        let ws = dir.path().to_path_buf();
+        let mut at_s1 = svc
+            .trees
+            .files_at(&ws, &Revision::Snapshot(s1))
+            .await
+            .unwrap();
+        at_s1.retain(|p| !p.starts_with(".oxplow"));
+        assert_eq!(at_s1, ["a.py", "b.py", "c.py", "notes.txt"]);
+        assert_eq!(
+            svc.trees
+                .diff(&ws, Some(&Revision::Snapshot(s1)), &Revision::Working)
+                .await
+                .unwrap(),
+            [
+                entry("a.py", FileStatus::Modified, 1, 1),
+                entry("b.py", FileStatus::Deleted, 0, 1)
+            ]
         );
     }
 

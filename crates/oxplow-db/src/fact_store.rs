@@ -1730,6 +1730,44 @@ pub struct CaptureEvent {
     pub build: Box<dyn Fn(i64) -> oxplow_domain::Envelope + Send + Sync>,
 }
 
+/// The whole tree at each of `anchors`' snapshots (a table or subquery with
+/// `stream_id`, `snapshot_id` and `keys`): `(keys.., stream_id, anchor, path,
+/// storage)` per path, tombstones included — each path's latest log row up
+/// to the anchor that still counted (`yielded_after`), else HEAD's file then
+/// (`head_file_log`, a worktree's; HEAD having no file reads as `deleted`).
+/// `SqliteSnapshotStore::tree_at`'s tree; `v_tree_fact` spells the same.
+fn anchored_tree_sql(anchors: &str, keys: &[&str]) -> String {
+    let select: String = keys.iter().map(|k| format!("a.{k} AS {k}, ")).collect();
+    let part: String = keys.iter().map(|k| format!("t.{k}, ")).collect();
+    let cols: String = keys.iter().map(|k| format!("{k}, ")).collect();
+    format!(
+        "SELECT {cols}stream_id, anchor, path, storage FROM (
+           SELECT t.*, ROW_NUMBER() OVER (
+                    PARTITION BY {part}t.stream_id, t.anchor, t.path
+                    ORDER BY t.src DESC, t.ord DESC, t.seq DESC
+                  ) AS rn
+             FROM (
+               SELECT {select}a.stream_id AS stream_id, a.snapshot_id AS anchor,
+                      fs.path AS path, fs.storage AS storage,
+                      1 AS src, fs.snapshot_id AS ord, fs.id AS seq
+                 FROM {anchors} a
+                 JOIN file_snapshot fs
+                   ON fs.stream_id = a.stream_id
+                  AND fs.snapshot_id IS NOT NULL
+                  AND fs.snapshot_id <= a.snapshot_id
+                WHERE fs.yielded_after IS NULL OR fs.yielded_after >= a.snapshot_id
+               UNION ALL
+               SELECT {select}a.stream_id, a.snapshot_id, h.path,
+                      CASE WHEN h.oid IS NULL THEN 'deleted' ELSE 'git' END,
+                      0, h.after_snapshot, h.id
+                 FROM {anchors} a
+                 JOIN head_file_log h
+                   ON h.stream_id = a.stream_id AND h.after_snapshot < a.snapshot_id
+             ) t
+         ) WHERE rn = 1"
+    )
+}
+
 #[derive(Clone)]
 pub struct SqliteFactStore {
     db: Database,
@@ -3255,6 +3293,7 @@ impl SqliteFactStore {
                 // Partition by stream too: a stream is a worktree, and two worktrees
                 // are two independent trees — one's scan must never supersede the
                 // other's facts for the same path.
+                let tree = anchored_tree_sql("anchors", &[]);
                 let sql = format!(
                     "WITH rel AS (
                        -- Producers whose captures can possibly matter to THIS measure.
@@ -3267,28 +3306,19 @@ impl SqliteFactStore {
                          FROM fact f2 JOIN metric_capture c2 ON c2.id = f2.capture_id
                         WHERE f2.measure_id = ?1
                      ),
+                     anchors AS (
+                       SELECT DISTINCT stream_id, snapshot_id
+                         FROM metric_capture
+                        WHERE scan_kind = 'full' AND status = 'done'
+                          AND snapshot_id IS NOT NULL
+                          AND producer IN (SELECT producer FROM rel)
+                     ),
                      anchor_tree AS (
                        -- The reconstructed tree per DISTINCT full-capture anchor
-                       -- (`tree_at` semantics: latest row per path <= the anchor,
-                       -- tombstones included). Reconstructed once per anchor, not per
-                       -- capture — a boot baseline anchors ~30 gauges to one snapshot.
-                       SELECT stream_id, anchor, path, storage FROM (
-                         SELECT a.stream_id AS stream_id, a.snapshot_id AS anchor,
-                                fs.path AS path, fs.storage AS storage,
-                                ROW_NUMBER() OVER (
-                                  PARTITION BY a.stream_id, a.snapshot_id, fs.path
-                                  ORDER BY fs.snapshot_id DESC, fs.id DESC
-                                ) AS rn
-                           FROM (SELECT DISTINCT stream_id, snapshot_id
-                                   FROM metric_capture
-                                  WHERE scan_kind = 'full' AND status = 'done'
-                                    AND snapshot_id IS NOT NULL
-                                    AND producer IN (SELECT producer FROM rel)) a
-                           JOIN file_snapshot fs
-                             ON fs.stream_id = a.stream_id
-                            AND fs.snapshot_id IS NOT NULL
-                            AND fs.snapshot_id <= a.snapshot_id
-                       ) WHERE rn = 1
+                       -- (`tree_at` semantics, tombstones included). Reconstructed
+                       -- once per anchor, not per capture — a boot baseline anchors
+                       -- ~30 gauges to one snapshot.
+                       SELECT stream_id, anchor, path, storage FROM ({tree})
                      ),
                      restated AS (
                        -- A DELTA capture (the incremental rescan) restates every path in
@@ -3991,6 +4021,12 @@ impl SqliteFactStore {
                 // Mirrors `latest_tree_facts`' three scan kinds: delta = the
                 // snapshot's own paths; full = the reconstructed tree as-of the
                 // snapshot; asserted = exactly the paths it emitted facts for.
+                let full = format!(
+                    "(SELECT id AS capture_id, stream_id, snapshot_id FROM metric_capture
+                       WHERE snapshot_id IS NOT NULL AND status = 'done' AND scan_kind = 'full'
+                         AND id IN ({placeholders}))"
+                );
+                let tree = anchored_tree_sql(&full, &["capture_id"]);
                 let sql = format!(
                     "SELECT c.id, fs.path
                        FROM metric_capture c
@@ -4003,22 +4039,8 @@ impl SqliteFactStore {
                         AND NOT EXISTS (SELECT 1 FROM metric_capture_exclusion x
                                          WHERE x.capture_id = c.id AND x.path = fs.path)
                      UNION
-                     SELECT t.capture_id, t.path FROM (
-                       SELECT c.id AS capture_id, fs.path AS path,
-                              ROW_NUMBER() OVER (
-                                PARTITION BY c.id, fs.path
-                                ORDER BY fs.snapshot_id DESC, fs.id DESC
-                              ) AS tree_rn
-                         FROM metric_capture c
-                         JOIN file_snapshot fs
-                           ON fs.stream_id = c.stream_id
-                          AND fs.snapshot_id IS NOT NULL
-                          AND fs.snapshot_id <= c.snapshot_id
-                        WHERE c.snapshot_id IS NOT NULL AND c.status = 'done'
-                          AND c.scan_kind = 'full'
-                          AND c.id IN ({placeholders})
-                     ) t WHERE t.tree_rn = 1
-                       AND NOT EXISTS (SELECT 1 FROM metric_capture_exclusion x
+                     SELECT t.capture_id, t.path FROM ({tree}) t
+                      WHERE NOT EXISTS (SELECT 1 FROM metric_capture_exclusion x
                                         WHERE x.capture_id = t.capture_id AND x.path = t.path)
                      UNION
                      SELECT c.id, fpath.path
@@ -4030,12 +4052,10 @@ impl SqliteFactStore {
                         AND c.id IN ({placeholders})"
                 );
                 let mut stmt = conn.prepare_cached(&sql)?;
-                // The id list appears in all THREE arms of the UNION, so bind it
-                // three times.
-                let binds = capture_ids
-                    .iter()
-                    .chain(capture_ids.iter())
-                    .chain(capture_ids.iter());
+                // The id list appears in every arm of the UNION (the full arm's
+                // anchors twice), so bind it once per appearance.
+                let times = sql.matches(&format!("IN ({placeholders})")).count();
+                let binds = (0..times).flat_map(|_| capture_ids.iter());
                 let rows = stmt.query_map(rusqlite::params_from_iter(binds), |r| {
                     Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))
                 })?;
@@ -5629,6 +5649,92 @@ mod tests {
         assert!(store.has_full_capture("g", 1, None).await.unwrap());
         // …but not for a different fingerprint (script changed → re-baseline).
         assert!(!store.has_full_capture("g", 1, Some("v2")).await.unwrap());
+    }
+
+    /// HEAD's files as they were at a snapshot (`head_file_log`), for a
+    /// worktree whose log holds only what it changed: a row that became
+    /// HEAD's file before it reads HEAD's.
+    async fn head_files(store: &SqliteFactStore, files: &[(&str, Option<&str>, i64)]) {
+        let files: Vec<(String, Option<String>, i64)> = files
+            .iter()
+            .map(|(p, o, a)| ((*p).to_string(), o.map(str::to_string), *a))
+            .collect();
+        store
+            .db
+            .call(move |conn| {
+                for (path, oid, after) in &files {
+                    conn.execute(
+                        "INSERT INTO head_file_log (stream_id, path, oid, after_snapshot, recorded_at)
+                         VALUES (1, ?1, ?2, ?3, '2026-06-30T00:00:00Z')",
+                        params![path, oid, after],
+                    )?;
+                }
+                Ok(())
+            })
+            .await
+            .unwrap();
+    }
+
+    /// A worktree's full capture scans its whole tree: HEAD's files it never
+    /// changed too. Their facts count, and a HEAD file with none is scanned
+    /// clean; a file HEAD dropped before the capture is scanned as gone, like
+    /// a tombstone, so its old facts go.
+    #[tokio::test]
+    async fn a_worktrees_full_capture_restates_heads_files() {
+        let store = fixture().await;
+        let m = tree_measure(&store, "acme.hits").await;
+        head_files(
+            &store,
+            &[
+                ("h.rs", Some("o1"), 0),
+                ("clean.rs", Some("o2"), 0),
+                ("gone.rs", Some("o3"), 0),
+            ],
+        )
+        .await;
+        snapshot_with(&store, 1, &[("a.rs", "oxplow")]).await;
+        gauge_capture(
+            &store,
+            "g",
+            1,
+            "2026-06-30T10:00:00.000000Z",
+            m,
+            &[("clean.rs", 5.0), ("gone.rs", 4.0)],
+        )
+        .await;
+        head_files(&store, &[("gone.rs", None, 1)]).await;
+        snapshot_with(&store, 2, &[("b.rs", "oxplow")]).await;
+        let cid = full_capture(
+            &store,
+            "g",
+            2,
+            "2026-06-30T11:00:00.000000Z",
+            m,
+            &[("a.rs", 1.0), ("h.rs", 2.0)],
+        )
+        .await;
+        let mut got: Vec<(String, f64)> = store
+            .latest_tree_facts(m, Some(1))
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|f| (f.path.unwrap_or_default(), f.value))
+            .collect();
+        got.sort_by(|a, b| a.0.cmp(&b.0));
+        assert_eq!(
+            got,
+            vec![("a.rs".to_string(), 1.0), ("h.rs".to_string(), 2.0)]
+        );
+        dataset_agrees(&store, m).await;
+        let mut paths: Vec<String> = store
+            .scanned_paths_for_captures(vec![cid])
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|(_, p)| p)
+            .collect();
+        paths.sort();
+        assert_eq!(paths, vec!["a.rs", "b.rs", "clean.rs", "gone.rs", "h.rs"]);
     }
 
     #[tokio::test]

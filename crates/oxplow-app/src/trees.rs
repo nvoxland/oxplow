@@ -427,9 +427,7 @@ impl Trees {
             // Two snapshots: settle un-hashed VCS-backed rows first, so
             // equal bytes compare equal.
             (Some(Revision::Snapshot(a)), Revision::Snapshot(b)) => {
-                // What came before the changes up to `b`: a worktree's
-                // first edits replaced HEAD's files.
-                let mut ta = self.snapshots.tree_before(*a, Some(*b)).await?;
+                let mut ta = self.snapshots.tree_at(*a).await?;
                 let mut tb = self.snapshots.tree_at(*b).await?;
                 self.snapshots.resolve_for_compare(&mut ta, &mut tb).await?;
                 let filter = self.filter(ws);
@@ -440,10 +438,8 @@ impl Trees {
             }
             _ => {
                 let (mut before, before_space) = match from {
-                    // What came before the changes since: a worktree's first
-                    // edits replaced HEAD's files.
                     Some(Revision::Snapshot(a)) => {
-                        let tree = self.snapshots.tree_before(*a, None).await?;
+                        let tree = self.snapshots.tree_at(*a).await?;
                         (
                             snapshot_cells(tree, &self.filter(ws)),
                             Some(Space::Snapshot),

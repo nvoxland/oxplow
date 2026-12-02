@@ -1189,11 +1189,29 @@ edit read as `added` and a delete of a HEAD file as nothing. Since V104 that
 row keeps what it replaced, HEAD's file as the recorded tree had it when the
 row was written (`file_snapshot.prior_storage`, `prior_blob_hash`,
 `prior_content_hash`, set by the `recorded_file_ai` trigger, only on a path's
-first row). `v_snapshot_file.kind` compares with it when no row came before,
-and a diff between snapshots (`SqliteSnapshotStore::tree_before`, used by
-`diff_snapshots` and `Trees::diff` from a snapshot) puts it on the "before"
-side, so a later HEAD move never changes an old diff. Rows written before
-V104 have none: their HEAD of the time isn't known.
+first row). `v_snapshot_file.kind` compares with it when no row came before.
+Rows written before V104 have none: their HEAD of the time isn't known.
+
+**A worktree's tree at a past snapshot is whole** (V107). Its HEAD part has a
+history: `head_file_log` gets a row for each path a HEAD move or restate
+changes (`set_head_tree`; `clear_head_tree` logs every path as gone), with
+`after_snapshot`, the newest snapshot id then, so the change counts for the
+stream's snapshots after it. A row that yields to HEAD stays in the log, and
+every row of its path gets `yielded_after` (the same id), so snapshots up to
+then still read it and later ones read HEAD's file. The tree at snapshot S
+(`TREE_AT`: `tree_at`, `list_tree_files_at`) is one ranking per path: the
+latest log row up to S that still counted, else HEAD's latest entry before S
+(a `git` row with no size; HEAD having no file there drops the path, like a
+tombstone). `v_tree_fact`'s and the metric engine's full-capture trees
+(`fact_store::anchored_tree_sql`) rank the same way. So a diff between
+snapshots, or from one to the working tree, compares whole trees (HEAD moving
+between two snapshots shows in their diff), a full metric scan and the search
+index read the worktree's whole tree, and a take's `tree_hash` covers HEAD's
+files: a take that only deletes a HEAD file is a new snapshot, and the tree a
+take read before its lock is read again if HEAD moved since. The primary
+stream has no HEAD part, so its log is its tree. V107 seeded the history with
+the HEAD parts as they were (`after_snapshot` 0): older snapshots read today's
+HEAD under their rows.
 
 A tree holds the real files: every file `WorkspaceFilter` tracks, not git's
 view, so it works without git and includes what git ignores, watched folders such
@@ -1223,9 +1241,9 @@ moved are taken again (`head_moved`): a HEAD can move without the files changing
 (`git reset --soft`), so each records whatever on disk differs from the new HEAD.
 **A row that is HEAD's file stops counting.** When a worktree's HEAD part moves or
 is restated (`set_head_tree`), each snapshot part whose object or content equals its
-HEAD file's is cleared: the tree falls back to HEAD's file, and the log keeps the row
-(so the recorded tree's snapshot part is the log's latest row unless that row became
-HEAD's). So is each moved path whose file on disk is already the new HEAD's
+HEAD file's is cleared: the tree falls back to HEAD's file, and the log keeps the row,
+marked `yielded_after` (so the recorded tree's snapshot part is the log's latest row
+unless that row became HEAD's, and a tree at a later snapshot reads HEAD's). So is each moved path whose file on disk is already the new HEAD's
 (`move_head` hashes it): a merge, pull or checkout rewrites files the worktree had
 edited, and those are HEAD's now, not its edits. **Every worktree take and sweep
 syncs the HEAD part first** (`stream_head::move_head`, through the `HeadSync` hook

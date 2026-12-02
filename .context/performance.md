@@ -1763,6 +1763,15 @@ The rows are identical (173,607, compared row by row). A tree shared by
 several producers' latest full captures (103 captures over 20 snapshots) is
 rebuilt per capture; sharing it saved about 1.4 s but needs the join above.
 
+Since V107 `anchor_tree` also ranks a worktree's HEAD history
+(`head_file_log`) under each capture's log rows, one arm per table joined to
+`latest_full`, so each seeks its own index. On a later copy (3,430 HEAD files
+per worktree) `v_tree_fact` for stream 1 went from 7.0 to 7.7 s and for a
+worktree from 6.3 to 7.7 s, rows identical (no full capture had written facts
+for HEAD files yet), timed while a test suite ran. A worktree's whole tree at
+its latest snapshot (`TREE_AT`, what a take reads before its lock) is 0.28 s
+for 48,736 files; the primary's 0.19 s for 10,855.
+
 ## `v_change_fact`: facts as of a change's head (V59)
 
 `v_change_fact` folds the facts as of a change's head snapshot for its changed

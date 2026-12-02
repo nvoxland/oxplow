@@ -1745,6 +1745,11 @@ impl MetricsService {
                     continue;
                 };
                 match content.read(f.storage, hash) {
+                    // A HEAD file in a worktree's tree carries no size: its
+                    // bytes say.
+                    Ok(bytes) if bytes.len() as u64 > max_bytes => {
+                        exclude(f.path, ExcludedReason::Oversize)
+                    }
                     // Skip binary blobs (NUL byte) — collectors read text.
                     Ok(bytes) if bytes.contains(&0) => exclude(f.path, ExcludedReason::Binary),
                     Ok(bytes) => {
