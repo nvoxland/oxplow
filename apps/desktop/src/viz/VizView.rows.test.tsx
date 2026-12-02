@@ -162,6 +162,15 @@ test("a compact list draws each row as one dense line", () => {
   expect(full.getAllByTestId("viz-row-0").at(-1)!.getAttribute("data-dense")).toBeNull();
 });
 
+// A dense row's cell of parts (an icon, its text, then badges) cuts its
+// text with an ellipsis: the text never runs on over the badges beside it.
+test("a dense row cuts a cell's text before the badges beside it", () => {
+  const view = render(<VizView run={runOf(grouped)} compact onOpenPage={() => {}} />);
+  const text = view.getByTestId("viz-row-0").querySelector<HTMLElement>(".ox-cell-text")!;
+  expect(text.style.overflow).toBe("hidden");
+  expect(text.style.textOverflow).toBe("ellipsis");
+});
+
 // A cell's format can draw a mark: a series as a small line with its
 // latest value, a short value as a pill in the column's tone.
 test("sparkline and badge formats draw a line and a pill", () => {

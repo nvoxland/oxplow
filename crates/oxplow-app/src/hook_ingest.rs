@@ -396,12 +396,14 @@ impl HookIngestService {
                 let slot = oxplow_db::agent_session_store::resolve_tx(tx, thread_c, session, None)?
                     .map(|s| s.id);
                 let current = last_status_tx(tx, &vocabulary, thread_c, slot)?;
+                let detail_c = kept_detail(current.as_ref(), state, detail_c.clone());
                 if changed(current.as_ref(), state, detail_c.as_deref()) {
                     log_status_tx(tx, &ev, thread_c, slot, None, state, detail_c.clone())?;
                 }
-                Ok(slot)
+                Ok((slot, detail_c))
             })
             .await?;
+        let (slot, detail) = slot;
         self.announce(*thread, slot, state, detail).await;
         Ok(())
     }
@@ -471,6 +473,26 @@ impl HookIngestService {
             }
         };
         self.announce(*thread, session, state, detail).await;
+    }
+}
+
+/// The detail a move to `state` keeps: a wait already on the person that
+/// says what it waits on (the question) keeps saying it, since what follows
+/// in the same wait (Claude's permission hook, its notification) says less.
+fn kept_detail(
+    current: Option<&AgentStatus>,
+    state: AgentStatusState,
+    detail: Option<String>,
+) -> Option<String> {
+    match current {
+        Some(c)
+            if c.state == AgentStatusState::AwaitingUser
+                && state == AgentStatusState::AwaitingUser
+                && c.detail.is_some() =>
+        {
+            c.detail.clone()
+        }
+        _ => detail,
     }
 }
 
@@ -1015,6 +1037,13 @@ fn record_tx(
     if env.kind == HookKind::UserPromptSubmit {
         log_prompt_tx(conn, ev, thread, slot, env, applied.turn, reprompt)?;
     }
+    let status = match status {
+        Some((state, detail)) => {
+            let current = last_status_tx(conn, ev.vocabulary, thread, slot)?;
+            Some((state, kept_detail(current.as_ref(), state, detail)))
+        }
+        None => None,
+    };
     if let Some((state, detail)) = &status {
         if changed(
             last_status_tx(conn, ev.vocabulary, thread, slot)?.as_ref(),
@@ -3528,6 +3557,46 @@ mod tests {
             status(&svc, tid).await.unwrap().state,
             AgentStatusState::Running
         );
+    }
+
+    /// One wait keeps what it waits on: the permission hook and the
+    /// notification Claude sends while a question waits say less than the
+    /// question, so they don't replace it.
+    #[tokio::test]
+    async fn a_waits_later_notices_keep_its_question() {
+        let (svc, tid) = fixture().await;
+        svc.ingest(hook(HookKind::UserPromptSubmit, tid, None, json!({})))
+            .await
+            .unwrap();
+        svc.ingest(hook(
+            HookKind::PreToolUse,
+            tid,
+            None,
+            json!({ "tool_name": "AskUserQuestion",
+                    "tool_input": { "questions": [{ "question": "Which store?" }] } }),
+        ))
+        .await
+        .unwrap();
+        svc.ingest(hook(
+            HookKind::PermissionRequest,
+            tid,
+            None,
+            json!({ "tool_name": "AskUserQuestion" }),
+        ))
+        .await
+        .unwrap();
+        svc.ingest(hook(
+            HookKind::Notification,
+            tid,
+            None,
+            json!({ "notification_type": "permission_prompt",
+                    "message": "Claude needs your permission" }),
+        ))
+        .await
+        .unwrap();
+        let s = status(&svc, tid).await.unwrap();
+        assert_eq!(s.state, AgentStatusState::AwaitingUser);
+        assert_eq!(s.detail.as_deref(), Some("Which store?"));
     }
 
     /// Claude's `PermissionRequest` hook names the tool it waits on; the

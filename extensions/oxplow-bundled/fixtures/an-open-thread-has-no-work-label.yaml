@@ -1,0 +1,15 @@
+# The work label is a closed thread's summary: an open thread that has worked
+# on tasks has none, so a link to it (a question in Waiting on you, a row
+# naming it) shows no running tally beside it.
+requires: [oxtask]
+given:
+  - { command: oxtask.task.create, input: { title: Finished, stage: ready } }
+  - { command: oxplow.tasks.assign, input: { uri: "oxplow:oxplow/task?id=tsk1&provider=oxtask", to: "oxplow:oxplow/thread?id=thr1" } }
+  - observe:
+      turn:
+        prompt: Work it
+        during:
+          - { command: oxtask.task.move, input: { id: tsk1, stage: in_progress }, as: agent }
+          - { command: oxtask.task.move, input: { id: tsk1, stage: done }, as: agent }
+when: { sql: "SELECT label FROM v_oxplow_thread_work_badge WHERE uri = 'oxplow:oxplow/thread?id=thr1'" }
+expect: { rows: [] }

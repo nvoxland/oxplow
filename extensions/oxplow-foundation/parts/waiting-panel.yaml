@@ -1,0 +1,16 @@
+title: Waiting on you (panel)
+description: "What waits on the person, for the left nav's narrow panel — each row one line: the question, opening its thread."
+loaders:
+  waiting:
+    page: oxplow/waiting-on-you
+    loader: waiting_on_me
+view:
+  from: waiting
+  viz: list
+  columns:
+  - key: title
+    label: Item
+    link:
+      kind: page
+      from: uri
+  empty: Nothing is waiting on you.

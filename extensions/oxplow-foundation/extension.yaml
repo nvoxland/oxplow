@@ -496,7 +496,7 @@ panels:
   # acts on both. Collapsed, one line of counts; counted by files.
   - { id: git, title: Git, icon: git-branch, data_scope: stream, body: git, collapsed: git-line, count: git-count, open: 'oxplow:oxplow/page?page=git-dashboard' }
   # What only the person can move: a question an agent waits on, an open note; counted in its header.
-  - { id: waiting, title: Waiting on you, icon: bell, data_scope: project, body: waiting-on-you, count: waiting-count, open: 'oxplow:oxplow/page?page=waiting-on-you' }
+  - { id: waiting, title: Waiting on you, icon: bell, data_scope: project, body: waiting-panel, count: waiting-count, open: 'oxplow:oxplow/page?page=waiting-on-you' }
 # What oxplow runs by default: snapshots, and the agent harnesses and AI
 # providers — core's built-ins, many of each at once (every one of those
 # declared here is active). Knowledge stores are extensions (oxwiki is one).

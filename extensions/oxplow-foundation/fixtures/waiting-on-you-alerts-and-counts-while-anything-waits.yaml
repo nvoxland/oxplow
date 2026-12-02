@@ -16,3 +16,7 @@ steps:
       alert: { firing: true, message: "Waiting on you: 1" }
   - when: { part: oxplow/waiting-count }
     expect: { badge: 1 }
+  # The panel's body: one dense line a row, the question (it opens its thread).
+  - when: { part: oxplow/waiting-panel }
+    expect:
+      loaders: { waiting: { rows: [{ title: "Pick A or B?" }] } }

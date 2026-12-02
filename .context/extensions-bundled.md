@@ -472,7 +472,7 @@ screens and Bundled's add review and analysis:
   query, the one statement of which bookmarks a thread sees; the Go To page
   reads it too. Git (`git`, collapsed `git-line`, count `git-count`) is
   foundation's too; its header opens Git Status (`git-dashboard`).
-  Waiting on you (`waiting-on-you`, count `waiting-count`, project
+  Waiting on you (`waiting-panel`: a `list` of the questions, each opening its thread; count `waiting-count`, project
   scope) is foundation's: what only the person can move — a question an
   agent waits on (`v_agent_status` `awaiting_user`, linked to its thread).
   Its
