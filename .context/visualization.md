@@ -35,6 +35,10 @@ visual pieces, why they are shaped this way, and where each lives.
 | View | Answers | Code |
 |---|---|---|
 | `bar`, `line` (+ `select_range`) | how a number moved; drag a range to filter | `DailyBarChart`, `TrendChart` |
+
+Bar labels: a date axis (`YYYY-MM-DD`) shows the first and last label; category
+bars each carry a clipped label (ellipsis, full text in the title), thinned to
+every k-th past 12 bars. Every bar's tooltip is `label: value`.
 | `spans` | what happened when, in lanes, nested | `viz/spans.ts`, `SpansViz.tsx` |
 | `treemap`, `flame` over `hierarchy` | where the size or the time went | `viz/hierarchy.ts`, `HierarchyViz.tsx` |
 | `graph` | what depends on what | `viz/graph.ts` (dagre), `GraphViz.tsx` |

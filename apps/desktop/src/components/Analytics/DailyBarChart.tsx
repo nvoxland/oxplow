@@ -7,6 +7,14 @@
  */
 import { type ChartMarks, allMarks, markProps, marksListProps, tabStop } from "../charts/chartMarks.js";
 
+/** Category labels shown at most; past that every k-th shows (the bar's
+ *  tooltip names the rest). Clipped labels beat rotated ones: they stay
+ *  horizontal, and the full text is in the title. */
+const MAX_LABELS = 12;
+const DATE_LABEL = /^\d{4}-\d{2}(-\d{2})?([T ]|$)/;
+/** A time axis (days): the first and last label say the range. */
+const isTimeAxis = (rows: DailyBarRow[]) => rows.every((r) => DATE_LABEL.test(r.label));
+
 export interface DailyBarRow {
   label: string;
   value: number;
@@ -37,6 +45,7 @@ export function DailyBarChart({
   }
   const max = Math.max(1, ...rows.map((r) => r.value));
   const stop = marks ? tabStop(marks, allMarks(rows.length)) : -1;
+  const step = Math.max(1, Math.ceil(rows.length / MAX_LABELS));
   const total = rows.reduce((sum, r) => sum + r.value, 0);
   return (
     <div
@@ -74,10 +83,25 @@ export function DailyBarChart({
           );
         })}
       </div>
-      <div style={{ display: "flex", justifyContent: "space-between", marginTop: 4, fontSize: "var(--text-xs)", color: "var(--text-muted)" }}>
-        <span>{rows[0]?.label}</span>
-        <span>{rows[rows.length - 1]?.label}</span>
-      </div>
+      {isTimeAxis(rows) ? (
+        <div style={{ display: "flex", justifyContent: "space-between", marginTop: 4, fontSize: "var(--text-xs)", color: "var(--text-muted)" }}>
+          <span>{rows[0]?.label}</span>
+          <span>{rows[rows.length - 1]?.label}</span>
+        </div>
+      ) : (
+        <div style={{ display: "flex", gap: 2, marginTop: 4, fontSize: "var(--text-xs)", color: "var(--text-muted)" }}>
+          {rows.map((r, i) => (
+            <span
+              key={`${r.label}-${i}`}
+              data-testid="viz-bar-label"
+              title={r.label}
+              style={{ flex: 1, minWidth: 0, textAlign: "center", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}
+            >
+              {i % step === 0 ? r.label : ""}
+            </span>
+          ))}
+        </div>
+      )}
     </div>
   );
 }
