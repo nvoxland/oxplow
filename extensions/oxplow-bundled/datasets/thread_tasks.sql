@@ -7,9 +7,10 @@
 -- order. It reads no request: what a thread's request is doing now changes
 -- on every tool call, and a reader that shows it (the Work panel's `now`)
 -- reads that for its own thread, so this list re-runs only when tasks do.
--- Finished is the done tasks the thread was working (v_oxplow_request_link, basis
+-- Finished is the done tasks the thread was working (v_oxplow_request_task, basis
 -- assigned or transition: it held the task or moved it; filing, commenting
--- or being prompted with its id is not working it) since the person last
+-- or being prompted with its id is not working it; read from the link rows
+-- alone, never `v_oxplow_request_link`, whose totals move with every turn) since the person last
 -- cleared the list, and the knowledge pages it touched. An epic is a task with
 -- children; it's shown as context, never as up next.
 -- The tasks that have children, found once: an EXISTS per task searched
@@ -39,7 +40,9 @@ finished AS (
     SELECT rt.thread_id, i.title, 'done' AS icon, i.uri, i.closed_at AS at,
            row_number() OVER (PARTITION BY rt.thread_id, i.uri ORDER BY i.closed_at DESC) AS n
     FROM item i
-    JOIN ref('request_link') rt ON rt.task = i.uri
+    JOIN (SELECT CAST(m.task AS TEXT) AS task, CAST(m.basis AS TEXT) AS basis,
+                 CAST(substr(uri_param(m.thread, 'id'), 4) AS INT) AS thread_id
+            FROM ref('request_task') m) rt ON rt.task = i.uri
     WHERE i.state = 'done' AND rt.thread_id IS NOT NULL AND rt.basis IN ('assigned', 'transition')
   ) WHERE n = 1
   UNION ALL
