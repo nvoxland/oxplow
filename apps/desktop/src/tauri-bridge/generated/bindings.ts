@@ -6041,6 +6041,11 @@ export type VizMatrix = {
 	value: string | null,
 	/**  The cell's text; the value when absent. */
 	label?: string | null,
+	/**
+	 *  The rows and the columns are the same keys in the same order (the
+	 *  union of both, first seen), so the diagonal is a key with itself.
+	 */
+	square?: boolean,
 };
 
 /**

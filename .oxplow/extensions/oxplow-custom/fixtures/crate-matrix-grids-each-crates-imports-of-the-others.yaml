@@ -12,7 +12,7 @@ expect:
   nodes:
     - { id: grid, viz: matrix }
   text:
-    contains: ["- **app** → db: 2", "1 row × 1 column."]
+    contains: ["- **app** → db: 2", "- **db** → (none)", "2 rows × 2 columns (the same keys on both axes)."]
 steps:
   - when: { page: crate-matrix, params: { crate: app } }
     expect: { loaders: { crate_imports: { rows: 2 } } }

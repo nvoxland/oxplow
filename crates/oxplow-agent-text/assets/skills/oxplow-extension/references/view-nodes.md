@@ -116,9 +116,10 @@ the heading too (a commit: its subject heads, its body is the lead).
   size, path? | id + parent?, label?, color? }`. Nest by `path` (`a/b/c.rs`:
   every folder is a node) or by `id` and `parent`. A node is the larger of
   its own `size` and its children's sum (a turn's time holds its calls').
-  `color` is a number on a five-step sequential scale with a legend (a
-  folder takes its files' size-weighted mean; with many values the top step
-  starts at the 95th percentile), or any other value a series colour each.
+  `color` is a number on a sequential scale of up to five quantile steps,
+  each holding about the same number of values, with a legend of each
+  step's real range (`120 and up`); a folder takes its files' size-weighted
+  mean; or any other value a series colour each.
   A node with children drills in (breadcrumbs and Escape go back out); a
   leaf picks its row when a column selects, else follows the first column's
   link. A flame graph has a Find box that dims what doesn't match. Use a
@@ -276,8 +277,10 @@ the heading too (a commit: its subject heads, its body is the lead).
   ```
 - `matrix`: rows as the cells of a grid, each coloured by its value — what
   touches what, at scale (folder by folder imports, file by week churn, test
-  by run results): `matrix: { row, column, value, label? }`. A number
-  `value` uses the shared five-step scale with its legend; a text `value`
+  by run results): `matrix: { row, column, value, label?, square? }`. A number
+  `value` uses the shared quantile scale (up to five steps, each about the
+  same number of cells, so skewed counts keep their differences) with its
+  legend of each step's range; a text `value`
   takes a series colour each (a test's `pass`, `fail`). `label` is the
   cell's text (the value when absent). A repeated (row, column) adds up its
   numbers. The order is first seen, one sequence for both axes: a name that is both
@@ -289,7 +292,14 @@ the heading too (a commit: its subject heads, its body is the lead).
   down along a column, Home and End to the first and last cell. At most 40 rows and 40 columns, the
   ones with the largest totals; the left-out counts are said: aggregate in
   SQL (`GROUP BY`, the folder of a path) to fit. A column's `select` on a
-  cell picks its row; else the viz's first `link` opens. Use a `graph` for
+  cell picks its row; else the viz's first `link` opens. `square: true`
+  is for a matrix of one kind of thing by itself (crate by crate): the rows
+  and the columns are then the same keys in the same order (the union of
+  both, first seen), so the diagonal is a key with itself and is drawn
+  apart; the 40 limit counts the union, and the text form says the axes are
+  shared. The grid is sized from its widest value text, keeps its labels in
+  view while the cells scroll sideways, and grows in height with its rows.
+  Use a `graph` for
   a few things with arrows, a `matrix` for many with a count.
 
   ```yaml page

@@ -34,7 +34,7 @@ view:
       title: Imports, from a crate (row) of a crate (column)
       viz: matrix
       from: edges
-      matrix: { row: source, column: target, value: imports }
+      matrix: { row: source, column: target, value: imports, square: true }
       columns:
         - { key: source, select: crate }
       empty: No crate imports another yet, or the symbol index hasn't read this stream.

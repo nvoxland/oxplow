@@ -538,8 +538,9 @@ optional `parent` — never both — plus `label` and `color`; `VizHierarchy`.
 node; a parent missing or in a cycle leaves a root; a node the larger of its
 own size and its children's sum; a folder's numeric colour its leaves'
 size-weighted mean) and `hierarchyColors` colours it (numbers on
-`--chart-seq-1..5`, the top step from the 95th percentile with 20 or more
-values; text a series colour each; none, a series colour per top-level
+`--chart-seq-1..5` in quantile steps: each step holds about the same
+number of values, edges from the sorted values, equal edges collapse, the
+legend names each step's real range; text a series colour each; none, a series colour per top-level
 node); `viz/HierarchyViz.tsx` draws a treemap a level and its children at a
 time, or an icicle, drilling into a node with children, a leaf acting as
 `leafAct` in `VizView.tsx` says; `viz_text.rs` `hierarchy` writes the same
@@ -566,8 +567,9 @@ the edges out with dagre in layers (`rankdir: TB`, groups as compound
 clusters), adds up a repeated edge's weight, keeps the `MAX_NODES` = 50
 most connected; `viz/GraphViz.tsx` draws it, a node pick focusing its
 neighbours; the text form lists each node's edges out, approximate ones
-marked), `matrix` (`row`, `column`, `value`; optional `label`:
-`VizMatrix`; `viz/matrix.ts` `matrixModel` adds up a repeated cell, orders
+marked), `matrix` (`row`, `column`, `value`; optional `label` and
+`square`, which makes both axes the union of the keys in first-seen order,
+the diagonal drawn apart, the limit counted on the union: `VizMatrix`; `viz/matrix.ts` `matrixModel` adds up a repeated cell, orders
 by first seen on one sequence for both axes (a name that is a row and a
 column keeps its relative order, not the same index on both; a NULL never
 replaces a value, a cell with only NULLs is not drawn; numbers are finite
@@ -576,7 +578,8 @@ keys walk the grid), keeps the `MATRIX_LIMIT` = 40
 rows and 40 columns with the largest totals (`viz_text.rs` `matrix` does the
 same, and both say what they left out); `viz/colorScale.ts` is the colour
 scale it shares with the hierarchy; `viz/MatrixViz.tsx` draws it, a cell
-picking its row like a leaf does), `walkthrough` (`title`; optional `body` and `step`, a param the
+picking its row like a leaf does; cells are as wide as the widest value
+text, labels stay in view while the cells scroll sideways), `walkthrough` (`title`; optional `body` and `step`, a param the
 check counts as read: `VizWalkthrough`; `viz/WalkthroughViz.tsx` draws the
 step list, the step's text and its code through `CodeViz` at the loader's
 `anchor_*` columns — the working tree of the reader's stream — with a note

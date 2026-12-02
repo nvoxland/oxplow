@@ -1609,8 +1609,6 @@ fn matrix(run: &VizRun) -> String {
     };
     let by_row = |r: &str, c: &str| cells.get(&(r.to_string(), c.to_string())).map(weight);
     let by_col = |c: &str, r: &str| cells.get(&(r.to_string(), c.to_string())).map(weight);
-    let row_totals = totals(&rows, &by_row, &cols);
-    let col_totals = totals(&cols, &by_col, &rows);
     let keep = |keys: Vec<String>, totals: Vec<f64>| {
         let mut idx: Vec<usize> = (0..keys.len()).collect();
         // Largest first; a tie keeps the one seen first.
@@ -1621,8 +1619,27 @@ fn matrix(run: &VizRun) -> String {
         kept.sort_by_key(|k| seen[k]);
         (kept, left)
     };
-    let (rows, left_rows) = keep(rows, row_totals);
-    let (cols, left_cols) = keep(cols, col_totals);
+    let square = m.square;
+    let (rows, left_rows, cols, left_cols) = if square {
+        // One set of keys on both axes: every row and column key, in first-seen
+        // order, each weighed by what it has as a row and as a column.
+        let mut keys: Vec<String> = rows.iter().chain(cols.iter()).cloned().collect();
+        keys.sort_by_key(|k| seen[k]);
+        keys.dedup();
+        let weights = totals(&keys, &by_row, &keys)
+            .into_iter()
+            .zip(totals(&keys, &by_col, &keys))
+            .map(|(a, b)| a + b)
+            .collect();
+        let (kept, left) = keep(keys, weights);
+        (kept.clone(), left, kept, left)
+    } else {
+        let row_totals = totals(&rows, &by_row, &cols);
+        let col_totals = totals(&cols, &by_col, &rows);
+        let (rows, left_rows) = keep(rows, row_totals);
+        let (cols, left_cols) = keep(cols, col_totals);
+        (rows, left_rows, cols, left_cols)
+    };
     let lines: Vec<String> = rows
         .iter()
         .map(|r| {
@@ -1636,22 +1653,36 @@ fn matrix(run: &VizRun) -> String {
                     Some(format!("{c}: {shown}"))
                 })
                 .collect();
-            format!("- **{r}** → {}", filled.join(", "))
+            if square && filled.is_empty() {
+                format!("- **{r}** → (none)")
+            } else {
+                format!("- **{r}** → {}", filled.join(", "))
+            }
         })
         .collect();
     let plural = |n: usize, word: &str| format!("{n} {word}{}", if n == 1 { "" } else { "s" });
     let mut out = format!(
-        "{}\n\n{} × {}.",
+        "{}\n\n{} × {}{}.",
         capped_lines(lines),
         plural(rows.len(), "row"),
-        plural(cols.len(), "column")
+        plural(cols.len(), "column"),
+        if square {
+            " (the same keys on both axes)"
+        } else {
+            ""
+        }
     );
     let left: Vec<String> = [(left_rows, "row"), (left_cols, "column")]
         .into_iter()
         .filter(|(n, _)| *n > 0)
         .map(|(n, w)| plural(n, w))
         .collect();
-    if !left.is_empty() {
+    if square && left_rows > 0 {
+        out.push_str(&format!(
+            "\nLeft out (the {MATRIX_LIMIT} keys with the largest totals are drawn on both axes): {}. Aggregate in SQL (GROUP BY) to fit.",
+            plural(left_rows, "key")
+        ));
+    } else if !left.is_empty() {
         out.push_str(&format!(
             "\nLeft out (the {MATRIX_LIMIT} rows and {MATRIX_LIMIT} columns with the largest totals are drawn): {}. Aggregate in SQL (GROUP BY) to fit.",
             left.join(" and ")
@@ -2276,8 +2307,54 @@ mod tests {
             column: Some("c".into()),
             value: Some("v".into()),
             label: label.then(|| "l".into()),
+            square: false,
         });
         r
+    }
+
+    fn square_run(rows: Vec<Vec<SqlCell>>) -> VizRun {
+        let mut r = matrix_run(rows, false);
+        r.config.matrix.as_mut().unwrap().square = true;
+        r
+    }
+
+    /// A square matrix has the same keys on both axes, in first-seen order
+    /// over both (a key only a column has is a row too), and says so.
+    #[test]
+    fn a_square_matrix_shares_its_axes() {
+        let n = || SqlCell::Null(());
+        let r = square_run(vec![
+            vec![t("app"), t("db"), SqlCell::Int(3), n()],
+            vec![t("db"), t("db"), SqlCell::Int(1), n()],
+        ]);
+        assert_eq!(
+            render(&r, &Resolved::default()),
+            "- **app** → db: 3\n- **db** → db: 1\n\n2 rows × 2 columns (the same keys on both axes)."
+        );
+    }
+
+    /// Past 40 keys the limit counts the union, by each key's total as a
+    /// row and as a column; the text says what was left out.
+    #[test]
+    fn a_square_matrix_limits_the_union_of_its_keys() {
+        let n = || SqlCell::Null(());
+        // 41 keys: k1..k40 each point at k41 with weight i; k1 has the least.
+        let rows = (1..=40)
+            .map(|i| vec![t(&format!("k{i}")), t("k41"), SqlCell::Int(i), n()])
+            .collect();
+        let out = render(&square_run(rows), &Resolved::default());
+        assert!(!out.contains("**k1**"), "{out}");
+        assert!(out.contains("- **k41** →"), "{out}");
+        assert!(
+            out.contains("40 rows × 40 columns (the same keys on both axes)."),
+            "{out}"
+        );
+        assert!(
+            out.contains(
+                "Left out (the 40 keys with the largest totals are drawn on both axes): 1 key."
+            ),
+            "{out}"
+        );
     }
 
     /// A matrix reads as one line per row: its filled cells in column

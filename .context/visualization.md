@@ -21,7 +21,13 @@ visual pieces, why they are shaped this way, and where each lives.
   row does (`rowPicks`, `components/charts/chartMarks.ts`). The marks are
   one listbox and one tab stop, the arrow keys between them. A graph's node
   is not a row: `graph.select` sets a param to the node's id. A matrix
-  cell is a row (the last of those that make it): a click picks it.
+  cell is a row (the last of those that make it): a click picks it. A
+  matrix with `square: true` has the same keys on both axes (the union, first
+  seen), so the diagonal is a key with itself; the 40 limit counts the union.
+- **One colour scale for numbers** (`viz/colorScale.ts`, shared by `matrix`
+  and the hierarchy vizes): quantile steps, each holding about the same
+  number of values, so a skewed sample (a few huge counts) still shows its
+  small differences; the legend gives each step's real range.
 - **The agent's text carries the same facts** (`viz_text.rs`): a person and
   an agent asking about the same page read the same answer.
 - **It says what it left out.** Each view has a cap (spans 1000, graph 50

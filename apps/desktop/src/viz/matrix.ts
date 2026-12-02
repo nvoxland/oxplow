@@ -30,17 +30,21 @@ export interface MatrixModel {
   /** Row by row, then column by column: the order the arrow keys walk. */
   cells: MatrixCell[];
   scale: ColorScale;
-  /** Rows and columns past the limit, not drawn. */
+  /** Rows and columns past the limit, not drawn (a square matrix: the keys
+   *  past it, counted on both). */
   left: { rows: number; cols: number };
+  /** The rows and the columns are the same keys in the same order. */
+  square: boolean;
 }
 
-const EMPTY: MatrixModel = { rows: [], cols: [], cells: [], scale: colorScale([]), left: { rows: 0, cols: 0 } };
+const EMPTY: MatrixModel = { rows: [], cols: [], cells: [], scale: colorScale([]), left: { rows: 0, cols: 0 }, square: false };
 
 function at(result: SqlQueryResult, column: string | null | undefined): number {
   return column ? result.columns.indexOf(column) : -1;
 }
 
-/** The rows as a grid: a repeated (row, column) adds up its numbers; the
+/** The rows as a grid (`square`: the same keys on both axes, the union of
+ *  rows and columns): a repeated (row, column) adds up its numbers; the
  *  order is first seen, one sequence for both axes (a name that is a row and
  *  a column keeps its order relative to the others on both, not the same
  *  index); a NULL never overwrites a value; past `limit` the rows and
@@ -93,8 +97,23 @@ export function matrixModel(viz: VizConfig, result: SqlQueryResult, limit = MATR
     const kept = new Set(top);
     return { kept: all.filter((k) => kept.has(k)), left: all.length - kept.size };
   };
-  const rows = keep(rowKeys, "row");
-  const cols = keep(colKeys, "col");
+  const square = m?.square === true;
+  // A square matrix has one set of keys: every row and column key, each
+  // weighed by what it has as a row and as a column.
+  const keepSquare = () => {
+    const keys = new Set([...rowKeys, ...colKeys]);
+    const totals = new Map<string, number>([...keys].map((k) => [k, 0]));
+    for (const c of cells.values()) {
+      const w = c.sum ?? 1;
+      totals.set(c.row, totals.get(c.row)! + w);
+      totals.set(c.col, totals.get(c.col)! + w);
+    }
+    const all = [...keys].sort((a, b) => seen.get(a)! - seen.get(b)!);
+    const top = new Set([...all].sort((a, b) => totals.get(b)! - totals.get(a)! || seen.get(a)! - seen.get(b)!).slice(0, limit));
+    return { kept: all.filter((k) => top.has(k)), left: all.length - top.size };
+  };
+  const rows = square ? keepSquare() : keep(rowKeys, "row");
+  const cols = square ? rows : keep(colKeys, "col");
   const rowAt = new Map(rows.kept.map((k, i) => [k, i]));
   const colAt = new Map(cols.kept.map((k, i) => [k, i]));
   const drawn = [...cells.values()]
@@ -110,13 +129,19 @@ export function matrixModel(viz: VizConfig, result: SqlQueryResult, limit = MATR
     cells: drawn,
     scale: colorScale(drawn.map((c) => c.value)),
     left: { rows: rows.left, cols: cols.left },
+    square,
   };
 }
 
 /** What a matrix says of what it left out, or null when it left none. The
  *  agent's text says the same (`viz_text.rs`). */
-export function matrixLeftOut(left: MatrixModel["left"]): string | null {
+export function matrixLeftOut(left: MatrixModel["left"], square = false): string | null {
   const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
+  if (square) {
+    return left.rows > 0
+      ? `Left out (the ${MATRIX_LIMIT} keys with the largest totals are drawn on both axes): ${plural(left.rows, "key")}. Aggregate in SQL (GROUP BY) to fit.`
+      : null;
+  }
   const parts = [left.rows > 0 ? plural(left.rows, "row") : null, left.cols > 0 ? plural(left.cols, "column") : null].filter((p) => p !== null);
   if (parts.length === 0) return null;
   return `Left out (the ${MATRIX_LIMIT} rows and ${MATRIX_LIMIT} columns with the largest totals are drawn): ${parts.join(" and ")}. Aggregate in SQL (GROUP BY) to fit.`;

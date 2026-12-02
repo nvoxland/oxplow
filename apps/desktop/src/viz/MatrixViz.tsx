@@ -4,7 +4,7 @@
  * follows the viz's link (the same `LeafAct` a treemap leaf has). The cells
  * are one listbox and tab stop; nothing animates.
  */
-import { type KeyboardEvent, useMemo } from "react";
+import { type KeyboardEvent, useId, useMemo } from "react";
 
 import { type ChartMarks, markProps, marksListProps, tabStop } from "../components/charts/chartMarks.js";
 import type { VizRun } from "../tauri-bridge/generated/bindings.js";
@@ -12,7 +12,7 @@ import type { LeafAct } from "./HierarchyViz.js";
 import { ScaleLegend } from "./ScaleLegend.js";
 import { matrixLeftOut, matrixModel, matrixStep } from "./matrix.js";
 
-const CELL_W = 56;
+const MIN_CELL_W = 28;
 const CELL_H = 26;
 const FONT = 11;
 const CHAR = 6.5;
@@ -27,6 +27,7 @@ const clip = (s: string, width: number) => {
 export function MatrixViz({ run, leaf }: { run: VizRun; leaf: LeafAct }) {
   const model = useMemo(() => matrixModel(run.config, run.result), [run.config, run.result]);
   const { rows, cols, cells, scale } = model;
+  const hatch = `matrix-hatch-${useId().replace(/:/g, "")}`;
   const marks: ChartMarks = {
     pick: (i) => leaf.act(cells[i]!.source),
     selected: (i) => leaf.selected(cells[i]!.source),
@@ -34,81 +35,117 @@ export function MatrixViz({ run, leaf }: { run: VizRun; leaf: LeafAct }) {
   const stop = leaf.live ? tabStop(marks, cells.map((_, i) => i)) : -1;
   if (cells.length === 0) return <div data-testid="viz-matrix" />;
 
+  // Cells are as wide as the widest text drawn in one (a sensible minimum
+  // keeps a comfortable target); the grid grows with its rows and scrolls
+  // sideways only when it must, its row labels held at the left edge.
+  const cellW = Math.max(MIN_CELL_W, Math.ceil(Math.max(...cells.map((c) => c.text.length)) * CHAR + 10));
   const labelW = Math.min(MAX_LABEL, Math.max(...rows.map((r) => r.length)) * CHAR + 12);
   const headH = Math.min(MAX_HEAD, Math.max(...cols.map((c) => c.length)) * CHAR * 0.71 + 12);
-  const width = labelW + cols.length * CELL_W + Math.min(MAX_HEAD, headH) * 0.7;
-  const height = headH + rows.length * CELL_H;
-  const x = (c: number) => labelW + c * CELL_W;
-  const y = (r: number) => headH + r * CELL_H;
+  const cellsW = cols.length * cellW;
+  const headW = cellsW + headH * 0.7;
+  const height = rows.length * CELL_H;
+  const x = (c: number) => c * cellW;
+  const y = (r: number) => r * CELL_H;
   const rowAt = new Map(rows.map((r, i) => [r, i]));
   const colAt = new Map(cols.map((c, i) => [c, i]));
   const filled = new Set(cells.map((c) => `${rowAt.get(c.row)}:${colAt.get(c.col)}`));
-  const note = matrixLeftOut(model.left);
+  const note = matrixLeftOut(model.left, model.square);
   const name = run.config.matrix?.value ?? null;
+  // The diagonal of a square matrix (a key with itself) is drawn apart.
+  const diagonal = (r: number, c: number) => model.square && r === c;
 
   return (
     <div data-testid="viz-matrix">
-      <div style={{ overflow: "auto", maxHeight: 640, maxWidth: "100%" }}>
-        <svg width={width} height={height} viewBox={`0 0 ${width} ${height}`} style={{ display: "block" }} {...(leaf.live ? marksListProps("Cells") : { role: "img", "aria-label": "Matrix" })}>
-          {cols.map((c, i) => (
-            <text
-              key={`c${c}`}
-              x={x(i) + CELL_W / 2}
-              y={headH - 6}
-              fontSize={FONT}
-              fill="var(--text-secondary)"
-              transform={`rotate(-45 ${x(i) + CELL_W / 2} ${headH - 6})`}
-            >
-              <title>{c}</title>
-              {clip(c, headH / 0.71)}
-            </text>
-          ))}
-          {rows.map((r, i) => (
-            <text key={`r${r}`} x={labelW - 6} y={y(i) + CELL_H / 2 + 4} fontSize={FONT} textAnchor="end" fill="var(--text-secondary)">
-              <title>{r}</title>
-              {clip(r, labelW - 10)}
-            </text>
-          ))}
-          {rows.flatMap((_, ri) =>
-            cols.map((_c, ci) =>
-              filled.has(`${ri}:${ci}`) ? null : (
-                <rect key={`e${ri}:${ci}`} x={x(ci) + 1} y={y(ri) + 1} width={CELL_W - 2} height={CELL_H - 2} fill="var(--surface-card)" opacity={0.5} />
+      <div data-testid="viz-matrix-scroll" style={{ overflowX: "auto", maxWidth: "100%" }}>
+        <div style={{ display: "grid", gridTemplateColumns: `${labelW}px ${headW}px`, width: labelW + headW }}>
+          <div />
+          <svg width={headW} height={headH} viewBox={`0 0 ${headW} ${headH}`} style={{ display: "block" }} aria-hidden="true">
+            {cols.map((c, i) => (
+              <text
+                key={`c${c}`}
+                x={x(i) + cellW / 2}
+                y={headH - 6}
+                fontSize={FONT}
+                fill="var(--text-secondary)"
+                transform={`rotate(-45 ${x(i) + cellW / 2} ${headH - 6})`}
+              >
+                <title>{c}</title>
+                {clip(c, headH / 0.71)}
+              </text>
+            ))}
+          </svg>
+          <svg
+            width={labelW}
+            height={height}
+            viewBox={`0 0 ${labelW} ${height}`}
+            style={{ display: "block", position: "sticky", left: 0, zIndex: 1, background: "var(--surface-app)" }}
+            aria-hidden="true"
+          >
+            {rows.map((r, i) => (
+              <text key={`r${r}`} x={labelW - 6} y={y(i) + CELL_H / 2 + 4} fontSize={FONT} textAnchor="end" fill="var(--text-secondary)">
+                <title>{r}</title>
+                {clip(r, labelW - 10)}
+              </text>
+            ))}
+          </svg>
+          <svg width={cellsW} height={height} viewBox={`0 0 ${cellsW} ${height}`} style={{ display: "block" }} {...(leaf.live ? marksListProps("Cells") : { role: "img", "aria-label": "Matrix" })}>
+            <defs>
+              <pattern id={hatch} width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
+                <line x1="0" y1="0" x2="0" y2="6" stroke="var(--text-muted)" strokeWidth="1" opacity="0.5" />
+              </pattern>
+            </defs>
+            {rows.flatMap((_, ri) =>
+              cols.map((_c, ci) =>
+                filled.has(`${ri}:${ci}`) ? null : (
+                  <rect
+                    key={`e${ri}:${ci}`}
+                    data-testid={diagonal(ri, ci) ? "viz-matrix-diagonal" : undefined}
+                    x={x(ci) + 1}
+                    y={y(ri) + 1}
+                    width={cellW - 2}
+                    height={CELL_H - 2}
+                    fill={diagonal(ri, ci) ? `url(#${hatch})` : "var(--surface-card)"}
+                    opacity={diagonal(ri, ci) ? 1 : 0.5}
+                  />
+                ),
               ),
-            ),
-          )}
-          {cells.map((c, i) => {
-            const selected = leaf.live && marks.selected(i);
-            const cx = x(colAt.get(c.col)!);
-            const cy = y(rowAt.get(c.row)!);
-            const base = markProps(marks, i, stop);
-            // The grid's arrows: along the row, along the column; Home, End,
-            // Enter and Space are a mark's own.
-            const onKeyDown = (e: KeyboardEvent<Element>) => {
-              const next = e.key.startsWith("Arrow") ? matrixStep(model, i, e.key) : undefined;
-              if (next === undefined) return base.onKeyDown(e);
-              e.preventDefault();
-              if (next !== null) e.currentTarget.closest('[role="listbox"]')?.querySelectorAll<SVGElement>('[role="option"]')[next]?.focus();
-            };
-            const control = leaf.live ? { ...base, onKeyDown, style: { cursor: "pointer" } } : {};
-            return (
-              <g key={`${c.row}\u0000${c.col}`} data-testid="viz-matrix-cell" data-row={c.row} data-col={c.col} {...control}>
-                <title>{`${c.row} × ${c.col}: ${c.text}`}</title>
-                <rect
-                  x={cx + 1}
-                  y={cy + 1}
-                  width={CELL_W - 2}
-                  height={CELL_H - 2}
-                  fill={scale.of(c.value)}
-                  stroke={selected ? "var(--text-primary)" : "var(--surface-app)"}
-                  strokeWidth={selected ? 2 : 1}
-                />
-                <text x={cx + CELL_W / 2} y={cy + CELL_H / 2 + 4} fontSize={FONT} textAnchor="middle" fill={scale.labelOf(c.value)} pointerEvents="none">
-                  {clip(c.text, CELL_W - 6)}
-                </text>
-              </g>
-            );
-          })}
-        </svg>
+            )}
+            {cells.map((c, i) => {
+              const selected = leaf.live && marks.selected(i);
+              const [r, k] = [rowAt.get(c.row)!, colAt.get(c.col)!];
+              const cx = x(k);
+              const cy = y(r);
+              const onDiagonal = diagonal(r, k);
+              const base = markProps(marks, i, stop);
+              // The grid's arrows: along the row, along the column; Home, End,
+              // Enter and Space are a mark's own.
+              const onKeyDown = (e: KeyboardEvent<Element>) => {
+                const next = e.key.startsWith("Arrow") ? matrixStep(model, i, e.key) : undefined;
+                if (next === undefined) return base.onKeyDown(e);
+                e.preventDefault();
+                if (next !== null) e.currentTarget.closest('[role="listbox"]')?.querySelectorAll<SVGElement>('[role="option"]')[next]?.focus();
+              };
+              const control = leaf.live ? { ...base, onKeyDown, style: { cursor: "pointer" } } : {};
+              return (
+                <g key={`${c.row}\u0000${c.col}`} data-testid="viz-matrix-cell" data-row={c.row} data-col={c.col} data-diagonal={onDiagonal ? "true" : undefined} {...control}>
+                  <title>{`${c.row} × ${c.col}: ${c.text}`}</title>
+                  <rect
+                    x={cx + 1}
+                    y={cy + 1}
+                    width={cellW - 2}
+                    height={CELL_H - 2}
+                    fill={scale.of(c.value)}
+                    stroke={selected ? "var(--text-primary)" : onDiagonal ? "var(--text-muted)" : "var(--surface-app)"}
+                    strokeWidth={selected ? 2 : onDiagonal ? 1.5 : 1}
+                  />
+                  <text x={cx + cellW / 2} y={cy + CELL_H / 2 + 4} fontSize={FONT} textAnchor="middle" fill={scale.labelOf(c.value)} pointerEvents="none">
+                    {clip(c.text, cellW - 6)}
+                  </text>
+                </g>
+              );
+            })}
+          </svg>
+        </div>
       </div>
       <ScaleLegend legend={scale.legend} name={name} />
       {note ? (

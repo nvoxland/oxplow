@@ -1268,6 +1268,15 @@ fn a_matrix_viz_parses_its_role_block() {
             .collect::<Vec<_>>(),
         ["matrix:r", "matrix:c", "matrix:v", "matrix:l"]
     );
+    assert!(!m.square);
+    let sq = page(
+        "title: T\nloaders:\n  q: { rows: [{ r: a, c: b, v: 1 }] }\nview:\n  viz: matrix\n  from: q\n  matrix: { row: r, column: c, value: v, square: true }\n",
+    )
+    .expect("loads");
+    let crate::pages::schema::NodeKind::Viz { config, .. } = &sq.view.kind else {
+        panic!("a viz")
+    };
+    assert!(config.matrix.clone().unwrap().square);
     let err = refused(
         "title: T\nloaders:\n  q: { rows: [{ r: a, c: b }] }\nview:\n  viz: matrix\n  from: q\n  matrix: { row: r, column: c }\n",
     );

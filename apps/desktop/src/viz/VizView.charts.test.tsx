@@ -392,6 +392,40 @@ test("a matrix with nothing to pick or open is not a control, and says what it l
   expect(container.querySelector('[data-testid="viz-matrix-note"]')!.textContent).toContain("Aggregate in SQL");
 });
 
+test("a matrix fits: no inner height limit, cells as wide as their text, labels apart from the scrolling cells", () => {
+  const rows = Array.from({ length: 27 }, (_, i) => [`crate${i}`, `crate${(i + 1) % 27}`, 1582]);
+  const { container } = render(
+    <VizView run={run({ viz: "matrix", matrix: { row: "r", column: "c", value: "n", label: null } }, ["r", "c", "n"], rows)} onOpenPage={() => {}} />,
+  );
+  const scroll = container.querySelector<HTMLElement>('[data-testid="viz-matrix-scroll"]')!;
+  expect(scroll.style.maxHeight).toBe("");
+  expect(scroll.style.overflowY).toBe("");
+  const rect = container.querySelector('[data-testid="viz-matrix-cell"] rect')!;
+  // "1,582" does not fit in 28px at 11px text: the cell grows to its text.
+  expect(Number(rect.getAttribute("width"))).toBeGreaterThan(28);
+  // The row labels are their own sticky svg, so the cells scroll under them.
+  const labels = [...container.querySelectorAll<HTMLElement>("svg")].find((s) => s.style.position === "sticky");
+  expect(labels).toBeDefined();
+  expect(labels!.textContent).toContain("crate26");
+  expect(container.querySelectorAll('[data-testid="viz-matrix-cell"]').length).toBe(27);
+});
+
+test("a square matrix draws its diagonal apart, empty or filled", () => {
+  const { container } = render(
+    <VizView
+      run={run({ viz: "matrix", matrix: { row: "r", column: "c", value: "n", label: null, square: true } }, ["r", "c", "n"], [
+        ["app", "db", 3],
+        ["db", "db", 1],
+      ])}
+      onOpenPage={() => {}}
+    />,
+  );
+  // Rows and columns are app, db: the diagonal is (app, app) empty and (db, db) filled.
+  expect(container.querySelectorAll('[data-testid="viz-matrix-diagonal"]').length).toBe(1);
+  const filled = [...container.querySelectorAll('[data-testid="viz-matrix-cell"]')].filter((c) => c.getAttribute("data-diagonal") === "true");
+  expect(filled.map((c) => [c.getAttribute("data-row"), c.getAttribute("data-col")])).toEqual([["db", "db"]]);
+});
+
 const lineRows = [
   ["2026-11-01T00:00:00Z", 1, "a"],
   ["2026-11-02T00:00:00Z", 4, "b"],

@@ -39,27 +39,28 @@ describe("hierarchyTree", () => {
 });
 
 describe("hierarchyColors", () => {
-  test("a numeric colour is a sequential scale of five steps, a folder its leaves' weighted mean", () => {
+  test("a numeric colour is a sequential scale in quantile steps, a folder its leaves' weighted mean", () => {
     const tree = hierarchyTree(config({ path: "p", color: "c" }), result(["p", "n", "c"], [["a/x", 1, 0], ["a/y", 3, 100], ["b/z", 4, 50]]));
     const colors = hierarchyColors(tree);
     const at = (label: string) => colors.of(tree.nodes.findIndex((n) => n.label === label));
     expect(at("x")).toBe("var(--chart-seq-1)");
     expect(at("y")).toBe("var(--chart-seq-5)");
     expect(at("z")).toBe("var(--chart-seq-3)");
-    // a: (1×0 + 3×100) / 4 = 75
-    expect(at("a")).toBe("var(--chart-seq-4)");
-    expect(colors.legend.map((l) => l.color)).toEqual([1, 2, 3, 4, 5].map((i) => `var(--chart-seq-${i})`));
-    expect(colors.legend[0]!.label).toBe("0 – 20");
+    // a: (1×0 + 3×100) / 4 = 75, in the top step (above 50)
+    expect(at("a")).toBe("var(--chart-seq-5)");
+    expect(colors.legend.map((l) => l.color)).toEqual([1, 3, 5].map((i) => `var(--chart-seq-${i})`));
+    expect(colors.legend.map((l) => l.label)).toEqual(["0", "50", "100"]);
   });
 
-  test("with many values the scale tops out at the 95th percentile: an outlier doesn't wash out the rest", () => {
+  test("an outlier is its own step: the rest keep their differences", () => {
     const rows = Array.from({ length: 40 }, (_, i) => [`f${i}`, 1, i === 39 ? 100_000 : i]);
     const tree = hierarchyTree(config({ path: "p", color: "c" }), result(["p", "n", "c"], rows));
     const colors = hierarchyColors(tree);
     const at = (label: string) => colors.of(tree.nodes.findIndex((n) => n.label === label));
-    expect(at("f38")).toBe("var(--chart-seq-5)");
     expect(at("f39")).toBe("var(--chart-seq-5)");
+    expect(at("f38")).toBe("var(--chart-seq-5)");
     expect(at("f20")).toBe("var(--chart-seq-3)");
+    expect(at("f2")).toBe("var(--chart-seq-1)");
     expect(colors.legend[4]!.label).toMatch(/and up$/);
   });
 

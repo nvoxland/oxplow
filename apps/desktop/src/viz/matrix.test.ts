@@ -76,4 +76,27 @@ describe("matrixModel", () => {
     expect(m.cols).toEqual(["y", "z"]);
     expect(m.left).toEqual({ rows: 0, cols: 1 });
   });
+
+  test("a square matrix has the union of its keys on both axes, in first-seen order", () => {
+    const m = matrixModel(config({ square: true }), result(["r", "c", "v"], [["app", "db", 3], ["db", "domain", 2], ["db", "db", 1]]));
+    expect(m.square).toBe(true);
+    expect(m.rows).toEqual(["app", "db", "domain"]);
+    expect(m.cols).toEqual(["app", "db", "domain"]);
+    expect(m.cells.map((c) => [c.row, c.col])).toEqual([["app", "db"], ["db", "db"], ["db", "domain"]]);
+    expect(m.left).toEqual({ rows: 0, cols: 0 });
+  });
+
+  test("a square matrix limits the union by each key's total as a row and as a column", () => {
+    const rows = Array.from({ length: 40 }, (_, i) => [`k${i + 1}`, "k41", i + 1]);
+    const m = matrixModel(config({ square: true }), result(["r", "c", "v"], rows));
+    expect(m.rows.length).toBe(40);
+    expect(m.rows).toEqual(m.cols);
+    expect(m.rows).not.toContain("k1");
+    expect(m.rows).toContain("k41");
+    expect(m.cells.every((c) => c.row !== "k1")).toBe(true);
+    expect(m.left).toEqual({ rows: 1, cols: 1 });
+    expect(matrixLeftOut(m.left, true)).toBe(
+      "Left out (the 40 keys with the largest totals are drawn on both axes): 1 key. Aggregate in SQL (GROUP BY) to fit.",
+    );
+  });
 });

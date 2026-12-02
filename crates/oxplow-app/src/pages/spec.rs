@@ -493,6 +493,10 @@ pub struct VizMatrix {
     /// The cell's text; the value when absent.
     #[serde(default)]
     pub label: Option<String>,
+    /// The rows and the columns are the same keys in the same order (the
+    /// union of both, first seen), so the diagonal is a key with itself.
+    #[serde(default)]
+    pub square: bool,
 }
 
 /// `walkthrough` viz: what each step says. The code beside it is its
