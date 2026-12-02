@@ -764,7 +764,7 @@ the new key answers. A change the page makes goes back through the tab
 (`pageViewChange`: a filter replaces the entry, a pick or
 a switch's section pushes, another resource navigates —
 `withRenderedParams` for a renderer, `withResourceParams` for a route);
-`#node=<id>` is the host's `focus`. Outside a tab (`onChange` absent) the
+`#node=<id>` is the host's `focus`; `#expand=<id>` is the section filling the tab (below). Outside a tab (`onChange` absent) the
 run takes new params itself (`setParams`). `PageHost` takes a `PageKey`,
 holds its run (`usePageRunWith` over `usePageRunsStore()`: the
 `PageRunsContext`'s store, else the window's; `RunState` carries the
@@ -782,7 +782,17 @@ full-width page (the daemon's `Page.layout`, from the views or the page's
 (`DetailsToggle`, always there on such a page, disabled with an empty rail,
 badged with the filters changed from their defaults and the rows picked
 (`railApplied` in `pages/PageRail.tsx`)) opens it; whether it is open is page
-memory (`usePageMemory("rail-open")`). Contents is a menu button in the nav bar
+memory (`usePageMemory("rail-open")`). **Expand**: every titled section a page has more than one of
+(`expandableSections`, `pages/pageExpand.ts`: not a tile, a hidden heading, a page that fills or is one
+component) has an Expand button (`kit/Section.tsx`'s `expand`, drawn by `PageTree`'s `NodeView`).
+The expanded node's id is the entry's view param `expand` (`#expand=<id>`, `PageFileView`; a link
+opens a section expanded): expanding pushes an entry, so Back returns; Back to the page steps
+back when this view pushed it and otherwise replaces the entry; a filter set meanwhile keeps
+`expand`. Outside a tab it is local state. `PageTree` marks each node's frame `data-expand`
+(`self`, `ancestor` for what holds it, `hidden` for the rest: `display: none`, never unmounted)
+and draws the bar (`ExpandBar`, which owns Escape and the focus); `Page`'s `expanded` prop hides
+the rail, the drawer and Details button, Contents, and drops the reading width. A name no
+expandable section has shows the whole page. Contents is a menu button in the nav bar
 (`ContentsMenu`, `viz/Contents.tsx`; `Page`'s `contents` prop), automatic only for a page that does not fill: two or more titled
 sections (`CONTENTS_FROM`; a page with one gets none) or markdown that may
 have headings. A `sections` viz's subsections are sections too (all of them

@@ -104,6 +104,9 @@ examples.
 - `rail:` a second node tree drawn first in the page's rail, under its
   root's `title` as a group: a fact about the page as a whole, or a picker
   (`view-nodes.md`).
+- Every titled section of a page that has more than one gets an Expand button
+  by the app (the section fills the tab; `#expand=<id>` in a link opens it
+  so): authors write nothing for it.
 - `see_also:` related pages, drawn as "See also" in the page's rail after
   Contents: each entry is `{ page: <page id>, params? }` (a link titled with
   that page's title; `params` bind as an embed's) or `{ from: <loader> }` (a

@@ -1,4 +1,4 @@
-import { CircleHelp } from "lucide-react";
+import { CircleHelp, Maximize2, Minimize2 } from "lucide-react";
 
 import { DisclosureGlyph } from "./Disclosure.js";
 import { createContext, useContext, type CSSProperties, type ReactNode } from "react";
@@ -58,6 +58,10 @@ export interface SectionProps {
   /** It stays when nothing is under its heading (a subsection of a
    *  `sections` viz: a thing with only a name still has its section). */
   keepEmpty?: boolean;
+  /** The section can fill the tab: an icon button at the end of the
+   *  heading row ("Expand <name>", "Back to the page" while `expanded`).
+   *  The page decides what the section does (`PageTree`); this is the button. */
+  expand?: { name: string; expanded: boolean; onToggle(): void };
   children?: ReactNode;
 }
 
@@ -79,6 +83,7 @@ export function Section({
   defaultCollapsed = false,
   fill = false,
   keepEmpty = false,
+  expand,
   children,
 }: SectionProps) {
   const level = useSectionLevel();
@@ -144,6 +149,7 @@ export function Section({
             </span>
           ) : null}
           {actions ? <ActionButtons actions={actions} /> : null}
+          {expand ? <ExpandButton {...expand} /> : null}
         </div>
         {open ? (
           collapse ? (
@@ -162,6 +168,17 @@ export function Section({
         ) : null}
       </section>
     </SectionLevelContext.Provider>
+  );
+}
+
+/** The section's Expand control: the same button expands and returns. */
+function ExpandButton({ name, expanded, onToggle }: NonNullable<SectionProps["expand"]>) {
+  const label = expanded ? "Back to the page" : `Expand ${name}`;
+  const Icon = expanded ? Minimize2 : Maximize2;
+  return (
+    <button type="button" className="ox-section-expand" data-testid="section-expand" title={label} aria-label={label} aria-pressed={expanded} onClick={onToggle}>
+      <Icon size={14} aria-hidden />
+    </button>
   );
 }
 

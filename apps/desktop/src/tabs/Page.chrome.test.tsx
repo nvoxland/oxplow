@@ -238,3 +238,47 @@ test("a reading-width page keeps its rail as a column and has no Details button"
   expect(view.getByTestId("page-rail")).toBeTruthy();
   expect(view.queryByTestId("page-nav-details")).toBeNull();
 });
+
+// A section that fills the tab hides the rail and the drawer (kept, not
+// unmounted) and takes the body's whole width; the nav bar stays.
+test("an expanded page hides its side rail and drops the reading width, keeping both mounted", () => {
+  const view = render(
+    <PageNavigationContext.Provider value={nav()}>
+      <Page title="T" width="reading" rightRail={<p>controls</p>} expanded>
+        <p>body</p>
+      </Page>
+    </PageNavigationContext.Provider>,
+  );
+  expect((view.getByTestId("page-rail") as HTMLElement).style.display).toBe("none");
+  expect(view.getByTestId("page-rail-center").className).not.toContain("oxplow-reading-column");
+  expect(view.getByTestId("page-nav-title")).toBeTruthy();
+  view.rerender(
+    <PageNavigationContext.Provider value={nav()}>
+      <Page title="T" width="reading" rightRail={<p>controls</p>}>
+        <p>body</p>
+      </Page>
+    </PageNavigationContext.Provider>,
+  );
+  expect((view.getByTestId("page-rail") as HTMLElement).style.display).toBe("");
+  expect(view.getByTestId("page-rail-center").className).toContain("oxplow-reading-column");
+});
+
+test("an expanded full-width page hides the drawer and its Details button, and the drawer ignores Escape", () => {
+  const changes: boolean[] = [];
+  const page = (expanded: boolean) => (
+    <PageNavigationContext.Provider value={nav()}>
+      <Page title="T" width="full" rightRail={<p>controls</p>} drawer={{ open: true, onOpenChange: (o) => changes.push(o) }} expanded={expanded}>
+        <p>body</p>
+      </Page>
+    </PageNavigationContext.Provider>
+  );
+  const view = render(page(true));
+  expect((view.getByTestId("page-rail-drawer") as HTMLElement).style.display).toBe("none");
+  expect(view.queryByTestId("page-nav-details")).toBeNull();
+  fireEvent.keyDown(window, { key: "Escape" });
+  fireEvent.pointerDown(view.getByText("body"));
+  expect(changes).toEqual([]);
+  view.rerender(page(false));
+  expect((view.getByTestId("page-rail-drawer") as HTMLElement).style.display).toBe("");
+  expect(view.getByTestId("page-nav-details")).toBeTruthy();
+});

@@ -1492,6 +1492,28 @@ Reset undoes) or a row is picked (Selection); at defaults there is none.
 Whether the drawer was open is page memory (`usePageMemory`): the same in
 every tab of the page, kept across restarts.
 
+**A section can fill the tab.** Every titled section of a page, top level
+or nested, has an **Expand** icon button (`Maximize2`, icon-only, `title` and
+`aria-label` "Expand <section title>", `aria-pressed`) at the end of its
+heading row, after the ⓘ (`kit/Section.tsx`). It opens that section so it
+fills the tab's content area: the page's other nodes, the rail or drawer
+(and its Details button) and the nav bar's Contents hide, the section takes
+the whole width whether the page reads or is full width, and a bar over it
+says "Showing one section of this page" with a **Back to the page** button.
+The nav bar and tab strip stay. Escape (the topmost layer only: an open
+menu, dialog, popover or a field that took the key goes first), Back to the
+page or the section's button (now `Minimize2`, "Back to the page") returns.
+Focus moves to Back to the page on expanding and to the Expand button on
+returning. Nothing is remounted: the rest of the page is hidden with CSS
+(`display: none` on the nodes beside it, the heading of what holds it hidden
+by `oxplow-kit.css`), so a walkthrough's step, a matrix's scroll, a table's
+sort and an open form stay, and a click in the section still sets the page's
+params. Which sections get the button is one function, `expandableSections`
+(`pages/pageExpand.ts`): none on a page with only one titled section, a page
+whose body is a node that fills (a file, a terminal) or one component, a
+section whose heading is hidden, a tile of a grid or a compact rail panel.
+The expanded section is the tab's `#expand=<id>` (see `pages-and-tabs.md`).
+
 **Contents is a nav-bar menu, on every page.** An icon button
 (`TableOfContents`, titled "Contents") by the title, shown when the page
 has two or more sections or markdown headings to list (`contentsHas`). It

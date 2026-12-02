@@ -377,7 +377,9 @@ those. A catalog change (a deploy) re-runs every open run
 
 `view:` is one node, usually a `stack`. Every node has an `id` (default:
 its loader, embedded page, slot or component; else `stack`, `stack-2`, …),
-unique in the page. `#node=<id>` in a link lands on it. `title`,
+unique in the page. `#node=<id>` in a link lands on it; `#expand=<id>` opens a titled
+section filling the tab (every titled section of a page with more than one has an Expand
+button; authors write nothing for it). `title`,
 `replaceable` and `size` are on any node, and `when`: `when: { empty: [q,
 author] }` shows the node only while every listed param is empty (absent,
 null or blank text), `when: { not_empty: [..] }` only while one is set

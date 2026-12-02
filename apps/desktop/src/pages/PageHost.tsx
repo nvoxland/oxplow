@@ -34,6 +34,7 @@ import type { TabRef } from "../tabs/tabState.js";
 import type { PageParam, PageRun, SqlCell } from "../tauri-bridge/generated/bindings.js";
 import { PageRail, PageRailTree, railApplied, railTreeLast, switchSections } from "./PageRail.js";
 import { aloneFills, contentsHas, railHas, viewFills } from "./railHas.js";
+import { expandableSections } from "./pageExpand.js";
 import { ComponentPage, type ComponentPageHost } from "./PageComponent.js";
 import type { BridgeHost } from "../viz/ComponentFrame.js";
 import type { FrameAction } from "../viz/componentBridge.js";
@@ -58,6 +59,11 @@ export interface PageHostProps {
   runs?: PageRuns;
   /** The node a link lands on (`#node=<id>`). */
   focus?: string | null;
+  /** The titled section filling the tab (`#expand=<id>`) and how a section
+   *  asks for it or gives the page back; without `onExpand` no section has
+   *  the button. */
+  expanded?: string | null;
+  onExpand?(id: string | null): void;
   onOpenPage?(ref: TabRef, opts?: { newTab?: boolean }): void;
   /** In a tab, a change of params (a filter, a pick, a switch) goes here:
    *  the tab's entry is what the page shows, and the run follows it
@@ -73,7 +79,7 @@ export interface PageHostProps {
 
 const NO_ROWS = { columns: [], rows: [] };
 
-export function PageHost({ pageKey, runs, focus = null, onOpenPage, onChange, renders = null, stream = null }: PageHostProps) {
+export function PageHost({ pageKey, runs, focus = null, expanded = null, onExpand, onOpenPage, onChange, renders = null, stream = null }: PageHostProps) {
   const store = usePageRunsStore();
   const state = usePageRunWith(runs ?? store, pageKey, useTabVisible());
   const { error, setParams, rerun } = state;
@@ -245,6 +251,9 @@ export function PageHost({ pageKey, runs, focus = null, onOpenPage, onChange, re
   // A full-width page's rail is a drawer, shut until the person opens it;
   // the page remembers whether it was open (page memory, every tab of it).
   const [railOpen, setRailOpen] = usePageMemory("rail-open", false);
+  // A section of the page fills the tab: only one the run offers (a link
+  // naming another node, or a page that changed, shows the whole page).
+  const sectionFills = !!(run && onExpand && expanded && expandableSections(run).has(expanded));
 
   return (
     <Page
@@ -254,6 +263,7 @@ export function PageHost({ pageKey, runs, focus = null, onOpenPage, onChange, re
       contents={run && contentsHas(run, fills) ? <ContentsMenu root={body} /> : undefined}
       drawer={full && run ? { open: railOpen, onOpenChange: setRailOpen, applied: railApplied(run) } : undefined}
       fill={bodyFills}
+      expanded={sectionFills}
       actions={pageActions}
       seeAlso={run && run.seeAlso.length > 0 ? { links: run.seeAlso, open: (uri) => onOpenPage?.({ id: uri }) } : undefined}
       pin={pageKey.page && page && onOpenPage ? { tile: { kind: "page", page: page.id, params: run!.params, title: page.title }, onOpenPage } : undefined}
@@ -314,7 +324,7 @@ export function PageHost({ pageKey, runs, focus = null, onOpenPage, onChange, re
             <ComponentPage run={run} stream={stream} streamId={streamId} threadId={pageKey.threadId} onOpenPage={onOpenPage} host={componentHost} />
           ) : run ? (
             <HostedViewContext.Provider value={hostedView}>
-              <PageTree run={run} runId={runId} streamId={streamId} onOpenPage={onOpenPage} onSetParam={apply} showAs={{ onSaved: nav || onOpenPage ? open : undefined, given: pageKey.params }} />
+              <PageTree run={run} runId={runId} streamId={streamId} onOpenPage={onOpenPage} onSetParam={apply} expanded={expanded} onExpand={onExpand} showAs={{ onSaved: nav || onOpenPage ? open : undefined, given: pageKey.params }} />
             </HostedViewContext.Provider>
           ) : reading ? (
             <LoadingScreen />

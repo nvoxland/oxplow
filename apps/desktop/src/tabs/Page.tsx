@@ -128,6 +128,10 @@ export interface PageProps {
    *  never hides a narrowed page: the button's badge and label. The button
    *  is always there on such a page, disabled when `rightRail` is absent. */
   drawer?: { open: boolean; onOpenChange(open: boolean): void; applied?: { count: number; summary: string } };
+  /** One section of the body fills the tab (`PageTree`'s Expand): the rail,
+   *  the drawer and its Details button hide (kept mounted, so they come back
+   *  as they were) and the body takes the whole width, reading or full. */
+  expanded?: boolean;
 }
 
 /** Body-container width below which the right rail moves inline (it never
@@ -145,7 +149,7 @@ const DETAILS_RAIL_THRESHOLD_PX = 960;
  * The chrome reads only semantic CSS variables. Both light and dark
  * themes are styled by `public/index.html`.
  */
-export function Page({ title, titleIcon, chips: ownChips, actions, pin, seeAlso, children, backlinks, outbound, navBar, testId, width = "full", fill = false, rightRail, rightRailTitle, contents, drawer }: PageProps) {
+export function Page({ title, titleIcon, chips: ownChips, actions, pin, seeAlso, children, backlinks, outbound, navBar, testId, width = "full", fill = false, rightRail, rightRailTitle, contents, drawer, expanded = false }: PageProps) {
   const [backlinksOpen, setBacklinksOpen] = useState(false);
   // Pages that don't pass an explicit `navBar` prop still get one
   // when rendered inside a PageNavigationContext provider — that's
@@ -263,8 +267,8 @@ export function Page({ title, titleIcon, chips: ownChips, actions, pin, seeAlso,
           ask={effectiveNavBar.ask}
           openWith={effectiveNavBar.openWith}
           seeAlso={seeAlso}
-          contents={contents}
-          details={drawer && width === "full" ? <DetailsToggle drawer={drawer} has={rightRail != null} /> : undefined}
+          contents={expanded ? undefined : contents}
+          details={drawer && width === "full" && !expanded ? <DetailsToggle drawer={drawer} has={rightRail != null} /> : undefined}
         />
       ) : null}
       {!effectiveNavBar ? (
@@ -322,7 +326,7 @@ export function Page({ title, titleIcon, chips: ownChips, actions, pin, seeAlso,
       <div style={{ flex: 1, minHeight: 0, minWidth: 0, display: "flex", flexDirection: "column", position: "relative" }}>
         <TabModalHostContext.Provider value={modalHost}>
           {width === "reading" || (rightRail != null && !drawer) ? (
-            <RailBody width={width} fill={fill} rightRail={rightRail} rightRailTitle={rightRailTitle}>{children}</RailBody>
+            <RailBody width={width} fill={fill} rightRail={rightRail} rightRailTitle={rightRailTitle} expanded={expanded}>{children}</RailBody>
           ) : (
             <div data-testid="page-body" style={{ flex: 1, minHeight: 0, minWidth: 0, overflow: "auto", display: "flex", flexDirection: "column", padding: fill ? undefined : PAGE_GUTTER_PX }}>
               {children}
@@ -330,7 +334,7 @@ export function Page({ title, titleIcon, chips: ownChips, actions, pin, seeAlso,
           )}
         </TabModalHostContext.Provider>
         {drawer && width === "full" && rightRail != null && drawer.open ? (
-          <RailDrawer onClose={() => drawer.onOpenChange(false)} title={rightRailTitle}>{rightRail}</RailDrawer>
+          <RailDrawer onClose={() => drawer.onOpenChange(false)} title={rightRailTitle} hidden={expanded}>{rightRail}</RailDrawer>
         ) : null}
         <div ref={setModalHost} data-testid="tab-modal-host" style={{ position: "absolute", inset: 0, zIndex: 20, pointerEvents: "none" }} />
       </div>
@@ -399,7 +403,7 @@ const PAGE_GUTTER_PX = 24;
 
 /** A padded body: a reading column or every pixel, with the page's rail
  *  beside it (or above it, when narrow). */
-function RailBody({ children, width, fill, rightRail, rightRailTitle }: { children: ReactNode; width: "full" | "reading"; fill: boolean; rightRail?: ReactNode; rightRailTitle?: ReactNode }) {
+function RailBody({ children, width, fill, rightRail, rightRailTitle, expanded }: { children: ReactNode; width: "full" | "reading"; fill: boolean; rightRail?: ReactNode; rightRailTitle?: ReactNode; expanded: boolean }) {
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const [showRail, setShowRail] = useState(true);
   // How tall the body shows (inside its padding): the side rail scrolls
@@ -425,7 +429,7 @@ function RailBody({ children, width, fill, rightRail, rightRailTitle }: { childr
   const railInline = !showRail && railProvided;
 
   const railPanel = (variant: "aside" | "inline") => (
-    <RailPanel variant={variant} fill={fill} shown={shown} title={rightRailTitle}>{rightRail}</RailPanel>
+    <RailPanel variant={variant} fill={fill} shown={shown} title={rightRailTitle} hidden={expanded}>{rightRail}</RailPanel>
   );
 
   return (
@@ -438,8 +442,8 @@ function RailBody({ children, width, fill, rightRail, rightRailTitle }: { childr
         minWidth: 0,
         overflow: "auto",
         display: "grid",
-        gridTemplateColumns: railAside ? "1fr 320px" : "1fr",
-        gap: railAside ? 24 : 0,
+        gridTemplateColumns: railAside && !expanded ? "1fr 320px" : "1fr",
+        gap: railAside && !expanded ? 24 : 0,
         padding: PAGE_GUTTER_PX,
         // A body that fills stretches to the page's height, row and all.
         alignItems: fill ? "stretch" : "start",
@@ -453,7 +457,7 @@ function RailBody({ children, width, fill, rightRail, rightRailTitle }: { childr
         // and activity all live within one bounded, centered column
         // instead of each managing its own width. `minWidth: 0` keeps the
         // grid item from overflowing the track.
-        className={width === "reading" ? "oxplow-reading-column" : undefined}
+        className={width === "reading" && !expanded ? "oxplow-reading-column" : undefined}
         style={fill ? { minWidth: 0, minHeight: 0, display: "flex", flexDirection: "column" } : { minWidth: 0 }}
       >
         {railInline ? railPanel("inline") : null}
@@ -467,7 +471,7 @@ function RailBody({ children, width, fill, rightRail, rightRailTitle }: { childr
 /** The rail's panel — one look (card surface, tinted header band) as the
  *  side column (`aside`, sticky), stacked above a narrow page's body
  *  (`inline`), or the drawer over a full-width page's body. */
-function RailPanel({ variant, fill = false, shown = null, title, children }: { variant: "aside" | "inline" | "drawer"; fill?: boolean; shown?: number | null; title?: ReactNode; children: ReactNode }) {
+function RailPanel({ variant, fill = false, shown = null, title, hidden = false, children }: { variant: "aside" | "inline" | "drawer"; fill?: boolean; shown?: number | null; title?: ReactNode; hidden?: boolean; children: ReactNode }) {
   return (
     <aside
       data-testid="page-rail"
@@ -492,6 +496,8 @@ function RailPanel({ variant, fill = false, shown = null, title, children }: { v
         border: "1px solid var(--border-subtle)",
         borderRadius: variant === "drawer" ? 0 : 8,
         overflowX: "hidden",
+        // An expanded section has the page: the rail is kept, not drawn.
+        display: hidden ? "none" : undefined,
       }}
     >
       <div
@@ -530,11 +536,13 @@ const DRAWER_WIDTH_PX = 320;
  *  does (an open menu, a field that took the key), as does a press outside
  *  it that is not on the Details button (its own toggle) or in a menu or
  *  popover a control inside it opened. */
-function RailDrawer({ onClose, title, children }: { onClose(): void; title?: ReactNode; children: ReactNode }) {
+function RailDrawer({ onClose, title, hidden = false, children }: { onClose(): void; title?: ReactNode; hidden?: boolean; children: ReactNode }) {
   const self = useRef<HTMLDivElement>(null);
   const close = useRef(onClose);
   close.current = onClose;
   useEffect(() => {
+    // Hidden behind an expanded section: it answers no key and no press.
+    if (hidden) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== "Escape" || e.defaultPrevented || document.querySelector("[data-oxplow-menu]")) return;
       e.preventDefault();
@@ -552,12 +560,12 @@ function RailDrawer({ onClose, title, children }: { onClose(): void; title?: Rea
       window.removeEventListener("keydown", onKey);
       window.removeEventListener("pointerdown", onDown);
     };
-  }, []);
+  }, [hidden]);
   return (
     <div
       ref={self}
       data-testid="page-rail-drawer"
-      style={{ position: "absolute", top: 0, right: 0, bottom: 0, width: `min(${DRAWER_WIDTH_PX}px, 100%)`, zIndex: 10, boxShadow: "var(--shadow-popover, -4px 0 16px rgba(0,0,0,0.25))" }}
+      style={{ display: hidden ? "none" : undefined, position: "absolute", top: 0, right: 0, bottom: 0, width: `min(${DRAWER_WIDTH_PX}px, 100%)`, zIndex: 10, boxShadow: "var(--shadow-popover, -4px 0 16px rgba(0,0,0,0.25))" }}
     >
       <RailPanel variant="drawer" title={title}>{children}</RailPanel>
     </div>

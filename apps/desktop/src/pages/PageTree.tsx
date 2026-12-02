@@ -9,7 +9,8 @@
 /// `<embed>/<id>`, as the server names them for actions) and registers in
 /// the `NodeRegistry`, so the host can land on `#node=<id>`.
 import { ActionPoint } from "../components/ActionPoint.js";
-import { createContext, useCallback, useContext, useEffect, useMemo, useState, type CSSProperties, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import { Minimize2 } from "lucide-react";
 
 import { Markdown } from "../components/Markdown/Markdown.js";
 import { Replaced } from "../components/Replaced.js";
@@ -34,6 +35,7 @@ import { ComponentNode } from "./PageComponent.js";
 import { pageData } from "../viz/componentBridge.js";
 import { declaredParams, namedLoader, parsePageRef, usePageReads } from "./pageReads.js";
 import { firstLoader } from "./firstLoader.js";
+import { expandableSections, subtreeHas, titleFromRow } from "./pageExpand.js";
 import { TablePresentation } from "./TablePresentation.js";
 import { VizPagesContext, type ExpansionProps, type VizPages } from "../viz/vizPages.js";
 import { HostedViewContext } from "../viz/hostedView.js";
@@ -139,6 +141,11 @@ export interface PageTreeProps {
    *  page's own tables (an embedded page's are its own page's to offer):
    *  `given` is the params the person set. */
   showAs?: { onSaved?: (uri: string) => void; inlineYaml?: string; given: Record<string, SqlCell> };
+  /** The titled section filling the tab (the tab's `#expand=<id>`), and
+   *  how a section asks for it or to give it back. Without `onExpand`
+   *  (and in a compact tree) no section has an Expand button. */
+  expanded?: string | null;
+  onExpand?(id: string | null): void;
 }
 
 /** How a node sits in its parent: on its own, a stack's section, a
@@ -150,12 +157,39 @@ interface NodeViewProps extends Omit<PageTreeProps, "root"> {
   placement: Placement;
 }
 
-export function PageTree(props: PageTreeProps) {
-  const { root = props.run.tree, ...rest } = props;
-  const tree = <NodeView {...rest} at={root} placement="bare" />;
-  // Outermost only: an embed's sections fold under the page they're on.
-  return props.prefix ? tree : <CollapsibleSections testIdPrefix="page">{tree}</CollapsibleSections>;
+/** What the page's sections need to fill the tab: set by the outermost
+ *  tree, read by every node of it, an embed's too. */
+interface ExpandState {
+  expanded: string | null;
+  sections: ReadonlySet<string>;
+  toggle(id: string): void;
+  back(): void;
 }
+const ExpandContext = createContext<ExpandState | null>(null);
+/** Inside the expanded node: its own nodes are all shown. */
+const ExpandedInsideContext = createContext(false);
+
+export function PageTree(props: PageTreeProps) {
+  const { root = props.run.tree, expanded = null, onExpand, ...rest } = props;
+  const tree = <NodeView {...rest} at={root} placement="bare" />;
+  const sections = useMemo(() => (!props.prefix && !props.compact && onExpand ? expandableSections(props.run) : NO_SECTIONS), [props.prefix, props.compact, onExpand, props.run]);
+  const state = useMemo<ExpandState | null>(
+    () =>
+      onExpand && sections.size > 0
+        ? { expanded: expanded && sections.has(expanded) ? expanded : null, sections, toggle: (id) => onExpand(expanded === id ? null : id), back: () => onExpand(null) }
+        : null,
+    [onExpand, sections, expanded],
+  );
+  // Outermost only: an embed's sections fold under the page they're on.
+  if (props.prefix) return tree;
+  return (
+    <ExpandContext.Provider value={state}>
+      <CollapsibleSections testIdPrefix="page">{tree}</CollapsibleSections>
+    </ExpandContext.Provider>
+  );
+}
+
+const NO_SECTIONS: ReadonlySet<string> = new Set();
 
 function NodeView(props: NodeViewProps) {
   const { run, at, prefix = "", placement } = props;
@@ -181,11 +215,27 @@ function NodeView(props: NodeViewProps) {
   // A page a slot mounted, or an embed with no title, is titled by its own
   // page: an embed's heading is not drawn.
   const title = titleFromRow(run, def) || def?.title || (def?.kind === "embed" || !def ? (at.embed?.page.title ?? null) : null);
+  const ex = useContext(ExpandContext);
+  const inside = useContext(ExpandedInsideContext);
+  // The expanded node: itself, what holds it (its heading is hidden), or
+  // what is beside it (hidden, not unmounted).
+  const mode: ExpandMode | null =
+    !ex?.expanded || inside ? null : id === ex.expanded ? "self" : subtreeHas(run, at, prefix, ex.expanded) ? "ancestor" : "hidden";
+  const frame = useRef<HTMLDivElement | null>(null);
+  const was = useRef<ExpandMode | null>(null);
+  useEffect(() => {
+    // Back from expanded: focus returns to the button that opened it.
+    if (was.current === "self" && mode !== "self") frame.current?.querySelector<HTMLElement>('[data-testid="section-expand"]')?.focus();
+    was.current = mode;
+  }, [mode]);
   const callout = def?.callout ?? false;
   const hideTitle = def ? def.hideTitle || (def.kind === "embed" && !def.title) : false;
   const fills = fillsNode(run, at);
+  const toggle = ex && placement === "section" && title && ex.sections.has(id) ? { name: title, expanded: ex.expanded === id, onToggle: () => ex.toggle(id) } : undefined;
   return (
-    <NodeFrame id={id} fill={fills}>
+    <ExpandedInsideContext.Provider value={inside || mode === "self"}>
+    <NodeFrame id={id} fill={fills} mode={mode} frameRef={frame}>
+      {mode === "self" && ex ? <ExpandBar onBack={ex.back} /> : null}
       {placement === "section" && title ? (
         <Section
           id={id}
@@ -199,6 +249,7 @@ function NodeView(props: NodeViewProps) {
           // The run resolved the link with the params its page declares.
           opens={at.link ? { to: at.link, name: title } : undefined}
           fill={fills}
+          expand={toggle}
         >
           {body}
         </Section>
@@ -210,16 +261,41 @@ function NodeView(props: NodeViewProps) {
         body
       )}
     </NodeFrame>
+    </ExpandedInsideContext.Provider>
   );
 }
 
-/** A section's `title_from`: that column of its loader's first row. */
-function titleFromRow(run: PageRun, def: ReturnType<typeof nodeById>): string | null {
-  if (def?.kind !== "viz" || !def.titleFrom || def.from === null) return null;
-  const result = run.loaders[def.from]?.result;
-  const column = result?.columns.indexOf(def.titleFrom) ?? -1;
-  const value = column >= 0 ? result?.rows[0]?.[column] : null;
-  return typeof value === "string" ? value : null;
+type ExpandMode = "self" | "ancestor" | "hidden";
+
+/** The bar over an expanded section: it says what is shown and gives the
+ *  page back (the button, Escape, or the section's own button). Escape
+ *  closes the topmost layer only: a menu, a dialog, a popover or a field
+ *  that took the key goes first. Focus starts on Back. */
+function ExpandBar({ onBack }: { onBack(): void }) {
+  const back = useRef(onBack);
+  back.current = onBack;
+  const button = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    button.current?.focus();
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "Escape" || e.defaultPrevented) return;
+      if (document.querySelector('[data-oxplow-menu], [role="dialog"], [role="listbox"], .ox-popover')) return;
+      const el = e.target instanceof HTMLElement ? e.target : null;
+      if (el && (el.isContentEditable || /^(input|textarea|select)$/i.test(el.tagName))) return;
+      e.preventDefault();
+      back.current();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
+  return (
+    <div data-testid="section-expand-bar" className="ox-expand-bar">
+      <span>Showing one section of this page</span>
+      <button ref={button} type="button" data-testid="section-expand-back" className="ox-expand-back" onClick={onBack}>
+        <Minimize2 size={14} aria-hidden /> Back to the page
+      </button>
+    </div>
+  );
 }
 
 /** Keep the height chain intact through stacks and the selected switch
@@ -237,11 +313,17 @@ function fillsNode(run: PageRun, at: RunNode): boolean {
 }
 
 /** A node's root: where `#node=` lands. */
-function NodeFrame({ id, fill, children }: { id: string; fill: boolean; children: ReactNode }) {
+function NodeFrame({ id, fill, mode, frameRef, children }: { id: string; fill: boolean; mode: ExpandMode | null; frameRef: { current: HTMLDivElement | null }; children: ReactNode }) {
   const registry = useContext(NodeRegistryContext);
-  const ref = useCallback((el: HTMLDivElement | null) => registry?.register(id, el), [registry, id]);
+  const ref = useCallback(
+    (el: HTMLDivElement | null) => {
+      frameRef.current = el;
+      registry?.register(id, el);
+    },
+    [registry, id, frameRef],
+  );
   return (
-    <div data-node={id} data-testid={`node-${id}`} ref={ref} style={fill ? fillStyle : undefined}>
+    <div data-node={id} data-testid={`node-${id}`} data-expand={mode ?? undefined} ref={ref} style={mode === "hidden" ? { display: "none" } : fill ? fillStyle : undefined}>
       {children}
     </div>
   );
