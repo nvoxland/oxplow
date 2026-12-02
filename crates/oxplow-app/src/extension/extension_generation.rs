@@ -253,6 +253,7 @@ impl PreparedExtensionDatabase {
                         (
                             k.kind.clone(),
                             glob.clone(),
+                            k.beside.clone(),
                             k.label.clone(),
                             extension.name.clone(),
                         )

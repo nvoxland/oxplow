@@ -29,6 +29,9 @@ pub struct FileKindDecl {
     pub id: String,
     pub kind: String,
     pub globs: Vec<String>,
+    /// A file name each glob needs beside what it names (`Cargo.toml` for
+    /// `**/target/**`); `build-output` only. `None`: the glob alone decides.
+    pub beside: Option<String>,
     pub label: Option<String>,
 }
 
@@ -46,6 +49,12 @@ pub(crate) struct FileKindFile {
     /// Repo-relative globs (`*` stays in a folder, `**` crosses folders); at
     /// least one.
     globs: Vec<String>,
+    /// A file name the globs need beside what they name: a folder (or file)
+    /// they name counts only when the folder above it holds that file
+    /// (`beside: Cargo.toml` on `**/target/**`: a `target` folder next to a
+    /// `Cargo.toml`). One file name, no `/`; `build-output` kinds only.
+    #[serde(default)]
+    beside: Option<String>,
     /// What a person calls the kind.
     #[serde(default)]
     label: Option<String>,
@@ -94,6 +103,15 @@ pub(crate) fn parse_file_kinds(
                     "file_kinds: kind `{}` must be lowercase words joined by dashes",
                     f.kind
                 ),
+            ))
+        } else if let Some(Err(message)) = f
+            .beside
+            .as_deref()
+            .map(|b| oxplow_config::core_settings::check_beside(&f.kind, b))
+        {
+            Some((
+                "file_kinds.invalid_beside",
+                format!("file_kinds: {message}"),
             ))
         } else if f.globs.is_empty() {
             Some((
@@ -148,6 +166,7 @@ pub(crate) fn parse_file_kinds(
             id,
             kind: f.kind,
             globs: f.globs,
+            beside: f.beside,
             label: f.label.filter(|l| !l.trim().is_empty()),
         });
     }
@@ -177,12 +196,14 @@ mod tests {
                     id: "ci".into(),
                     kind: "ci".into(),
                     globs: vec![".github/workflows/**".into()],
+                    beside: None,
                     label: Some("CI".into())
                 },
                 FileKindDecl {
                     id: "house-rules".into(),
                     kind: "house-rules".into(),
                     globs: vec!["docs/**".into()],
+                    beside: None,
                     label: None
                 },
             ]
@@ -196,6 +217,27 @@ mod tests {
                 ("file_kinds.no_globs", Some(4)),
                 ("file_kinds.invalid_glob", Some(5)),
                 ("file_kinds.invalid", Some(6)),
+            ],
+            "{errors:?}"
+        );
+    }
+
+    /// `beside:` names one file next to what the globs name, for a
+    /// `build-output` kind; a name with a `/`, or on another kind, is an
+    /// error at its own line.
+    #[test]
+    fn beside_is_one_file_name_on_a_build_output_kind() {
+        let text = "file_kinds:\n  - { kind: build-output, globs: ['**/target/**'], beside: Cargo.toml }\n  - { kind: build-output, globs: ['x/**'], beside: a/b }\n  - { kind: lockfile, globs: ['x'], beside: Cargo.toml }\n";
+        let (ok, errors) = parse(text);
+        assert_eq!(ok.len(), 1);
+        assert_eq!(ok[0].beside.as_deref(), Some("Cargo.toml"));
+        let got: Vec<(&str, Option<u32>)> =
+            errors.iter().map(|e| (e.code.as_str(), e.line)).collect();
+        assert_eq!(
+            got,
+            vec![
+                ("file_kinds.invalid_beside", Some(3)),
+                ("file_kinds.invalid_beside", Some(4)),
             ],
             "{errors:?}"
         );

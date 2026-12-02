@@ -668,9 +668,10 @@ pub const PROJECT_FILE_KINDS: &str = "project-settings";
 
 /// Restate the file-kind rules (`file_kind_rule_decl`) of one source:
 /// the project's own (`project`, `PROJECT_FILE_KINDS`) or the enabled
-/// extensions'. Each row is `(kind, glob, label, extension)`.
-/// One file-kind rule: kind, glob, label, the extension declaring it.
-pub type FileKindRuleRow = (String, String, Option<String>, String);
+/// extensions'. Each row is `(kind, glob, beside, label, extension)`.
+/// One file-kind rule: kind, glob, the file that must sit beside what it
+/// names, label, the extension declaring it.
+pub type FileKindRuleRow = (String, String, Option<String>, Option<String>, String);
 
 pub fn replace_file_kind_rules_tx(
     conn: &rusqlite::Connection,
@@ -682,11 +683,11 @@ pub fn replace_file_kind_rules_tx(
         params![PROJECT_FILE_KINDS, project],
     )
     .map_err(map_sql_err)?;
-    for (kind, glob, label, extension) in rows {
+    for (kind, glob, beside, label, extension) in rows {
         conn.execute(
-            "INSERT OR IGNORE INTO file_kind_rule_decl (kind, glob, label, extension)
-             VALUES (?1, ?2, ?3, ?4)",
-            params![kind, glob, label, extension],
+            "INSERT OR IGNORE INTO file_kind_rule_decl (kind, glob, beside, label, extension)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![kind, glob, beside, label, extension],
         )
         .map_err(map_sql_err)?;
     }

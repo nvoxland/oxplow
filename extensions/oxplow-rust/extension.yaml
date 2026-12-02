@@ -86,7 +86,7 @@ file_kinds:
   - { id: rust-dependency-manifest, kind: dependency-manifest, label: Dependency manifest, globs: ['**/Cargo.toml'] }
   - { id: rust-lockfile, kind: lockfile, label: Lockfile, globs: ['**/Cargo.lock'] }
   - { id: rust-lint-config, kind: lint-config, label: Lint config, globs: ['**/rustfmt.toml', '**/.rustfmt.toml', '**/clippy.toml', '**/.clippy.toml'] }
-  - { id: rust-build-output, kind: build-output, label: Build output, globs: ['target/**'] }
+  - { id: rust-build-output, kind: build-output, label: Build output, globs: ['**/target/**'], beside: Cargo.toml }
 # What its collectors read: the project's files. The skill is text for the agent.
 permissions: [files.read, agent.write]
 skills:

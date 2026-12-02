@@ -177,11 +177,17 @@ pub async fn refresh_file_kinds(svc: &crate::Services) {
         .read(|c| {
             let mut st = c
                 .prepare(
-                    "SELECT kind, glob FROM v_file_kind_rule WHERE kind IN ('build-output', 'generated', 'vendored', 'lockfile') ORDER BY glob",
+                    "SELECT kind, glob, beside FROM v_file_kind_rule WHERE kind IN ('build-output', 'generated', 'vendored', 'lockfile') ORDER BY glob, beside",
                 )
                 .map_err(oxplow_db::map_sql_err)?;
             let rows = st
-                .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
+                .query_map([], |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, Option<String>>(2)?,
+                    ))
+                })
                 .map_err(oxplow_db::map_sql_err)?;
             rows.collect::<Result<Vec<_>, _>>().map_err(oxplow_db::map_sql_err)
         })
@@ -195,13 +201,20 @@ pub async fn refresh_file_kinds(svc: &crate::Services) {
     };
     let build_output = rows
         .iter()
-        .filter(|(kind, _)| kind == "build-output")
-        .map(|(_, glob)| glob.clone());
+        .filter(|(kind, _, _)| kind == "build-output")
+        .map(|(_, glob, beside)| (glob.clone(), beside.clone()));
     if svc.build_output.set(build_output) {
         svc.snapshot_captures.refilter();
     }
-    svc.languages
-        .set_excluded(rows.into_iter().map(|(_, glob)| glob).collect());
+    // A corpus matches paths by glob alone, with no look at the disk, so a
+    // rule that needs a file beside what it names is left to the filter
+    // above: what it names is not tracked, so no corpus holds it.
+    svc.languages.set_excluded(
+        rows.into_iter()
+            .filter(|(_, _, beside)| beside.is_none())
+            .map(|(_, glob, _)| glob)
+            .collect(),
+    );
 }
 
 /// The set the app reads, swapped whole when what runs changes.

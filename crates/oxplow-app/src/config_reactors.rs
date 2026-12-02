@@ -175,6 +175,7 @@ pub async fn restate_file_kinds(svc: &crate::Services) -> Result<(), DomainError
                 (
                     rule.kind,
                     rule.glob,
+                    rule.beside,
                     rule.label,
                     oxplow_db::model_store::PROJECT_FILE_KINDS.to_string(),
                 )

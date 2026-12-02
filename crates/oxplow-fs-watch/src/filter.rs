@@ -102,8 +102,32 @@ fn is_watched_folder(name: &str) -> bool {
     read(&DECLARED_FOLDERS).iter().any(|n| n == name)
 }
 
-/// The globs of a project's `build-output` file kinds (`v_file_kind_rule`): what
-/// its filters leave out. A handle, cheap to clone: the project's services
+/// One `build-output` file-kind rule: a glob, and optionally a file that
+/// must sit beside what it names. With `beside: Cargo.toml`, `**/target/**`
+/// names a `target` folder only when the folder that holds it holds a
+/// `Cargo.toml`: another tool's `target` folder stays tracked.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct BuildOutputRule {
+    pub glob: String,
+    /// A file name (no `/`) the parent of the named folder, or of the named
+    /// file, holds. `None`: the glob alone decides.
+    pub beside: Option<String>,
+}
+
+impl From<String> for BuildOutputRule {
+    fn from(glob: String) -> Self {
+        Self { glob, beside: None }
+    }
+}
+
+impl From<(String, Option<String>)> for BuildOutputRule {
+    fn from((glob, beside): (String, Option<String>)) -> Self {
+        Self { glob, beside }
+    }
+}
+
+/// The rules of a project's `build-output` file kinds (`v_file_kind_rule`):
+/// what its filters leave out. A handle, cheap to clone: the project's services
 /// hold one and every filter they build judges by it, so a change reaches
 /// them all; another project's (another throwaway oxplow in the same
 /// process) is its own.
@@ -112,47 +136,85 @@ pub struct BuildOutputGlobs {
     inner: Arc<BuildOutputInner>,
 }
 
+/// The rules as set, and what they match.
+struct RuleSet {
+    rules: Vec<BuildOutputRule>,
+    /// The rules with no `beside`: the glob alone decides.
+    plain: globset::GlobSet,
+    /// The rules with a `beside`, by that file name.
+    beside: Vec<(String, globset::GlobSet)>,
+}
+
 #[derive(Default)]
 struct BuildOutputInner {
-    /// The globs, sorted, and the set they make.
-    set: RwLock<Option<(Vec<String>, globset::GlobSet)>>,
+    /// The rules, sorted, and what they make.
+    set: RwLock<Option<RuleSet>>,
     /// Counts the changes, so a filter forgets what it judged under the last.
     generation: AtomicU64,
 }
 
+fn build_globset<'a>(globs: impl Iterator<Item = &'a String>) -> globset::GlobSet {
+    let mut set = globset::GlobSetBuilder::new();
+    for glob in globs {
+        match globset::GlobBuilder::new(glob)
+            .literal_separator(true)
+            .build()
+        {
+            Ok(g) => {
+                set.add(g);
+            }
+            Err(error) => {
+                tracing::warn!(%error, %glob, "a build-output glob doesn't parse")
+            }
+        }
+    }
+    set.build().unwrap_or_else(|_| globset::GlobSet::empty())
+}
+
+/// Whether a set names a folder with everything in it at any depth
+/// (`out/**`; not `out/*`, which names only the files directly in it, so the
+/// folder is walked and what is deeper judged by itself).
+fn names_folder(set: &globset::GlobSet, folder: &Path) -> bool {
+    let child = folder.join("\u{1}");
+    set.is_match(&child) && set.is_match(child.join("\u{1}"))
+}
+
 impl BuildOutputGlobs {
-    /// Replace the globs. Whether they differ from before: if so, a watch
-    /// should look again ([`crate::FsWatcher::refilter`]). A glob that doesn't
-    /// parse is left out (the check that declared it says so).
-    pub fn set(&self, globs: impl IntoIterator<Item = String>) -> bool {
-        let mut globs: Vec<String> = globs.into_iter().collect();
-        globs.sort();
-        globs.dedup();
+    /// Replace the rules (plain globs convert). Whether they differ from
+    /// before: if so, a watch should look again ([`crate::FsWatcher::refilter`]).
+    /// A glob that doesn't parse is left out (the check that declared it
+    /// says so).
+    pub fn set<R: Into<BuildOutputRule>>(&self, rules: impl IntoIterator<Item = R>) -> bool {
+        let mut rules: Vec<BuildOutputRule> = rules.into_iter().map(Into::into).collect();
+        rules.sort();
+        rules.dedup();
         let mut current = write(&self.inner.set);
         let same = match &*current {
-            Some((now, _)) => *now == globs,
-            None => globs.is_empty(),
+            Some(now) => now.rules == rules,
+            None => rules.is_empty(),
         };
         if same {
             return false;
         }
-        *current = (!globs.is_empty()).then(|| {
-            let mut set = globset::GlobSetBuilder::new();
-            for glob in &globs {
-                match globset::GlobBuilder::new(glob)
-                    .literal_separator(true)
-                    .build()
-                {
-                    Ok(g) => {
-                        set.add(g);
-                    }
-                    Err(error) => {
-                        tracing::warn!(%error, %glob, "a build-output glob doesn't parse")
-                    }
-                }
+        *current = (!rules.is_empty()).then(|| {
+            let plain = build_globset(rules.iter().filter(|r| r.beside.is_none()).map(|r| &r.glob));
+            let mut names: Vec<&String> = rules.iter().filter_map(|r| r.beside.as_ref()).collect();
+            names.dedup();
+            let beside = names
+                .into_iter()
+                .map(|name| {
+                    let globs = rules
+                        .iter()
+                        .filter(|r| r.beside.as_ref() == Some(name))
+                        .map(|r| &r.glob);
+                    (name.clone(), build_globset(globs))
+                })
+                .collect();
+            RuleSet {
+                rules,
+                plain,
+                beside,
             }
-            let set = set.build().unwrap_or_else(|_| globset::GlobSet::empty());
-            (globs, set)
         });
         self.inner.generation.fetch_add(1, Ordering::AcqRel);
         true
@@ -162,21 +224,39 @@ impl BuildOutputGlobs {
         self.inner.generation.load(Ordering::Acquire)
     }
 
-    /// Whether a glob names `rel`: a file, when one matches it; a folder,
-    /// when one matches everything in it at any depth (`out/**`; not
-    /// `out/*`, which names only the files directly in it, so the folder is
-    /// walked and what is deeper judged by itself).
-    fn names(&self, rel: &Path, is_dir: bool) -> bool {
+    /// Whether a rule names `rel` (under the worktree `root`): a file, when
+    /// a glob matches it; a folder, when a glob matches everything in it at
+    /// any depth. A rule with a `beside` file counts only where the folder
+    /// holding what it names holds that file; a file under a named folder is
+    /// named by it.
+    fn names(&self, root: &Path, rel: &Path, is_dir: bool) -> bool {
         let current = read(&self.inner.set);
-        let Some((_, set)) = current.as_ref() else {
+        let Some(rules) = current.as_ref() else {
             return false;
         };
         if is_dir {
-            let child = rel.join("\u{1}");
-            set.is_match(&child) && set.is_match(child.join("\u{1}"))
-        } else {
-            set.is_match(rel)
+            if names_folder(&rules.plain, rel) {
+                return true;
+            }
+        } else if rules.plain.is_match(rel) {
+            return true;
         }
+        if root.as_os_str().is_empty() {
+            return false;
+        }
+        let present = |at: &Path, name: &str| {
+            root.join(at.parent().unwrap_or(Path::new("")))
+                .join(name)
+                .is_file()
+        };
+        rules.beside.iter().any(|(name, set)| {
+            (!is_dir && set.is_match(rel) && present(rel, name))
+                || rel
+                    .ancestors()
+                    .skip(usize::from(!is_dir))
+                    .filter(|a| !a.as_os_str().is_empty())
+                    .any(|a| names_folder(set, a) && present(a, name))
+        })
     }
 }
 
@@ -308,9 +388,10 @@ impl WorkspaceFilter {
                     None => false,
                     // A folder an extension declares watched (oxwiki's), and
                     // extension sources: the project's work.
-                    Some(name) if is_watched_folder(name) || name == "extensions" => {
-                        self.shared.build_output.names(rel, is_dir)
-                    }
+                    Some(name) if is_watched_folder(name) || name == "extensions" => self
+                        .shared
+                        .build_output
+                        .names(&self.shared.root, rel, is_dir),
                     // A file directly in `.oxplow/` (the live database): out,
                     // unless `.oxplow/.gitignore` un-ignores it with a `!`.
                     Some(_) if directly_in && !is_dir => !self.oxplow_keeps(rel, is_dir),
@@ -320,7 +401,11 @@ impl WorkspaceFilter {
                 };
             }
         }
-        !rel.as_os_str().is_empty() && self.shared.build_output.names(rel, is_dir)
+        !rel.as_os_str().is_empty()
+            && self
+                .shared
+                .build_output
+                .names(&self.shared.root, rel, is_dir)
     }
 }
 
@@ -460,6 +545,40 @@ mod tests {
         assert!(!f.ignore_change(page, || false), "declared: heard");
         set_declared_watched_folders(Vec::new());
         assert!(f.ignore_change(page, || false), "undeclared again");
+    }
+
+    /// A rule with a `beside` file names a folder only where the folder
+    /// that holds it holds that file: `apps/desktop/target` is out once
+    /// `apps/desktop/Cargo.toml` is there, another tool's `target` is not.
+    #[test]
+    fn a_rule_beside_a_file_names_only_folders_next_to_it() {
+        let dir = tempdir().unwrap();
+        let root = dir.path();
+        std::fs::create_dir_all(root.join("apps/desktop/target/debug")).unwrap();
+        std::fs::write(root.join("apps/desktop/Cargo.toml"), "").unwrap();
+        std::fs::create_dir_all(root.join("docs/target")).unwrap();
+        let build_output = BuildOutputGlobs::default();
+        let f = WorkspaceFilter::for_project(root, &build_output);
+        assert!(
+            !f.ignore(Path::new("apps/desktop/target"), true),
+            "no rule yet"
+        );
+        assert!(build_output.set([BuildOutputRule {
+            glob: "**/target/**".into(),
+            beside: Some("Cargo.toml".into()),
+        }]));
+        assert!(f.ignore(Path::new("apps/desktop/target"), true));
+        assert!(f.ignore(Path::new("apps/desktop/target/debug/x.o"), false));
+        assert!(f.ignore_change(Path::new("apps/desktop/target/debug/y.o"), || false));
+        assert!(
+            !f.ignore(Path::new("docs/target"), true),
+            "no Cargo.toml beside it"
+        );
+        assert!(!f.ignore(Path::new("docs/target/a.md"), false));
+        assert!(!f.ignore(Path::new("apps/desktop/Cargo.toml"), false));
+        // The rule form that has no `beside` keeps naming every such folder.
+        assert!(build_output.set(["**/target/**".to_string()]));
+        assert!(f.ignore(Path::new("docs/target"), true));
     }
 
     /// What a `build-output` file kind names is out, folders and files, in an

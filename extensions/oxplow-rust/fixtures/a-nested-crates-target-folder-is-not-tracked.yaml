@@ -1,0 +1,19 @@
+# A `target` folder beside a `Cargo.toml` is Cargo's build output, however
+# deep the crate sits: the directory does not list it. A `target` folder with
+# no `Cargo.toml` beside it is someone else's and is tracked like any folder.
+requires: [oxplow-foundation]
+given:
+  - observe: { turn: { prompt: crate, write: { path: apps/desktop/Cargo.toml, body: "[package]\n" } } }
+  - observe: { turn: { prompt: built, write: { path: apps/desktop/target/debug/a.rs, body: "x\n" } } }
+  - observe: { turn: { prompt: docs, write: { path: docs/target/a.md, body: "x\n" } } }
+steps:
+  - when: { page: oxplow/directory, params: { stream_id: 1, path: apps/desktop } }
+    expect:
+      loaders:
+        tree:
+          rows: [{ name: Cargo.toml }]
+  - when: { page: oxplow/directory, params: { stream_id: 1, path: docs } }
+    expect:
+      loaders:
+        tree:
+          rows: [{ name: target }]

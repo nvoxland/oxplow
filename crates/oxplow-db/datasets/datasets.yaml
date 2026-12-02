@@ -2052,11 +2052,12 @@ datasets:
     - { name: "values", type: "TEXT", doc: "An enum's values, as a JSON list; NULL otherwise." }
     - { name: "read_only", type: "INT", doc: "1 when screens show it but don't edit it." }
 - name: file_kind_rule
-  version: 4
+  version: 5
   description: "What kind of file a path is: one row per glob of every enabled extension's `file_kinds:` and of the project's own `oxplow.files.kinds`. Match a path with `glob_match(glob, path)`: `SELECT DISTINCT r.kind FROM v_file_kind_rule r WHERE glob_match(r.glob, 'src/auth/login.rs')`."
   fields:
     - { name: "kind", type: "TEXT", doc: "The kind: `dependency-manifest`, `lockfile`, `test-harness`, `ci`, `lint-config`, `build-output` (not tracked: no watch, snapshot or tree has it), `generated` (tracked, left out of metrics), `vendored`, `migration`, `sensitive`, or any lowercase-dashed name." }
     - { name: "glob", type: "TEXT", doc: "A repo-relative glob (`*` stays in a folder, `**` crosses folders), matched by `glob_match`." }
+    - { name: "beside", type: "TEXT", doc: "A file name the rule needs beside what its glob names: the rule holds for a folder (or file) only when its parent folder holds that file (`Cargo.toml` for `**/target/**`); NULL when the glob alone decides. `glob_match` does not check it." }
     - { name: "label", type: "TEXT", doc: "What a person calls the kind, when the rule says; NULL otherwise." }
     - { name: "extension", type: "TEXT", doc: "The extension that declares the rule; `project-settings` for the project's own." }
 - name: language
