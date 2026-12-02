@@ -252,7 +252,8 @@ the heading too (a commit: its subject heads, its body is the lead).
   `v_contribution_run.parent_run_id`, task links — never from edges you
   write by hand. There is no dataset of calls or implementations: the
   `oxplow_code_call_hierarchy` and `oxplow_code_references` tools answer
-  them on request.
+  them on request. The table holds a row per stream: filter
+  `stream_id = :stream_id` (a declared param), or a file repeats.
 
   ```yaml page
   title: Folder imports
@@ -278,7 +279,7 @@ the heading too (a commit: its subject heads, its body is the lead).
   Markdown; `step` a `role: view` param holding the step, so a link or a
   reload opens it). The code comes from the loader's `anchors: <column>`:
   each row's anchor — a symbol URI (`oxplow:oxplow/symbol?path=…&symbol=…`,
-  from `v_symbol.uri`) or a file URI with `#lines=a-b` — is resolved by
+  from `v_symbol.uri`, exactly as stored, percent-encoding included) or a file URI with `#lines=a-b` — is resolved by
   core in the reader's stream, so the code shown is that worktree's, never
   text you copied. Pin each anchor to the version you read it at
   (`&rev=git:<HEAD sha>` for committed code, `&rev=snap:<id>` for a

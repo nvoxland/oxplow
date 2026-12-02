@@ -1,0 +1,57 @@
+title: How a file snapshot becomes symbols
+description: The path one changed file takes from a snapshot to stored symbols, step by step, with the files that import each other along it.
+answers:
+  - { question: "How does a file snapshot become symbols?" }
+category: Code
+params:
+- { name: step, role: view, default: '0' }
+- { name: stream_id }
+loaders:
+  steps:
+    anchors: anchor
+    rows:
+    - title: A snapshot is taken and announced
+      body: Taking a snapshot records its rows and a `snapshot.taken` event in one transaction. That event is what starts everything below.
+      anchor: "oxplow:oxplow/file?path=crates/oxplow-app/src/snapshot_capture.rs&rev=git:707d9810b6fdbaf4f941a863cbea00ef6af48d4f#lines=1574-1596"
+    - title: The symbol collector listens
+      body: "`symbols.collect` is a consumer on the event pump. It reacts to `snapshot.taken`, `stream.head_tree_changed` and `stream.archived`. A take that changed nothing is skipped."
+      anchor: "oxplow:oxplow/symbol?path=crates/oxplow-app/src/symbol_collector.rs&rev=git:707d9810b6fdbaf4f941a863cbea00ef6af48d4f&symbol=%3CSymbolCollector%20as%20AsyncEventConsumer%3E::handle"
+    - title: Keep only the files it can parse
+      body: It lists the files the snapshot changed. It drops deleted ones and any path no language pack claims. Each file is keyed by its content hash.
+      anchor: "oxplow:oxplow/symbol?path=crates/oxplow-app/src/symbol_collector.rs&rev=git:707d9810b6fdbaf4f941a863cbea00ef6af48d4f&symbol=collect"
+    - title: Skip versions already parsed
+      body: A file version is a path plus a content hash. If the store has it already, the file is neither read nor parsed. Otherwise its bytes are read as the snapshot captured them, or from the working tree when the hash still matches.
+      anchor: "oxplow:oxplow/symbol?path=crates/oxplow-app/src/symbol_collector.rs&rev=git:707d9810b6fdbaf4f941a863cbea00ef6af48d4f&symbol=parse_unknown"
+    - title: Parse the text into definitions and imports
+      body: "`file_version` asks the language's tree-sitter queries for the definitions, then for the import relations, and ties each import to the definition it sits in."
+      anchor: "oxplow:oxplow/symbol?path=crates/oxplow-app/src/symbol_collector.rs&rev=git:707d9810b6fdbaf4f941a863cbea00ef6af48d4f&symbol=file_version"
+    - title: Tree-sitter extracts the definitions
+      body: "`extract_with_language` parses the source and returns the definitions in source order. It returns nothing when the file does not parse."
+      anchor: "oxplow:oxplow/symbol?path=crates/oxplow-code-metrics/src/symbols.rs&rev=git:707d9810b6fdbaf4f941a863cbea00ef6af48d4f&symbol=extract_with_language"
+    - title: The versions are stored, then old ones pruned
+      body: "`record_versions` inserts a `code_file` row per new version and a `code_def` row per symbol, in one transaction. `v_symbol` reads these rows back."
+      anchor: "oxplow:oxplow/file?path=crates/oxplow-db/src/symbol_store.rs&rev=git:707d9810b6fdbaf4f941a863cbea00ef6af48d4f#lines=134-175"
+  edges:
+    sql: |
+      SELECT DISTINCT path AS source, target_path AS target
+      FROM v_code_relation
+      WHERE stream_id = :stream_id AND kind = 'import' AND target_path IS NOT NULL
+        AND path IN ('crates/oxplow-app/src/symbol_collector.rs',
+                     'crates/oxplow-app/src/snapshot_capture.rs',
+                     'crates/oxplow-db/src/symbol_store.rs',
+                     'crates/oxplow-code-metrics/src/symbols.rs')
+        AND target_path <> path
+view:
+  stack:
+  - id: walk
+    title: From snapshot to symbols
+    viz: walkthrough
+    from: steps
+    walkthrough: { title: title, body: body, step: step }
+  - id: imports
+    title: What the pipeline's files import
+    description: Files in the path above, and the files each one imports.
+    viz: graph
+    from: edges
+    empty: No import edges found for these files in this stream.
+    graph: { source: source, target: target }

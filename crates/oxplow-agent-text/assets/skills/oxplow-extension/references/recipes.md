@@ -19,9 +19,10 @@ Each recipe: write the file, check it, deploy, test.
 
    One loader, one table, one answer.
 3. Check: `oxplow_validate_extension`, then **`oxplow_run_page { page:
-   "<name>/<slug>", draft: true }`** in a worktree stream: it runs your
+   "<namespace>/<slug>", draft: true }`** in a worktree stream: it runs your
    draft over live data. From the main stream, `oxplow.extension.deploy`
-   first, then `oxplow_run_page`.
+   first, then `oxplow_run_page`. A draft needs no deploy, also for a page
+   never deployed; the id's namespace is the name with `_` for `-`.
 4. Add a fixture (`testing.md` "Pages"): `fixtures/<name>.yaml` with
    `given:` steps (`{ command, input }` makes data), `when: { page: <slug> }`
    and `expect: { loaders: { items: { rows: [{ title: T }] } } }`. The

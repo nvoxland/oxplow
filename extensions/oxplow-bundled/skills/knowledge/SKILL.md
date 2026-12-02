@@ -15,6 +15,13 @@ own skill teaches its commands (oxwiki: the `oxwiki` skill); this one teaches
 how to read the model. `v_model_store WHERE model =
 'oxplow/knowledge_record'` lists the stores.
 
+## When a picture answers better
+
+For "how does X work" or "walk me through X", a page filled from data (a
+step-by-step walk beside the code, an import graph) can beat prose: it shows
+the reader's own code live. Write one with the `oxplow-extension` skill, its
+`references/explainers.md`.
+
 ## When to keep a page
 
 Keep one when the user asked an exploratory question, the answer took

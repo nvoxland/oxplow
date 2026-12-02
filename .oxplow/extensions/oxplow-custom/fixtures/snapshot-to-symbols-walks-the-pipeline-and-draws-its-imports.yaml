@@ -1,0 +1,22 @@
+# The walk has one step per stage, each resolved in the reader's stream (this
+# throwaway project holds none of oxplow's code, so each says its code is
+# missing). The import graph lists only the pipeline's own files, from the
+# imports found in this stream's snapshot.
+requires: [oxplow-rust]
+given:
+  - observe: { snapshot: { files: [{ path: crates/oxplow-db/src/symbol_store.rs, body: "pub fn record_versions() {}\n" }] } }
+  - observe: { snapshot: { files: [{ path: crates/oxplow-app/src/symbol_collector.rs, body: "use crate::snapshot_capture::take;\n\npub fn collect() {}\n" }] } }
+  - observe: { snapshot: { files: [{ path: crates/oxplow-app/src/snapshot_capture.rs, body: "pub fn take() {}\n" }] } }
+when: { page: snapshot-to-symbols }
+expect:
+  loaders:
+    steps:
+      rows: 7
+    edges:
+      rows:
+        - { source: crates/oxplow-app/src/symbol_collector.rs, target: crates/oxplow-app/src/snapshot_capture.rs }
+  nodes:
+    - { id: walk, viz: walkthrough }
+    - { id: imports, viz: graph }
+  text:
+    contains: ["1. **A snapshot is taken and announced** — (its code isn't in this stream)"]

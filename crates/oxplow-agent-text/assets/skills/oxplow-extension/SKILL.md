@@ -1,6 +1,6 @@
 ---
 name: oxplow-extension
-description: Build oxplow pages and extensions on request: views over oxplow's data (tasks, requests, threads, comments, knowledge pages, snapshots, metrics) that the user sees in the app and can share with their team. Loads when the user asks to "make/build/show me a page/view/report/dashboard/list of X", "a place where I can see X", "track X across threads/requests", "what's waiting on me", or asks to change an existing page. Teaches the semantic layer (`v_dataset`, `oxplow_query_sql`), the `.oxplow/extensions/<name>/` format, and the fixture, check, test, deploy loop.
+description: Build oxplow pages and extensions: views over oxplow's data (tasks, requests, threads, knowledge pages, snapshots, metrics) the user sees in the app and shares with their team. Loads when the user asks to "make/build/show me a page/view/report/dashboard/list of X", "a place where I can see X", "track X across threads/requests", "what's waiting on me", "explain X", "how does X work", "walk me through X" (explainer), or asks to change an existing page. Teaches the semantic layer, the `.oxplow/extensions/<name>/` format and the fixture, check, test, deploy loop.
 ---
 
 # Building oxplow pages
@@ -33,7 +33,7 @@ runs on a throwaway oxplow with only the data your fixtures make, never
 the project's) → `oxplow.extension.deploy { name }` from the main stream
 (it replaces what runs, live; never ask for a restart) → tell the user
 the title and how to open it (Cmd+P). `oxplow_run_page { draft: true }`
-shows a draft page over the project's real data: a look, not a test.
+shows a draft over real data: a look, not a test.
 
 **Open the reference for the task** (a file here, or `oxplow_get_skill
 { name: oxplow-extension, reference: <name> }`):

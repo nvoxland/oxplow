@@ -50,13 +50,20 @@ the param.
   temporary page, opened for the person, read-only. Start here.
 - **Worth keeping:** the person saves it from the page (Save as page, or as
   a knowledge page), or write it as a page in the project's own extension
-  (`.oxplow/extensions/oxplow-custom/pages/`, with a fixture) when the
-  team should have it.
+  (`.oxplow/extensions/oxplow-custom/pages/`, with a fixture, below) when
+  the team should have it. The page id is `oxplow_custom/<slug>`.
 
 ## Anchors
 
-A symbol's URI is its `v_symbol.uri`; add `&rev=` to pin it. The commit you
-are on: `git rev-parse HEAD`.
+A symbol's URI is its `v_symbol.uri`, exactly as stored (copy it; don't
+build it); add `&rev=` to pin it. Some are percent-encoded, a trait
+implementation's method for one:
+`oxplow:p/symbol?path=src/a.rs&symbol=%3CFoo%20as%20Bar%3E::run`. The commit
+you are on: `git rev-parse HEAD`.
+
+`v_symbol` and `v_code_relation` hold one row per stream, so a repeat of a
+row is another stream's copy, not history: filter `stream_id = :stream_id`
+(declare that param) every time.
 
 ```sql
 SELECT name, kind, start_line, end_line, uri FROM v_symbol
@@ -146,6 +153,28 @@ view:
     viz: graph
     from: edges
     graph: { source: source, target: target, weight: n, select: folder }
+```
+
+## Example: a fixture for an explainer
+
+`fixtures/<slug>-walks-and-draws-the-imports.yaml` makes the data the page
+reads (`observe` a snapshot of files), runs the page and checks what it
+shows. The walk's code is in the reader's stream, not the throwaway one,
+so its steps say `missing`; check the count, the nodes and the edges.
+
+```yaml
+requires: [oxplow-rust]          # the pack that finds the imports
+given:
+  - observe: { snapshot: { files: [{ path: src/b.rs, body: "pub fn take() {}\n" }] } }
+  - observe: { snapshot: { files: [{ path: src/a.rs, body: "use crate::b::take;\n" }] } }
+when: { page: how-it-runs }
+expect:
+  loaders:
+    steps: { rows: 2 }
+    edges: { rows: [{ source: src/a.rs, target: src/b.rs }] }
+  nodes:
+    - { id: walk, viz: walkthrough }
+    - { id: imports, viz: graph }
 ```
 
 ## Before you show it

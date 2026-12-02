@@ -12,8 +12,10 @@ In the worktree of the stream you're working in:
 .oxplow/extensions/<name>/fixtures/<example>.yaml
 ```
 
-`<name>` and `<slug>` are lowercase-with-dashes; the id is `<name>/<slug>`
-whichever folder it is in, and a slug lives in one folder only. A part
+`<name>` and `<slug>` are lowercase-with-dashes. The id is `<namespace>/<slug>`
+whichever folder it is in: the namespace is the extension's name with
+dashes as underscores (`oxplow-custom` gives `oxplow_custom/my-page`), and
+the name form is refused. A slug lives in one folder only. A part
 takes no `category`, `keywords`, `label`, `icon`, `for`, `answers`, `tool`,
 `see_also`, `rail` or `refresh`; a query takes only `title`,
 `description`, `params`, `loaders`, `tool` and `needs`, and its last loader
@@ -116,7 +118,9 @@ presets? }]`. A param binds by name into SQL (`:name`), command args
 (`{ param: name }`) and `{{param.name}}` templates. Its value is the
 caller's, else the viewer's context, else `default`. **`stream_id`,
 `thread_id`, `request_id` and `uri` are filled in from what the person is
-looking at.** Don't hardcode ids.
+looking at.** Don't hardcode ids. SQL that reads `:stream_id` (or
+`:thread_id`...) needs that param declared (`- { name: stream_id }`); with
+no declaration the name is unbound.
 
 - `type`: `text` (default), `choice` (`options: [{ value, label, icon? }]`, an `icon` one oxplow draws or `assets/<name>.svg` in the extension, with a
   `default` that is one of them, or `options_from`: a query of `queries/`
