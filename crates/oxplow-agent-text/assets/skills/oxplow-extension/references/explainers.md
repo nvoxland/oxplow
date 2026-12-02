@@ -60,7 +60,7 @@ A symbol's URI is its `v_symbol.uri`, exactly as stored (copy it; don't
 build it); add `&rev=` to pin it. The query parameters (`path`, `symbol`,
 `rev`) may come in any order: URIs are compared in one sorted form. Some are percent-encoded, a trait
 implementation's method for one:
-`oxplow:p/symbol?path=src/a.rs&symbol=%3CFoo%20as%20Bar%3E::run`. The commit
+`oxplow:oxplow/symbol?path=src/a.rs&symbol=%3CFoo%20as%20Bar%3E::run`. The commit
 you are on: `git rev-parse HEAD`.
 
 `v_symbol` and `v_code_relation` hold one row per stream, so a repeat of a

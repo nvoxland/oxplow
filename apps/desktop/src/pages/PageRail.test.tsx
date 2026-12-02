@@ -42,6 +42,19 @@ test("a page whose only non-resource param is a view param has no Filters group"
   expect(queryByText("Filters")).toBeNull();
 });
 
+// A walkthrough's step is set by another node's marks, yet stays a view
+// param: no rail chip. The same param as a selection would have one.
+test("a view param a mark sets has no Selection chip; a selection param does", () => {
+  const withRole = (role: "view" | "selection") =>
+    fakeRun(fakePage(node.viz("items", "items"), { params: [{ name: "step", role, type: "text" }] }), { params: { step: "2" }, loaders: { items: loader([], []) } });
+  const view = render(<PageRail run={withRole("view")} runId="r-view" onApply={() => {}} />);
+  expect(view.queryByTestId("page-selection-step")).toBeNull();
+  expect(view.queryByText("Selection")).toBeNull();
+  cleanup();
+  const selection = render(<PageRail run={withRole("selection")} runId="r-sel" onApply={() => {}} />);
+  expect(selection.getByTestId("page-selection-step").textContent).toContain("2");
+});
+
 test("a switch's param is never a filter: a nested switch's picker is its tabs", () => {
   const { queryByTestId } = render(<PageRail run={tabsPage("list")} runId="run-t" onApply={() => {}} />);
   expect(queryByTestId("page-param-mode")).toBeNull();

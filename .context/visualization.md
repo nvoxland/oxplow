@@ -74,7 +74,8 @@ An agent answering now opens a temporary page (`oxplow_show_page { spec }`);
 the person saves what is worth keeping. A page the team should have goes in
 the project's own extension — in this repository
 `.oxplow/extensions/oxplow-custom/` (Agent work, Hotspots, How a command
-runs, Crate map). The skill's `explainers.md` is what agents are taught.
+runs, Crate map, Crate matrix, How a file snapshot becomes symbols, How
+oxplow decides a file is build output). The skill's `explainers.md` is what agents are taught.
 
 A project extension is held whole when one of its declarations fails to
 load (`extensions-activation.md`): a broken page there also stops that

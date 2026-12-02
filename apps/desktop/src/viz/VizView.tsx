@@ -1188,7 +1188,12 @@ function rowPicks(run: VizRun, onSetParam: VizViewProps["onSetParam"]) {
   const facts = (row: SqlCell[]) =>
     cols.map((c) => ({ label: c.label, text: formatCell(row[c.index] ?? null, c.unitIndex === null ? undefined : (row[c.unitIndex] ?? null), c.format) }));
   return {
-    pick: (row: SqlCell[]) => onSetParam(name, row[index] ?? null, { value: row[index] ?? null, facts: facts(row) }),
+    // A row with no value for the param is no control for it: picking it
+    // would clear the param (a walkthrough would fall back to step 1).
+    pick: (row: SqlCell[]) => {
+      const value = row[index] ?? null;
+      if (value !== null) onSetParam(name, value, { value, facts: facts(row) });
+    },
     selected: (row: SqlCell[]) => current !== null && String(row[index] ?? "") === String(current),
   };
 }

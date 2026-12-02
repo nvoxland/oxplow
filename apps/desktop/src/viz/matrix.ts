@@ -6,6 +6,7 @@
  */
 import type { SqlCell, SqlQueryResult, VizConfig } from "../tauri-bridge/generated/bindings.js";
 import { type ColorScale, colorScale, num, text } from "./colorScale.js";
+import { formatMetricValue } from "../components/format.js";
 import { formatCell } from "./vizModel.js";
 
 /** The most rows, and the most columns, a matrix draws. */
@@ -40,8 +41,9 @@ function at(result: SqlQueryResult, column: string | null | undefined): number {
 }
 
 /** The rows as a grid: a repeated (row, column) adds up its numbers; the
- *  order is first seen, one sequence for both axes, so a key that is a row
- *  and a column sits at the same place on both; past `limit` the rows and
+ *  order is first seen, one sequence for both axes (a name that is a row and
+ *  a column keeps its order relative to the others on both, not the same
+ *  index); a NULL never overwrites a value; past `limit` the rows and
  *  columns with the largest totals stay. */
 export function matrixModel(viz: VizConfig, result: SqlQueryResult, limit = MATRIX_LIMIT): MatrixModel {
   const m = viz.matrix;
@@ -66,7 +68,7 @@ export function matrixModel(viz: VizConfig, result: SqlQueryResult, limit = MATR
     const key = JSON.stringify([row, col]);
     const cell = cells.get(key) ?? { row, col, sum: null, text: null, label: null, source: r };
     const v = r[vi] ?? null;
-    const n = typeof v === "number" || (typeof v === "string" && num(v) !== null) ? num(v) : null;
+    const n = num(v);
     if (n !== null) cell.sum = (cell.sum ?? 0) + n;
     else if (text(v) !== null) cell.text = v;
     const label = li >= 0 ? text(r[li]) : null;
@@ -74,6 +76,9 @@ export function matrixModel(viz: VizConfig, result: SqlQueryResult, limit = MATR
     cell.source = r;
     cells.set(key, cell);
   }
+  // A cell with nothing but NULLs (or empty text) is not a cell: not drawn,
+  // not weighed. Its row and column stay.
+  for (const [k, c] of cells) if (c.sum === null && c.text === null) cells.delete(k);
   // A cell weighs its number, else 1.
   const weigh = (keys: Set<string>, side: "row" | "col") => {
     const totals = new Map<string, number>([...keys].map((k) => [k, 0]));
@@ -97,7 +102,7 @@ export function matrixModel(viz: VizConfig, result: SqlQueryResult, limit = MATR
     .sort((a, b) => rowAt.get(a.row)! - rowAt.get(b.row)! || colAt.get(a.col)! - colAt.get(b.col)!)
     .map((c): MatrixCell => {
       const value: SqlCell = c.sum ?? c.text;
-      return { row: c.row, col: c.col, value, text: c.label ?? (c.sum !== null ? formatCell(c.sum) : formatCell(c.text)), source: c.source };
+      return { row: c.row, col: c.col, value, text: c.label ?? (c.sum !== null ? formatMetricValue(c.sum) : formatCell(c.text)), source: c.source };
     });
   return {
     rows: rows.kept,
@@ -115,4 +120,25 @@ export function matrixLeftOut(left: MatrixModel["left"]): string | null {
   const parts = [left.rows > 0 ? plural(left.rows, "row") : null, left.cols > 0 ? plural(left.cols, "column") : null].filter((p) => p !== null);
   if (parts.length === 0) return null;
   return `Left out (the ${MATRIX_LIMIT} rows and ${MATRIX_LIMIT} columns with the largest totals are drawn): ${parts.join(" and ")}. Aggregate in SQL (GROUP BY) to fit.`;
+}
+
+/** The cell the arrow key `key` moves to from cell `from` (an index of
+ *  `model.cells`): left and right along its row, up and down along its
+ *  column, to the nearest drawn cell (empty places are skipped); null when
+ *  there is none that way or `key` isn't an arrow. */
+export function matrixStep(model: MatrixModel, from: number, key: string): number | null {
+  const at = (c: MatrixCell) => ({ r: model.rows.indexOf(c.row), c: model.cols.indexOf(c.col) });
+  const here = at(model.cells[from]!);
+  const [along, delta] = (
+    { ArrowLeft: ["row", -1], ArrowRight: ["row", 1], ArrowUp: ["col", -1], ArrowDown: ["col", 1] } as Record<string, ["row" | "col", number]>
+  )[key] ?? [null, 0];
+  if (along === null) return null;
+  let best: number | null = null;
+  let bestGap = Infinity;
+  model.cells.forEach((cell, i) => {
+    const p = at(cell);
+    const [same, gap] = along === "row" ? [p.r === here.r, (p.c - here.c) * delta] : [p.c === here.c, (p.r - here.r) * delta];
+    if (same && gap > 0 && gap < bestGap) [best, bestGap] = [i, gap];
+  });
+  return best;
 }

@@ -280,8 +280,13 @@ the heading too (a commit: its subject heads, its body is the lead).
   `value` uses the shared five-step scale with its legend; a text `value`
   takes a series colour each (a test's `pass`, `fail`). `label` is the
   cell's text (the value when absent). A repeated (row, column) adds up its
-  numbers. The order is first seen, and a name that is both a row and a
-  column sits at the same place on both. At most 40 rows and 40 columns, the
+  numbers. The order is first seen, one sequence for both axes: a name that is both
+  a row and a column keeps its order relative to the others on both, not
+  the same index (rows `app, db` and columns `db, domain`: `db` is row 1
+  and column 0). A NULL never replaces a value; a cell with only NULLs is
+  not drawn. A number is a finite decimal (text counts once trimmed; `nan`,
+  `inf`, `0x10` are text). Keyboard: left and right move along a row, up and
+  down along a column, Home and End to the first and last cell. At most 40 rows and 40 columns, the
   ones with the largest totals; the left-out counts are said: aggregate in
   SQL (`GROUP BY`, the folder of a path) to fit. A column's `select` on a
   cell picks its row; else the viz's first `link` opens. Use a `graph` for
@@ -342,7 +347,7 @@ the heading too (a commit: its subject heads, its body is the lead).
   ```
 
   **Link another node to the steps.** A node beside the walkthrough (spans,
-  flame, graph, a chart, a table) can follow the walk with no second param.
+  flame, a chart, a table) can follow the walk with no second param.
   Give its rows a column that holds the step they belong to and let that
   column `select` the walkthrough's own `step` param: the marks of the
   current step are highlighted, and a click on a mark moves the walk to its
@@ -350,7 +355,9 @@ the heading too (a commit: its subject heads, its body is the lead).
   rows (the first step is `0`, as the param's default). Reordering or
   inserting steps means renumbering that column in the loader's SQL. A param
   you declare `role: view` stays `view` (the walk's position is state, not a
-  pick that makes a history entry).
+  pick that makes a history entry). A `graph` does not follow the walk
+  through a column `select`: it reads only `graph.select`, which sets a
+  param to the picked node's id (not a step position).
 
   ```yaml page
   title: Calls beside the walk

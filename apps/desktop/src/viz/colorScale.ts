@@ -11,9 +11,13 @@ const SEQ_STEPS = 5;
 const fmt = (v: number) => (Number.isInteger(v) ? String(v) : v.toFixed(Math.abs(v) < 10 ? 1 : 0));
 
 export const text = (v: SqlCell | undefined): string | null => (v === null || v === undefined || v === "" ? null : String(v));
+const DECIMAL = /^[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?$/;
+/** A number: a finite JSON number, or text that is a finite decimal number
+ *  once trimmed (`" 2.5 "`, `"1e3"`; not `nan`, `inf` or `0x10`). The
+ *  agent's text form (`viz_text.rs` `number`) reads numbers the same way. */
 export const num = (v: SqlCell | undefined): number | null => {
-  if (typeof v === "number") return v;
-  if (typeof v === "string" && v.trim() !== "" && Number.isFinite(Number(v))) return Number(v);
+  if (typeof v === "number") return Number.isFinite(v) ? v : null;
+  if (typeof v === "string" && DECIMAL.test(v.trim()) && Number.isFinite(Number(v))) return Number(v);
   return null;
 };
 

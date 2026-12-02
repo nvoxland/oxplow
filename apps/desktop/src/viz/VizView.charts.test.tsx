@@ -351,6 +351,38 @@ test("a matrix draws a coloured cell per filled (row, column), picks its row on 
   expect(picked).toEqual([["pick", "app"]]);
 });
 
+test("in a matrix the arrow keys move over the grid: left and right along a row, up and down along a column, skipping empty places", () => {
+  const r = run(
+    { viz: "matrix", matrix: { row: "r", column: "c", value: "n", label: null }, columns: [{ key: "r", label: null, select: "pick" }] as never },
+    ["r", "c", "n"],
+    [
+      ["a", "x", 1],
+      ["a", "z", 2],
+      ["b", "y", 3],
+      ["c", "x", 4],
+      ["c", "z", 5],
+    ],
+  );
+  const { container } = render(<VizView run={r} onOpenPage={() => {}} onSetParam={() => {}} />);
+  const cell = (row: string, col: string) => container.querySelector<SVGElement>(`[data-testid="viz-matrix-cell"][data-row="${row}"][data-col="${col}"]`)!;
+  const press = (from: SVGElement, key: string) => {
+    from.focus();
+    fireEvent.keyDown(from, { key });
+    return document.activeElement;
+  };
+  expect(press(cell("a", "x"), "ArrowDown")).toBe(cell("c", "x"));
+  expect(press(cell("c", "x"), "ArrowUp")).toBe(cell("a", "x"));
+  expect(press(cell("a", "z"), "ArrowDown")).toBe(cell("c", "z"));
+  expect(press(cell("a", "x"), "ArrowRight")).toBe(cell("a", "z"));
+  expect(press(cell("a", "z"), "ArrowLeft")).toBe(cell("a", "x"));
+  // Past an end of the row or column it stays.
+  expect(press(cell("a", "z"), "ArrowRight")).toBe(cell("a", "z"));
+  expect(press(cell("a", "x"), "ArrowUp")).toBe(cell("a", "x"));
+  // Home and End go to the first and last cell.
+  expect(press(cell("b", "y"), "Home")).toBe(cell("a", "x"));
+  expect(press(cell("b", "y"), "End")).toBe(cell("c", "z"));
+});
+
 test("a matrix with nothing to pick or open is not a control, and says what it left out", () => {
   const rows = Array.from({ length: 41 }, (_, i) => [`r${i + 1}`, "c", i + 1]);
   const { container } = render(

@@ -85,3 +85,11 @@ test("another node's marks of the current step are selected, and a click on a ma
   fireEvent.click(marks[1]!);
   expect(set).toEqual([["step", 2]]);
 });
+
+test("a mark whose select value is null picks nothing: the walk keeps its step", () => {
+  const set: [string, unknown][] = [];
+  const { container } = render(<VizView run={spansRun({ step: "2" })} onOpenPage={() => {}} onSetParam={(n, v) => set.push([n, v])} />);
+  const marks = [...container.querySelectorAll('[data-testid="viz-spans-mark"]')];
+  fireEvent.click(marks[2]!);
+  expect(set).toEqual([]);
+});

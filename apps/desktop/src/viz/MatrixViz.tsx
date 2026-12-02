@@ -4,13 +4,13 @@
  * follows the viz's link (the same `LeafAct` a treemap leaf has). The cells
  * are one listbox and tab stop; nothing animates.
  */
-import { useMemo } from "react";
+import { type KeyboardEvent, useMemo } from "react";
 
 import { type ChartMarks, markProps, marksListProps, tabStop } from "../components/charts/chartMarks.js";
 import type { VizRun } from "../tauri-bridge/generated/bindings.js";
 import type { LeafAct } from "./HierarchyViz.js";
 import { ScaleLegend } from "./ScaleLegend.js";
-import { matrixLeftOut, matrixModel } from "./matrix.js";
+import { matrixLeftOut, matrixModel, matrixStep } from "./matrix.js";
 
 const CELL_W = 56;
 const CELL_H = 26;
@@ -80,7 +80,16 @@ export function MatrixViz({ run, leaf }: { run: VizRun; leaf: LeafAct }) {
             const selected = leaf.live && marks.selected(i);
             const cx = x(colAt.get(c.col)!);
             const cy = y(rowAt.get(c.row)!);
-            const control = leaf.live ? { ...markProps(marks, i, stop), style: { cursor: "pointer" } } : {};
+            const base = markProps(marks, i, stop);
+            // The grid's arrows: along the row, along the column; Home, End,
+            // Enter and Space are a mark's own.
+            const onKeyDown = (e: KeyboardEvent<Element>) => {
+              const next = e.key.startsWith("Arrow") ? matrixStep(model, i, e.key) : undefined;
+              if (next === undefined) return base.onKeyDown(e);
+              e.preventDefault();
+              if (next !== null) e.currentTarget.closest('[role="listbox"]')?.querySelectorAll<SVGElement>('[role="option"]')[next]?.focus();
+            };
+            const control = leaf.live ? { ...base, onKeyDown, style: { cursor: "pointer" } } : {};
             return (
               <g key={`${c.row}\u0000${c.col}`} data-testid="viz-matrix-cell" data-row={c.row} data-col={c.col} {...control}>
                 <title>{`${c.row} × ${c.col}: ${c.text}`}</title>

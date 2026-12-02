@@ -118,6 +118,15 @@ describe("a change of a page's params", () => {
   });
 });
 
+describe("a view param a mark sets (a walkthrough's step)", () => {
+  const withRole = (role: "view" | "selection") => fakePage(node.viz("items", "items"), { params: [param("project", "resource"), param("step", role)] });
+
+  test("rides the view and adds no history entry; a selection param of the same name would", () => {
+    expect(pageViewChange(withRole("view"), { project: "p1" }, { step: 2 })).toEqual({ resource: { project: "p1" }, view: { step: 2 }, push: false });
+    expect(pageViewChange(withRole("selection"), { project: "p1" }, { step: 2 }).push).toBe(true);
+  });
+});
+
 describe("what draws a tab", () => {
   const formPage = file("oxplow-foundation", "new-task", { view: node.viz("form", null, { viz: "form" }) });
   const commit = file("oxplow-foundation", "commit", { for: ["oxplow/commit"], default: true });

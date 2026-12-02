@@ -563,7 +563,11 @@ most connected; `viz/GraphViz.tsx` draws it, a node pick focusing its
 neighbours; the text form lists each node's edges out, approximate ones
 marked), `matrix` (`row`, `column`, `value`; optional `label`:
 `VizMatrix`; `viz/matrix.ts` `matrixModel` adds up a repeated cell, orders
-by first seen on one sequence for both axes, keeps the `MATRIX_LIMIT` = 40
+by first seen on one sequence for both axes (a name that is a row and a
+column keeps its relative order, not the same index on both; a NULL never
+replaces a value, a cell with only NULLs is not drawn; numbers are finite
+decimals, text trimmed, shown as `formatMetricValue` shows them; the arrow
+keys walk the grid), keeps the `MATRIX_LIMIT` = 40
 rows and 40 columns with the largest totals (`viz_text.rs` `matrix` does the
 same, and both say what they left out); `viz/colorScale.ts` is the colour
 scale it shares with the hierarchy; `viz/MatrixViz.tsx` draws it, a cell

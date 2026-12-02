@@ -479,20 +479,33 @@ fn value(run: &VizRun, r: &[SqlCell], i: usize) -> String {
     }
 }
 
+/// A number: a finite JSON number, or text that is a finite decimal number
+/// once trimmed (`" 2.5 "`, `"1e3"`; not `nan`, `inf` or `0x10`). The view
+/// (`colorScale.ts` `num`) reads numbers the same way.
 fn number(c: &SqlCell) -> Option<f64> {
-    match c {
-        SqlCell::Int(i) => Some(*i as f64),
-        SqlCell::Real(r) => Some(*r),
-        SqlCell::Text(t) => t.parse().ok(),
-        _ => None,
-    }
+    let n = match c {
+        SqlCell::Int(i) => *i as f64,
+        SqlCell::Real(r) => *r,
+        // Rust's float parse takes `inf`, `nan` and `infinity`: the finite
+        // check drops them; it takes no hex.
+        SqlCell::Text(t) => t.trim().parse().ok()?,
+        _ => return None,
+    };
+    n.is_finite().then_some(n)
 }
 
+/// A number as the view reads it (`formatMetricValue`): at most two
+/// decimals, so a float's sum shows as `0.3`, not `0.30000000000000004`.
 fn fmt_number(v: f64) -> String {
     if v.fract() == 0.0 && v.abs() < 1e15 {
-        format!("{}", v as i64)
+        return format!("{}", v as i64);
+    }
+    let s = format!("{v:.2}");
+    let s = s.trim_end_matches('0').trim_end_matches('.');
+    if s == "-0" {
+        "0".into()
     } else {
-        format!("{v}")
+        s.to_string()
     }
 }
 
@@ -1575,16 +1588,19 @@ fn matrix(run: &VizRun) -> String {
         }
         let v = r.get(value).cloned().unwrap_or(SqlCell::Null(()));
         let entry = cells.entry((rk, ck)).or_insert((None, String::new(), None));
+        // A NULL (or empty text) never overwrites a value.
         match number(&v) {
-            Some(n) if !matches!(v, SqlCell::Null(())) => {
-                entry.0 = Some(entry.0.unwrap_or(0.0) + n)
-            }
-            _ => entry.1 = cell(&v),
+            Some(n) => entry.0 = Some(entry.0.unwrap_or(0.0) + n),
+            None if !cell(&v).is_empty() => entry.1 = cell(&v),
+            None => {}
         }
         if let Some(l) = label.and_then(|i| text(r, i)) {
             entry.2 = Some(l);
         }
     }
+    // A cell with nothing but NULLs is not a cell: not drawn, not weighed.
+    // Its row and column stay.
+    cells.retain(|_, (n, t, _)| n.is_some() || !t.is_empty());
     let weight = |c: &(Option<f64>, String, Option<String>)| c.0.unwrap_or(1.0);
     let totals = |keys: &[String], of: &dyn Fn(&str, &str) -> Option<f64>, others: &[String]| {
         keys.iter()
@@ -2256,7 +2272,7 @@ mod tests {
 
     /// A matrix reads as one line per row: its filled cells in column
     /// order. A repeated (row, column) adds up; a key that is a row and a
-    /// column keeps one position on both axes.
+    /// column is ordered by the one first-seen sequence of both axes.
     #[test]
     fn a_matrix_reads_as_each_rows_cells() {
         let r = matrix_run(
@@ -2292,6 +2308,34 @@ mod tests {
         assert_eq!(
             render(&labelled, &Resolved::default()),
             "- **a** → b: 7 calls\n\n1 row × 1 column."
+        );
+    }
+
+    /// A NULL never overwrites a value; a cell with only NULLs is no cell;
+    /// a number is a finite decimal (text trimmed): `nan`, `inf`, `0x10` are
+    /// text; a float's sum reads rounded as the view reads it. The view
+    /// (`matrix.ts`) follows the same rules.
+    #[test]
+    fn a_matrix_cell_ignores_nulls_and_reads_numbers_as_the_view_does() {
+        let null = || SqlCell::Null(());
+        let r = matrix_run(
+            vec![
+                vec![t("a"), t("x"), t("pass"), null()],
+                vec![t("a"), t("x"), null(), null()],
+                vec![t("a"), t("y"), null(), null()],
+                vec![t("b"), t("x"), t(" 2.5 "), null()],
+                vec![t("b"), t("x"), t("1e1"), null()],
+                vec![t("c"), t("x"), t("nan"), null()],
+                vec![t("d"), t("x"), t("inf"), null()],
+                vec![t("e"), t("x"), t("0x10"), null()],
+                vec![t("f"), t("x"), SqlCell::Real(0.1), null()],
+                vec![t("f"), t("x"), SqlCell::Real(0.2), null()],
+            ],
+            false,
+        );
+        assert_eq!(
+            render(&r, &Resolved::default()),
+            "- **a** → x: pass\n- **b** → x: 12.5\n- **c** → x: nan\n- **d** → x: inf\n- **e** → x: 0x10\n- **f** → x: 0.3\n\n6 rows × 2 columns."
         );
     }
 

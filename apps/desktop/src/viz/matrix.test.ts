@@ -8,7 +8,7 @@ const config = (m: Partial<NonNullable<VizConfig["matrix"]>> = {}) =>
 const result = (columns: string[], rows: (string | number | null)[][]) => ({ columns, rows, truncated: false });
 
 describe("matrixModel", () => {
-  test("a repeated (row, column) adds up; a key that is a row and a column keeps one position", () => {
+  test("a repeated (row, column) adds up; one first-seen order sequences both axes", () => {
     const m = matrixModel(config(), result(["r", "c", "v"], [["app", "db", 3], ["app", "domain", 1], ["db", "domain", 2], ["app", "db", 4]]));
     expect(m.rows).toEqual(["app", "db"]);
     expect(m.cols).toEqual(["db", "domain"]);
@@ -17,8 +17,31 @@ describe("matrixModel", () => {
       ["app", "domain", 1, "1"],
       ["db", "domain", 2, "2"],
     ]);
-    // db is the second key seen on both axes.
-    expect(m.cols.indexOf("db")).toBeLessThan(m.cols.indexOf("domain"));
+  });
+
+  test("both axes are ordered by one first-seen sequence, not each by its own; a shared name sits at the same place only in relative order", () => {
+    // Seen in this order: x, y. Columns seen alone would read y, x.
+    const m = matrixModel(config(), result(["r", "c", "v"], [["x", "y", 1], ["y", "x", 1]]));
+    expect(m.rows).toEqual(["x", "y"]);
+    expect(m.cols).toEqual(["x", "y"]);
+    // Not the same index: db is row 1 and column 0.
+    const n = matrixModel(config(), result(["r", "c", "v"], [["app", "db", 1], ["db", "domain", 1]]));
+    expect([n.rows.indexOf("db"), n.cols.indexOf("db")]).toEqual([1, 0]);
+  });
+
+  test("a NULL never overwrites a value, and a cell with only NULLs is not drawn", () => {
+    const m = matrixModel(config(), result(["r", "c", "v"], [["a", "x", "pass"], ["a", "x", null], ["a", "y", null], ["b", "x", 2], ["b", "x", null]]));
+    expect(m.cells.map((c) => [c.row, c.col, c.value, c.text])).toEqual([["a", "x", "pass", "pass"], ["b", "x", 2, "2"]]);
+  });
+
+  test("a number is a finite decimal: a JSON number or text that is one after trimming; nan, inf and 0x10 are text", () => {
+    const m = matrixModel(config(), result(["r", "c", "v"], [["a", "x", " 2.5 "], ["a", "x", "1e1"], ["b", "x", "nan"], ["c", "x", "inf"], ["d", "x", "0x10"], ["e", "x", "Infinity"]]));
+    expect(m.cells.map((c) => [c.row, c.value])).toEqual([["a", 12.5], ["b", "nan"], ["c", "inf"], ["d", "0x10"], ["e", "Infinity"]]);
+  });
+
+  test("a sum reads as other numbers do, not as a float's long tail", () => {
+    const m = matrixModel(config(), result(["r", "c", "v"], [["a", "x", 0.1], ["a", "x", 0.2]]));
+    expect(m.cells[0]!.text).toBe("0.3");
   });
 
   test("a number colours on the sequential scale, text by series colours; a label is the cell text", () => {
