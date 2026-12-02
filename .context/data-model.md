@@ -750,7 +750,10 @@ events) it ran in 12 s.
   path, stream, first and last change, `timed`, `shared`. It is a time
   join of a turn with its stream's snapshot line, stored. The
   `snapshot_op_turn_file` trigger writes it when a take is logged (a take
-  that changed nothing logs none); V21 backfilled it once. Several writers
+  that changed nothing logs none); V21 backfilled it once. The trigger
+  reads the turns that could claim the take first, then the take's files
+  per turn (V108, `CROSS JOIN`): files first ran the turns query once per
+  file, and a 45k-file take held the write lock for minutes. Several writers
   can change one worktree at once, so it is best-effort. `v_turn_file`
   adds the claim (`named` or `reported`, from `agent_tool_call_path`) and
   the confidence: `claimed` (a call of the turn named or reported the
