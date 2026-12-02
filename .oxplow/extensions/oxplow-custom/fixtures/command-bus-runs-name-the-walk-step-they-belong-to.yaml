@@ -1,0 +1,11 @@
+# The runs beside the walk carry a `step` column the spans node selects: a
+# step of the walk highlights the runs that belong to it, and a click on a
+# run moves the walk.
+when: { page: command-bus, params: { step: '3' } }
+expect:
+  loaders:
+    runs:
+      columns: [run_id, actor_kind, command, started_at, finished_at, outcome, tone, step]
+  nodes:
+    - { id: walk, viz: walkthrough }
+    - { id: runs, viz: spans }

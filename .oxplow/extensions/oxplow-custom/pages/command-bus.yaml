@@ -40,7 +40,11 @@ loaders:
     sql: |
       SELECT run_id, actor_kind, command, started_at, finished_at, outcome,
              CASE WHEN outcome IN ('failed', 'error', 'refused') THEN 'danger'
-                  WHEN outcome = 'ok' THEN 'success' ELSE 'muted' END AS tone
+                  WHEN outcome = 'ok' THEN 'success' ELSE 'muted' END AS tone,
+             -- The step (0-based, as the walkthrough counts) each run belongs
+             -- to: a run the pipeline stopped is step 1, a recorded one step 3.
+             CASE WHEN outcome IN ('failed', 'error', 'refused') THEN 1
+                  WHEN outcome = 'ok' THEN 3 END AS step
       FROM v_command_run ORDER BY started_at DESC LIMIT 200
 view:
   stack:
@@ -54,4 +58,5 @@ view:
       viz: spans
       from: runs
       spans: { start: started_at, end: finished_at, lane: actor_kind, label: command, tone: tone }
+      columns: [{ key: step, select: step }]
       empty: No command has run yet.

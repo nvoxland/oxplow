@@ -1007,9 +1007,12 @@ pub fn parse_page(
         })
         .flatten()
         .collect();
+    // A param the page declares `role: view` stays one: a walkthrough's
+    // `step` is selected by another node's marks, yet it is shown state, not
+    // a pick (no rail chip, no history entry per step).
     let mut params = params;
     for p in &mut params {
-        if selected.contains(&p.name) {
+        if selected.contains(&p.name) && p.role != Some(ParamRole::View) {
             p.role = Some(ParamRole::Selection);
         }
     }

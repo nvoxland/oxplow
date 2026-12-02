@@ -785,6 +785,42 @@ view:
     assert_eq!(role("path"), None);
 }
 
+/// A param the page declares `role: view` stays a view param when a
+/// column `select`s it: a walkthrough's `step` is shown and linked to by
+/// another node's marks, and every step must not become a history entry
+/// or a "Clear" chip in the rail.
+#[test]
+fn a_view_param_a_column_selects_stays_view() {
+    let p = page(
+        r#"
+title: Walk
+params:
+  - { name: step, role: view, default: '0' }
+loaders:
+  steps:
+    rows: [{ title: a }]
+  runs:
+    sql: SELECT 1 AS step
+view:
+  stack:
+    - id: walk
+      title: Walk
+      viz: walkthrough
+      from: steps
+      walkthrough: { title: title, step: step }
+    - id: runs
+      title: Runs
+      viz: spans
+      from: runs
+      spans: { start: step, label: step }
+      columns: [{ key: step, select: step }]
+"#,
+    )
+    .unwrap();
+    let role = |name: &str| p.params.iter().find(|q| q.name == name).unwrap().role;
+    assert_eq!(role("step"), Some(crate::pages::spec::ParamRole::View));
+}
+
 /// `role: view` is state the page or the system sets: it rides the `#`
 /// like a filter.
 #[test]

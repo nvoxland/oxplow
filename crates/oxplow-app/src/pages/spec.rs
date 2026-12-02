@@ -1080,6 +1080,8 @@ pub struct PageColumn {
     /// A param of the viz that clicking a row sets to this column's
     /// value, re-running what reads it (a document's other sections):
     /// master and detail. The row whose value it holds is drawn selected.
+    /// A param the page declares `role: view` (a walkthrough's `step`) keeps
+    /// that role: its mark clicks set it without making it a selection.
     #[serde(default)]
     pub select: Option<String>,
     /// A viz (`<slug>` of this extension or `<extension>/<slug>`) the row
@@ -1243,7 +1245,7 @@ pub struct PageParam {
     /// `?`; `filter` narrows how it shows it, in the URI's `#` view. A
     /// `selection` follows from the columns and is never written: a param
     /// a column of the viz (or of a part of the page) selects, in the
-    /// view too. A loaded viz always says.
+    /// view too, unless the page declares it `view` (that stays). A loaded viz always says.
     #[serde(default)]
     pub role: Option<ParamRole>,
     /// A `date_range`'s quick picks, of `1d 2d 3d 7d 30d 90d all`; the

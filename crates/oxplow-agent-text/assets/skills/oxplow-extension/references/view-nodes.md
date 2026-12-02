@@ -305,6 +305,46 @@ the heading too (a commit: its subject heads, its body is the lead).
     from: steps
     walkthrough: { title: title, body: body, step: step }
   ```
+
+  **Link another node to the steps.** A node beside the walkthrough (spans,
+  flame, graph, a chart, a table) can follow the walk with no second param.
+  Give its rows a column that holds the step they belong to and let that
+  column `select` the walkthrough's own `step` param: the marks of the
+  current step are highlighted, and a click on a mark moves the walk to its
+  step. The value is the step's **0-based position** in the walkthrough's
+  rows (the first step is `0`, as the param's default). Reordering or
+  inserting steps means renumbering that column in the loader's SQL. A param
+  you declare `role: view` stays `view` (the walk's position is state, not a
+  pick that makes a history entry).
+
+  ```yaml page
+  title: Calls beside the walk
+  params:
+  - { name: step, role: view, default: '0' }
+  loaders:
+    steps:
+      rows:
+      - { title: A call starts, body: It is recorded as it starts. }
+      - { title: A call ends, body: Its end closes the record. }
+    calls:
+      sql: |
+        SELECT c.tool, c.started_at, c.ended_at,
+               CASE WHEN c.ended_at IS NULL THEN 0 ELSE 1 END AS step
+        FROM v_tool_call c ORDER BY c.started_at DESC LIMIT 100
+  view:
+    stack:
+    - id: walk
+      title: How a call is recorded
+      viz: walkthrough
+      from: steps
+      walkthrough: { title: title, body: body, step: step }
+    - id: calls
+      title: Recent calls
+      viz: spans
+      from: calls
+      spans: { start: started_at, end: ended_at, label: tool }
+      columns: [{ key: step, select: step }]
+  ```
 - `code`: each row's file read-only, on a filesystem at a revision (a
   column each; none: the working tree): `code: { path, filesystem?,
   revision?, lines?, sync? }`. `diff`: the first row's file between two

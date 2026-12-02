@@ -65,6 +65,12 @@ A loader that says `anchors: <column>` gains `anchor_path`, `anchor_from`,
 `walkthrough` draws them; a table can show `anchor_state` to say a note is
 out of date.
 
+A walkthrough can drive another node. Give that node's rows a `step`
+column (the step's 0-based position in the walkthrough) and
+`columns: [{ key: step, select: step }]`: the marks of the shown step are
+highlighted and a click on a mark moves the walk. Renumber the column if
+you reorder the steps. See the example in `view-nodes.md`.
+
 ## Example: how a request is recorded, beside its own runs
 
 ```yaml page

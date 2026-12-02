@@ -39,6 +39,13 @@ visual pieces, why they are shaped this way, and where each lives.
 | `graph` | what depends on what | `viz/graph.ts` (dagre), `GraphViz.tsx` |
 | `walkthrough` | how a flow runs, step by step, beside its code | `WalkthroughViz.tsx` |
 
+A walkthrough drives other nodes by data, not by a second param: rows of
+another node carry the step they belong to (its 0-based index) in a column
+that `select`s the walkthrough's own `step` param (`role: view`, which the
+column does not turn into a `selection`). The node's marks of the shown
+step are selected; a mark click sets `step`. Reordering steps means
+renumbering that column.
+
 Each is described where its block is (`extensions-pages.md` "View
 nodes"), with a parsed example in the skill's `view-nodes.md`.
 
@@ -72,7 +79,6 @@ has the view runs.
 
 ## Not yet built
 
-- A walkthrough step that highlights the matching mark in another node.
 - Relations beyond imports, implements and extends: calls by name
   (approximate).
 - A `matrix` view (tests against runs).

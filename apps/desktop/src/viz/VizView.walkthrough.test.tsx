@@ -60,3 +60,28 @@ test("clicking a step in the list opens it", () => {
   fireEvent.click(getAllByTestId("viz-walkthrough-step")[1]!);
   expect(getByTestId("viz-walkthrough-title").textContent).toBe("Validate");
 });
+
+const markRows: SqlCell[][] = [
+  ["agent", "2026-11-01T10:00:00Z", "2026-11-01T10:05:00Z", "a", 1],
+  ["agent", "2026-11-01T10:06:00Z", "2026-11-01T10:07:00Z", "b", 2],
+  ["agent", "2026-11-01T10:08:00Z", "2026-11-01T10:09:00Z", "c", null],
+];
+const spansRun = (params: Record<string, SqlCell>): VizRun => ({
+  config: {
+    ...fakeViz(),
+    viz: "spans",
+    spans: { start: "s", end: "e", label: "l", lane: "lane", id: null, parent: null, tone: null, uri: null, select_range: null } as never,
+    columns: [{ key: "step", select: "step" }] as never,
+  },
+  params,
+  result: { columns: ["lane", "s", "e", "l", "step"], rows: markRows, truncated: false },
+});
+
+test("another node's marks of the current step are selected, and a click on a mark moves the step", () => {
+  const set: [string, unknown][] = [];
+  const { container } = render(<VizView run={spansRun({ step: "1" })} onOpenPage={() => {}} onSetParam={(n, v) => set.push([n, v])} />);
+  const marks = [...container.querySelectorAll('[data-testid="viz-spans-mark"]')];
+  expect(marks.map((m) => m.getAttribute("aria-selected"))).toEqual(["true", "false", "false"]);
+  fireEvent.click(marks[1]!);
+  expect(set).toEqual([["step", 2]]);
+});

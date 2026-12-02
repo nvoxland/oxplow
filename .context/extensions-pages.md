@@ -566,7 +566,11 @@ check counts as read: `VizWalkthrough`; `viz/WalkthroughViz.tsx` draws the
 step list, the step's text and its code through `CodeViz` at the loader's
 `anchor_*` columns — the working tree of the reader's stream — with a note
 when `anchor_state` is `changed`, `missing` or `pin_gone`; the text form
-lists every step with its anchor), `spans` (`start`, `label`; optional `end`, `lane`, `id`, `parent`
+lists every step with its anchor; another node follows the walk through
+its own column: `columns: [{ key: step, select: step }]` over a column of the
+step's 0-based index, so its marks of the shown step are selected and a mark
+click sets `step`. A param declared `role: view` is never turned into a
+`selection` by a column that selects it), `spans` (`start`, `label`; optional `end`, `lane`, `id`, `parent`
 (needs `id`), `tone`, `uri`, and `select_range` as a line's: `VizSpans`;
 the layout is `viz/spans.ts` `spanLayout` — lanes in first-start order,
 each root then its subtree placed on the first track of its lane below its
