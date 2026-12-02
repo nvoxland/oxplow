@@ -291,8 +291,13 @@ includes its `live:` and `anchors:`.
 - `sql`: one read-only statement over the `v_*` datasets and the extension's
   own. `:param` binds a page param or a loader `params:` entry (`{ param
   }`, `{ from: <loader>.<column> }` (an earlier loader's first row) or a
-  literal). An earlier loader it names reads as a temp table of that name
-  (`SqlQuery.temp`). `config('/key')` reads the page's own extension's
+  literal). An earlier loader it reads in table position reads as a temp
+  table of that name (`SqlQuery.temp`): after `FROM` or `JOIN`, after a
+  comma of a `FROM` list (a join condition or a subquery in the list does
+  not end it), after `IN`, or inside `FROM (…)`. A column, an alias, a
+  call's arguments, a column-alias list and `IS [NOT] DISTINCT FROM` are no
+  read, and a CTE's own name is no loader (`sql_tokens::table_reads`, the
+  one scanner `cte_reads` and the `content` check use too). `config('/key')` reads the page's own extension's
   settings (`PageRunner::with_config`).
 - `command`: a read-only command, run as the viewer
   (`Access::reads_only`). It says `reads` (datasets) or `refresh` (`manual`,

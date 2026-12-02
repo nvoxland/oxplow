@@ -100,7 +100,10 @@ the user guide is `docs/guide/pages.md`.
     (its header, else its thread's; the primary only for an anonymous
     caller), so an agent in a worktree can check the extension it just
     wrote before it deploys it — the same for
-    `oxplow_run_page` with `draft: true` and `oxplow_ensure_change`.
+    `oxplow_run_page` with `draft: true` and `oxplow_ensure_change`. A
+    dropped draft page (parse error, bad icon, bad reference, slug in two
+    folders: `PAGE_DROP_CODES`) answers a draft run with its own
+    diagnostic, never the deployed copy.
   - **An agent tests an extension with the CLI, not a tool:**
     `$OXPLOW_BIN extension test <name> [--junit <file>]` from its own
     checkout (a worktree's draft as it is). `OXPLOW_BIN` is set for every
