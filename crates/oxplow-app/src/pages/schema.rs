@@ -25,8 +25,8 @@ use crate::pages::spec::{
     holds_one_row, parse_actions, typed, AlertFile, FormSpec, LauncherCategory, PageAction,
     PageAlert, PageColumn, PageParam, PageProvenance, ParamRole, ViewContext, Viz, VizChart,
     VizCode, VizConfig, VizCustom, VizDiff, VizEditor, VizEmbed, VizGraph, VizGroup, VizHierarchy,
-    VizHunks, VizMarkdown, VizMedia, VizSections, VizSpans, VizSteps, VizTerminal, VizTimeline,
-    VizTree, VizWalkthrough,
+    VizHunks, VizMarkdown, VizMatrix, VizMedia, VizSections, VizSpans, VizSteps, VizTerminal,
+    VizTimeline, VizTree, VizWalkthrough,
 };
 
 /// What a page file is, by the folder it is in. The three kinds share one
@@ -808,6 +808,8 @@ struct VizFile {
     walkthrough: Option<VizWalkthrough>,
     #[serde(default)]
     graph: Option<VizGraph>,
+    #[serde(default)]
+    matrix: Option<VizMatrix>,
     #[serde(default)]
     steps: Option<VizSteps>,
     #[serde(default)]
@@ -1948,6 +1950,7 @@ fn leaf_viz(
         hierarchy: f.hierarchy,
         walkthrough: f.walkthrough,
         graph: f.graph,
+        matrix: f.matrix,
         steps: f.steps,
         sections: f.sections,
         hunks: f.hunks,

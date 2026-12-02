@@ -26,6 +26,7 @@ const base: VizConfig = {
   hierarchy: null,
   walkthrough: null,
   graph: null,
+  matrix: null,
   steps: null,
   hunks: null,
   form: null,
@@ -323,6 +324,40 @@ test("a treemap tile picks its row when a column selects, before its link", () =
   fireEvent.click(tiles[0]!);
   expect(picked).toEqual([["file", "a.rs"]]);
   expect(opened).toEqual([]);
+});
+
+test("a matrix draws a coloured cell per filled (row, column), picks its row on a click, and keeps its legend", () => {
+  const picked: [string, unknown][] = [];
+  const r = run(
+    {
+      viz: "matrix",
+      matrix: { row: "r", column: "c", value: "n", label: null },
+      columns: [{ key: "r", label: null, select: "pick" }] as never,
+    },
+    ["r", "c", "n"],
+    [
+      ["app", "db", 0],
+      ["app", "ui", 100],
+      ["db", "ui", 50],
+    ],
+  );
+  const { container } = render(<VizView run={{ ...r, params: { pick: "db" } }} onOpenPage={() => {}} onSetParam={(n, v) => picked.push([n, v])} />);
+  const cells = [...container.querySelectorAll('[data-testid="viz-matrix-cell"]')];
+  expect(cells.map((c) => [c.getAttribute("data-row"), c.getAttribute("data-col")])).toEqual([["app", "db"], ["app", "ui"], ["db", "ui"]]);
+  expect(cells.map((c) => c.querySelector("rect")!.getAttribute("fill"))).toEqual(["var(--chart-seq-1)", "var(--chart-seq-5)", "var(--chart-seq-3)"]);
+  expect(cells.map((c) => c.getAttribute("aria-selected"))).toEqual(["false", "false", "true"]);
+  expect(container.querySelectorAll('[data-testid="viz-legend"] span').length).toBeGreaterThan(0);
+  fireEvent.click(cells[1]!);
+  expect(picked).toEqual([["pick", "app"]]);
+});
+
+test("a matrix with nothing to pick or open is not a control, and says what it left out", () => {
+  const rows = Array.from({ length: 41 }, (_, i) => [`r${i + 1}`, "c", i + 1]);
+  const { container } = render(
+    <VizView run={run({ viz: "matrix", matrix: { row: "r", column: "c", value: "n", label: null } }, ["r", "c", "n"], rows)} onOpenPage={() => {}} />,
+  );
+  expect(container.querySelector('[data-testid="viz-matrix-cell"]')!.getAttribute("role")).toBeNull();
+  expect(container.querySelector('[data-testid="viz-matrix-note"]')!.textContent).toContain("Aggregate in SQL");
 });
 
 const lineRows = [

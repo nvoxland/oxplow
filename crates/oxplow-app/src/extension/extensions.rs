@@ -3792,6 +3792,13 @@ pub(crate) fn shape_problem(cfg: &VizConfig, components: &[String]) -> Option<St
                     .map(|s| format!("`graph.select: {s}` names a param the viz doesn't declare"))
             })
         }
+        Viz::Matrix => {
+            let m = cfg.matrix.clone().unwrap_or_default();
+            need(
+                "matrix",
+                &[("row", &m.row), ("column", &m.column), ("value", &m.value)],
+            )
+        }
         Viz::Walkthrough => {
             let w = cfg.walkthrough.clone().unwrap_or_default();
             need("walkthrough", &[("title", &w.title)]).or_else(|| {
@@ -4536,6 +4543,7 @@ fn check_components(
                 ("hierarchy", l.hierarchy.is_some()),
                 ("walkthrough", l.walkthrough.is_some()),
                 ("graph", l.graph.is_some()),
+                ("matrix", l.matrix.is_some()),
                 ("steps", l.steps.is_some()),
                 ("sections", l.sections.is_some()),
                 ("hunks", l.hunks.is_some()),

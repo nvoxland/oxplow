@@ -70,6 +70,7 @@ const base = {
   hierarchy: null,
   walkthrough: null,
   graph: null,
+  matrix: null,
   steps: null,
   hunks: null,
   code: null,

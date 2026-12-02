@@ -1245,6 +1245,38 @@ fn a_sections_viz_parses_its_role_block() {
     );
 }
 
+/// A `matrix` viz parses its role block; its columns are checked against the
+/// query's, and a missing role is named.
+#[test]
+fn a_matrix_viz_parses_its_role_block() {
+    let p = page(
+        "title: T\nloaders:\n  q: { rows: [{ r: a, c: b, v: 1, l: one }] }\nview:\n  viz: matrix\n  from: q\n  matrix: { row: r, column: c, value: v, label: l }\n",
+    )
+    .expect("loads");
+    let crate::pages::schema::NodeKind::Viz { config, .. } = &p.view.kind else {
+        panic!("a viz")
+    };
+    assert_eq!(config.viz, Viz::Matrix);
+    let m = config.matrix.clone().unwrap();
+    assert_eq!(m.row.as_deref(), Some("r"));
+    assert_eq!(m.label.as_deref(), Some("l"));
+    assert_eq!(
+        config
+            .role_columns()
+            .iter()
+            .map(|(b, k)| format!("{b}:{k}"))
+            .collect::<Vec<_>>(),
+        ["matrix:r", "matrix:c", "matrix:v", "matrix:l"]
+    );
+    let err = refused(
+        "title: T\nloaders:\n  q: { rows: [{ r: a, c: b }] }\nview:\n  viz: matrix\n  from: q\n  matrix: { row: r, column: c }\n",
+    );
+    assert!(
+        err.contains("viz `matrix` needs `matrix: { value: <column> }`"),
+        "{err}"
+    );
+}
+
 /// A column's `format: items` says its value is a list of items; it loads on
 /// a table, a list, a detail and a sections viz, and a made-up format is
 /// refused.

@@ -73,6 +73,13 @@ pub enum Viz {
     /// click focuses its neighbours and, with `graph.select`, sets that
     /// param to the node; an edge that isn't `exact` draws dashed.
     Graph,
+    /// A grid of rows by columns, each cell coloured by its value
+    /// (`matrix.row`, `matrix.column`, `matrix.value`): what touches what,
+    /// at scale. A number is a step of the shared sequential scale, text a
+    /// series colour; a repeated (row, column) adds its numbers. A cell
+    /// click picks its row (a column's `select`) or follows the viz's
+    /// link. At most 40 rows and 40 columns, the largest by total.
+    Matrix,
     /// A guided walk through code: one step at a time (`walkthrough.title`,
     /// its `body` as Markdown), each beside the code its loader's `anchors`
     /// resolved in the reader's stream, marked when it changed since the
@@ -468,6 +475,24 @@ pub struct VizGraph {
     /// A param of the viz a node click sets to the node's id.
     #[serde(default)]
     pub select: Option<String>,
+}
+
+/// `matrix` viz: which columns place and colour each cell.
+#[derive(
+    Debug, Clone, Default, PartialEq, Serialize, Deserialize, specta::Type, schemars::JsonSchema,
+)]
+#[serde(deny_unknown_fields)]
+pub struct VizMatrix {
+    /// The row a cell is in (its label on the left).
+    pub row: Option<String>,
+    /// The column a cell is in (its label on top).
+    pub column: Option<String>,
+    /// What colours the cell: a number (the shared sequential scale) or
+    /// text (a series colour each).
+    pub value: Option<String>,
+    /// The cell's text; the value when absent.
+    #[serde(default)]
+    pub label: Option<String>,
 }
 
 /// `walkthrough` viz: what each step says. The code beside it is its
@@ -2517,6 +2542,7 @@ pub struct VizConfig {
     pub hierarchy: Option<VizHierarchy>,
     pub walkthrough: Option<VizWalkthrough>,
     pub graph: Option<VizGraph>,
+    pub matrix: Option<VizMatrix>,
     pub steps: Option<VizSteps>,
     pub sections: Option<VizSections>,
     pub hunks: Option<VizHunks>,
@@ -2674,6 +2700,14 @@ impl VizConfig {
                 .into_iter()
                 .flatten()
                 .map(|k| ("graph", k)),
+            );
+        }
+        if let Some(m) = &self.matrix {
+            out.extend(
+                [&m.row, &m.column, &m.value, &m.label]
+                    .into_iter()
+                    .flatten()
+                    .map(|k| ("matrix", k)),
             );
         }
         if let Some(w) = &self.walkthrough {

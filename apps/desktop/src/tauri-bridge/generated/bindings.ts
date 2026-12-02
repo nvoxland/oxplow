@@ -2556,6 +2556,11 @@ export type FileKindDecl = {
 	id: string,
 	kind: string,
 	globs: string[],
+	/**
+	 *  A file name each glob needs beside what it names (`Cargo.toml` for
+	 *  `**\/target/**`); `build-output` only. `None`: the glob alone decides.
+	 */
+	beside: string | null,
 	label: string | null,
 };
 
@@ -4229,6 +4234,8 @@ export type PageColumn = {
 	 *  A param of the viz that clicking a row sets to this column's
 	 *  value, re-running what reads it (a document's other sections):
 	 *  master and detail. The row whose value it holds is drawn selected.
+	 *  A param the page declares `role: view` (a walkthrough's `step`) keeps
+	 *  that role: its mark clicks set it without making it a selection.
 	 */
 	select?: string | null,
 	/**
@@ -4319,7 +4326,7 @@ export type PageParam = {
 	 *  `?`; `filter` narrows how it shows it, in the URI's `#` view. A
 	 *  `selection` follows from the columns and is never written: a param
 	 *  a column of the viz (or of a part of the page) selects, in the
-	 *  view too. A loaded viz always says.
+	 *  view too, unless the page declares it `view` (that stays). A loaded viz always says.
 	 */
 	role?: ParamRole | null,
 	/**
@@ -5632,6 +5639,15 @@ export type Viz =
  */
 "graph" |
 /**
+ *  A grid of rows by columns, each cell coloured by its value
+ *  (`matrix.row`, `matrix.column`, `matrix.value`): what touches what,
+ *  at scale. A number is a step of the shared sequential scale, text a
+ *  series colour; a repeated (row, column) adds its numbers. A cell
+ *  click picks its row (a column's `select`) or follows the viz's
+ *  link. At most 40 rows and 40 columns, the largest by total.
+ */
+"matrix" |
+/**
  *  A guided walk through code: one step at a time (`walkthrough.title`,
  *  its `body` as Markdown), each beside the code its loader's `anchors`
  *  resolved in the reader's stream, marked when it changed since the
@@ -5793,6 +5809,7 @@ export type VizConfig = {
 	hierarchy: VizHierarchy | null,
 	walkthrough: VizWalkthrough | null,
 	graph: VizGraph | null,
+	matrix: VizMatrix | null,
 	steps: VizSteps | null,
 	sections: VizSections | null,
 	hunks: VizHunks | null,
@@ -6009,6 +6026,21 @@ export type VizHunks = {
 export type VizMarkdown = {
 	text?: string | null,
 	base?: string | null,
+};
+
+/**  `matrix` viz: which columns place and colour each cell. */
+export type VizMatrix = {
+	/**  The row a cell is in (its label on the left). */
+	row: string | null,
+	/**  The column a cell is in (its label on top). */
+	column: string | null,
+	/**
+	 *  What colours the cell: a number (the shared sequential scale) or
+	 *  text (a series colour each).
+	 */
+	value: string | null,
+	/**  The cell's text; the value when absent. */
+	label?: string | null,
 };
 
 /**

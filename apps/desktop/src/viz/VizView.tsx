@@ -22,6 +22,7 @@ import { SpansViz } from "./SpansViz.js";
 import { HierarchyViz, type LeafAct } from "./HierarchyViz.js";
 import { WalkthroughViz } from "./WalkthroughViz.js";
 import { GraphViz } from "./GraphViz.js";
+import { MatrixViz } from "./MatrixViz.js";
 import type { ChartMarks } from "../components/charts/chartMarks.js";
 import { rangeValue, resolveRange } from "../kit/rangePresets.js";
 import { Sparkline } from "../components/Sparkline.js";
@@ -1419,6 +1420,8 @@ function Viz({
       return <Approvals thread={paramText(run.params.thread)} setting={paramText(run.params.setting)} />;
     case "hunks":
       return <HunksViz rows={hunkRows(viz, result)} streamId={streamId} rowMenu={rowMenu} />;
+    case "matrix":
+      return <MatrixViz run={{ ...run, result }} leaf={leafAct(run, onSetParam, onOpenPage, nav)} />;
     case "graph":
       return <GraphViz run={{ ...run, result }} onSetParam={onSetParam} />;
     case "walkthrough":

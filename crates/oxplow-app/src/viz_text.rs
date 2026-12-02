@@ -316,6 +316,7 @@ pub fn render(run: &VizRun, resolved: &Resolved) -> String {
         Viz::Treemap | Viz::Flame => hierarchy(run),
         Viz::Walkthrough => walkthrough(run),
         Viz::Graph => graph(run),
+        Viz::Matrix => matrix(run),
         Viz::Tree => tree(run),
         Viz::Timeline => timeline(run),
         Viz::Spans => spans(run),
@@ -1535,6 +1536,121 @@ fn graph(run: &VizRun) -> String {
     )
 }
 
+/// A matrix: one line per row, its filled cells in column order. The same
+/// aggregation and limit as the view (`matrix.ts`): a repeated cell adds up,
+/// at most [`MATRIX_LIMIT`] rows and columns with the largest totals stay,
+/// and what was left out is said.
+fn matrix(run: &VizRun) -> String {
+    let m = run.config.matrix.clone().unwrap_or_default();
+    let (Some(row), Some(col), Some(value)) = (
+        column(run, m.row.as_ref()),
+        column(run, m.column.as_ref()),
+        column(run, m.value.as_ref()),
+    ) else {
+        return table(run);
+    };
+    let label = column(run, m.label.as_ref());
+    let text = |r: &[SqlCell], at: usize| Some(cell(r.get(at)?)).filter(|v| !v.is_empty());
+    // Each key's place in the order first seen, one sequence for both axes.
+    let mut seen: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+    let mut seen_at = |k: &str| {
+        let n = seen.len();
+        *seen.entry(k.to_string()).or_insert(n)
+    };
+    // (row, column) -> (sum of numbers, text, label)
+    let mut cells: MatrixCells = std::collections::HashMap::new();
+    let mut rows: Vec<String> = Vec::new();
+    let mut cols: Vec<String> = Vec::new();
+    for r in &run.result.rows {
+        let (Some(rk), Some(ck)) = (text(r, row), text(r, col)) else {
+            continue;
+        };
+        seen_at(&rk);
+        seen_at(&ck);
+        if !rows.contains(&rk) {
+            rows.push(rk.clone());
+        }
+        if !cols.contains(&ck) {
+            cols.push(ck.clone());
+        }
+        let v = r.get(value).cloned().unwrap_or(SqlCell::Null(()));
+        let entry = cells.entry((rk, ck)).or_insert((None, String::new(), None));
+        match number(&v) {
+            Some(n) if !matches!(v, SqlCell::Null(())) => {
+                entry.0 = Some(entry.0.unwrap_or(0.0) + n)
+            }
+            _ => entry.1 = cell(&v),
+        }
+        if let Some(l) = label.and_then(|i| text(r, i)) {
+            entry.2 = Some(l);
+        }
+    }
+    let weight = |c: &(Option<f64>, String, Option<String>)| c.0.unwrap_or(1.0);
+    let totals = |keys: &[String], of: &dyn Fn(&str, &str) -> Option<f64>, others: &[String]| {
+        keys.iter()
+            .map(|k| others.iter().filter_map(|o| of(k, o)).sum::<f64>())
+            .collect::<Vec<f64>>()
+    };
+    let by_row = |r: &str, c: &str| cells.get(&(r.to_string(), c.to_string())).map(weight);
+    let by_col = |c: &str, r: &str| cells.get(&(r.to_string(), c.to_string())).map(weight);
+    let row_totals = totals(&rows, &by_row, &cols);
+    let col_totals = totals(&cols, &by_col, &rows);
+    let keep = |keys: Vec<String>, totals: Vec<f64>| {
+        let mut idx: Vec<usize> = (0..keys.len()).collect();
+        // Largest first; a tie keeps the one seen first.
+        idx.sort_by(|a, b| totals[*b].total_cmp(&totals[*a]).then(a.cmp(b)));
+        let left = idx.len().saturating_sub(MATRIX_LIMIT);
+        idx.truncate(MATRIX_LIMIT);
+        let mut kept: Vec<String> = idx.into_iter().map(|i| keys[i].clone()).collect();
+        kept.sort_by_key(|k| seen[k]);
+        (kept, left)
+    };
+    let (rows, left_rows) = keep(rows, row_totals);
+    let (cols, left_cols) = keep(cols, col_totals);
+    let lines: Vec<String> = rows
+        .iter()
+        .map(|r| {
+            let filled: Vec<String> = cols
+                .iter()
+                .filter_map(|c| {
+                    let (n, t, l) = cells.get(&(r.clone(), c.clone()))?;
+                    let shown = l
+                        .clone()
+                        .unwrap_or_else(|| n.map(fmt_number).unwrap_or_else(|| t.clone()));
+                    Some(format!("{c}: {shown}"))
+                })
+                .collect();
+            format!("- **{r}** → {}", filled.join(", "))
+        })
+        .collect();
+    let plural = |n: usize, word: &str| format!("{n} {word}{}", if n == 1 { "" } else { "s" });
+    let mut out = format!(
+        "{}\n\n{} × {}.",
+        capped_lines(lines),
+        plural(rows.len(), "row"),
+        plural(cols.len(), "column")
+    );
+    let left: Vec<String> = [(left_rows, "row"), (left_cols, "column")]
+        .into_iter()
+        .filter(|(n, _)| *n > 0)
+        .map(|(n, w)| plural(n, w))
+        .collect();
+    if !left.is_empty() {
+        out.push_str(&format!(
+            "\nLeft out (the {MATRIX_LIMIT} rows and {MATRIX_LIMIT} columns with the largest totals are drawn): {}. Aggregate in SQL (GROUP BY) to fit.",
+            left.join(" and ")
+        ));
+    }
+    out
+}
+
+/// A matrix's cells by (row, column): the numbers added up, the text, the label.
+type MatrixCells =
+    std::collections::HashMap<(String, String), (Option<f64>, String, Option<String>)>;
+
+/// The most rows, and the most columns, a matrix draws.
+const MATRIX_LIMIT: usize = 40;
+
 /// A walkthrough: each step in order, its title, where its anchor is now
 /// and whether that changed since the step was written, then its text.
 fn walkthrough(run: &VizRun) -> String {
@@ -1972,6 +2088,7 @@ mod tests {
                 hierarchy: None,
                 walkthrough: None,
                 graph: None,
+                matrix: None,
                 steps: None,
                 sections: None,
                 hunks: None,
@@ -2123,6 +2240,85 @@ mod tests {
         assert_eq!(
             render(&r, &Resolved::default()),
             "- **app** → db (3 uses), domain\n- **db** → domain (approximate)\n\n3 nodes, 3 edges."
+        );
+    }
+
+    fn matrix_run(rows: Vec<Vec<SqlCell>>, label: bool) -> VizRun {
+        let mut r = run(Viz::Matrix, None, &["r", "c", "v", "l"], rows);
+        r.config.matrix = Some(crate::pages::spec::VizMatrix {
+            row: Some("r".into()),
+            column: Some("c".into()),
+            value: Some("v".into()),
+            label: label.then(|| "l".into()),
+        });
+        r
+    }
+
+    /// A matrix reads as one line per row: its filled cells in column
+    /// order. A repeated (row, column) adds up; a key that is a row and a
+    /// column keeps one position on both axes.
+    #[test]
+    fn a_matrix_reads_as_each_rows_cells() {
+        let r = matrix_run(
+            vec![
+                vec![t("app"), t("db"), SqlCell::Int(3), SqlCell::Null(())],
+                vec![t("app"), t("domain"), SqlCell::Int(1), SqlCell::Null(())],
+                vec![t("db"), t("domain"), SqlCell::Int(2), SqlCell::Null(())],
+                vec![t("app"), t("db"), SqlCell::Int(4), SqlCell::Null(())],
+            ],
+            false,
+        );
+        assert_eq!(
+            render(&r, &Resolved::default()),
+            "- **app** → db: 7, domain: 1\n- **db** → domain: 2\n\n2 rows × 2 columns."
+        );
+    }
+
+    /// A text value reads as itself; a label replaces the value.
+    #[test]
+    fn a_matrix_cell_reads_as_its_label_or_its_text() {
+        let text = matrix_run(
+            vec![vec![t("t1"), t("run1"), t("pass"), SqlCell::Null(())]],
+            false,
+        );
+        assert_eq!(
+            render(&text, &Resolved::default()),
+            "- **t1** → run1: pass\n\n1 row × 1 column."
+        );
+        let labelled = matrix_run(
+            vec![vec![t("a"), t("b"), SqlCell::Int(7), t("7 calls")]],
+            true,
+        );
+        assert_eq!(
+            render(&labelled, &Resolved::default()),
+            "- **a** → b: 7 calls\n\n1 row × 1 column."
+        );
+    }
+
+    /// Past 40 rows or 40 columns the ones with the largest totals stay,
+    /// in first-seen order, and the text says what was left out and tells
+    /// the author to aggregate in SQL.
+    #[test]
+    fn a_matrix_keeps_its_largest_rows_and_columns_and_says_what_it_left_out() {
+        let rows = (1..=41)
+            .map(|i| {
+                vec![
+                    t(&format!("r{i}")),
+                    t("c"),
+                    SqlCell::Int(i),
+                    SqlCell::Null(()),
+                ]
+            })
+            .collect();
+        let out = render(&matrix_run(rows, false), &Resolved::default());
+        assert!(out.contains("- **r2** → c: 2"), "{out}");
+        assert!(!out.contains("**r1**"), "{out}");
+        assert!(out.contains("- **r41** → c: 41"), "{out}");
+        assert!(
+            out.ends_with(
+                "40 rows × 1 column.\nLeft out (the 40 rows and 40 columns with the largest totals are drawn): 1 row. Aggregate in SQL (GROUP BY) to fit."
+            ),
+            "{out}"
         );
     }
 
