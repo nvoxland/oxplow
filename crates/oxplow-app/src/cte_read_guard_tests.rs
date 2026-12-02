@@ -49,6 +49,11 @@ const KEPT: &[(&str, &str, &str)] = &[
         "a harness's saved conversations beside the thread's sessions, both small and read whole",
     ),
     (
+        "extensions/oxplow-foundation/pages/session-transcript.yaml#session_transcript",
+        "s×2",
+        "one session's row, filtered inside the CTE; its turns are selected by it and its columns joined to each",
+    ),
+    (
         "extensions/oxplow-foundation/pages/streams.yaml#streams",
         "apart×3",
         "a branch's divergence from the base, filtered inside the CTE: a row per stream",

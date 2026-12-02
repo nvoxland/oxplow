@@ -1630,3 +1630,56 @@ fn a_later_loader_read_as_a_table_is_still_refused() {
         assert!(why.contains("declared after it"), "{sql}: {why}");
     }
 }
+
+fn first_reading(sql: &str) -> String {
+    format!(
+        "title: T\nloaders:\n  first:\n    sql: \"{sql}\"\n  rules:\n    sql: \"SELECT 1 AS n\"\nview: {{ viz: table, from: rules }}\n"
+    )
+}
+
+/// Every form that puts a table in a table position is a read of it: a
+/// comma list after a subquery or a join condition, `IN <table>`, a
+/// parenthesised name.
+#[test]
+fn every_table_position_of_a_later_loader_is_a_read() {
+    for sql in [
+        "SELECT * FROM v_a a, (SELECT 1 AS n) x, rules",
+        "SELECT * FROM v_a a JOIN v_b b ON a.x = b.x, rules",
+        "SELECT * FROM v_a WHERE id IN rules",
+        "SELECT * FROM v_a WHERE id NOT IN rules",
+        "SELECT * FROM (rules)",
+        "SELECT * FROM v_a WHERE EXISTS (SELECT 1 FROM v_b, rules)",
+    ] {
+        let why = refused(&first_reading(sql));
+        assert!(why.contains("declared after it"), "{sql}: {why}");
+    }
+}
+
+/// A column, a call's argument or an alias list is no table position, even
+/// when named like a later loader.
+#[test]
+fn a_name_outside_a_table_position_is_no_read_of_a_later_loader() {
+    for sql in [
+        "SELECT (SELECT max(n) FROM v_b) AS m, rules FROM v_a",
+        "SELECT * FROM v_a AS t(x, rules)",
+        "SELECT * FROM v_a, json_each(:x, rules)",
+        "SELECT * FROM v_a WHERE x IS DISTINCT FROM rules",
+        "SELECT * FROM v_a WHERE x IS NOT DISTINCT FROM rules",
+        "SELECT * FROM v_a WHERE x IN (1, rules)",
+        "SELECT * FROM v_a JOIN v_b ON v_a.x = v_b.x WHERE rules > 1",
+    ] {
+        let p = page(&first_reading(sql)).unwrap_or_else(|e| panic!("{sql}: {e}"));
+        assert!(p.loaders[0].reads_loaders.is_empty(), "{sql}");
+    }
+}
+
+/// An earlier loader read in those positions is recorded as read, so its
+/// rows reach this loader and a change to it reruns this one.
+#[test]
+fn an_earlier_loader_in_a_later_table_position_is_recorded_as_read() {
+    let p = page(
+        "title: T\nloaders:\n  rules:\n    sql: \"SELECT 1 AS n\"\n  q:\n    sql: \"SELECT * FROM v_a a JOIN v_b b ON a.x = b.x, rules\"\nview: { viz: table, from: q }\n",
+    )
+    .expect("loads");
+    assert_eq!(p.loaders[1].reads_loaders, vec!["rules".to_string()]);
+}

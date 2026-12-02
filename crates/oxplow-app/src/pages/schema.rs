@@ -1399,64 +1399,18 @@ fn loader_name_problem(name: &str) -> Option<String> {
     None
 }
 
-/// The names `sql` reads as tables: a name in table position, after `FROM`
-/// or `JOIN` or after a comma of a `FROM` list. A column, an alias or a
-/// function name is no table, so no read of a loader.
+/// The names `sql` reads as tables, lowercased: the one table-position
+/// scanner (`oxplow_db::sql_tokens::table_reads`), less the statement's own
+/// CTE names, which are no loader.
 fn sql_names(sql: &str) -> Result<Vec<String>, String> {
-    use oxplow_db::sql_tokens::{significant, tokenize, TokenKind};
-    let tokens = tokenize(sql).map_err(|e| e.to_string())?;
-    let sig: Vec<_> = significant(&tokens).collect();
-    let mut out = Vec::new();
-    // In a FROM list (until another clause starts), and about to name a table.
-    let (mut in_from, mut expect) = (false, false);
-    for (i, t) in sig.iter().enumerate() {
-        let name = match t.kind {
-            TokenKind::Word => t.text,
-            TokenKind::QuotedIdent => &t.text[1..t.text.len() - 1],
-            TokenKind::Punct if t.is_punct(',') => {
-                expect = in_from;
-                continue;
-            }
-            _ => {
-                expect = false;
-                continue;
-            }
-        };
-        let keyword = t.kind == TokenKind::Word;
-        if keyword && (t.is_word("from") || t.is_word("join")) {
-            (in_from, expect) = (true, true);
-            continue;
-        }
-        if keyword
-            && [
-                "select",
-                "where",
-                "group",
-                "order",
-                "having",
-                "limit",
-                "union",
-                "intersect",
-                "except",
-                "on",
-                "using",
-                "window",
-            ]
-            .iter()
-            .any(|k| t.is_word(k))
-        {
-            (in_from, expect) = (false, false);
-            continue;
-        }
-        let qualified = i > 0 && sig[i - 1].is_punct('.');
-        let call = sig.get(i + 1).is_some_and(|n| n.is_punct('('));
-        if expect && !qualified && !call {
-            out.push(name.to_ascii_lowercase());
-        }
-        // `LEFT`, `INNER`, `OUTER`, `NATURAL`, `CROSS` come before `JOIN`.
-        expect = false;
-    }
-    Ok(out)
+    use oxplow_db::sql_tokens::{cte_names, table_reads};
+    let ctes = cte_names(sql).map_err(|e| e.to_string())?;
+    Ok(table_reads(sql)
+        .map_err(|e| e.to_string())?
+        .into_iter()
+        .map(|n| n.to_ascii_lowercase())
+        .filter(|n| !ctes.contains(n))
+        .collect())
 }
 
 /// The `:param` names `sql` binds, by the one SQL tokenizer.
@@ -1492,17 +1446,7 @@ fn content_decl(loader: Loader) -> LoaderDecl {
 
 /// Whether `sql` reads `content` as a table (`FROM content`, `JOIN content`).
 fn reads_content_table(sql: &str) -> bool {
-    use oxplow_db::sql_tokens::{significant, tokenize, TokenKind};
-    let Ok(tokens) = tokenize(sql) else {
-        return false;
-    };
-    let sig: Vec<_> = significant(&tokens).collect();
-    sig.windows(2).any(|w| {
-        w[0].kind == TokenKind::Word
-            && (w[0].text.eq_ignore_ascii_case("from") || w[0].text.eq_ignore_ascii_case("join"))
-            && w[1].kind == TokenKind::Word
-            && w[1].text.eq_ignore_ascii_case(CONTENT)
-    })
+    sql_names(sql).is_ok_and(|names| names.iter().any(|n| n == CONTENT))
 }
 
 const STANDALONE_CONTENT: &str =

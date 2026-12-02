@@ -3263,6 +3263,16 @@ pub(crate) fn qualify_page_refs(page: &mut crate::pages::schema::Page) {
     });
 }
 
+/// The diagnostic codes that drop a page file from `page_files`. A draft
+/// run of a dropped page answers with its diagnostic, never with the
+/// deployed copy of the same page (`PageRunner::draft`).
+pub(crate) const PAGE_DROP_CODES: [&str; 4] = [
+    "page.invalid",
+    "page.invalid_icon",
+    "page.invalid_ref",
+    "page.slug_in_two_folders",
+];
+
 /// Resolve every icon `page` names (`pages::refs::for_each_icon`): an
 /// `assets/<name>.svg` becomes the extension's svg as a data URI. The first
 /// that can't be drawn (a name oxplow doesn't draw, a missing svg) is why

@@ -707,6 +707,148 @@ pub fn equality_filters(
     Ok(found)
 }
 
+/// The names `sql` reads as tables, unquoted, in order: a name in table
+/// position. That is the name after `FROM` or `JOIN`, after a comma of a
+/// `FROM` list (a join condition or a subquery in the list does not end
+/// it), after `IN` (`x IN name`) and inside `FROM (name)`. A column, an
+/// alias, a function's argument, a column-alias list and `IS [NOT]
+/// DISTINCT FROM` are no table position; nor is a qualified column
+/// (`f.x`) or a call (`json_each(…)`). One mechanism: `cte_reads` and the
+/// page loaders' read lists use it too.
+pub fn table_reads(sql: &str) -> Result<Vec<String>, DomainError> {
+    let tokens = tokenize(sql)?;
+    let sig: Vec<&Token<'_>> = significant(&tokens).collect();
+    Ok(table_read_positions(&sig)
+        .into_iter()
+        .map(|i| ident_text(sig[i]).unwrap_or_default())
+        .collect())
+}
+
+fn ident_text(t: &Token<'_>) -> Option<String> {
+    match t.kind {
+        TokenKind::Word => Some(t.text.to_string()),
+        TokenKind::QuotedIdent => Some(t.text[1..t.text.len() - 1].replace("\"\"", "\"")),
+        _ => None,
+    }
+}
+
+/// The indexes in `sig` of the names in table position (`table_reads`).
+fn table_read_positions(sig: &[&Token<'_>]) -> Vec<usize> {
+    #[derive(Clone, Copy, PartialEq)]
+    enum Expect {
+        No,
+        /// A table name (after `FROM`, `JOIN`, or a comma of the list).
+        Table,
+        /// The name after `IN`, or the `(` of an `IN` list.
+        AfterIn,
+    }
+    // One frame per parenthesis depth: whether it is in a `FROM` list, and
+    // what comes next.
+    #[derive(Clone, Copy)]
+    struct Frame {
+        in_from: bool,
+        expect: Expect,
+    }
+    let fresh = Frame {
+        in_from: false,
+        expect: Expect::No,
+    };
+    let mut stack = vec![fresh];
+    let mut out = Vec::new();
+    for (i, t) in sig.iter().enumerate() {
+        let top = stack.len() - 1;
+        if t.is_punct('(') {
+            let child = match stack[top].expect {
+                // `FROM (name)`, `FROM (SELECT …)`, `FROM (a JOIN b)`.
+                Expect::Table => Frame {
+                    in_from: true,
+                    expect: Expect::Table,
+                },
+                _ => fresh,
+            };
+            stack[top].expect = Expect::No;
+            stack.push(child);
+            continue;
+        }
+        if t.is_punct(')') {
+            if stack.len() > 1 {
+                stack.pop();
+            }
+            let top = stack.len() - 1;
+            stack[top].expect = Expect::No;
+            continue;
+        }
+        let f = &mut stack[top];
+        if t.is_punct(',') {
+            f.expect = if f.in_from { Expect::Table } else { Expect::No };
+            continue;
+        }
+        if ident_text(t).is_none() {
+            f.expect = Expect::No;
+            continue;
+        }
+        if t.kind == TokenKind::Word {
+            if t.is_word("from") {
+                // `IS [NOT] DISTINCT FROM` compares; it names no table.
+                if i > 0 && sig[i - 1].is_word("distinct") {
+                    f.expect = Expect::No;
+                } else {
+                    *f = Frame {
+                        in_from: true,
+                        expect: Expect::Table,
+                    };
+                }
+                continue;
+            }
+            if t.is_word("join") {
+                *f = Frame {
+                    in_from: true,
+                    expect: Expect::Table,
+                };
+                continue;
+            }
+            if t.is_word("in") {
+                f.expect = Expect::AfterIn;
+                continue;
+            }
+            // A join condition ends the name, not the list.
+            if t.is_word("on") || t.is_word("using") {
+                f.expect = Expect::No;
+                continue;
+            }
+            if [
+                "select",
+                "values",
+                "with",
+                "where",
+                "group",
+                "order",
+                "having",
+                "limit",
+                "union",
+                "intersect",
+                "except",
+                "window",
+            ]
+            .iter()
+            .any(|k| t.is_word(k))
+            {
+                *f = fresh;
+                continue;
+            }
+        }
+        let qualified = i > 0 && sig[i - 1].is_punct('.');
+        let call = sig.get(i + 1).is_some_and(|n| n.is_punct('('));
+        if f.expect != Expect::No && !qualified && !call {
+            out.push(i);
+        }
+        // `LEFT`, `INNER`, `OUTER`, `NATURAL`, `CROSS` come before `JOIN`;
+        // an alias follows a name.
+        f.expect = Expect::No;
+    }
+    out
+}
+
 /// The names of the common table expressions `sql` defines, at any depth
 /// (`WITH a AS (…)`, `b(x) AS MATERIALIZED (…)`), lowercased and unquoted.
 /// SQLite names a CTE — not the view around it — as the accessor of the
@@ -796,12 +938,13 @@ pub fn cte_reads(sql: &str) -> Result<Vec<(String, usize)>, DomainError> {
             defined.push((name, j, closing(&sig, j)));
         }
     }
+    let positions = table_read_positions(&sig);
     let mut reads: Vec<(String, usize)> = Vec::new();
     for (name, start, end) in &defined {
-        let count = (1..sig.len())
-            .filter(|&i| sig[i - 1].is_word("FROM") || sig[i - 1].is_word("JOIN"))
-            .filter(|&i| !(*start..=*end).contains(&i))
-            .filter(|&i| ident(sig[i]).is_some_and(|n| n.eq_ignore_ascii_case(name)))
+        let count = positions
+            .iter()
+            .filter(|&&i| !(*start..=*end).contains(&i))
+            .filter(|&&i| ident(sig[i]).is_some_and(|n| n.eq_ignore_ascii_case(name)))
             .count();
         if count > 1 && !reads.iter().any(|(n, _)| n.eq_ignore_ascii_case(name)) {
             reads.push((name.clone(), count));

@@ -177,7 +177,8 @@ pub struct Draft {
     pub extension: String,
     pub checkout: std::path::PathBuf,
     pub pages: Vec<Page>,
-    /// Page files of the draft that didn't parse: (page id, the file's
+    /// Page files of the draft that were dropped (didn't parse, a bad icon
+    /// or reference, a slug in two folders): (page id, the file's
     /// diagnostic rendered). A run of one answers with it, not "no page".
     pub broken: Vec<(String, String)>,
 }
@@ -239,10 +240,13 @@ impl<'a> PageRunner<'a> {
         let broken = loaded
             .errors
             .iter()
-            .filter(|d| d.code == "page.invalid")
+            .filter(|d| crate::extension::extensions::PAGE_DROP_CODES.contains(&d.code.as_str()))
             .filter_map(|d| {
                 let file = d.file.as_deref()?;
-                let slug = file.rsplit('/').next()?.strip_suffix(".yaml")?;
+                let name = file.rsplit('/').next()?;
+                let slug = name
+                    .strip_suffix(".yaml")
+                    .or_else(|| name.strip_suffix(".yml"))?;
                 Some((format!("{}/{slug}", loaded.namespace), d.render(&root)))
             })
             .collect();

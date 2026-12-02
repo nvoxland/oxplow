@@ -2108,6 +2108,79 @@ mod draft_tests {
         assert!(err.contains("pages/broken.yaml"), "{err}");
         assert!(err.contains("keywords"), "{err}");
     }
+
+    /// Runs the draft page `acme_co/<slug>` of a worktree holding `files`
+    /// and returns the error it answers with.
+    async fn draft_run_error(files: &[(&str, &str)], slug: &str) -> String {
+        let (_dir, svc) = fixture().await;
+        let wt = tempfile::tempdir().unwrap();
+        write(
+            wt.path(),
+            ".oxplow/extensions/acme-co/extension.yaml",
+            "manifest: 2\nname: acme-co\nintent:\n  purpose: test\n",
+        );
+        for (file, text) in files {
+            write(
+                wt.path(),
+                &format!(".oxplow/extensions/acme-co/{file}"),
+                text,
+            );
+        }
+        let mut other = svc.stream_store.list().await.unwrap().pop().unwrap();
+        other.id = StreamId::placeholder();
+        other.title = "other".into();
+        other.branch = "broken".into();
+        other.kind = StreamKind::Worktree;
+        other.worktree_path = wt.path().to_string_lossy().into_owned();
+        let stream = svc.stream_store.upsert(&other).await.unwrap();
+        let thread = crate::test_fixtures::new_thread(&svc, stream, "t").await;
+        let agent = Actor::Agent {
+            session_id: None,
+            thread_id: Some(thread.id),
+            stream_id: Some(stream),
+        };
+        svc.commands
+            .run(
+                &agent,
+                "oxplow.page.run",
+                json!({ "page": format!("acme_co/{slug}"), "draft": true, "format": "json" }),
+                false,
+            )
+            .await
+            .unwrap_err()
+            .to_string()
+    }
+
+    const OK_PAGE: &str =
+        "title: P\nloaders:\n  big: { sql: \"SELECT 1 AS n\" }\nview: { viz: table, from: big }\n";
+
+    /// A draft page dropped for its icon answers with the icon's problem,
+    /// not "no page" and not the deployed copy.
+    #[tokio::test]
+    async fn a_draft_page_dropped_for_its_icon_reports_the_icon_problem() {
+        let err = draft_run_error(
+            &[(
+                "pages/iconic.yaml",
+                "title: P\nicon: assets/missing.svg\nloaders:\n  big: { sql: \"SELECT 1 AS n\" }\nview: { viz: table, from: big }\n",
+            )],
+            "iconic",
+        )
+        .await;
+        assert!(!err.contains("no page"), "{err}");
+        assert!(err.contains("missing.svg"), "{err}");
+    }
+
+    /// A slug in two folders is dropped, and a run of it says so.
+    #[tokio::test]
+    async fn a_draft_page_whose_slug_is_in_two_folders_reports_it() {
+        let err = draft_run_error(
+            &[("pages/twin.yaml", OK_PAGE), ("parts/twin.yaml", OK_PAGE)],
+            "twin",
+        )
+        .await;
+        assert!(!err.contains("no page"), "{err}");
+        assert!(err.contains("in one folder"), "{err}");
+    }
 }
 
 #[cfg(test)]
