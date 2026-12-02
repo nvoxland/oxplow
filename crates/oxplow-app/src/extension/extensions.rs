@@ -750,6 +750,51 @@ pub fn namespace_in(dir: &Path, name: &str) -> String {
         .unwrap_or_else(|| oxplow_domain::contribution::extension_namespace(name))
 }
 
+/// The message for a page id nothing declares. `extensions` are (name,
+/// namespace) pairs. When the id's first part is the name of one and not its namespace (`oxplow-custom/x` for
+/// namespace `oxplow_custom`), it says the id probably meant. The wrong form
+/// is never accepted as an alias.
+pub fn no_page_message<'n>(
+    id: &str,
+    extensions: impl IntoIterator<Item = (&'n str, &'n str)>,
+) -> String {
+    let base = format!("no page `{id}`");
+    let Some((first, slug)) = id.split_once('/') else {
+        return format!("{base} (ids are `<namespace>/<slug>`; see `oxplow.page.find`, `v_page`)");
+    };
+    let meant = extensions
+        .into_iter()
+        .find(|(name, ns)| *name == first && *ns != first)
+        .map(|(_, ns)| ns);
+    if let Some(ns) = meant {
+        format!(
+            "{base}: ids use the extension's namespace (its name, dashes as underscores), `{ns}/{slug}`"
+        )
+    } else {
+        format!(
+            "{base} (ids are `<namespace>/<slug>`, the namespace being the extension's name with dashes as underscores; see `oxplow.page.find`, `v_page`)"
+        )
+    }
+}
+
+/// The (name, namespace) of each extension source in `checkout`.
+pub fn source_names(project: &Path, checkout: &Path) -> Vec<(String, String)> {
+    let settings = oxplow_config::extension_settings(project);
+    let listed = std::fs::read_dir(checkout.join(EXTENSIONS_DIR))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| e.file_name().into_string().ok());
+    let names: BTreeSet<String> = settings.sources.keys().cloned().chain(listed).collect();
+    names
+        .into_iter()
+        .map(|name| {
+            let ns = namespace_in(&settings.source(checkout, &name), &name);
+            (name, ns)
+        })
+        .collect()
+}
+
 /// The extension in `checkout` (its sources, where the project's settings
 /// put them) that declares page file `<namespace>/<slug>`: whose draft a
 /// draft run of that page reads.
@@ -5180,6 +5225,18 @@ pub fn scaffold_manifest(m: &ManifestScaffold<'_>) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_missing_page_named_by_extension_name_says_the_namespace() {
+        let exts = [("oxplow-custom", "oxplow_custom"), ("review", "review")];
+        let msg = no_page_message("oxplow-custom/x", exts);
+        assert!(msg.contains("`oxplow_custom/x`"), "{msg}");
+        assert!(msg.contains("namespace"), "{msg}");
+        let plain = no_page_message("review/x", exts);
+        assert!(!plain.contains("probably"), "{plain}");
+        assert!(plain.contains("no page `review/x`"), "{plain}");
+        assert!(no_page_message("nope", exts).contains("no page `nope`"));
+    }
+
     /// A `lanes` column's `parents`, a column's `badges` and a `reveal`
     /// column must be in the loader's result, as any column a viz names.
     #[test]

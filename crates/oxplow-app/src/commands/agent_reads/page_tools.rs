@@ -32,7 +32,7 @@ pub const JSON_ROWS: usize = 200;
 #[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct RunPageInput {
-    /// The page: `<extension>/<slug>` (see `oxplow.page.find`, `v_page`).
+    /// The page: `<namespace>/<slug>` (see `oxplow.page.find`, `v_page`).
     #[serde(default)]
     pub page: Option<String>,
     /// Or an inline page of your own, as YAML: `title`, `loaders:` (sql /
@@ -118,7 +118,7 @@ where
 #[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct RunPageActionInput {
-    /// The page: `<extension>/<slug>`.
+    /// The page: `<namespace>/<slug>`.
     pub page: String,
     /// The action's id: a whole-page action (in the page's `actions`), or
     /// a node's (with `node`).
@@ -428,9 +428,7 @@ fn page_error(page: &str, e: DomainError) -> CommandError {
     match e {
         DomainError::NotFound => invalid(
             "/page",
-            format!(
-                "no page `{page}` (ids are `<extension>/<slug>`; see `oxplow.page.find`, `v_page`)"
-            ),
+            crate::extension::extensions::no_page_message(page, []),
         ),
         DomainError::Invalid(message) => CommandError::Invalid {
             field: None,
@@ -480,7 +478,7 @@ fn loaders_json(run: &PageRun, only: Option<&str>) -> Value {
 #[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ShowPageInput {
-    /// A page to show: `<extension>/<slug>` (see `oxplow.page.find`).
+    /// A page to show: `<namespace>/<slug>` (see `oxplow.page.find`).
     #[serde(default)]
     pub page: Option<String>,
     /// Its param values by name (as for `oxplow.page.run`).
@@ -705,7 +703,15 @@ fn run_op(services: ServicesSlot) -> Op {
                     .ok_or_else(|| {
                         invalid(
                             "/page",
-                            format!("no extension in {} declares `{page}`", checkout.display()),
+                            crate::extension::extensions::no_page_message(
+                                page,
+                                crate::extension::extensions::source_names(
+                                    &svc.layout.project_dir,
+                                    &checkout,
+                                )
+                                .iter()
+                                .map(|(n, ns)| (n.as_str(), ns.as_str())),
+                            ) + &format!(" (no extension in {} declares it)", checkout.display()),
                         )
                     })?;
                     let runner = PageRunner::draft(&svc, &checkout, &extension)
@@ -2006,6 +2012,56 @@ mod draft_tests {
         );
         let live = run(json!({ "page": "acme/numbers", "format": "json" })).await;
         assert_eq!(live["title"], json!("Numbers"), "{live}");
+    }
+
+    /// A page of an extension never deployed (a dashed name, in the worktree
+    /// only) runs as a draft by its namespaced id; the extension's name as
+    /// the id's first part is refused with the id that was meant.
+    #[tokio::test]
+    async fn a_never_deployed_page_runs_as_a_draft_by_its_namespaced_id() {
+        let (_dir, svc) = fixture().await;
+        let wt = tempfile::tempdir().unwrap();
+        write(
+            wt.path(),
+            ".oxplow/extensions/acme-co/extension.yaml",
+            "manifest: 2\nname: acme-co\nintent:\n  purpose: test\n",
+        );
+        write(
+            wt.path(),
+            ".oxplow/extensions/acme-co/pages/fresh.yaml",
+            "title: Fresh\nloaders:\n  big: { sql: \"SELECT 1 AS n\" }\nview: { viz: table, from: big }\n",
+        );
+        let mut other = svc.stream_store.list().await.unwrap().pop().unwrap();
+        other.id = StreamId::placeholder();
+        other.title = "other".into();
+        other.branch = "fresh".into();
+        other.kind = StreamKind::Worktree;
+        other.worktree_path = wt.path().to_string_lossy().into_owned();
+        let stream = svc.stream_store.upsert(&other).await.unwrap();
+        let thread = crate::test_fixtures::new_thread(&svc, stream, "t").await;
+        let agent = Actor::Agent {
+            session_id: None,
+            thread_id: Some(thread.id),
+            stream_id: Some(stream),
+        };
+        let run = |page: &'static str| {
+            let svc = svc.clone();
+            let agent = agent.clone();
+            async move {
+                svc.commands
+                    .run(
+                        &agent,
+                        "oxplow.page.run",
+                        json!({ "page": page, "draft": true, "format": "json" }),
+                        false,
+                    )
+                    .await
+            }
+        };
+        let ok = run("acme_co/fresh").await.unwrap().result;
+        assert_eq!(ok["title"], json!("Fresh"), "{ok}");
+        let err = run("acme-co/fresh").await.unwrap_err().to_string();
+        assert!(err.contains("`acme_co/fresh`"), "{err}");
     }
 }
 

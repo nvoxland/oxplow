@@ -1563,7 +1563,7 @@ commands:
     example: {"key": "complex_fns.count", "value": 12, "subject": "oxplow:oxplow/file?path=src/auth.rs"}
   # pages.read
   - name: page.run
-    summary: "Read what a page shows. Give `page` (`<extension>/<slug>`, from `oxplow.page.find` or `v_page`) or `spec` (an inline page of your own as YAML: `title`, `loaders:` with sql / rows / page loaders, `view:`; it only reads), `params` by name (the rest take your thread's context or their defaults). `format: \"text\"` (default) is the page's text, each node under `[node <id>]` (an embedded page's nodes `[node <embed>/<id>]`), so you can point the person at one with `oxplow_navigate` and `#node=<id>`; `format: \"json\"` is each loader's columns and rows (up to 200, with `truncated`) and the tree; `loader` narrows json to one loader. `draft: true` reads your stream's draft of the page's extension (its source in your worktree, not deployed) over live data; its commands are the deployed ones."
+    summary: "Read what a page shows. Give `page` (`<namespace>/<slug>`, from `oxplow.page.find` or `v_page`) or `spec` (an inline page of your own as YAML: `title`, `loaders:` with sql / rows / page loaders, `view:`; it only reads), `params` by name (the rest take your thread's context or their defaults). `format: \"text\"` (default) is the page's text, each node under `[node <id>]` (an embedded page's nodes `[node <embed>/<id>]`), so you can point the person at one with `oxplow_navigate` and `#node=<id>`; `format: \"json\"` is each loader's columns and rows (up to 200, with `truncated`) and the tree; `loader` narrows json to one loader. `draft: true` reads your stream's draft of the page's extension (its source in your worktree, not deployed) over live data; its commands are the deployed ones."
     scope: pages.read
     op: run
     tool: run_page
@@ -1575,7 +1575,7 @@ commands:
     tool: find_page
     example: {"question": "which tests failed this week"}
   - name: page.show
-    summary: "Show the person a page beside the conversation. Give `page` (`<extension>/<slug>`, from `oxplow.page.find`) with `params`, or `spec`: a page of your own as YAML (`title`, `loaders:` with sql / rows / page loaders, `view:` with table, list, chart, tree, number or markdown nodes; it only reads) — kept as a page file on `oxplow:temp` (`oxplow:oxplow/page?page=temp/<id>`) the person can save as a knowledge page or as a page. It opens as a tab of your thread when their window is open (`opened`), and returns the page's text so you can keep your prose short. `client` names the device to open it on: its id (`dev-…`, as `oxplow_list_tabs` shows `device`) or a connected device's name; without it, the window the person used last. A device that is not connected, named by id, gets the tab when it next connects (`queued: true`)."
+    summary: "Show the person a page beside the conversation. Give `page` (`<namespace>/<slug>`, from `oxplow.page.find`) with `params`, or `spec`: a page of your own as YAML (`title`, `loaders:` with sql / rows / page loaders, `view:` with table, list, chart, tree, number or markdown nodes; it only reads) — kept as a page file on `oxplow:temp` (`oxplow:oxplow/page?page=temp/<id>`) the person can save as a knowledge page or as a page. It opens as a tab of your thread when their window is open (`opened`), and returns the page's text so you can keep your prose short. `client` names the device to open it on: its id (`dev-…`, as `oxplow_list_tabs` shows `device`) or a connected device's name; without it, the window the person used last. A device that is not connected, named by id, gets the tab when it next connects (`queued: true`)."
     scope: pages.show
     op: show
     tool: show_page
@@ -1586,7 +1586,7 @@ commands:
     op: describe
     example: {"uri": "oxplow:oxplow/file?path=oxplow-foundation/pages/commit.yaml&filesystem=oxplow:extensions", "params": {"sha": "abc1234"}}
   - name: page.renderers
-    summary: "The pages that can draw a uri, in the order View as lists them: each `page` (`<extension>/<slug>`), its `title` and whether it is the `default`. A page is offered when its `for` names the uri's resource, its `accepts` hold for the uri's params, and — if it says `accepts: { content: <loader> }` — that loader of its own has a row (the daemon runs only that loader, 2 s at most; a failure is not offered). `oxplow_navigate` a uri with `#oxplow.renderer=<page>` to open it in one of them."
+    summary: "The pages that can draw a uri, in the order View as lists them: each `page` (`<namespace>/<slug>`), its `title` and whether it is the `default`. A page is offered when its `for` names the uri's resource, its `accepts` hold for the uri's params, and — if it says `accepts: { content: <loader> }` — that loader of its own has a row (the daemon runs only that loader, 2 s at most; a failure is not offered). `oxplow_navigate` a uri with `#oxplow.renderer=<page>` to open it in one of them."
     scope: pages.read
     op: renderers
     example: {"uri": "oxplow:oxplow/file?path=src/main.rs"}

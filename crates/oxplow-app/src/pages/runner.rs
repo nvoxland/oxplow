@@ -290,7 +290,7 @@ impl<'a> PageRunner<'a> {
             None => self
                 .catalog
                 .find_page(self.root, id)
-                .map_err(|_| DomainError::Invalid(format!("no page `{id}`")))?,
+                .map_err(|_| self.catalog.no_page(self.root, id))?,
         };
         Ok(self.sized(page))
     }

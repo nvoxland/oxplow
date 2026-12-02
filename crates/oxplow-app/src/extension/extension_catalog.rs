@@ -665,6 +665,16 @@ impl ExtensionCatalog {
         }
     }
 
+    /// The error for a page id nothing declares: `NotFound`'s message, saying
+    /// the namespace the id probably meant when it names an extension.
+    pub fn no_page(&self, root: &Path, id: &str) -> DomainError {
+        let all = self.unpinned(root, "a missing page's message reads one snapshot");
+        DomainError::Invalid(extensions::no_page_message(
+            id,
+            all.iter().map(|e| (e.name.as_str(), e.namespace.as_str())),
+        ))
+    }
+
     /// The temp page `temp/<id>`: the file `<id>.yaml` on `oxplow:temp`,
     /// parsed again only when its modified time changes. A file that is
     /// gone (swept, or never written) is `NotFound`; one that no longer

@@ -22,7 +22,7 @@ pub fn resolve(svc: &Services, target: &str) -> Result<(Page, String), DomainErr
     let page = svc
         .extension_catalog
         .find_page(&svc.layout.project_dir, id)
-        .map_err(|_| DomainError::Invalid(format!("no page `{id}`")))?;
+        .map_err(|_| svc.extension_catalog.no_page(&svc.layout.project_dir, id))?;
     let name = match loader {
         Some(l) => {
             if page.loader(l).is_none() {
@@ -73,7 +73,10 @@ pub async fn param_options(
     let page = svc
         .extension_catalog
         .find_page(&svc.layout.project_dir, page_id)
-        .map_err(|_| DomainError::Invalid(format!("no page `{page_id}`")))?;
+        .map_err(|_| {
+            svc.extension_catalog
+                .no_page(&svc.layout.project_dir, page_id)
+        })?;
     let declared = page
         .params
         .iter()
