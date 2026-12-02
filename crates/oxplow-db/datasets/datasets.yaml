@@ -398,7 +398,7 @@ datasets:
     - { not_null: base }
     - { not_null: head }
 - name: capture
-  version: 2
+  version: 3
   description: "Captures: one scan or run that produced facts, with its when/where/who context."
   fields:
     - { name: "id", type: "INTEGER", doc: "Capture id." }
@@ -411,7 +411,7 @@ datasets:
     - { name: "source", type: "TEXT", doc: "Source identifier." }
     - { name: "snapshot_id", type: "INTEGER", doc: "Snapshot it was taken against, if any." }
     - { name: "branch", type: "TEXT", doc: "Git branch at capture." }
-    - { name: "closest_vcs_rev", type: "TEXT", doc: "The VCS revision (a git sha) the capture's tree was at or nearest to." }
+    - { name: "closest_vcs_rev", type: "TEXT", doc: "The git commit HEAD was at when it was captured: the same moment, not the same contents (the snapshot can hold files git doesn't, such as ignored ones)." }
     - { name: "captured_at", type: "TEXT", doc: "RFC 3339 timestamp." }
     - { name: "ended_at", type: "TEXT", doc: "When the capture finished." }
     - { name: "scan_kind", type: "TEXT", doc: "`delta` or `full`." }
@@ -1455,7 +1455,7 @@ datasets:
     - { name: "time_ms", type: "", doc: "Its duration, when the report gave one." }
     - { name: "message", type: "", doc: "What a failed case's report said went wrong: its failure message, then its body (the assertion and where it happened). NULL for a case that didn't fail, one whose report said nothing, and a failure past the per-run cap (64 KB of messages per run, 4 KB each, a cut one ending in `…`)." }
 - name: test_run
-  version: 6
+  version: 7
   description: "Every test run oxplow saw (hook-observed or reported by an agent), with its counts."
   fields:
     - { name: "id", type: "INTEGER", doc: "Run id; `oxplow:oxplow/run?id=<id>` is how a run is cited." }
@@ -1471,7 +1471,7 @@ datasets:
     - { name: "provenance", type: "TEXT", doc: "`observed` (oxplow parsed a report) or `asserted` (an agent reported counts)." }
     - { name: "source", type: "TEXT", doc: "What recorded it (`hook`, `mcp`, …)." }
     - { name: "branch", type: "TEXT", doc: "Branch checked out when it ran." }
-    - { name: "closest_vcs_rev", type: "TEXT", doc: "The VCS revision (a git sha) the tested tree was at or nearest to." }
+    - { name: "closest_vcs_rev", type: "TEXT", doc: "The git commit HEAD was at when the tests ran: the same moment, not the same contents (the tested tree can hold files git doesn't)." }
     - { name: "captured_at", type: "TEXT", doc: "When it was recorded (RFC 3339)." }
     - { name: "turn_id", type: "INTEGER", doc: "The agent turn it ran in (v_agent_turn.id), if it ran in one." }
 - name: thread
@@ -1759,7 +1759,7 @@ datasets:
     - { not_null: key }
     - { unique: key }
 - name: page_ref
-  version: 6
+  version: 7
   description: "The cross-reference graph between pages and records: one row per edge `source → target`, each end a URI — a knowledge page naming a file, a commit touching a file or task, a turn naming what its prompt carried. Ask \"what points at X\" with `WHERE target_uri = uri('oxplow/file', 'path', 'src/app.rs')` and \"what does X point at\" with `WHERE source_uri = 'oxplow:oxplow/knowledge?id=intro&store=oxwiki'`. (v2: URIs and their resources in place of refs and kinds.)"
   fields:
     - { name: "source_uri", type: "TEXT", doc: "The page or record the edge starts at (`oxplow:oxplow/knowledge?id=intro&store=oxwiki`, a commit's, a task's)." }
@@ -1769,8 +1769,8 @@ datasets:
     - { name: "ref_type", type: "TEXT", doc: "How the source relates to the target (`touched_file`, `record_mention`: a body naming a record of a shared model, `impact`, `commit_mention`, `prompt_mention`: a turn whose prompt pointed at the target, …)." }
     - { name: "source_extra", type: "TEXT", doc: "Edge-specific extras as JSON (a line anchor, a version pin, a link sub-type), when the writer recorded any." }
     - { name: "local_snapshot_id", type: "INTEGER", doc: "The snapshot the edge was recorded at, when there is one (v_snapshot.id)." }
-    - { name: "closest_vcs_rev", type: "TEXT", doc: "The VCS revision nearest the edge when recorded." }
-    - { name: "vcs_rev_exact", type: "INTEGER", doc: "1 when that revision is exactly the state recorded." }
+    - { name: "closest_vcs_rev", type: "TEXT", doc: "The git commit HEAD was at when the edge was recorded: the same moment, not the same contents." }
+    - { name: "vcs_rev_exact", type: "INTEGER", doc: "1 when the snapshot was taken while the files git tracks were exactly that commit (the snapshot may hold more, such as files git ignores); 0 when the commit is only the nearest." }
   tests:
     - { not_null: source_uri }
     - { not_null: target_uri }
@@ -2115,7 +2115,7 @@ datasets:
   tests:
     - { not_null: message }
 - name: ref_pin
-  version: 1
+  version: 2
   description: "Every pinned ref of any source (a shared model's pinned markdown column: `file_pin` / `dir_pin` edges) and how current it is: the generic definition of staleness. A reader filters on `source_resource`."
   fields:
     - { name: "source", type: "TEXT", doc: "What pins it (a model row's URI)." }
@@ -2124,7 +2124,7 @@ datasets:
     - { name: "kind", type: "TEXT", doc: "`file` or `dir`." }
     - { name: "pinned_snapshot_id", type: "INTEGER", doc: "The snapshot it was pinned to; NULL if never pinned." }
     - { name: "pinned_vcs_rev", type: "TEXT", doc: "The VCS revision nearest the pin; NULL without one." }
-    - { name: "pinned_vcs_rev_exact", type: "INT", doc: "1 when the pinned snapshot is exactly `pinned_vcs_rev`, else 0." }
+    - { name: "pinned_vcs_rev_exact", type: "INT", doc: "1 when the pinned snapshot was taken while the files git tracks were exactly `pinned_vcs_rev` (it may hold more, such as files git ignores), else 0." }
     - { name: "latest_snapshot_id", type: "INT", doc: "The latest primary-stream snapshot of the file (of any file under the directory); NULL if never captured there." }
     - { name: "stale", type: "INT", doc: "1 when it changed after the pin (or was captured but never pinned)." }
   tests:

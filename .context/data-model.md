@@ -1324,8 +1324,12 @@ each reference is. `local_snapshot_id` always points at the
 is the closest known git commit at capture time
 (the id of `snapshot.revision` when the worktree was clean, else the
 head, via `Vcs::head`);
-`vcs_rev_exact = 1` when the local snapshot is byte-equal to
-that commit. Non-file edges leave all three columns NULL / 0. When a
+`vcs_rev_exact = 1` when the local snapshot was taken while the files git
+tracks were exactly that commit. A snapshot and a commit are independent
+records joined by the moment they describe, not by their contents: the
+snapshot can hold files git doesn't (ones it ignores, a local plan) and lack
+ones it does (generated kinds), so "exact" says git's own files matched,
+nothing about the rest. Non-file edges leave all three columns NULL / 0. When a
 revision lands on a snapshot later
 (e.g. the clean-restamp path in `SnapshotCaptureService`), the
 write cascades: `page_ref` rows

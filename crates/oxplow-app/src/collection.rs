@@ -1375,12 +1375,14 @@ impl CollectionService {
                     "test-run"
                 };
                 // A test result is about a CODE STATE, not a branch name,
-                // so stamp the commit the run tested — the fold needs it to be
-                // ancestry-aware, and it is NOT backfillable after the
-                // fact. A snapshot carrying its own commit reads exact; otherwise
-                // this falls back to HEAD with `vcs_rev_exact = false`, which
-                // is the normal case: the agent edits, then runs tests, so the
-                // tree is dirty and the commit is only the CLOSEST one.
+                // so record the commit HEAD was at when the run tested it,
+                // which joins the capture to git's history (and can't be
+                // backfilled after the fact). A snapshot taken while git's
+                // files were exactly that commit reads exact; otherwise this
+                // falls back to HEAD with `vcs_rev_exact = false`, the normal
+                // case: the agent edits, then runs tests, so the tree is
+                // dirty and the commit is only the nearest one. Either way the
+                // snapshot can hold files git doesn't.
                 let version = crate::file_ref_version::resolve(
                     &self.snapshots,
                     &*self.vcs,
@@ -5620,9 +5622,9 @@ mod tests {
         #[tokio::test]
         async fn test_run_capture_stamps_the_commit_it_tested() {
             // a test result is about a CODE STATE, not a branch name, so
-            // the run capture must record which commit it tested. Without it the
-            // per-subject fold can never be ancestry-aware — and it is
-            // NOT backfillable: which commit a past run tested is unrecoverable.
+            // the run capture must record which commit HEAD was at when it
+            // ran, which joins it to git's history — and it is NOT
+            // backfillable: which commit a past run tested is unrecoverable.
             // Gauge captures got this for free via the snapshot-driven
             // `CollectorRunContext`; test runs went unstamped for 125 captures.
             let h = build_full(None, true).await;
