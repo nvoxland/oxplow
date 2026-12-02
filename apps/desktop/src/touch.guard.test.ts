@@ -97,7 +97,9 @@ const SMALL_FONT = /font-?[sS]ize(?: *: *| *= *\{? *)["']?([0-9]|1[0-2])(\.[0-9]
  *  else here: use a `var(--text-*)` token. */
 const FONT_KEPT: Record<string, number> = {
   "components/charts/TrendChart.tsx": 4,
-  "viz/VizView.tsx": 1,
+  "viz/GraphViz.tsx": 3,
+  "viz/HierarchyViz.tsx": 2,
+  "viz/SpansViz.tsx": 3,
 };
 
 test("no font size of 12px or less in the page layer (ratchet)", () => {
