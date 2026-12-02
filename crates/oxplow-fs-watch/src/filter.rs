@@ -86,13 +86,16 @@ static DECLARED_FOLDERS: RwLock<Vec<String>> = RwLock::new(Vec::new());
 static DECLARED_FOLDERS_GENERATION: AtomicU64 = AtomicU64::new(0);
 
 /// Replace the folders extensions declare watched (names under `.oxplow/`).
-pub fn set_declared_watched_folders(names: impl IntoIterator<Item = String>) {
+/// Whether they changed: if so, each watch should look again.
+pub fn set_declared_watched_folders(names: impl IntoIterator<Item = String>) -> bool {
     let names: Vec<String> = names.into_iter().collect();
     let mut current = write(&DECLARED_FOLDERS);
-    if *current != names {
-        *current = names;
-        DECLARED_FOLDERS_GENERATION.fetch_add(1, Ordering::AcqRel);
+    if *current == names {
+        return false;
     }
+    *current = names;
+    DECLARED_FOLDERS_GENERATION.fetch_add(1, Ordering::AcqRel);
+    true
 }
 
 fn is_watched_folder(name: &str) -> bool {

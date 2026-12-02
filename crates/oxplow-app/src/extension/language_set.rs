@@ -198,7 +198,7 @@ pub async fn refresh_file_kinds(svc: &crate::Services) {
         .filter(|(kind, _)| kind == "generated")
         .map(|(_, glob)| glob.clone());
     if svc.generated.set(generated) {
-        crate::stream_head::follow_generated(svc).await;
+        svc.snapshot_captures.refilter();
     }
     svc.languages
         .set_excluded(rows.into_iter().map(|(_, glob)| glob).collect());

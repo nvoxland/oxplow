@@ -1200,14 +1200,15 @@ as oxwiki and extension sources. Left out: `.git`, oxplow's own `.oxplow/`
 state (a file directly in it only when `.oxplow/.gitignore` un-ignores it) and
 files of the `generated` file kind (foundation's, an enabled extension's
 `file_kinds:`, the project's `oxplow.files.kinds`). `.gitignore` is not asked.
-The HEAD part follows the same filter, also when it changes: a change of what is
-generated (`language_set::refresh_file_kinds`) restates every worktree's HEAD part
-through the new filter first (`stream_head::follow_generated`, the same commit read
-again), then each watch rescans. So a HEAD file now generated leaves the HEAD part
-rather than reading as a delete the worktree made (a tombstone in its log), and one
-unmarked joins it at once rather than when HEAD next moves (a sparse worktree's sweep
-records no clean file it has no row for). A path the filter leaves out is never kept
-as "still on disk" and never taken again.
+The HEAD part follows the same filter, also when it changes. Every change of
+the filter rescans (the generated kinds through `refilter`, a change of declared
+watched folders the same way, `.oxplow/.gitignore` through the watch), and every
+sweep (`enqueue_tree_diff`) first restates the worktree's HEAD part through the
+filter as it is now (`HeadSync::sync(stream, restate: true)`: the same commit read
+again). So a HEAD file now generated leaves the HEAD part rather than reading as a
+delete the worktree made, and one unmarked joins it at once rather than when HEAD
+next moves (a sparse worktree's sweep records no clean file it has no row for). A
+path the filter leaves out is never kept as "still on disk" and never taken again.
 
 The `tree.head` consumer moves a worktree stream's HEAD part when its HEAD moves
 (`vcs.head.moved`), when a stream is made (`oxplow.stream.create`'s
@@ -1219,12 +1220,20 @@ from) and logs `stream.head_tree_changed@1 { stream, commit, changed }` in the s
 transaction; the symbol collector parses the files it brings. Then the paths that
 moved are taken again (`head_moved`): a HEAD can move without the files changing
 (`git reset --soft`), so each records whatever on disk differs from the new HEAD.
-**Every worktree take syncs the HEAD part first** (`stream_head::move_head`, through
-the `HeadSync` hook the registry gives each capture service, before the predrain and
-outside the take lock): a merge, pull or checkout rewrites the files and moves HEAD
-together, and a take that ran before `vcs.head.moved` reached the consumer would
-compare with the old HEAD and record what the merge brought as the worktree's own
-edits. The paths that moved are marked dirty for that same take. A
+**A row that is HEAD's file stops counting.** When a worktree's HEAD part moves or
+is restated (`set_head_tree`), each snapshot part whose object or content equals its
+HEAD file's is cleared: the tree falls back to HEAD's file, and the log keeps the row
+(so the recorded tree's snapshot part is the log's latest row unless that row became
+HEAD's). So is each moved path whose file on disk is already the new HEAD's
+(`move_head` hashes it): a merge, pull or checkout rewrites files the worktree had
+edited, and those are HEAD's now, not its edits. **Every worktree take and sweep
+syncs the HEAD part first** (`stream_head::move_head`, through the `HeadSync` hook
+the registry gives each capture service, before the predrain and outside the take
+lock), so a take that runs before `vcs.head.moved` reached the consumer compares with
+the new HEAD. The paths that moved are marked dirty for that same take, and lose any
+staging a sweep made against the old HEAD (`mark_head_moved`). A take that runs in
+the middle of a merge, before HEAD moves, still sees the merged files as the
+worktree's; when HEAD moves they yield to it. A
 path that is a symlink in the worktree is left out (a sweep never records one). A git object's content hash is in `git_blob_hash`, hashed once
 whichever stream asks (`SqliteSnapshotStore::git_content_hashes`), so a HEAD file
 joins what was parsed from the same bytes anywhere. A worktree with no commit has no

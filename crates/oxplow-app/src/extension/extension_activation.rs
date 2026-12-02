@@ -850,9 +850,14 @@ impl ExtensionActivation {
                         .expect("adapter candidate consumed only after successful commit")
                         .activate_maps(&svc);
                     svc.feeds.restate(activated.extensions());
-                    oxplow_fs_watch::set_declared_watched_folders(
+                    // A folder newly declared (or no longer) changes what
+                    // the watches keep: they look again, and their rescan
+                    // restates each worktree's HEAD part.
+                    if oxplow_fs_watch::set_declared_watched_folders(
                         crate::extension::extensions::storage::watched_names(activated.extensions()),
-                    );
+                    ) {
+                        svc.snapshot_captures.refilter();
+                    }
                     bundles
                         .lock()
                         .unwrap_or_else(|error| error.into_inner())

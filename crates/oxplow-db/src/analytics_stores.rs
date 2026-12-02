@@ -918,6 +918,14 @@ pub struct LatestStat {
     pub content_hash: Option<String>,
 }
 
+/// Drop the snapshot part of a stream's (`?1`) row that has a HEAD part: the
+/// tree falls back to HEAD's file; the log keeps the row
+/// ([`SqliteSnapshotStore::set_head_tree`]).
+const YIELD_TO_HEAD: &str = "UPDATE recorded_file SET
+        file_snapshot_id = NULL, snapshot_id = NULL, storage = NULL, blob_hash = NULL,
+        content_hash = NULL, size_bytes = NULL, mtime_ms = NULL
+      WHERE stream_id = ?1 AND file_snapshot_id IS NOT NULL AND head_oid IS NOT NULL";
+
 /// A path of a stream's HEAD part and the git object HEAD has there with
 /// its content hash (when known), or `None` for a path HEAD no longer has
 /// ([`SqliteSnapshotStore::set_head_tree`]).
@@ -2600,11 +2608,20 @@ impl SqliteSnapshotStore {
     /// HEAD no longer has; paths not named keep theirs. Logs
     /// `stream.head_tree_changed` when a path moved, in the same
     /// transaction.
+    ///
+    /// A row of the stream's log whose file is HEAD's stops counting: the
+    /// tree falls back to HEAD's file, and the log keeps the row. That is
+    /// each snapshot part whose object or content equals its HEAD file's,
+    /// and each of `yielded` (paths whose file on disk the caller found is
+    /// already the new HEAD's, though the row says otherwise: what a merge
+    /// brought). So a take compares them with HEAD, and records nothing for
+    /// what HEAD brought.
     pub async fn set_head_tree(
         &self,
         stream: StreamId,
         commit: String,
         changes: Vec<HeadChange>,
+        yielded: Vec<String>,
     ) -> Result<(), DomainError> {
         let now = ts_to_string(Timestamp::now());
         let vocabulary = self.vocabulary.clone();
@@ -2632,6 +2649,25 @@ impl SqliteSnapshotStore {
                     }
                     .map_err(crate::database::map_sql_err)?;
                 }
+                let mut yield_path = tx
+                    .prepare_cached(&format!(
+                        "{YIELD_TO_HEAD} AND path = ?2"
+                    ))
+                    .map_err(crate::database::map_sql_err)?;
+                for path in &yielded {
+                    yield_path
+                        .execute(params![stream.value(), path])
+                        .map_err(crate::database::map_sql_err)?;
+                }
+                tx.execute(
+                    &format!(
+                        "{YIELD_TO_HEAD}
+                           AND ((storage = 'git' AND blob_hash = head_oid)
+                                OR (content_hash IS NOT NULL AND content_hash = head_content_hash))"
+                    ),
+                    [stream.value()],
+                )
+                .map_err(crate::database::map_sql_err)?;
                 tx.execute(
                     "DELETE FROM recorded_file
                       WHERE stream_id = ?1 AND file_snapshot_id IS NULL AND head_oid IS NULL",
@@ -3591,6 +3627,7 @@ mod tests {
                     ("b.rs".into(), obj("o2", "h2")),
                     ("c.rs".into(), obj("o3", "h3")),
                 ],
+                vec![],
             )
             .await
             .unwrap();
@@ -3658,6 +3695,7 @@ mod tests {
                     ("b.rs".into(), obj("o2", "h2")),
                     ("dir/c.rs".into(), obj("o3", "h3")),
                 ],
+                vec![],
             )
             .await
             .unwrap();
@@ -3716,6 +3754,7 @@ mod tests {
                 s,
                 "c2".into(),
                 vec![("a.rs".into(), None), ("dir/c.rs".into(), None)],
+                vec![],
             )
             .await
             .unwrap();
@@ -4259,6 +4298,7 @@ mod tests {
                 StreamId::new(2),
                 "c1".into(),
                 vec![("a.rs".into(), Some(("o1".into(), None)))],
+                vec![],
             )
             .await
             .unwrap();
@@ -4269,6 +4309,75 @@ mod tests {
                 "SELECT count(*) FROM recorded_file WHERE path = 'a.rs' AND current_hash = 'h-o1'"
             ),
             1
+        );
+    }
+
+    /// When a worktree's HEAD part moves, a row whose file is the new HEAD's
+    /// stops counting: its tree falls back to HEAD's file and its log keeps
+    /// the row. So does a path the caller names (its disk is already HEAD's
+    /// file: what a merge brought). A row that differs keeps counting.
+    #[tokio::test]
+    async fn a_row_that_is_heads_file_stops_counting_when_head_moves() {
+        let db = Database::in_memory();
+        let s = StreamId::new(2);
+        let store = SqliteSnapshotStore::new(db.clone());
+        let obj = |oid: &str, h: &str| Some((oid.to_string(), Some(h.to_string())));
+        seed_typed(
+            &db,
+            &[
+                seed(1, 2, "same.rs", "oxplow", Some("h2"), Some("h2")),
+                seed(1, 2, "merged.rs", "oxplow", Some("mine"), Some("mine")),
+                seed(1, 2, "edited.rs", "oxplow", Some("e"), Some("e")),
+                seed(1, 2, "gitrow.rs", "git", Some("o4"), None),
+            ],
+        )
+        .await;
+        store
+            .set_head_tree(
+                s,
+                "c1".into(),
+                vec![
+                    ("same.rs".into(), obj("o2", "h2")),
+                    ("merged.rs".into(), obj("o3", "h3")),
+                    ("edited.rs".into(), obj("o5", "h5")),
+                    ("gitrow.rs".into(), obj("o4", "h4")),
+                ],
+                vec!["merged.rs".into()],
+            )
+            .await
+            .unwrap();
+        let tree: Vec<(String, Option<i64>, Option<String>)> = {
+            let conn = db.conn().unwrap();
+            let mut st = conn
+                .prepare("SELECT path, file_snapshot_id, current_hash FROM recorded_file WHERE stream_id = 2 ORDER BY path")
+                .unwrap();
+            st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+                .unwrap()
+                .map(Result::unwrap)
+                .collect()
+        };
+        let counts = |t: &[(String, Option<i64>, Option<String>)], p: &str| {
+            t.iter().find(|r| r.0 == p).unwrap().1.is_some()
+        };
+        assert!(!counts(&tree, "same.rs"), "equal content: {tree:?}");
+        assert!(!counts(&tree, "gitrow.rs"), "equal object: {tree:?}");
+        assert!(!counts(&tree, "merged.rs"), "named: {tree:?}");
+        assert!(counts(&tree, "edited.rs"), "differs: {tree:?}");
+        assert_eq!(
+            tree.iter()
+                .find(|r| r.0 == "merged.rs")
+                .unwrap()
+                .2
+                .as_deref(),
+            Some("h3"),
+            "HEAD's file"
+        );
+        assert_eq!(
+            count(
+                &db,
+                "SELECT count(*) FROM file_snapshot WHERE stream_id = 2"
+            ),
+            4
         );
     }
 
@@ -4285,11 +4394,15 @@ mod tests {
                 s,
                 "c1".into(),
                 vec![("a.rs".into(), Some(("o1".into(), Some("h1".into()))))],
+                vec![],
             )
             .await
             .unwrap();
         assert_eq!(store.head_commit(s).await.unwrap().as_deref(), Some("c1"));
-        store.set_head_tree(s, "c2".into(), vec![]).await.unwrap();
+        store
+            .set_head_tree(s, "c2".into(), vec![], vec![])
+            .await
+            .unwrap();
         assert_eq!(store.head_commit(s).await.unwrap().as_deref(), Some("c2"));
         assert_eq!(
             count(

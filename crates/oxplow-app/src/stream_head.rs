@@ -46,12 +46,12 @@ struct SyncBeforeTake {
 
 #[async_trait::async_trait]
 impl crate::snapshot_capture::HeadSync for SyncBeforeTake {
-    async fn sync(&self, stream: StreamId) {
+    async fn sync(&self, stream: StreamId, restate: bool) {
         let Some(svc) = self.services.upgrade() else {
             return;
         };
         // The take about to run records the moved paths itself.
-        match move_head(&svc, stream, false).await {
+        match move_head(&svc, stream, restate).await {
             Ok(Some(retake)) => {
                 mark_dirty(&svc, stream, retake);
             }
@@ -155,32 +155,6 @@ pub async fn reconcile(svc: &Services, stream: StreamId) -> Result<bool, DomainE
     Ok(true)
 }
 
-/// What is generated changed: each worktree's HEAD part is read again through
-/// the new filter first (a HEAD file now generated leaves it rather than
-/// reading as a delete the worktree made; one unmarked joins it), then each
-/// stream's watch looks again ([`crate::snapshot_capture_registry::
-/// SnapshotCaptureRegistry::refilter`]), whose rescan records the rest.
-pub async fn follow_generated(svc: &Services) {
-    match svc.stream_store.list().await {
-        Ok(streams) => {
-            for stream in streams {
-                match move_head(svc, stream.id, true).await {
-                    Ok(Some(retake)) => {
-                        mark_dirty(svc, stream.id, retake);
-                    }
-                    Ok(None) => {}
-                    Err(error) => tracing::warn!(
-                        %error, stream = %stream.id,
-                        "restating a stream's HEAD tree for the generated files failed"
-                    ),
-                }
-            }
-        }
-        Err(error) => tracing::warn!(%error, "listing streams to restate their HEAD trees failed"),
-    }
-    svc.snapshot_captures.refilter();
-}
-
 /// Mark `paths` dirty on `stream`'s capture, for the next take to look at;
 /// whether there were any to mark.
 fn mark_dirty(svc: &Services, stream: StreamId, paths: Vec<String>) -> bool {
@@ -189,10 +163,8 @@ fn mark_dirty(svc: &Services, stream: StreamId, paths: Vec<String>) -> bool {
     };
     let any = !paths.is_empty();
     for path in paths {
-        capture.mark_dirty(
-            capture.project_dir().join(path),
-            oxplow_fs_watch::WatchEventKind::Other,
-        );
+        // Whatever a sweep staged for it compared with the HEAD before.
+        capture.mark_head_moved(capture.project_dir().join(path));
     }
     any
 }
@@ -203,7 +175,8 @@ fn mark_dirty(svc: &Services, stream: StreamId, paths: Vec<String>) -> bool {
 /// compare with: the sweep covers what changed while oxplow was down).
 ///
 /// `restate` reads the HEAD part again though HEAD is where it was: what the
-/// filter keeps changed ([`follow_generated`]).
+/// filter keeps may have changed (every change of it rescans, and a sweep
+/// restates first).
 async fn move_head(
     svc: &Services,
     stream: StreamId,
@@ -288,7 +261,19 @@ async fn move_head(
         .chain(kept)
         .filter(|p| tracked(p))
         .collect();
-    store.set_head_tree(stream, commit, moved).await?;
+    // A moved path whose file on disk is already the new HEAD's (what a
+    // merge, pull or checkout brought) is HEAD's, though this worktree has a
+    // row for it: that row stops counting, so no take records it as an edit.
+    let yielded: Vec<String> = moved
+        .iter()
+        .filter_map(|(path, object)| {
+            let (_, hash) = object.as_ref()?;
+            let hash = hash.as_ref()?;
+            let bytes = std::fs::read(ws.join(path)).ok()?;
+            (&crate::blob_store::BlobStore::hash(&bytes) == hash).then(|| path.clone())
+        })
+        .collect();
+    store.set_head_tree(stream, commit, moved, yielded).await?;
     Ok(Some(if moved_from.is_some() {
         paths
     } else {
@@ -736,6 +721,80 @@ mod tests {
         );
     }
 
+    /// A merge brings a file the worktree had edited (it has a row): the take
+    /// after it records nothing for that file, whose disk is the new HEAD's,
+    /// and the tree reads HEAD's file; the log keeps the earlier edit.
+    #[tokio::test]
+    async fn a_merge_over_a_file_the_worktree_edited_is_not_its_edit() {
+        use oxplow_domain::snapshot::SnapshotTrigger;
+        let dir = tempfile::tempdir().unwrap();
+        crate::test_fixtures::init_git_repo(dir.path());
+        let svc = Services::in_memory(dir.path()).await.unwrap();
+        std::fs::write(dir.path().join("a.py"), "a1\n").unwrap();
+        crate::test_fixtures::commit_all(dir.path(), "one");
+        svc.streams.ensure_primary().await.unwrap();
+        crate::test_fixtures::add_worktree_stream(&svc, 2, dir.path()).await;
+        let stream = svc
+            .stream_store
+            .get(&StreamId::new(2))
+            .await
+            .unwrap()
+            .unwrap();
+        let capture = svc.snapshot_captures.register(&stream).unwrap();
+        register(&svc);
+        assert!(reconcile(&svc, stream.id).await.unwrap());
+        let take = || {
+            let capture = capture.clone();
+            let path = dir.path().join("a.py");
+            async move {
+                capture.mark_dirty(path, oxplow_fs_watch::WatchEventKind::Other);
+                capture
+                    .request_snapshot(SnapshotTrigger::Manual)
+                    .await
+                    .unwrap();
+            }
+        };
+        let rows = |svc: Arc<Services>| async move {
+            svc.db
+                .read(|c| {
+                    c.query_row(
+                        "SELECT count(*) FROM file_snapshot WHERE stream_id = 2 AND path = 'a.py'",
+                        [],
+                        |r| r.get::<_, i64>(0),
+                    )
+                    .map_err(oxplow_db::map_sql_err)
+                })
+                .await
+                .unwrap()
+        };
+        // The worktree's own edit: a row.
+        std::fs::write(dir.path().join("a.py"), "mine\n").unwrap();
+        take().await;
+        assert_eq!(rows(svc.clone()).await, 1);
+        // The merge: the file and HEAD move together.
+        std::fs::write(dir.path().join("a.py"), "merged\n").unwrap();
+        crate::test_fixtures::commit_all(dir.path(), "merged");
+        take().await;
+        assert_eq!(
+            rows(svc.clone()).await,
+            1,
+            "the merge is not the worktree's edit"
+        );
+        let snapshot_part = svc
+            .db
+            .read(|c| {
+                c.query_row(
+                    "SELECT file_snapshot_id IS NOT NULL FROM recorded_file WHERE stream_id = 2 AND path = 'a.py'",
+                    [],
+                    |r| r.get::<_, bool>(0),
+                )
+                .map_err(oxplow_db::map_sql_err)
+            })
+            .await
+            .unwrap();
+        assert!(!snapshot_part, "the tree reads HEAD's file");
+    }
+
     /// A worktree's HEAD part follows what is generated: a HEAD file that
     /// becomes generated leaves it (not as a delete the worktree made), and
     /// one unmarked joins it, without waiting for HEAD to move.
@@ -804,7 +863,6 @@ mod tests {
         assert_eq!(tree(svc.clone()).await, ["b.py:git", "gen/a.py:git"]);
 
         svc.generated.set(["gen/**".to_string()]);
-        follow_generated(&svc).await;
         rescan().await;
         assert_eq!(tree(svc.clone()).await, ["b.py:git"], "marked: out");
         assert_eq!(
@@ -814,7 +872,6 @@ mod tests {
         );
 
         svc.generated.set(Vec::<String>::new());
-        follow_generated(&svc).await;
         rescan().await;
         assert_eq!(
             tree(svc.clone()).await,

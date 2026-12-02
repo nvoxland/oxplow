@@ -228,7 +228,9 @@ pub struct SnapshotCaptureService {
 #[async_trait::async_trait]
 pub trait HeadSync: Send + Sync {
     /// Sync `stream`'s HEAD part; a failure is logged and the take goes on.
-    async fn sync(&self, stream: StreamId);
+    /// `restate` reads it again though HEAD hasn't moved: what the filter
+    /// keeps may have changed (a sweep's).
+    async fn sync(&self, stream: StreamId, restate: bool);
 }
 
 struct Inner {
@@ -445,7 +447,7 @@ impl SnapshotCaptureService {
     /// look at unwatched folders compares too) and outside the take lock (a
     /// moved HEAD's own take waits for it). The primary stream's log holds
     /// every file and has none.
-    async fn sync_head(&self) {
+    async fn sync_head(&self, restate: bool) {
         if !self.inner.sparse_history {
             return;
         }
@@ -456,7 +458,7 @@ impl SnapshotCaptureService {
             .unwrap_or_else(|e| e.into_inner())
             .clone();
         if let Some(sync) = sync {
-            sync.sync(self.inner.stream_id).await;
+            sync.sync(self.inner.stream_id, restate).await;
         }
     }
 
@@ -836,7 +838,7 @@ impl SnapshotCaptureService {
         // One lock from the drain to the stamp: a take slipping in between
         // would capture a fresh edit that the stamp would then call HEAD.
         let started = Instant::now();
-        self.sync_head().await;
+        self.sync_head(false).await;
         self.predrain().await;
         let _serialized = self.inner.take_lock.lock().await;
         let after_drain = self
@@ -1000,6 +1002,22 @@ impl SnapshotCaptureService {
     /// — used by the settle gate to distinguish transient creates
     /// from real ones. Callers without an event source (tests, manual
     /// triggers) pass `WatchEventKind::Other`.
+    /// Mark `path` dirty because HEAD moved under it: a staging a sweep made
+    /// compared it with the HEAD before, so it goes, and the take compares
+    /// again.
+    pub fn mark_head_moved(&self, path: PathBuf) {
+        if let Some(entry) = self
+            .inner
+            .dirty
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get_mut(&path)
+        {
+            entry.staging = None;
+        }
+        self.mark_dirty(path, WatchEventKind::Other);
+    }
+
     pub fn mark_dirty(&self, path: PathBuf, kind: WatchEventKind) {
         let now = Timestamp::now();
         self.mark_dirty_changed(path, kind, (now, now));
@@ -1183,6 +1201,10 @@ impl SnapshotCaptureService {
         &self,
         under: &Path,
     ) -> Result<usize, Box<dyn std::error::Error + Send + Sync>> {
+        // A sweep compares with the HEAD part: bring it to HEAD, read through
+        // the filter as it is now (a rescan follows every change of it: the
+        // generated kinds, declared folders, `.oxplow/.gitignore`).
+        self.sync_head(true).await;
         let sweep_started = Instant::now();
         let db_started = Instant::now();
         // What was last recorded of what this pass looks at. A path elsewhere
@@ -1586,7 +1608,7 @@ impl SnapshotCaptureService {
         // The clock starts before the lock: waiting behind another take
         // counts against this one's budget.
         let started = Instant::now();
-        self.sync_head().await;
+        self.sync_head(false).await;
         self.predrain().await;
         let _serialized = self.inner.take_lock.lock().await;
         self.capture_inner(req, started).await
@@ -2388,6 +2410,7 @@ mod tests {
                         Some((oid("kept.txt"), Some(BlobStore::hash(b"k\n")))),
                     ),
                 ],
+                vec![],
             )
             .await
             .unwrap();
