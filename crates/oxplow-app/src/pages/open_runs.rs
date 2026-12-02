@@ -605,9 +605,7 @@ impl PageRuns {
         let mut out = Vec::new();
         for id in ids {
             let started = std::time::Instant::now();
-            let outcome = self
-                .rerun_with(svc, &id, BTreeMap::new(), changed.clone())
-                .await;
+            let outcome = self.rerun_with(svc, &id, BTreeMap::new(), changed).await;
             let took = started.elapsed();
             if took >= SLOW_RERUN {
                 let loaders = match &outcome {
