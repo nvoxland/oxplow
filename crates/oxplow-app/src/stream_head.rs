@@ -24,6 +24,24 @@ use crate::Services;
 
 pub const TREE_HEAD: &str = "tree.head";
 
+/// A HEAD lock per stream ([`crate::Services::stream_head_locks`]).
+#[derive(Clone, Default)]
+pub struct HeadLocks(
+    Arc<std::sync::Mutex<std::collections::HashMap<StreamId, Arc<tokio::sync::Mutex<()>>>>>,
+);
+
+impl HeadLocks {
+    /// `stream`'s lock.
+    pub fn of(&self, stream: StreamId) -> Arc<tokio::sync::Mutex<()>> {
+        self.0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .entry(stream)
+            .or_default()
+            .clone()
+    }
+}
+
 /// Register the consumer on `svc`'s pump (boot, before the symbol
 /// collector). Boot reconciles every stream before its sweeps
 /// (`boot::sweep_all`'s task), so a sweep compares with the current HEAD.
@@ -182,7 +200,8 @@ async fn move_head(
     stream: StreamId,
     restate: bool,
 ) -> Result<Option<Vec<String>>, DomainError> {
-    let _one_at_a_time = svc.stream_head_lock.lock().await;
+    let lock = svc.stream_head_locks.of(stream);
+    let _one_at_a_time = lock.lock().await;
     let store = &svc.snapshot_store;
     let Some(row) = svc.stream_store.get(&stream).await.ok().flatten() else {
         return Ok(None);

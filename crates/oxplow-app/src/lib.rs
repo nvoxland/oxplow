@@ -631,10 +631,11 @@ pub struct Services {
     pub diagnostic_store: Arc<oxplow_db::SqliteDiagnosticStore>,
     /// The symbol index (`v_symbol`), written by the symbol collector.
     pub symbol_store: oxplow_db::SqliteSymbolStore,
-    /// One stream HEAD reconcile at a time ([`stream_head::reconcile`]): a
-    /// boot pass and a HEAD move reading HEAD in turn, so the last write is
-    /// the newest HEAD.
-    pub stream_head_lock: Arc<tokio::sync::Mutex<()>>,
+    /// One HEAD reconcile at a time per stream ([`stream_head::reconcile`]):
+    /// a boot pass and a HEAD move reading HEAD in turn, so the last write
+    /// is the newest HEAD. Per stream: one worktree's commit (its git read,
+    /// its hashing) never holds up another's takes.
+    pub stream_head_locks: stream_head::HeadLocks,
     /// One symbol-index restate at a time ([`symbol_collector::backfill`]):
     /// two pack toggles close together would otherwise interleave, and the
     /// first to finish mark the index current for a set that has moved on.
@@ -1892,7 +1893,7 @@ impl Services {
             git_store,
             diagnostic_store,
             symbol_store,
-            stream_head_lock: Arc::new(tokio::sync::Mutex::new(())),
+            stream_head_locks: stream_head::HeadLocks::default(),
             symbol_backfill: Arc::default(),
             ai,
             ai_compute,

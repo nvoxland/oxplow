@@ -1237,7 +1237,10 @@ the middle of a merge, before HEAD moves, still sees the merged files as the
 worktree's; when HEAD moves they yield to it. A
 path that is a symlink in the worktree is left out (a sweep never records one). A git object's content hash is in `git_blob_hash`, hashed once
 whichever stream asks (`SqliteSnapshotStore::git_content_hashes`), so a HEAD file
-joins what was parsed from the same bytes anywhere. A worktree with no commit has no
+joins what was parsed from the same bytes anywhere. Hashing an object updates the
+log's unhashed git rows of it through `file_snapshot_unhashed_git` (V106), never by
+reading the whole log; a HEAD move does it under that stream's own HEAD lock
+(`Services::stream_head_locks`), so one worktree's commit holds up no other's takes. A worktree with no commit has no
 HEAD part. Rows are a few dozen bytes per stream and path; what is stored once is the
 facts parsed from each file version (below), which is where the size was.
 

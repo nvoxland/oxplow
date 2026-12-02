@@ -900,6 +900,17 @@ pub struct LatestStat {
     pub content_hash: Option<String>,
 }
 
+/// Give the log's unhashed git rows of each object in the JSON map `?1`
+/// (oid to content hash) its hash, seeking `file_snapshot_unhashed_git`
+/// (V106): the rows still to hash, not the whole log.
+const SET_GIT_CONTENT_HASH: &str =
+    "WITH m(oid, hash) AS MATERIALIZED (SELECT key, value FROM json_each(?1))
+     UPDATE file_snapshot SET content_hash = m.hash
+       FROM m
+      WHERE file_snapshot.storage = 'git'
+        AND file_snapshot.content_hash IS NULL
+        AND file_snapshot.blob_hash = m.oid";
+
 /// Drop the snapshot part of a stream's (`?1`) row that has a HEAD part: the
 /// tree falls back to HEAD's file; the log keeps the row
 /// ([`SqliteSnapshotStore::set_head_tree`]).
@@ -2190,16 +2201,8 @@ impl SqliteSnapshotStore {
                     params![json],
                 )
                 .map_err(crate::database::map_sql_err)?;
-                tx.execute(
-                    "WITH m(oid, hash) AS MATERIALIZED (SELECT key, value FROM json_each(?1))
-                     UPDATE file_snapshot SET content_hash = m.hash
-                       FROM m
-                      WHERE file_snapshot.storage = 'git'
-                        AND file_snapshot.content_hash IS NULL
-                        AND file_snapshot.blob_hash = m.oid",
-                    params![json],
-                )
-                .map_err(crate::database::map_sql_err)?;
+                tx.execute(SET_GIT_CONTENT_HASH, params![json])
+                    .map_err(crate::database::map_sql_err)?;
                 // A HEAD part written before its object could be hashed.
                 tx.execute(
                     "WITH m(oid, hash) AS MATERIALIZED (SELECT key, value FROM json_each(?1))
@@ -4210,6 +4213,26 @@ mod tests {
             ),
             1
         );
+    }
+
+    /// Hashing a git object updates only the log's unhashed rows of it, by
+    /// index: never a scan of the whole log (it runs as a HEAD moves).
+    #[tokio::test]
+    async fn hashing_a_git_object_seeks_the_unhashed_rows() {
+        let db = Database::in_memory();
+        let plan: Vec<String> = {
+            let conn = db.conn().unwrap();
+            let mut st = conn
+                .prepare(&format!("EXPLAIN QUERY PLAN {SET_GIT_CONTENT_HASH}"))
+                .unwrap();
+            st.query_map(params!["{}"], |r| r.get::<_, String>(3))
+                .unwrap()
+                .map(Result::unwrap)
+                .collect()
+        };
+        let text = plan.join("\n");
+        assert!(!text.contains("SCAN file_snapshot"), "{text}");
+        assert!(text.contains("file_snapshot_unhashed_git"), "{text}");
     }
 
     /// A snapshot's stats count what `v_snapshot_file` says: a worktree's
