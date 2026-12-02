@@ -494,13 +494,13 @@ fn number(c: &SqlCell) -> Option<f64> {
     n.is_finite().then_some(n)
 }
 
-/// A number as the view reads it (`formatMetricValue`): at most two
-/// decimals, so a float's sum shows as `0.3`, not `0.30000000000000004`.
+/// A number without float noise: a float's sum shows as `0.3`, not
+/// `0.30000000000000004`, and a small value keeps its digits (`0.0042`).
 fn fmt_number(v: f64) -> String {
     if v.fract() == 0.0 && v.abs() < 1e15 {
         return format!("{}", v as i64);
     }
-    let s = format!("{v:.2}");
+    let s = format!("{v:.12}");
     let s = s.trim_end_matches('0').trim_end_matches('.');
     if s == "-0" {
         "0".into()
@@ -1907,6 +1907,16 @@ mod tests {
     use super::*;
     use crate::pages::spec::{VizChart, VizConfig};
     use oxplow_db::SqlQueryResult;
+
+    /// A small value keeps its digits; only float noise goes.
+    #[test]
+    fn a_small_number_keeps_its_digits_and_float_noise_goes() {
+        assert_eq!(fmt_number(0.0042), "0.0042");
+        assert_eq!(fmt_number(0.1 + 0.2), "0.3");
+        assert_eq!(fmt_number(2.5), "2.5");
+        assert_eq!(fmt_number(12000.0), "12000");
+        assert_eq!(fmt_number(-0.000_000_000_000_1), "0");
+    }
 
     /// A markdown viz reads as its `text` column, not its first.
     #[test]
