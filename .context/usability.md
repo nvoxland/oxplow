@@ -57,7 +57,7 @@ links. Concretely:
 - **Related pages go in "See also", not in a section.** A page's `see_also:`
   names the pages that are about the same thing or the list it belongs to (a
   commit → Git History, a collector → Collectors, a contribution → its
-  extension). It is the rail's "See also" group after Contents (the rail runs Filters, Contents, See also) and, on
+  extension). It is the rail's "See also" group after Filters and Selection (the rail runs Filters, Selection, See also) and, on
   every page, a "See also ▸" submenu of the ☰ beside About this page; a page
   that fills (a file, a diff, a terminal) has no rail for it, only the ☰,
   and none for a selection either: its viz draws the picks (the terminal
@@ -195,7 +195,7 @@ markdown itself, nor edits it in a `<textarea>`.
   linked from Settings; old Settings area links remain compatible aliases.
   A page of
   two sections or more (a `sections` viz's rows count) lists them in its
-  rail (Contents; a single section gets none), those whose heading is
+  nav bar (the Contents menu, see below; a single section gets none), those whose heading is
   hidden (`hide_title`) too; a `sections` viz's rows are listed under
   their parent, the first 10, then one "… N more" that scrolls to the parent
   (`CONTENTS_SUBSECTIONS_MAX`). Scrolled to the very bottom, the last entry is the active one, even
@@ -758,7 +758,12 @@ hold's hint bubble gives way to it.
 
 **Escape closes the topmost layer only.** A menu closes itself; a field
 that takes Escape (an inline title) prevents its default; a `Slideover`
-under them closes on Escape only when neither did (`Slideover.tsx`).
+under them closes on Escape only when neither did (`Slideover.tsx`). A full-width page's Details drawer and its Contents
+menu follow the same rule (a menu has `data-oxplow-menu`, which the drawer
+checks); the drawer is its own component in `tabs/Page.tsx` rather than a
+`Slideover`, because a `Slideover` is `position: fixed` over the whole
+window with a backdrop and the drawer floats over the page's body only,
+below the nav bar.
 
 **Nothing is only on hover.** Where there is no hover (`@media (hover:
 none)`), what a rule shows on hover is always shown: one block in
@@ -1453,15 +1458,51 @@ page is about: it draws last, under Filters, Selection and See also
 (`railTreeLast` in `pages/PageRail.tsx`). **The rail is drawn only when something is in it.** A page has a
 "Details" card when it has a switch as its view, a `filter` param (a
 nested switch's param is its tabs, not a filter), a `selection`
-param, a `rail:` node, the save-a-view form open, or a Contents of its
-own; with none, no card is drawn (a document page keeps its reading
-column; only a filling page and the wide kinds take the full width)
-(`railHas` in `pages/railHas.ts`, decided from the run before drawing,
-never by measuring). A page whose view fills (a terminal, a file, an
-editor, a diff) gets no automatic Contents; a real filter, selection or
-`rail:` node still gives it a rail. A `role: view` param (state the page or the system sets, in the
+param, a `rail:` node, a see-also link or the save-a-view form open;
+with none, no card is drawn (`railHas` in `pages/railHas.ts`, decided
+from the run before drawing, never by measuring). Contents alone is not
+something in the rail: it is a nav-bar menu (below). A page whose view
+fills (a terminal, a file, an editor, a diff) gets no automatic Contents;
+a real filter, selection or `rail:` node still gives it a rail. A `role:
+view` param (state the page or the system sets, in the
 `#` like a filter) is in neither: the rail never draws it, and a person
-never edits it. Page-level actions — About this page (the tab modal: what the page
+never edits it.
+
+**The page's width comes from its views.** A page with a `grid`, or a
+matrix, graph, walkthrough, spans, treemap, flame, code or board viz (or
+a viz that fills the page) is full width; any other page is a reading
+column. The daemon decides it (`Page::layout`, from `Viz::wide`) and the
+window draws what it says, so a page's text form names it too; a page's
+`width: full | reading` overrides it, and a check warns when `width:
+reading` is set on a page with a wide view.
+
+**Where the rail goes follows the width.** On a reading-width page the
+rail is a column at the right (inline above the body when narrow), as
+above. On a full-width page it is not a column: the body takes the whole
+width and the rail is a **drawer** over the body's right side, shut until
+the **Details button** (a `PanelRight` icon in the nav bar, always there on
+such a page, disabled with the tip "No details for this page" when the rail
+would be empty, so its place never moves) opens it. The drawer covers the
+content and never pushes it. Escape (the topmost layer only: an open menu
+or a field that took the key goes first), a press outside it, or the button
+closes it. A shut drawer must not hide that the page is narrowed: the
+button carries a numeric badge and its label says "Details: 2 filters
+applied" when filters differ from their defaults (the ones the rail's
+Reset undoes) or a row is picked (Selection); at defaults there is none.
+Whether the drawer was open is page memory (`usePageMemory`): the same in
+every tab of the page, kept across restarts.
+
+**Contents is a nav-bar menu, on every page.** An icon button
+(`TableOfContents`, titled "Contents") by the title, shown when the page
+has two or more sections or markdown headings to list (`contentsHas`). It
+opens a menu of the same entries (a `sections` viz's rows under their
+parent, the first 10, then "… N more"), the one in view marked
+(`aria-current`). ↑ and ↓ move, Enter or a click goes to the entry and
+closes the menu, Escape (topmost layer only) or a press outside closes it.
+The button's label is just "Contents": the nav bar has no room for the
+section in view (`viz/Contents.tsx`).
+
+Page-level actions — About this page (the tab modal: what the page
 is for, in normal text colour, then the same facts Definition's About opens with, less the title and extension — id,
 Definition (a link to the running copy drawn as Definition, never the
 file to edit; the only way to Definition from a page), origin, what runs — and the tab's URI, and a line when the

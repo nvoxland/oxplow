@@ -120,7 +120,8 @@ test("a page whose view is one component fills the page: its title and actions a
   });
   // No title of the page's own in its body: the component is the page.
   expect(view.container.querySelector("h1.ox-title")).toBeNull();
-  // Its rail is the page's.
+  // Its rail is the page's: a drawer on a page that fills, opened by Details.
+  fireEvent.click(view.getByTestId("page-nav-details"));
   expect(view.getByText("key-1")).toBeTruthy();
   port.postMessage({ type: "ready" });
   port.postMessage({ id: "1", method: "setTitle", title: "October" });

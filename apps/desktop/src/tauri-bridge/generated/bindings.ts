@@ -3935,6 +3935,13 @@ export type Page = {
 	default: boolean,
 	pinned: boolean,
 	refresh: boolean,
+	/**  The `width:` it declares, when it overrides what its views say. */
+	width: Width | null,
+	/**
+	 *  The width it is drawn at: `width`, else full when a view is wide
+	 *  (`wide_by`), else reading. The one rule; the window draws it.
+	 */
+	layout: Width,
 	needs: string[],
 	/**
 	 *  Its whole-page actions (a row action goes on the viz node that
@@ -6229,6 +6236,17 @@ export type VizWalkthrough = {
 	 */
 	step?: string | null,
 };
+
+/**
+ *  How wide a page's body is drawn: `reading` is a bounded column, `full`
+ *  every pixel (the page's `width:` says it; absent, the page's views do,
+ *  `Page::wide_by`).
+ */
+export type Width =
+/**  A bounded, centered reading column. */
+"reading" |
+/**  Every pixel. */
+"full";
 
 /**
  *  `[[<prefix>:<value>]]` sugar: a wikilink with this prefix names the

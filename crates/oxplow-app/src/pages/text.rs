@@ -12,7 +12,7 @@ use futures::future::BoxFuture;
 use oxplow_domain::DomainError;
 
 use super::runner::{PageRun, RunNode};
-use super::schema::{Node, NodeKind, Page};
+use super::schema::{Node, NodeKind, Page, Width};
 use crate::pages::spec::VizRun;
 
 /// `run` as text.
@@ -27,6 +27,9 @@ pub async fn page_text(
         Some(_) => format!("# {} [node {}]\n", run.page.title, run.tree.id),
         None => format!("# {}\n", run.page.title),
     };
+    if let Some(layout) = layout_line(&run.page) {
+        out.push_str(&layout);
+    }
     write_tree(svc, root, run, &run.tree, "", 2, &mut out).await?;
     if let Some(rail) = &run.rail {
         out.push_str("\n## Rail\n");
@@ -39,6 +42,20 @@ pub async fn page_text(
         }
     }
     Ok(out)
+}
+
+/// The line saying the page is drawn at full width, and why (a wide view
+/// or its own `width: full`); none for a reading column, which is the
+/// default and needs no line.
+fn layout_line(page: &Page) -> Option<String> {
+    if page.layout != Width::Full {
+        return None;
+    }
+    let why = match page.wide_by() {
+        Some(by) => by,
+        None => "`width: full`".to_string(),
+    };
+    Some(format!("Layout: full width ({why})\n"))
 }
 
 /// The viz run a viz node shows: its config, the page's params, its

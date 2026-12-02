@@ -114,3 +114,21 @@ async fn a_switch_names_its_children_and_the_param_that_picks_one() {
     assert!(text.contains("[node two]"), "{text}");
     assert!(!text.contains("[node one]"), "{text}");
 }
+
+/// A page drawn at full width says so, near the top and with its reason, so
+/// an agent knows the layout the person sees; a reading column says nothing.
+#[tokio::test]
+async fn a_full_width_page_says_its_layout_after_the_title() {
+    use super::schema::Width;
+    let (_dir, svc) = fixture().await;
+    let mut r = run(&svc, "acme/numbers", &[("n", SqlCell::Int(2))]).await;
+    let plain = page_text(&svc, &svc.layout.project_dir, &r).await.unwrap();
+    assert!(!plain.contains("Layout:"), "{plain}");
+    r.page.width = Some(Width::Full);
+    r.page.layout = Width::Full;
+    let text = page_text(&svc, &svc.layout.project_dir, &r).await.unwrap();
+    assert!(
+        text.starts_with("# Numbers\nLayout: full width (`width: full`)\n"),
+        "{text}"
+    );
+}

@@ -1692,3 +1692,64 @@ fn an_earlier_loader_in_a_later_table_position_is_recorded_as_read() {
     .expect("loads");
     assert_eq!(p.loaders[1].reads_loaders, vec!["rules".to_string()]);
 }
+
+/// A page's width comes from its views: a grid or a wide viz (a matrix, a
+/// graph, a walkthrough, spans, a treemap, a flame graph, code, a board)
+/// anywhere in its view makes it full width; a page of tables and text
+/// reads as a column. `width:` overrides it either way. One rule, here:
+/// the window draws the result (`Page::layout`).
+#[test]
+fn a_page_is_as_wide_as_its_views_and_width_overrides_it() {
+    let head = "title: T\nloaders:\n  q: { rows: [{ r: a, c: b, v: 1 }] }\n";
+    let table = page(&format!("{head}view: {{ viz: table, from: q }}\n")).unwrap();
+    assert_eq!(table.layout, Width::Reading);
+    assert_eq!(table.wide_by(), None);
+    for (viz, extra) in [
+        ("matrix", "matrix: { row: r, column: c, value: v }"),
+        ("board", "group: { by: r }"),
+    ] {
+        let wide = page(&format!(
+            "{head}view:\n  stack:\n    - {{ id: a, title: A, viz: table, from: q }}\n    - {{ id: b, title: B, viz: {viz}, from: q, {extra} }}\n"
+        ))
+        .unwrap();
+        assert_eq!(wide.layout, Width::Full, "{viz}");
+        assert_eq!(wide.wide_by().as_deref(), Some(viz), "{viz}");
+    }
+    let grid = page(&format!(
+        "{head}view:\n  grid:\n    - {{ id: a, title: A, viz: table, from: q }}\n"
+    ))
+    .unwrap();
+    assert_eq!(grid.layout, Width::Full);
+    assert_eq!(grid.wide_by().as_deref(), Some("grid"));
+    // The override wins either way.
+    let full = page(&format!(
+        "width: full\n{head}view: {{ viz: table, from: q }}\n"
+    ))
+    .unwrap();
+    assert_eq!((full.width, full.layout), (Some(Width::Full), Width::Full));
+    let reading = page(&format!(
+        "width: reading\n{head}view: {{ viz: matrix, from: q, matrix: {{ row: r, column: c, value: v }} }}\n"
+    ))
+    .unwrap();
+    assert_eq!(
+        (reading.width, reading.layout),
+        (Some(Width::Reading), Width::Reading)
+    );
+    assert_eq!(reading.wide_by().as_deref(), Some("matrix"));
+    // Anything else is refused, naming the words.
+    let why = refused(&format!(
+        "width: huge\n{head}view: {{ viz: table, from: q }}\n"
+    ));
+    assert!(why.contains("full") && why.contains("reading"), "{why}");
+}
+
+/// A part is drawn inside its host: it has no width of its own.
+#[test]
+fn a_part_takes_no_width() {
+    let why = of_kind(
+        PageKind::Part,
+        "title: T\nwidth: full\nloaders:\n  q: { rows: [{ a: 1 }] }\nview: { viz: table, from: q }\n",
+    )
+    .expect_err("width");
+    assert!(why.contains("takes no `width`"), "{why}");
+}

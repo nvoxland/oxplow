@@ -150,6 +150,25 @@ impl Viz {
     }
 }
 
+impl Viz {
+    /// It wants the page's full width: the vizzes that fill the page, and
+    /// a matrix, graph, walkthrough, spans, treemap, flame graph or board.
+    /// What decides a page's width (`Page::wide_by`).
+    pub fn wide(self) -> bool {
+        self.fills()
+            || matches!(
+                self,
+                Viz::Matrix
+                    | Viz::Graph
+                    | Viz::Walkthrough
+                    | Viz::Spans
+                    | Viz::Treemap
+                    | Viz::Flame
+                    | Viz::Board
+            )
+    }
+}
+
 /// How a custom component sizes (`size:` in `custom_components:`).
 #[derive(
     Debug,

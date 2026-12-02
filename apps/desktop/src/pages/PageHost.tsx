@@ -12,7 +12,8 @@ import { BacklinksList } from "../tabs/BacklinksList.js";
 import { getPageDetailStore } from "../tabs/openPageDetail.js";
 import { useBacklinks, usePageOutbound } from "../tabs/useBacklinks.js";
 import { useHistoryState } from "../tabs/useHistoryState.js";
-import { Contents } from "../viz/Contents.js";
+import { ContentsMenu } from "../viz/Contents.js";
+import { usePageMemory } from "../prefs/remembered.js";
 import { VizStreamContext } from "../viz/VizStream.js";
 import type { Stream } from "../api.js";
 import { identityOf } from "../uri/uri.js";
@@ -30,8 +31,8 @@ import { usePageRunsStore, usePageRunWith, type PageKey, type PageRuns } from ".
 import { Page } from "../tabs/Page.js";
 import { useOptionalPageNavigation, usePageTitle } from "../tabs/PageNavigationContext.js";
 import type { TabRef } from "../tabs/tabState.js";
-import type { Node, PageParam, PageRun, SqlCell } from "../tauri-bridge/generated/bindings.js";
-import { PageRail, PageRailTree, railTreeLast, switchSections } from "./PageRail.js";
+import type { PageParam, PageRun, SqlCell } from "../tauri-bridge/generated/bindings.js";
+import { PageRail, PageRailTree, railApplied, railTreeLast, switchSections } from "./PageRail.js";
 import { aloneFills, contentsHas, railHas, viewFills } from "./railHas.js";
 import { ComponentPage, type ComponentPageHost } from "./PageComponent.js";
 import type { BridgeHost } from "../viz/ComponentFrame.js";
@@ -218,7 +219,7 @@ export function PageHost({ pageKey, runs, focus = null, onOpenPage, onChange, re
   // A page showing a resource lists what links to it and what it links to.
   const linksIn = useBacklinks({ id: renders ?? "" });
   const linksOut = usePageOutbound({ id: renders ?? "" });
-  // The body, for the rail's Contents.
+  // The body, for the nav bar's Contents.
   const [body, setBody] = useState<HTMLDivElement | null>(null);
   const selectionMenu = useSelectionContextMenu(pageUri);
   const outOfDate = useOutOfDate(page?.origin.extension ?? null, page?.origin.deployment ?? null);
@@ -238,13 +239,20 @@ export function PageHost({ pageKey, runs, focus = null, onOpenPage, onChange, re
   // takes the full width.
   const openWith = useMemo(() => openWithOf(nav?.renderers, nav?.viewParams, nav?.patchViewParams), [nav?.renderers, nav?.viewParams, nav?.patchViewParams]);
   const hasRail = run ? railHas(run, { fills, saveOpen: !!(saveAs && viewFile), views: !!openWith }) : false;
-  const full = fills || (run ? wide(run) : false);
+  // The width the daemon derived from the views, or the page's `width:`
+  // (`Page::layout`): one rule, in Rust. A page that fills is full either way.
+  const full = fills || run?.page.layout === "full";
+  // A full-width page's rail is a drawer, shut until the person opens it;
+  // the page remembers whether it was open (page memory, every tab of it).
+  const [railOpen, setRailOpen] = usePageMemory("rail-open", false);
 
   return (
     <Page
       testId="page-host"
       title={navTitle}
       width={full ? "full" : "reading"}
+      contents={run && contentsHas(run, fills) ? <ContentsMenu root={body} /> : undefined}
+      drawer={full && run ? { open: railOpen, onOpenChange: setRailOpen, applied: railApplied(run) } : undefined}
       fill={bodyFills}
       actions={pageActions}
       seeAlso={run && run.seeAlso.length > 0 ? { links: run.seeAlso, open: (uri) => onOpenPage?.({ id: uri }) } : undefined}
@@ -254,7 +262,6 @@ export function PageHost({ pageKey, runs, focus = null, onOpenPage, onChange, re
           <>
             {/* The page's own rail and its Filters first: what it is and its controls, then where to go. */}
             <PageRail run={run} runId={runId} onApply={apply} picked={picked} streamId={streamId} onOpenPage={onOpenPage} />
-            {contentsHas(run, fills) ? <Contents root={body} /> : null}
             {fills ? null : <RailSeeAlso run={run} onOpenPage={onOpenPage} openWith={openWith} />}
             {railTreeLast(run) ? <PageRailTree run={run} runId={runId} onApply={apply} streamId={streamId} onOpenPage={onOpenPage} /> : null}
             {saveAs && viewFile ? <SaveTempViewForm key={saveAs} kind={saveAs} file={viewFile} streamId={streamId} initialTitle={title} onClose={() => setSaveAs(null)} onSaved={open} /> : null}
@@ -337,14 +344,3 @@ function sectionTitle(run: PageRun): string | null {
 const NO_PARAMS: Record<string, SqlCell> = {};
 const NO_PICKED: Record<string, PickedRow> = {};
 const fillStyle: CSSProperties = { display: "flex", flexDirection: "column", flex: 1, minHeight: 0 };
-
-/** Whether the page wants the full width: a grid, or a board or a
- *  dashboard anywhere in it (a page's rule); everything else reads as
- *  a document. */
-function wide(run: PageRun): boolean {
-  const walk = (n: Node): boolean =>
-    n.kind === "grid" ||
-    (n.kind === "viz" && n.config.viz === "board") ||
-    ((n.kind === "stack" || n.kind === "switch") && n.children.some(walk));
-  return walk(run.page.view);
-}

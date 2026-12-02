@@ -96,6 +96,20 @@ impl PageKind {
     }
 }
 
+/// How wide a page's body is drawn: `reading` is a bounded column, `full`
+/// every pixel (the page's `width:` says it; absent, the page's views do,
+/// `Page::wide_by`).
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, specta::Type, schemars::JsonSchema,
+)]
+#[serde(rename_all = "lowercase")]
+pub enum Width {
+    /// A bounded, centered reading column.
+    Reading,
+    /// Every pixel.
+    Full,
+}
+
 /// A loaded page.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
@@ -134,6 +148,11 @@ pub struct Page {
     pub default: bool,
     pub pinned: bool,
     pub refresh: bool,
+    /// The `width:` it declares, when it overrides what its views say.
+    pub width: Option<Width>,
+    /// The width it is drawn at: `width`, else full when a view is wide
+    /// (`wide_by`), else reading. The one rule; the window draws it.
+    pub layout: Width,
     pub needs: Vec<String>,
     /// Its whole-page actions (a row action goes on the viz node that
     /// shows the row).
@@ -167,6 +186,23 @@ impl Page {
             rail.walk(&mut out);
         }
         out
+    }
+
+    /// What in its view wants the full width: `grid`, or the name of the
+    /// first wide viz (`Viz::wide`: a matrix, a graph, a walkthrough, spans, a
+    /// treemap, a flame graph, a code or board viz, and the vizzes that
+    /// fill the page). None: its views read as a column. Its rail is not
+    /// counted.
+    pub fn wide_by(&self) -> Option<String> {
+        let mut nodes = Vec::new();
+        self.view.walk(&mut nodes);
+        nodes.into_iter().find_map(|n| match &n.kind {
+            NodeKind::Grid { .. } => Some("grid".to_string()),
+            NodeKind::Viz { config, .. } if config.viz.wide() => {
+                Some(format!("{:?}", config.viz).to_lowercase())
+            }
+            _ => None,
+        })
     }
 
     pub fn loader(&self, name: &str) -> Option<&LoaderDecl> {
@@ -698,6 +734,9 @@ struct PageFile {
     pinned: bool,
     #[serde(default)]
     refresh: bool,
+    /// `full` or `reading`: overrides the width its views give it.
+    #[serde(default)]
+    width: Option<Width>,
     #[serde(default)]
     needs: Vec<String>,
     #[serde(default)]
@@ -1054,7 +1093,7 @@ pub fn parse_page(
             return Err(why);
         }
     }
-    let page = Page {
+    let mut page = Page {
         id,
         extension: extension.to_string(),
         slug: slug.to_string(),
@@ -1072,6 +1111,8 @@ pub fn parse_page(
         default: file.default,
         pinned: file.pinned,
         refresh: file.refresh,
+        width: file.width,
+        layout: Width::Reading,
         needs: file.needs,
         actions,
         alert,
@@ -1084,6 +1125,11 @@ pub fn parse_page(
         see_also,
         origin,
     };
+    page.layout = page.width.unwrap_or(if page.wide_by().is_some() {
+        Width::Full
+    } else {
+        Width::Reading
+    });
     check_page(&page)?;
     Ok(page)
 }
@@ -1109,6 +1155,7 @@ const KIND_KEYS: &[KindKey] = &[
     ("see_also", |f| !f.see_also.is_empty(), [true, false, false]),
     ("rail", |f| f.rail.is_some(), [true, false, false]),
     ("refresh", |f| f.refresh, [true, false, false]),
+    ("width", |f| f.width.is_some(), [true, false, false]),
     ("actions", |f| !f.actions.is_empty(), [true, true, false]),
     ("alert", |f| f.alert.is_some(), [true, true, false]),
     ("badge", |f| f.badge.is_some(), [true, true, false]),

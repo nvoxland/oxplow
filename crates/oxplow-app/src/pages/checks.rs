@@ -180,6 +180,13 @@ pub fn layout_warnings(page: &Page) -> Vec<String> {
             "{filters} filters; a page shows {MAX_FILTERS} at most — fold related ones into one `choice` (not several `bool`s), or split the page"
         ));
     }
+    if page.width == Some(crate::pages::schema::Width::Reading) {
+        if let Some(by) = page.wide_by() {
+            out.push(format!(
+                "`width: reading` on a page with a wide view ({by}): it gets a narrow column — remove `width:` so its views set the width"
+            ));
+        }
+    }
     for p in &page.params {
         if p.kind == Some(ParamType::Choice) && p.options.len() > MAX_CHOICE_OPTIONS {
             out.push(format!(

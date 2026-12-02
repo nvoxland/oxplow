@@ -769,14 +769,21 @@ run takes new params itself (`setParams`). `PageHost` takes a `PageKey`,
 holds its run (`usePageRunWith` over `usePageRunsStore()`: the
 `PageRunsContext`'s store, else the window's; `RunState` carries the
 `runId`, `rerun` is Refresh) and draws the `tabs/Page.tsx` chrome:
-the rail's groups, top to bottom: `PageRail` first (Filters, the `rail:` tree, Selection), then Contents and See also (the page's `see_also:` links, then one `View as <renderer title>` link per other renderer of the tab's URI, `RailSeeAlso`; the view links come from the same `openWithOf` list as the nav bar's View as and run the same pick, so the default renderer drops the key; none for a route or a single renderer; not in the ☰ See also submenu, View as is there); every group's body sits a little in from its heading, the same in each (`.ox-rail-group > :not(.ox-rail-group-head)`; the Contents active bar hangs in that indent)
+the rail's groups, top to bottom: `PageRail` first (Filters, the `rail:` tree, Selection), then See also (the page's `see_also:` links, then one `View as <renderer title>` link per other renderer of the tab's URI, `RailSeeAlso`; the view links come from the same `openWithOf` list as the nav bar's View as and run the same pick, so the default renderer drops the key; none for a route or a single renderer; not in the ☰ See also submenu, View as is there); every group's body sits a little in from its heading, the same in each (`.ox-rail-group > :not(.ox-rail-group-head)`)
 in the
 rail (`pages/railGroups.tsx`), which `railHas` (`pages/railHas.ts`) decides
 from the run: with nothing in it (no root switch, `filter` param other than
 a switch's, or `selection` param,
-`rail:` node, `see_also` link or another view of the item (a page that fills doesn't count them) or open save form, and no Contents) `rightRail` is undefined,
-`Page` draws no Details card and the body takes the full width. Contents is
-automatic only for a page that does not fill: two or more titled
+`rail:` node, `see_also` link or another view of the item (a page that fills doesn't count them) or open save form; Contents is not in the rail) `rightRail` is undefined,
+`Page` draws no Details card and the body takes the full width. On a
+full-width page (the daemon's `Page.layout`, from the views or the page's
+`width:`) the rail is not a column but a drawer over the body's right side
+(`RailDrawer` in `tabs/Page.tsx`), shut until the nav bar's Details button
+(`DetailsToggle`, always there on such a page, disabled with an empty rail,
+badged with the filters changed from their defaults and the rows picked
+(`railApplied` in `pages/PageRail.tsx`)) opens it; whether it is open is page
+memory (`usePageMemory("rail-open")`). Contents is a menu button in the nav bar
+(`ContentsMenu`, `viz/Contents.tsx`; `Page`'s `contents` prop), automatic only for a page that does not fill: two or more titled
 sections (`CONTENTS_FROM`; a page with one gets none) or markdown that may
 have headings. A `sections` viz's subsections are sections too (all of them
 count), listed one level in under their parent, the first
@@ -797,7 +804,7 @@ facts — Id, Definition (a link: `runningUri` drawn as Definition with the
 run's params), origin, what runs (no Title or Extension row: the nav bar
 and Definition have them) and the tab's URI — and out
 of date; the description is never drawn in the body); a renderer's backlinks and outbound links; the stream as
-`VizStreamContext` (`viz/VizStream.ts`); full width for a grid, a board or a dashboard; and
+`VizStreamContext` (`viz/VizStream.ts`); its width: `PageHost` draws `Page.layout` (full when a view is wide: a grid, matrix, graph, walkthrough, spans, treemap, flame, code or board viz, or the page says `width: full`; `Viz::wide` in Rust is the one rule); and
 the open page's detail `{ runId, focus: { node } }` for
 `get_open_page`. A page node's link column's live origin
 (`<page>#<node>`) runs the page and reads that node (`liveOriginRun`).

@@ -1,3 +1,4 @@
+import type { Page } from "@playwright/test";
 import { installExtension } from "../../support/pages.js";
 import { expect, test } from "../../support/fixtures.js";
 import { open, shown } from "../../support/ui.js";
@@ -47,6 +48,12 @@ view:
       sections: { title: name, id: id, body: note }
 `;
 
+/// Contents is a menu in the page's nav bar: press its button, read the entries.
+async function openContents(page: Page) {
+  await shown(page).getByTestId("page-nav-contents").click();
+  return shown(page).getByTestId("page-nav-contents-menu");
+}
+
 test("a subsection per row, headed below its parent, with its arrow, facts and body, and in Contents", async ({ page, daemon }) => {
   await installExtension(daemon, "e2e-sections", { files: { "pages/marsupial.yaml": few } });
   await open(page, daemon, "oxplow:oxplow/page?page=e2e_sections/marsupial");
@@ -63,7 +70,7 @@ test("a subsection per row, headed below its parent, with its arrow, facts and b
   await expect(host.getByTestId("viz-section-body-quokka").locator("strong")).toHaveText("a lot");
 
   // Five sections in all: Contents lists the parent and its subsections.
-  const contents = shown(page).getByTestId("viz-rail-contents");
+  const contents = await openContents(page);
   await expect(contents.locator("button")).toHaveText(["Animals", "Quokka", "Kangaroo", "Wombat", "Koala"]);
 });
 
@@ -72,7 +79,7 @@ test("more subsections than the cap are drawn, but Contents lists ten, then how 
   await open(page, daemon, "oxplow:oxplow/page?page=e2e_sections_long/long");
   const host = shown(page).getByTestId("page-host");
   await expect(host.locator("h3.ox-section-title")).toHaveCount(14);
-  const contents = shown(page).getByTestId("viz-rail-contents");
+  const contents = await openContents(page);
   await expect(contents.locator("button")).toHaveText([
     "First",
     "Second",
@@ -109,6 +116,6 @@ test("grouped rows nest under their group's heading, with the arrow on the group
   await expect(host.locator("h4.ox-section-title")).toHaveText(["P1", "P2", "Q1"]);
   await expect(host.getByRole("button", { name: "Open Alpha" })).toHaveCount(1);
   await expect(host.getByRole("button", { name: "Open Beta" })).toHaveCount(0);
-  const contents = shown(page).getByTestId("viz-rail-contents");
+  const contents = await openContents(page);
   await expect(contents.locator("button")).toHaveText(["Problems", "Alpha", "P1", "P2", "Beta", "Q1"]);
 });

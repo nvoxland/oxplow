@@ -105,7 +105,7 @@ export function contentsHas(run: PageRun, fills: boolean): boolean {
 /** Whether the rail has anything: a switch's sections, a `filter` param
  *  (a `view` param rides the `#` and is never drawn), a `selection`
  *  param (not on a page that fills: its viz draws the picks, as a
- *  terminal's tabs do), a `rail:` node, a see-also link or another view of the tab's item (`views`; not on a page that fills: its ☰ lists them), the save-a-view form (`saveOpen`), or Contents. */
+ *  terminal's tabs do), a `rail:` node, a see-also link or another view of the tab's item (`views`; not on a page that fills: its ☰ lists them), the save-a-view form (`saveOpen`), (Contents is no longer in the rail: it is the nav bar's menu). */
 export function railHas(run: PageRun, opts: { fills: boolean; saveOpen: boolean; views?: boolean }): boolean {
   const { params, view } = run.page;
   // A switch's param is never a filter: the page's own switch lists its
@@ -116,7 +116,6 @@ export function railHas(run: PageRun, opts: { fills: boolean; saveOpen: boolean;
     params.some((p) => (p.role === "filter" && !switched.has(p.name)) || (p.role === "selection" && !opts.fills)) ||
     run.rail !== null ||
     ((run.seeAlso.length > 0 || !!opts.views) && !opts.fills) ||
-    opts.saveOpen ||
-    contentsHas(run, opts.fills)
+    opts.saveOpen
   );
 }

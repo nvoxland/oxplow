@@ -67,13 +67,26 @@ a typo is an error at the line):
 
 - **Metadata**: `title` (required), `description`, `label`, `icon`,
   `category`, `keywords`, `params`, `for` / `accepts` / `default` /
-  `pinned` (a renderer), `refresh`, `needs`,
+  `pinned` (a renderer), `refresh`, `width`, `needs`,
   `actions`, `alert`, `tool`, `answers`, `badge`, `see_also` (a part and a
   query take a subset: "Three kinds, by folder" above).
   A page's `description` says what the page is (what it shows, for
   what, over which scope and order), not what you can do on it. A page
   whose purpose is an action (a form to file an item) may name that action; never list UI mechanics ("drag
   to reorder", "☰ for the rest") or the actions on offer.
+- **`width: full | reading`** (a page only, optional): how wide the body
+  is drawn. Absent, the page's views decide (`Page::wide_by`, one rule in
+  Rust, `Viz::wide`): a `grid`, or a `matrix`, `graph`, `walkthrough`,
+  `spans`, `treemap`, `flame`, `code` or `board` viz (or a viz that fills
+  the page: a diff, editor, terminal, embed, media) in its view makes it
+  full width; anything else is a reading column. The key overrides that
+  either way; set it only to override. `Page.layout` is the result, sent
+  to the window (`PageRun.page`), and `oxplow_run_page`'s text says it when
+  full (`Layout: full width (matrix)`). A full-width page's rail is a
+  drawer behind a Details button and its Contents a nav-bar menu
+  ("A page's controls are in its rail" in usability.md). The check
+  `page.layout` warns when `width: reading` is set on a page whose view
+  is wide: the wide view gets a narrow column.
 - **`loaders:`**: named loaders ("Loaders" below).
 - **`view:`**, and an optional `rail:`: a tree of nodes ("View nodes").
 
@@ -154,7 +167,7 @@ Where it lives, and what is loaded:
   `{ column, below | above }`, with a `label`, and the page marks itself
   while it fires; it watches the badge's loader, else the first.
 - `see_also: [...]`: related pages, drawn as "See also" in the page's Details
-  rail after Contents (and ending `oxplow_run_page`'s text as `## See also`).
+  rail after Filters and Selection (and ending `oxplow_run_page`'s text as `## See also`).
   An entry is `{ page: <page id>, params? }` (a link to that page, titled with
   its title; `params` bind as an embed's do: `{ param: x }`, `{ from:
   loader.col }` or a literal; a param the target page keeps in the `#` — a
@@ -489,7 +502,7 @@ are in each subsection's right-click menu (and a `primary` one on click),
 as for a `list` row. Contents lists subsections under their parent up to
 `CONTENTS_SUBSECTIONS_MAX` (10; `viz/Contents.tsx`, the one constant): the
 viz's root carries `data-sections=<rows>`; past ten, one "… N more" entry
-scrolls to the parent (`railHas` counts every row, with `CONTENTS_FROM`).
+scrolls to the parent (`contentsHas` counts every row, with `CONTENTS_FROM`; Contents is the nav bar's menu, not a rail group).
 The heading is never a link: a row's `link` is the `OpenPageLink` arrow
 after it. `sections.group` / `group_link` group rows under a group section
 one level above (each group container carries its own `data-sections`; Contents

@@ -144,3 +144,97 @@ test("the side rail is as tall as the page body shows, under an opaque title", (
     globalThis.ResizeObserver = real;
   }
 });
+
+// A full-width page's rail is a drawer over the body: shut at first, opened
+// by the Details button in the nav bar, never a column.
+function drawerPage(over: { open?: boolean; applied?: { count: number; summary: string }; rail?: boolean; onOpenChange?(open: boolean): void } = {}) {
+  const changes: boolean[] = [];
+  const view = render(
+    <PageNavigationContext.Provider value={nav()}>
+      <Page
+        title="T"
+        width="full"
+        rightRail={over.rail === false ? undefined : <p>controls</p>}
+        drawer={{ open: over.open ?? false, onOpenChange: (o) => { changes.push(o); over.onOpenChange?.(o); }, applied: over.applied }}
+      >
+        <p>body</p>
+      </Page>
+    </PageNavigationContext.Provider>,
+  );
+  return { view, changes };
+}
+
+test("a full-width page has no rail column: the drawer is shut and the Details button opens it", () => {
+  const { view, changes } = drawerPage();
+  expect(view.queryByTestId("page-rail")).toBeNull();
+  expect(view.queryByTestId("page-rail-body")).toBeNull();
+  const button = view.getByTestId("page-nav-details");
+  expect(button.getAttribute("aria-label")).toBe("Details");
+  expect(button.getAttribute("aria-expanded")).toBe("false");
+  fireEvent.click(button);
+  expect(changes).toEqual([true]);
+});
+
+test("an open drawer floats over the body with the rail's panel, and the button shows it pressed", () => {
+  const { view } = drawerPage({ open: true });
+  const drawer = view.getByTestId("page-rail-drawer");
+  expect(drawer.style.position).toBe("absolute");
+  expect(drawer.textContent).toContain("controls");
+  expect(view.getByTestId("page-rail-title").textContent).toBe("Details");
+  expect(view.getByTestId("page-nav-details").getAttribute("aria-expanded")).toBe("true");
+});
+
+test("Escape, the Details button and a press outside close the drawer", () => {
+  const { view, changes } = drawerPage({ open: true });
+  fireEvent.keyDown(window, { key: "Escape" });
+  expect(changes).toEqual([false]);
+  fireEvent.pointerDown(view.getByText("body"));
+  expect(changes).toEqual([false, false]);
+  // A press inside it, or on its own button (the toggle closes), does not.
+  fireEvent.pointerDown(view.getByText("controls"));
+  fireEvent.pointerDown(view.getByTestId("page-nav-details"));
+  expect(changes).toEqual([false, false]);
+  fireEvent.click(view.getByTestId("page-nav-details"));
+  expect(changes).toEqual([false, false, false]);
+});
+
+test("Escape closes only the topmost layer: an open menu keeps the drawer", () => {
+  const { changes } = drawerPage({ open: true });
+  const menu = document.createElement("div");
+  menu.setAttribute("data-oxplow-menu", "");
+  document.body.appendChild(menu);
+  fireEvent.keyDown(window, { key: "Escape" });
+  menu.remove();
+  expect(changes).toEqual([]);
+});
+
+test("a shut drawer says what the page has narrowed: a badge and a label with the count", () => {
+  const { view } = drawerPage({ applied: { count: 2, summary: "2 filters" } });
+  expect(view.getByTestId("page-nav-details-badge").textContent).toBe("2");
+  expect(view.getByTestId("page-nav-details").getAttribute("aria-label")).toBe("Details: 2 filters applied");
+  cleanup();
+  const none = drawerPage({ applied: { count: 0, summary: "" } });
+  expect(none.view.queryByTestId("page-nav-details-badge")).toBeNull();
+  expect(none.view.getByTestId("page-nav-details").getAttribute("aria-label")).toBe("Details");
+});
+
+test("with nothing in the rail the Details button stays, disabled", () => {
+  const { view, changes } = drawerPage({ rail: false });
+  const button = view.getByTestId("page-nav-details");
+  expect(button.getAttribute("aria-disabled")).toBe("true");
+  expect(button.getAttribute("title")).toBe("No details for this page");
+  fireEvent.click(button);
+  expect(changes).toEqual([]);
+});
+
+test("a reading-width page keeps its rail as a column and has no Details button", () => {
+  const view = render(
+    <PageNavigationContext.Provider value={nav()}>
+      <Page title="T" width="reading" rightRail={<p>controls</p>}>
+        body
+      </Page>
+    </PageNavigationContext.Provider>,
+  );
+  expect(view.getByTestId("page-rail")).toBeTruthy();
+  expect(view.queryByTestId("page-nav-details")).toBeNull();
+});

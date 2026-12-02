@@ -89,6 +89,11 @@ export interface PageNavBarProps {
   openWith?: OpenWithProps;
   /** The page's "See also" links, listed in the ☰. */
   seeAlso?: { links: ReadonlyArray<{ title: string; uri: string; description?: string | null }>; open(uri: string): void };
+  /** The page's Contents button (a menu of its sections), by the title. */
+  contents?: ReactNode;
+  /** The Details button that opens a full-width page's rail as a drawer,
+   *  before the ☰. */
+  details?: ReactNode;
 }
 
 /**
@@ -117,6 +122,8 @@ export function PageNavBar({
   ask,
   openWith,
   seeAlso,
+  contents,
+  details,
 }: PageNavBarProps) {
   const [scopeOpen, setScopeOpen] = useState(false);
   const [siblingListOpen, setSiblingListOpen] = useState(false);
@@ -388,6 +395,8 @@ export function PageNavBar({
         <div style={{ flex: 1 }} />
       )}
 
+      {contents}
+
       {bookmark ? (
         <div style={{ position: "relative", display: "inline-flex" }}>
           <button
@@ -480,6 +489,7 @@ export function PageNavBar({
 
       {openWith ? <PageModes openWith={openWith} buttonStyle={navButtonStyle(true)} /> : null}
       {barActions(actions).length > 0 ? <ActionButtons actions={barActions(actions)} buttonStyle={navButtonStyle(true)} /> : null}
+      {details}
       <PageMenu
         actions={actions}
         ask={ask}

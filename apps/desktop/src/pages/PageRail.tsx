@@ -60,6 +60,21 @@ export function PageRailTree({ run, runId, onApply, streamId = null, onOpenPage 
   );
 }
 
+/** What the page has narrowed, for the Details button's badge: the
+ *  filters changed from their defaults (the ones Reset puts back) and the
+ *  selection params with a pick. `summary` reads "2 filters" or "1 filter,
+ *  1 selection". */
+export function railApplied(run: PageRun): { count: number; summary: string } {
+  const switched = switchParams(run.page);
+  const filters = run.page.params.filter((p) => p.role === "filter" && !switched.has(p.name) && !isDefault(p, run.params[p.name] ?? null)).length;
+  const picks = run.page.params.filter((p) => p.role === "selection" && (run.params[p.name] ?? null) !== null).length;
+  const parts = [
+    ...(filters > 0 ? [`${filters} ${filters === 1 ? "filter" : "filters"}`] : []),
+    ...(picks > 0 ? [`${picks} ${picks === 1 ? "selection" : "selections"}`] : []),
+  ];
+  return { count: filters + picks, summary: parts.join(", ") };
+}
+
 export function PageRail({ run, runId, onApply, picked = NO_PICKED, streamId = null, onOpenPage }: PageRailProps) {
   // A resource param is what the page is, a selection what a row picked:
   // neither is an input. A switch's param is never one either: the page's

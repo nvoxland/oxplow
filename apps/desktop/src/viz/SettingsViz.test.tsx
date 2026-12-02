@@ -1,9 +1,9 @@
 import { afterAll, afterEach, expect, mock, test } from "bun:test";
-import { cleanup, fireEvent, render, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, waitFor, within } from "@testing-library/react";
 import { useState } from "react";
 import { PageNavigationContext, type PageNavigation } from "../tabs/PageNavigationContext.js";
 import type { VizRun } from "../api.js";
-import { Contents } from "./Contents.js";
+import { ContentsMenu } from "./Contents.js";
 import { Section } from "../kit/Section.js";
 import { SettingField } from "./SettingField.js";
 import { inventory, validate } from "./settingsModel.js";
@@ -185,15 +185,16 @@ test("settings use standard nested sections and Contents links without listing e
   data.result.rows.push(run({ key: "oxplow.second", title: "Second setting" }).result.rows[0]!);
   function Page() {
     const [root, setRoot] = useState<HTMLDivElement | null>(null);
-    return <><div ref={setRoot}><Section id="category" title="Preferences"><SettingsViz run={data} /></Section></div><Contents root={root} /></>;
+    return <><div ref={setRoot}><Section id="category" title="Preferences"><SettingsViz run={data} /></Section></div><ContentsMenu root={root} /></>;
   }
   const ui = render(<Page />);
-  const contents = await ui.findByRole("navigation", { name: "Contents" });
+  fireEvent.click(await ui.findByTestId("page-nav-contents"));
+  const contents = await ui.findByRole("menu", { name: "Contents" });
   expect(Array.from(contents.querySelectorAll("button")).map((button) => button.textContent)).toEqual(["Preferences", "Example", "Second setting"]);
   const heading = ui.getByRole("heading", { name: "Second setting", level: 3 });
   let scrolled = false;
   heading.scrollIntoView = () => { scrolled = true; };
-  fireEvent.click(ui.getByRole("button", { name: "Second setting" }));
+  fireEvent.click(within(contents).getByRole("menuitem", { name: "Second setting" }));
   expect(scrolled).toBe(true);
   expect(heading.closest("section")?.getAttribute("data-section")).toBe("settings/oxplow.second");
   expect(contents.textContent).not.toContain("All levels");

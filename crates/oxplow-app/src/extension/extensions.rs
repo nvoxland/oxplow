@@ -9489,13 +9489,14 @@ commands:
 
     /// The layout warnings among `warnings`.
     fn layout_only(warnings: &[Diagnostic]) -> Vec<Diagnostic> {
-        const MARKS: [&str; 6] = [
+        const MARKS: [&str; 7] = [
             " filters; ",
             "isn't read by any loader",
             " options — ",
             "the description is",
             " sections — ",
             " columns — ",
+            "`width: reading`",
         ];
         warnings
             .iter()
@@ -9527,6 +9528,25 @@ commands:
             "{warns:?}"
         );
         assert!(layout_of(&filters(6)).0.is_empty());
+    }
+
+    /// `width: reading` on a page whose view is wide (a matrix) is a
+    /// warning; the same page without it, and a table page with it, are not.
+    #[test]
+    fn width_reading_on_a_wide_view_warns() {
+        let matrix = "viz: matrix\nmatrix: { row: a, column: a, value: a }\n";
+        let wide = |head: &str, node: &str| viz_page(head, "SELECT 1 AS a", node);
+        let (warns, loaded) = layout_of(&wide("width: reading\n", matrix));
+        assert!(loaded);
+        assert!(
+            warns
+                .iter()
+                .any(|w| w.contains("`width: reading` on a page with a wide view (matrix)")),
+            "{warns:?}"
+        );
+        assert!(layout_of(&wide("", matrix)).0.is_empty());
+        assert!(layout_of(&wide("width: full\n", matrix)).0.is_empty());
+        assert!(layout_of(&wide("width: reading\n", "")).0.is_empty());
     }
 
     fn choice(n: usize) -> String {

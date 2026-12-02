@@ -1,11 +1,12 @@
 import { afterEach, expect, test } from "bun:test";
-import { cleanup, render } from "@testing-library/react";
+import { cleanup, fireEvent, render, waitFor } from "@testing-library/react";
 
 import { PageHost } from "./PageHost.js";
+import { PageNavigationContext, type PageNavigation } from "../tabs/PageNavigationContext.js";
 import { contentsHas, railHas } from "./railHas.js";
 import { decl, fakePage, fakePageRuns, fakeRun, loader, node, tabsPage } from "./testing/fakeRun.js";
 import type { PageKey } from "../pageRuns.js";
-import type { Node, PageParam } from "../tauri-bridge/generated/bindings.js";
+import type { Node, PageParam, SqlCell } from "../tauri-bridge/generated/bindings.js";
 
 afterEach(cleanup);
 
@@ -32,9 +33,16 @@ const withSections = (rows: number, pad = 0) =>
 const filling = () => node.viz("file", "items", { ...cols, fills: true });
 const no = { fills: false, saveOpen: false };
 
-test("railHas: nothing in the rail for a page with no filter, selection, rail node, switch or sections", () => {
+test("railHas: nothing in the rail for a page with no filter, selection, rail node or switch", () => {
   expect(railHas(run(node.viz("items", "items", cols)), no)).toBe(false);
   expect(railHas(run(sections(1)), no)).toBe(false);
+});
+
+// Contents is the nav bar's menu now: sections alone put nothing in the rail.
+test("railHas: Contents alone is not something in the rail", () => {
+  expect(contentsHas(run(sections(4)), false)).toBe(true);
+  expect(railHas(run(sections(4)), no)).toBe(false);
+  expect(railHas(run(node.markdown("md", "## Hi\n\ntext")), no)).toBe(false);
 });
 
 test("railHas: each of a filter, a selection, a rail node, a switch and the save form is something", () => {
@@ -87,26 +95,36 @@ test("contentsHas: markdown with a heading lists; markdown without does not", ()
   expect(contentsHas(run(node.markdown("md", "plain")), false)).toBe(false);
 });
 
-const host = (r: ReturnType<typeof run>) => render(<PageHost pageKey={key} runs={fakePageRuns(r).runs} />);
+// In a tab: the nav bar is where Contents and the Details button are.
+const nav = { navigate: () => {}, goBack: () => {}, goForward: () => {}, canGoBack: false, canGoForward: false } as unknown as PageNavigation;
+const host = (r: ReturnType<typeof run>) =>
+  render(
+    <PageNavigationContext.Provider value={nav}>
+      <PageHost pageKey={key} runs={fakePageRuns(r).runs} />
+    </PageNavigationContext.Provider>,
+  );
 
 test("PageHost: a page that fills with no filter draws no Details", async () => {
   const view = host(run(filling()));
   await view.findByTestId("page-file");
   expect(view.queryByTestId("page-rail")).toBeNull();
-  expect(view.queryByTestId("viz-rail-contents")).toBeNull();
+  expect(view.queryByTestId("page-nav-contents")).toBeNull();
 });
 
-test("PageHost: a page that fills with a filter draws Details with Filters and no Contents", async () => {
+test("PageHost: a page that fills with a filter has its Details in a drawer, shut, and no Contents", async () => {
   const view = host(run(filling(), [filter]));
+  await view.findByTestId("page-nav-details");
+  expect(view.queryByTestId("page-rail")).toBeNull();
+  fireEvent.click(view.getByTestId("page-nav-details"));
   await view.findByTestId("page-rail-filters");
-  expect(view.getByTestId("page-rail")).not.toBeNull();
-  expect(view.queryByTestId("viz-rail-contents")).toBeNull();
+  expect(view.queryByTestId("page-nav-contents")).toBeNull();
 });
 
-test("PageHost: a page of four sections draws Contents", async () => {
+test("PageHost: a page of four sections has Contents in its nav bar and no rail", async () => {
   const view = host(run(sections(4)));
-  await view.findByTestId("viz-rail-contents");
-  expect(view.getByTestId("page-rail")).not.toBeNull();
+  await view.findByTestId("page-nav-contents");
+  expect(view.queryByTestId("page-rail")).toBeNull();
+  expect(view.queryByTestId("page-nav-contents-menu")).toBeNull();
 });
 
 test("PageHost: a page with one section and nothing else draws no Details", async () => {
@@ -173,6 +191,53 @@ test("settings rows count as standard sections when deciding whether to mount Co
   expect(contentsHas(withSettings(2), false)).toBe(true);
   expect(contentsHas(withSettings(2), true)).toBe(false);
   const view = host(withSettings(2));
-  const contents = await view.findByRole("navigation", { name: "Contents" });
+  fireEvent.click(await view.findByTestId("page-nav-contents"));
+  const contents = await view.findByRole("menu", { name: "Contents" });
   expect(Array.from(contents.querySelectorAll("button")).map((button) => button.textContent)).toEqual(["Option 0", "Option 1"]);
+});
+
+// The width is the daemon's (`Page.layout`, derived from the views or the
+// page's `width:`): a full-width page's rail is a drawer, not a column.
+const wideRun = (params: Record<string, SqlCell> = {}, pageParams: PageParam[] = [filter], layout: "full" | "reading" = "full") =>
+  fakeRun(fakePage(node.viz("items", "items", cols), { params: pageParams, loaders: [decl("items")], layout }), { loaders: { items }, params });
+
+test("PageHost: a full-width page has no rail column, a shut drawer and a Details button", async () => {
+  const view = host(wideRun());
+  await view.findByTestId("page-file");
+  expect(view.queryByTestId("page-rail")).toBeNull();
+  expect(view.queryByTestId("page-rail-body")).toBeNull();
+  expect(view.getByTestId("page-nav-details").getAttribute("aria-expanded")).toBe("false");
+});
+
+test("PageHost: a shut drawer counts the filters that are not at their defaults", async () => {
+  const view = host(wideRun({ q: "abc" }));
+  const badge = await view.findByTestId("page-nav-details-badge");
+  expect(badge.textContent).toBe("1");
+  expect(view.getByTestId("page-nav-details").getAttribute("aria-label")).toBe("Details: 1 filter applied");
+  cleanup();
+  const untouched = host(wideRun({}));
+  await untouched.findByTestId("page-file");
+  expect(untouched.queryByTestId("page-nav-details-badge")).toBeNull();
+});
+
+test("PageHost: the Details button opens the drawer with the rail's filters; Escape shuts it", async () => {
+  const view = host(wideRun({ q: "abc" }));
+  fireEvent.click(await view.findByTestId("page-nav-details"));
+  await view.findByTestId("page-rail-filters");
+  expect(view.getByTestId("page-rail-drawer")).toBeTruthy();
+  fireEvent.keyDown(window, { key: "Escape" });
+  await waitFor(() => expect(view.queryByTestId("page-rail-drawer") === null).toBe(true));
+});
+
+test("PageHost: a full-width page with nothing in its rail has its Details button disabled", async () => {
+  const view = host(wideRun({}, []));
+  await view.findByTestId("page-file");
+  expect(view.getByTestId("page-nav-details").getAttribute("aria-disabled")).toBe("true");
+});
+
+test("PageHost: a reading-width page keeps its rail column and gets no Details button", async () => {
+  const view = host(wideRun({}, [filter], "reading"));
+  await view.findByTestId("page-rail-filters");
+  expect(view.getByTestId("page-rail")).toBeTruthy();
+  expect(view.queryByTestId("page-nav-details")).toBeNull();
 });

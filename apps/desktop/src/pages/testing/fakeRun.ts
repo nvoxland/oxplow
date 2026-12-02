@@ -146,6 +146,8 @@ export function fakePage(view: Node, over: Partial<Page> = {}): Page {
     default: false,
     pinned: false,
     refresh: false,
+    width: null,
+    layout: "reading",
     needs: [],
     actions: [],
     alert: null,
@@ -292,6 +294,8 @@ export function gridPage(): PageRun {
       node.viz("count", "count", { columns: [{ key: "n" }] }, { title: "Count", size: "small" }),
       node.viz("broken", "broken", { columns: [{ key: "n" }] }, { title: "Broken", size: "wide" }),
     ]),
+    // The daemon derives the width from the views: a grid is full width.
+    { layout: "full" },
   );
   return fakeRun(page, {
     loaders: { count: loader(["n"], [[3]]), broken: loader([], [], "no such table: v_nope") },

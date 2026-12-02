@@ -7,7 +7,7 @@ import { decl, fakePage, fakePageRuns, fakeRun, loader, node } from "./testing/f
 
 // Any page's selected text takes Add Selection to Context from its right-click, on the
 // page's URI (its tab's identity, without the view part); its markdown
-// headings are the rail's Contents.
+// headings are the nav bar's Contents.
 
 const added: ContextWhat[] = [];
 const realBasket = { ...(await import("../contextBasket.js")) }; // a copy: `mock.module` patches a loaded module in place
@@ -62,9 +62,10 @@ test("a right-click on a page's selected text offers Add Selection to Context on
   await waitFor(() => expect(added).toEqual([{ uri: URI, text: "Text." }]));
 });
 
-test("the body's markdown headings are the rail's Contents", async () => {
+test("the body's markdown headings are the nav bar's Contents", async () => {
   const view = render(page());
-  const contents = await waitFor(() => view.getByTestId("viz-rail-contents"));
+  fireEvent.click(await waitFor(() => view.getByTestId("page-nav-contents")));
+  const contents = await waitFor(() => view.getByTestId("page-nav-contents-menu"));
   await waitFor(() => expect([...contents.querySelectorAll("button")].map((b) => b.textContent)).toEqual(["First", "Second"]));
 });
 

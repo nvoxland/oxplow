@@ -17,7 +17,7 @@ whichever folder it is in: the namespace is the extension's name with
 dashes as underscores (`oxplow-custom` gives `oxplow_custom/my-page`), and
 the name form is refused. A slug lives in one folder only. A part
 takes no `category`, `keywords`, `label`, `icon`, `for`, `answers`, `tool`,
-`see_also`, `rail` or `refresh`; a query takes only `title`,
+`see_also`, `rail`, `refresh` or `width`; a query takes only `title`,
 `description`, `params`, `loaders`, `tool` and `needs`, and its last loader
 is what a reference to it means. Which kind do I write?
 
@@ -95,6 +95,7 @@ examples.
   Reopen puts one back on the rail; drag to reorder."
 - A page with no `category` opens only from elsewhere (a link, a form, an agent). Something never opened on its own is a part or a query, not a page.
   `refresh: true`: a Refresh button, for pages reading outside oxplow.
+  `width: full | reading`: the default comes from the views (a grid, matrix, graph, walkthrough, spans, treemap, flame, code or board makes it full width); set it only to override.
   `needs: [capability]`: what it can't run without (it says so instead of failing).
 - `tool: <name>`: also offered to agents as a typed MCP tool.
 - `badge: { loader, column? }`: a count on its nav entry from that loader's

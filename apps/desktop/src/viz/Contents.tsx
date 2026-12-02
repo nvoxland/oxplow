@@ -1,5 +1,5 @@
 /**
- * A page's Contents, in its rail: the markdown headings (`h2`, `h3`) in
+ * A page's Contents, a menu in its nav bar (`ContentsMenu`): the markdown headings (`h2`, `h3`) in
  * the page's body and, once the page has two or more sections (a
  * `sections` viz's subsections count), its sections' headings, in order,
  * the one on screen marked; a click scrolls to it. A section nested in
@@ -11,9 +11,8 @@
  * gets it, one without shows nothing. It follows the body as it changes
  * (an edit, a re-run).
  */
-import { useEffect, useState } from "react";
-
-import { RailGroup } from "../kit/RailGroup.js";
+import { useEffect, useRef, useState, type KeyboardEvent } from "react";
+import { TableOfContents } from "lucide-react";
 
 interface Heading {
   /** What a click scrolls to. */
@@ -28,7 +27,7 @@ interface Heading {
 const HEADINGS = ".oxplow-md h2, .oxplow-md h3, .ox-section-title";
 const SECTION_HEADING = "ox-section-title";
 /** Sections a page has before Contents lists them: a page with a single
- *  one has none. `railHas` counts with it. */
+ *  one has none. `contentsHas` counts with it. */
 export const CONTENTS_FROM = 2;
 /** The most subsections of one `sections` viz Contents lists, under their
  *  parent; a viz with more (every page of an extension, a hundred of
@@ -108,12 +107,13 @@ function levelOf(el: HTMLElement): 2 | 3 | 4 {
   return n <= 2 ? 2 : n === 3 ? 3 : 4;
 }
 
-/** `root` is the page's body. */
-export function Contents({ root }: { root: HTMLElement | null }) {
+/** The headings of `root` (the page's body), read again (once a frame at
+ *  most) as it changes, and the index of the one on screen: the last whose
+ *  top has passed the scroller's. */
+function useHeadings(root: HTMLElement | null) {
   const [headings, setHeadings] = useState<Heading[]>([]);
   const [active, setActive] = useState(0);
 
-  // The headings, read again (once a frame at most) as the body changes.
   useEffect(() => {
     if (!root) {
       setHeadings([]);
@@ -136,7 +136,6 @@ export function Contents({ root }: { root: HTMLElement | null }) {
     };
   }, [root]);
 
-  // The heading on screen: the last whose top has passed the scroller's.
   useEffect(() => {
     if (!root || headings.length === 0) return;
     const scroller = scrollParent(root);
@@ -160,24 +159,134 @@ export function Contents({ root }: { root: HTMLElement | null }) {
     return () => target.removeEventListener("scroll", compute);
   }, [root, headings]);
 
+  return { headings, active };
+}
+
+/** The nav bar's Contents: an icon button (`TableOfContents`, titled "Contents") that opens a menu
+ *  of the page's headings, the one in view marked (`aria-current`). Enter or
+ *  a click goes to a heading and closes the menu; ↑ ↓ move, Escape (the
+ *  topmost layer only) or a press outside closes it. Nothing is drawn when
+ *  the body has no headings to list. `root` is the page's body. */
+export function ContentsMenu({ root }: { root: HTMLElement | null }) {
+  const { headings, active } = useHeadings(root);
+  const [open, setOpen] = useState(false);
+  const box = useRef<HTMLDivElement>(null);
+  const button = useRef<HTMLButtonElement>(null);
+  const items = useRef<Array<HTMLButtonElement | null>>([]);
+
+  useEffect(() => {
+    if (!open) return;
+    items.current[active]?.focus();
+    const down = (e: PointerEvent) => {
+      if (!box.current?.contains(e.target as Node)) setOpen(false);
+    };
+    const key = (e: globalThis.KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setOpen(false);
+        button.current?.focus();
+      }
+    };
+    window.addEventListener("pointerdown", down);
+    window.addEventListener("keydown", key);
+    return () => {
+      window.removeEventListener("pointerdown", down);
+      window.removeEventListener("keydown", key);
+    };
+    // Opening focuses the section in view once; scrolling must not steal focus.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open]);
+
   if (headings.length === 0) return null;
+  const move = (e: KeyboardEvent, i: number) => {
+    const to = e.key === "ArrowDown" ? Math.min(headings.length - 1, i + 1) : e.key === "ArrowUp" ? Math.max(0, i - 1) : null;
+    if (to === null) return;
+    e.preventDefault();
+    items.current[to]?.focus();
+  };
   return (
-    <RailGroup title="Contents" testId="viz-rail-contents">
-      <nav aria-label="Contents" className="ox-contents">
-        {headings.map((h, i) => (
-          <button
-            key={i}
-            type="button"
-            className="ox-contents-item"
-            data-level={h.level}
-            data-active={i === active ? "true" : undefined}
-            title={h.text}
-            onClick={() => h.el.scrollIntoView({ block: "start", behavior: "smooth" })}
-          >
-            {h.text}
-          </button>
-        ))}
-      </nav>
-    </RailGroup>
+    <div ref={box} style={{ position: "relative", display: "inline-flex" }}>
+      <button
+        ref={button}
+        type="button"
+        data-testid="page-nav-contents"
+        aria-haspopup="menu"
+        aria-expanded={open}
+        title="Contents"
+        aria-label="Contents"
+        onClick={() => setOpen((v) => !v)}
+        style={navStyle}
+      >
+        <TableOfContents size={18} aria-hidden />
+      </button>
+      {open ? (
+        <div
+          role="menu"
+          aria-label="Contents"
+          data-oxplow-menu=""
+          data-testid="page-nav-contents-menu"
+          style={menuStyle}
+        >
+          {headings.map((h, i) => (
+            <button
+              key={i}
+              ref={(el) => {
+                items.current[i] = el;
+              }}
+              type="button"
+              role="menuitem"
+              className="ox-contents-item"
+              data-level={h.level}
+              data-active={i === active ? "true" : undefined}
+              aria-current={i === active ? "location" : undefined}
+              title={h.text}
+              // The kit's rail indent is for the rail; in the menu the rows start at its edge.
+              style={{ marginLeft: 0, padding: `4px 10px 4px ${10 + (h.level - 2) * 12}px`, flexShrink: 0 }}
+              onKeyDown={(e) => move(e, i)}
+              onClick={() => {
+                setOpen(false);
+                h.el.scrollIntoView({ block: "start", behavior: "smooth" });
+              }}
+            >
+              {h.text}
+            </button>
+          ))}
+        </div>
+      ) : null}
+    </div>
   );
 }
+
+const navStyle: React.CSSProperties = {
+  border: "1px solid var(--border-subtle)",
+  background: "transparent",
+  color: "var(--text-primary)",
+  padding: "4px 8px",
+  borderRadius: 4,
+  cursor: "pointer",
+  fontSize: "var(--text-sm)",
+  height: "var(--control-height)",
+  boxSizing: "border-box",
+  minWidth: "var(--control-height)",
+  display: "inline-flex",
+  alignItems: "center",
+  justifyContent: "center",
+  lineHeight: 1,
+};
+
+const menuStyle: React.CSSProperties = {
+  position: "absolute",
+  top: "calc(100% + 4px)",
+  right: 0,
+  zIndex: 20,
+  minWidth: 220,
+  maxWidth: 360,
+  maxHeight: "60vh",
+  overflowY: "auto",
+  display: "flex",
+  flexDirection: "column",
+  padding: 4,
+  background: "var(--surface-chrome)",
+  border: "1px solid var(--border-subtle)",
+  borderRadius: 6,
+  boxShadow: "var(--shadow-popover, 0 4px 16px rgba(0,0,0,0.3))",
+};

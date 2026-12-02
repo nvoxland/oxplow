@@ -1,7 +1,7 @@
 import { afterEach, expect, test } from "bun:test";
 import { cleanup, fireEvent, render, waitFor } from "@testing-library/react";
 
-import { Contents, CONTENTS_SUBSECTIONS_MAX } from "./Contents.js";
+import { ContentsMenu, CONTENTS_SUBSECTIONS_MAX } from "./Contents.js";
 
 // A page's Contents lists its markdown headings, and its sections'
 // headings once it has two or more.
@@ -15,6 +15,12 @@ afterEach(() => {
   for (const b of bodies.splice(0)) b.remove();
 });
 
+/** Press the Contents button: its menu is drawn once the headings are read. */
+async function openMenu(view: ReturnType<typeof render>) {
+  fireEvent.click(await view.findByTestId("page-nav-contents"));
+  return view.findByTestId("page-nav-contents-menu");
+}
+
 function body(sections: number, markdown = false): HTMLElement {
   const root = document.createElement("div");
   if (markdown) root.innerHTML = `<div class="oxplow-md"><h2>Intro</h2></div>`;
@@ -27,28 +33,28 @@ function body(sections: number, markdown = false): HTMLElement {
 }
 
 test("sections are listed, in order, with the markdown headings", async () => {
-  const view = render(<Contents root={body(4, true)} />);
-  await waitFor(() => expect(view.getByTestId("viz-rail-contents")).toBeTruthy());
-  const items = Array.from(view.getByTestId("viz-rail-contents").querySelectorAll("button")).map((b) => b.textContent);
+  const view = render(<ContentsMenu root={body(4, true)} />);
+  await openMenu(view);
+  const items = Array.from(view.getByTestId("page-nav-contents-menu").querySelectorAll("button")).map((b) => b.textContent);
   expect(items).toEqual(["Intro", "Section 0", "Section 1", "Section 2", "Section 3"]);
 });
 
 test("one section gets no Contents; two do", async () => {
-  const one = render(<Contents root={body(1)} />);
-  expect(one.queryByTestId("viz-rail-contents")).toBeNull();
+  const one = render(<ContentsMenu root={body(1)} />);
+  expect(one.queryByTestId("page-nav-contents")).toBeNull();
   cleanup();
-  const two = render(<Contents root={body(2)} />);
-  await waitFor(() => expect(two.getByTestId("viz-rail-contents")).toBeTruthy());
-  const items = Array.from(two.getByTestId("viz-rail-contents").querySelectorAll("button")).map((b) => b.textContent);
+  const two = render(<ContentsMenu root={body(2)} />);
+  await openMenu(two);
+  const items = Array.from(two.getByTestId("page-nav-contents-menu").querySelectorAll("button")).map((b) => b.textContent);
   expect(items).toEqual(["Section 0", "Section 1"]);
 });
 
 test("a section whose heading is visually hidden is still listed, in order", async () => {
   const root = body(3);
   root.querySelector("section")!.insertAdjacentHTML("beforebegin", `<section><h2 class="ox-section-title ox-sr-only">Hidden</h2></section>`);
-  const view = render(<Contents root={root} />);
-  await waitFor(() => expect(view.getByTestId("viz-rail-contents")).toBeTruthy());
-  const items = Array.from(view.getByTestId("viz-rail-contents").querySelectorAll("button")).map((b) => b.textContent);
+  const view = render(<ContentsMenu root={root} />);
+  await openMenu(view);
+  const items = Array.from(view.getByTestId("page-nav-contents-menu").querySelectorAll("button")).map((b) => b.textContent);
   expect(items).toEqual(["Hidden", "Section 0", "Section 1", "Section 2"]);
 });
 
@@ -60,9 +66,9 @@ test("a section with nothing under its heading is not listed", async () => {
     "beforeend",
     `<section class="ox-section" data-title-hidden="true"><div class="ox-section-head ox-sr-only"><h2 class="ox-section-title ox-sr-only">YAML</h2></div></section>`,
   );
-  const view = render(<Contents root={root} />);
-  await waitFor(() => expect(view.getByTestId("viz-rail-contents")).toBeTruthy());
-  const items = Array.from(view.getByTestId("viz-rail-contents").querySelectorAll("button")).map((b) => b.textContent);
+  const view = render(<ContentsMenu root={root} />);
+  await openMenu(view);
+  const items = Array.from(view.getByTestId("page-nav-contents-menu").querySelectorAll("button")).map((b) => b.textContent);
   expect(items).toEqual(["Section 0", "Section 1", "Section 2", "Section 3"]);
 });
 
@@ -72,9 +78,9 @@ test("a section folded shut is still listed", async () => {
     "beforeend",
     `<section class="ox-section" data-collapsed="true"><div class="ox-section-head"><h2 class="ox-section-title">Folded</h2></div></section>`,
   );
-  const view = render(<Contents root={root} />);
-  await waitFor(() => expect(view.getByTestId("viz-rail-contents")).toBeTruthy());
-  const items = Array.from(view.getByTestId("viz-rail-contents").querySelectorAll("button")).map((b) => b.textContent);
+  const view = render(<ContentsMenu root={root} />);
+  await openMenu(view);
+  const items = Array.from(view.getByTestId("page-nav-contents-menu").querySelectorAll("button")).map((b) => b.textContent);
   expect(items).toEqual(["Section 0", "Section 1", "Section 2", "Folded"]);
 });
 
@@ -93,32 +99,32 @@ function parentWith(subsections: number): HTMLElement {
 }
 
 test("subsections are listed under their parent, one level in", async () => {
-  const view = render(<Contents root={parentWith(4)} />);
-  await waitFor(() => expect(view.getByTestId("viz-rail-contents")).toBeTruthy());
-  const items = Array.from(view.getByTestId("viz-rail-contents").querySelectorAll("button"));
+  const view = render(<ContentsMenu root={parentWith(4)} />);
+  await openMenu(view);
+  const items = Array.from(view.getByTestId("page-nav-contents-menu").querySelectorAll("button"));
   expect(items.map((b) => b.textContent)).toEqual(["Pages", "Sub 0", "Sub 1", "Sub 2", "Sub 3"]);
   expect(items.map((b) => b.getAttribute("data-level"))).toEqual(["2", "3", "3", "3", "3"]);
 });
 
 test("a sections viz of three rows lists all three under its parent", async () => {
-  const view = render(<Contents root={parentWith(3)} />);
-  await waitFor(() => expect(view.getByTestId("viz-rail-contents")).toBeTruthy());
-  const items = Array.from(view.getByTestId("viz-rail-contents").querySelectorAll("button")).map((b) => b.textContent);
+  const view = render(<ContentsMenu root={parentWith(3)} />);
+  await openMenu(view);
+  const items = Array.from(view.getByTestId("page-nav-contents-menu").querySelectorAll("button")).map((b) => b.textContent);
   expect(items).toEqual(["Pages", "Sub 0", "Sub 1", "Sub 2"]);
 });
 
 test("a parent with one subsection is two sections: Contents shows", async () => {
-  const view = render(<Contents root={parentWith(1)} />);
-  await waitFor(() => expect(view.getByTestId("viz-rail-contents")).toBeTruthy());
+  const view = render(<ContentsMenu root={parentWith(1)} />);
+  await openMenu(view);
 });
 
 test("past the cap, the first ten are listed, then one '… N more' that scrolls to the parent", async () => {
   expect(CONTENTS_SUBSECTIONS_MAX).toBe(10);
   const root = parentWith(14);
   root.insertAdjacentHTML("beforeend", `<section><h2 class="ox-section-title">After</h2></section>`);
-  const view = render(<Contents root={root} />);
-  await waitFor(() => expect(view.getByTestId("viz-rail-contents")).toBeTruthy());
-  const buttons = Array.from(view.getByTestId("viz-rail-contents").querySelectorAll("button"));
+  const view = render(<ContentsMenu root={root} />);
+  await openMenu(view);
+  const buttons = Array.from(view.getByTestId("page-nav-contents-menu").querySelectorAll("button"));
   expect(buttons.map((b) => b.textContent)).toEqual([
     "Pages",
     ...Array.from({ length: 10 }, (_, i) => `Sub ${i}`),
@@ -135,9 +141,9 @@ test("past the cap, the first ten are listed, then one '… N more' that scrolls
 });
 
 test("a subsection that has only its heading is still a place to go to", async () => {
-  const view = render(<Contents root={parentWith(4)} />);
-  await waitFor(() => expect(view.getByTestId("viz-rail-contents")).toBeTruthy());
-  expect(view.getByTestId("viz-rail-contents").textContent).toContain("Sub 3");
+  const view = render(<ContentsMenu root={parentWith(4)} />);
+  await openMenu(view);
+  expect(view.getByTestId("page-nav-contents-menu").textContent).toContain("Sub 3");
 });
 
 // A grouped `sections` viz: group sections, each with its rows' subsections,
@@ -158,11 +164,11 @@ function grouped(groups: number[], extra = ""): HTMLElement {
   bodies.push(root);
   return root;
 }
-const listing = (view: ReturnType<typeof render>) => Array.from(view.getByTestId("viz-rail-contents").querySelectorAll("button"));
+const listing = (view: ReturnType<typeof render>) => Array.from(view.getByTestId("page-nav-contents-menu").querySelectorAll("button"));
 
 test("groups are listed under the parent and their rows under each group, three levels", async () => {
-  const view = render(<Contents root={grouped([2, 1])} />);
-  await waitFor(() => expect(view.getByTestId("viz-rail-contents")).toBeTruthy());
+  const view = render(<ContentsMenu root={grouped([2, 1])} />);
+  await openMenu(view);
   const items = listing(view);
   expect(items.map((b) => b.textContent)).toEqual(["Problems", "Group 0", "G0 row 0", "G0 row 1", "Group 1", "G1 row 0"]);
   expect(items.map((b) => b.getAttribute("data-level"))).toEqual(["2", "3", "4", "4", "3", "4"]);
@@ -170,8 +176,8 @@ test("groups are listed under the parent and their rows under each group, three 
 
 test("the cap applies per group: ten rows, then '… N more' scrolling to that group's heading", async () => {
   const root = grouped([13, 2]);
-  const view = render(<Contents root={root} />);
-  await waitFor(() => expect(view.getByTestId("viz-rail-contents")).toBeTruthy());
+  const view = render(<ContentsMenu root={root} />);
+  await openMenu(view);
   const items = listing(view);
   expect(items.map((b) => b.textContent)).toEqual([
     "Problems",
@@ -193,8 +199,8 @@ test("the cap applies per group: ten rows, then '… N more' scrolling to that g
 
 test("more than ten groups: ten with their rows, then '… N more' to the parent; the rest's rows are not listed", async () => {
   const root = grouped(Array.from({ length: 12 }, () => 1));
-  const view = render(<Contents root={root} />);
-  await waitFor(() => expect(view.getByTestId("viz-rail-contents")).toBeTruthy());
+  const view = render(<ContentsMenu root={root} />);
+  await openMenu(view);
   const texts = listing(view).map((b) => b.textContent);
   expect(texts.length).toBe(1 + 10 * 2 + 1);
   expect(texts[texts.length - 1]).toBe("… 2 more");
@@ -214,8 +220,63 @@ test("scrolled to the bottom, the last section is the active one", async () => {
   root.querySelectorAll("h2").forEach((h, i) => {
     h.getBoundingClientRect = () => ({ top: i * 300 }) as DOMRect;
   });
-  const view = render(<Contents root={root} />);
-  await waitFor(() => expect(view.getByTestId("viz-rail-contents")).toBeTruthy());
-  const active = Array.from(view.getByTestId("viz-rail-contents").querySelectorAll("button")).find((b) => b.getAttribute("data-active") === "true");
+  const view = render(<ContentsMenu root={root} />);
+  await openMenu(view);
+  const active = Array.from(view.getByTestId("page-nav-contents-menu").querySelectorAll("button")).find((b) => b.getAttribute("data-active") === "true");
   expect(active?.textContent).toBe("Section 2");
+});
+
+// The menu is the button's, an icon with the name "Contents"; it marks the
+// section in view, and it closes on Escape, a press outside and a pick.
+test("the button is an icon named Contents; nothing says which section is in view until the menu opens", async () => {
+  const view = render(<ContentsMenu root={body(3)} />);
+  const button = await view.findByTestId("page-nav-contents");
+  expect(button.getAttribute("aria-label")).toBe("Contents");
+  expect(button.getAttribute("title")).toBe("Contents");
+  expect(button.textContent).toBe("");
+  expect(view.queryByTestId("page-nav-contents-menu")).toBeNull();
+});
+
+test("the menu marks the section in view as current", async () => {
+  const view = render(<ContentsMenu root={body(3)} />);
+  const menu = await openMenu(view);
+  // Nothing has a layout here: every heading's top is at the scroller's, so the last is the one in view.
+  const items = Array.from(menu.querySelectorAll("button"));
+  expect(items.map((b) => b.getAttribute("aria-current"))).toEqual([null, null, "location"]);
+});
+
+test("a pick goes to the heading and closes the menu", async () => {
+  const root = body(3);
+  const view = render(<ContentsMenu root={root} />);
+  const menu = await openMenu(view);
+  const target = root.querySelectorAll<HTMLElement>(".ox-section-title")[1]!;
+  let scrolled: Element | null = null;
+  target.scrollIntoView = function (this: HTMLElement) {
+    scrolled = this;
+  };
+  fireEvent.click(menu.querySelectorAll("button")[1]!);
+  expect(scrolled === target).toBe(true);
+  expect(view.queryByTestId("page-nav-contents-menu")).toBeNull();
+});
+
+test("arrow keys move between the entries", async () => {
+  const view = render(<ContentsMenu root={body(3)} />);
+  const menu = await openMenu(view);
+  const items = Array.from(menu.querySelectorAll("button"));
+  // It opens on the section in view (the last, here).
+  await waitFor(() => expect(document.activeElement).toBe(items[2]));
+  fireEvent.keyDown(items[2]!, { key: "ArrowUp" });
+  expect(document.activeElement).toBe(items[1]);
+  fireEvent.keyDown(items[1]!, { key: "ArrowDown" });
+  expect(document.activeElement).toBe(items[2]);
+});
+
+test("Escape closes the menu, and so does a press outside it", async () => {
+  const view = render(<ContentsMenu root={body(2)} />);
+  await openMenu(view);
+  fireEvent.keyDown(window, { key: "Escape" });
+  await waitFor(() => expect(view.queryByTestId("page-nav-contents-menu") === null).toBe(true));
+  await openMenu(view);
+  fireEvent.pointerDown(document.body);
+  await waitFor(() => expect(view.queryByTestId("page-nav-contents-menu") === null).toBe(true));
 });
