@@ -247,7 +247,7 @@ struct Inner {
     /// Workspace-relative path filter — drives BOTH the fs-watch
     /// event handler's "should I react to this change" check and the
     /// startup-sweep WalkDir's filter_entry. Built from the project's
-    /// `generated` config at bootstrap; the default segments
+    /// `build-output` config at bootstrap; the default segments
     /// (`.git`, `.oxplow`, `target`, `node_modules`, …) are always
     /// in effect even with an empty user list.
     ///
@@ -266,7 +266,7 @@ struct Inner {
     /// What this stream's watch could not cover.
     uncovered: Mutex<oxplow_fs_watch::Uncovered>,
     /// A handle shared with this stream's watches: one filter, rooted at
-    /// this stream's worktree, which follows the `generated` file kinds
+    /// this stream's worktree, which follows the `build-output` file kinds
     /// ([`SnapshotCaptureService::refilter`]) and `.oxplow/.gitignore`.
     workspace_filter: WorkspaceFilter,
     /// Whether takes keep file bytes; read at each take, set by the
@@ -335,7 +335,7 @@ struct Inner {
     shutdown: tokio::sync::Notify,
     /// Signalled by [`SnapshotCaptureService::refilter`] so the watch moves
     /// to match the filter. Without this, registration-time pruning would
-    /// freeze the watch set at boot and a folder no longer generated would
+    /// freeze the watch set at boot and a folder no longer build output would
     /// never be watched until restart.
     refilter: tokio::sync::Notify,
     /// `true` once this stream's initial startup sweep has completed (or
@@ -497,10 +497,10 @@ impl SnapshotCaptureService {
             .unwrap_or_else(|e| e.into_inner())
     }
 
-    /// What the filter judges by moved outside it (the `generated` file
+    /// What the filter judges by moved outside it (the `build-output` file
     /// kinds): the watch looks again. The watch SET is derived from the
     /// filter, not just the per-event check, so it has to move, or a folder
-    /// no longer generated would stay unwatched until restart.
+    /// no longer build output would stay unwatched until restart.
     pub fn refilter(&self) {
         self.inner.refilter.notify_one();
     }
@@ -820,9 +820,12 @@ impl SnapshotCaptureService {
     /// Drain any pending dirty files (a `git_refs` take), then — if the
     /// worktree is clean and HEAD moved past what the current snapshot
     /// records — re-stamp it with the new HEAD
-    /// (`SqliteSnapshotStore::record_head_moved`: a `head_moved` op). No new
-    /// snapshot: the tree didn't change, the existing snapshot just now also
-    /// is a new commit. The snapshot the worktree is at after it.
+    /// (`SqliteSnapshotStore::record_head_moved`: a `head_moved` op). In the
+    /// primary stream the tree didn't change: the existing snapshot just now
+    /// also is a new commit. In a worktree the tree holds HEAD's files, so a
+    /// HEAD that changed them made the drain's take a new snapshot (its files
+    /// are what HEAD changed), and the stamp names its commit. The snapshot
+    /// the worktree is at after it.
     pub async fn request_snapshot_for_git_refs(
         &self,
     ) -> Result<Option<i64>, Box<dyn std::error::Error + Send + Sync>> {
@@ -1203,7 +1206,7 @@ impl SnapshotCaptureService {
     ) -> Result<usize, Box<dyn std::error::Error + Send + Sync>> {
         // A sweep compares with the HEAD part: bring it to HEAD, read through
         // the filter as it is now (a rescan follows every change of it: the
-        // generated kinds, declared folders, `.oxplow/.gitignore`).
+        // build-output kinds, declared folders, `.oxplow/.gitignore`).
         self.sync_head(true).await;
         let sweep_started = Instant::now();
         let db_started = Instant::now();
@@ -2713,8 +2716,8 @@ mod tests {
     #[tokio::test]
     async fn a_refilter_signals_the_watcher_to_re_register() {
         // pruning at registration freezes the watch set, so a change of the
-        // generated kinds MUST wake the watcher, or a folder no longer
-        // generated would never be watched until restart.
+        // build-output kinds MUST wake the watcher, or a folder no longer
+        // build output would never be watched until restart.
         let project = tempdir().unwrap();
         let (svc, _store) = svc_for(project.path()).await;
         let notified = svc.inner.refilter.notified();

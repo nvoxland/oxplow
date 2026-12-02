@@ -1188,8 +1188,10 @@ A worktree's log is sparse, so the first row of a file that came from HEAD
 edit read as `added` and a delete of a HEAD file as nothing. Since V104 that
 row keeps what it replaced, HEAD's file as the recorded tree had it when the
 row was written (`file_snapshot.prior_storage`, `prior_blob_hash`,
-`prior_content_hash`, set by the `recorded_file_ai` trigger, only on a path's
-first row). `v_snapshot_file.kind` compares with it when no row came before.
+`prior_content_hash`, set by the `recorded_file_ai` trigger on a row written
+while the tree read HEAD's file there: a path's first row, or one after its
+rows yielded to HEAD). `v_snapshot_file.kind` compares with it when it is
+set, else with the row before.
 Rows written before V104 have none: their HEAD of the time isn't known.
 
 **A worktree's tree at a past snapshot is whole** (V107). Its HEAD part has a
@@ -1208,7 +1210,24 @@ snapshots, or from one to the working tree, compares whole trees (HEAD moving
 between two snapshots shows in their diff), a full metric scan and the search
 index read the worktree's whole tree, and a take's `tree_hash` covers HEAD's
 files: a take that only deletes a HEAD file is a new snapshot, and the tree a
-take read before its lock is read again if HEAD moved since. The primary
+take read before its lock is read again if HEAD moved since.
+
+**A HEAD move is a snapshot.** A take after HEAD moved (a pull, merge,
+checkout, `reset`) is a new snapshot even with no rows of its own (the git
+refs take that `record_head_moved` then stamps), and is never "unchanged":
+the same tree as its parent is then the worktree's rows keeping its files
+over a new HEAD (`git reset --soft`), which later trees need. Its files
+(`file_count`, `list_delta_files`) are its own rows plus what HEAD changed
+since the stream's snapshot before (`HEAD_DELTA`: each path's latest
+`head_file_log` entry in that span, unless a log row still counts for it), so
+`snapshot.taken` fires and a delta metric scan restates them;
+`list_span_files` adds the same over its span. The metric fold's delta arm
+restates them too (`fact_store::HEAD_CHANGED_AT_CAPTURE`, `v_tree_fact`,
+`v_change_fact`). Reading one file at a snapshot (`content_ref_for_path`,
+`contentless_take_for_path`) reads `TREE_AT` for that path. When a take's
+rows go with it (an unchanged take), `recorded_file_ad` puts back the path's
+row before only if it hasn't yielded. A HEAD that can't be read leaves the
+HEAD part as it is; only a HEAD with no commit clears it. The primary
 stream has no HEAD part, so its log is its tree. V107 seeded the history with
 the HEAD parts as they were (`after_snapshot` 0): older snapshots read today's
 HEAD under their rows.

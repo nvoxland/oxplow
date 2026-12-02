@@ -33,6 +33,10 @@
 
 `v_file` lists one folder's entries (`parent = '<folder>'`: `name`,
 `kind`, `status`, `uri`) on a filesystem at a revision (`filesystem`,
-`rev`; the stream's worktree is `oxplow:local` with `rev = ''`). Files
-marked generated are the `generated` key's `exclude` list in
-`v_config_value`.
+`rev`; the stream's worktree is `oxplow:local` with `rev = ''`).
+
+`v_file_kind_rule` says what kind of file a path is, by glob
+(`glob_match(glob, path)`). A `build-output` file is not tracked: it is in
+no `v_file` row or snapshot. A `generated` one (committed code a tool
+writes) is tracked but left out of metrics, as `vendored` and `lockfile`
+ones are.

@@ -161,10 +161,10 @@ pub fn every_pack_on_yaml() -> String {
 
 /// Apply the file kinds as `v_file_kind_rule` has them now (the
 /// foundation's, each enabled extension's, the project's own
-/// `oxplow.files.kinds`): a `generated` file is not tracked (the workspace
+/// `oxplow.files.kinds`): a `build-output` file is not tracked (the workspace
 /// filter; when that moved, each stream's watch looks again, and its rescan
 /// records what is now out as gone and what is back as there), and a
-/// `generated`, `vendored` or `lockfile` one is out of the language set's
+/// `build-output`, `generated`, `vendored` or `lockfile` one is out of the language set's
 /// corpus.
 pub async fn refresh_file_kinds(svc: &crate::Services) {
     // One at a time: a read of the rules and their setting run together, so
@@ -209,7 +209,7 @@ pub async fn refresh_file_kinds(svc: &crate::Services) {
 pub struct LanguagesHandle(
     Arc<RwLock<Arc<Languages>>>,
     Arc<std::sync::atomic::AtomicBool>,
-    /// The globs of the enabled `generated` and `vendored` file kinds, kept
+    /// The globs of the file kinds a corpus leaves out, kept
     /// across swaps of the set ([`LanguagesHandle::set_excluded`]).
     Arc<RwLock<Vec<String>>>,
 );
@@ -247,8 +247,8 @@ impl LanguagesHandle {
         *current = Arc::new(languages.with_excluded(excluded));
     }
 
-    /// The files a corpus leaves out (the `generated` and `vendored` file
-    /// kinds' globs): carried by the set, so a script worker is told them with it.
+    /// The files a corpus leaves out (the `build-output`, `generated`,
+    /// `vendored` and `lockfile` file kinds' globs): carried by the set, so a script worker is told them with it.
     pub fn set_excluded(&self, globs: Vec<String>) {
         let mut current = self.0.write().unwrap_or_else(|e| e.into_inner());
         if current.excluded_globs() == globs.as_slice() {

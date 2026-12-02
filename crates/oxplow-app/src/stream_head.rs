@@ -215,7 +215,17 @@ async fn move_head(
         return Ok(None);
     }
     let ws = crate::change_analysis::stream_root(&svc.worktrees, stream.value()).await;
-    let Some(commit) = svc.vcs.head(&ws).await.ok().and_then(|h| h.revision) else {
+    // A HEAD that can't be read now (a lock, a rebase in progress) leaves
+    // the HEAD part as it is: clearing it would log every file as gone. Only
+    // a HEAD with no commit (a fresh repository) has no files.
+    let head = match svc.vcs.head(&ws).await {
+        Ok(head) => head,
+        Err(e) => {
+            tracing::warn!(%stream, "HEAD unreadable; its files stay as they were: {e}");
+            return Ok(None);
+        }
+    };
+    let Some(commit) = head.revision else {
         if clear(&current) {
             store.clear_head_tree(stream).await?;
         }
@@ -248,7 +258,7 @@ async fn move_head(
     // --cached`, a reset to a commit without it) keeps its row, as git last
     // gave it, until the take below says what it is: the recorded tree trails
     // the disk, but never drops a file that is there.
-    // A path the filter now leaves out (marked generated) goes, on disk or not.
+    // A path the filter now leaves out (marked build output) goes, on disk or not.
     let filter = svc.trees.filter(&ws);
     let tracked = |path: &str| !filter.ignore(Path::new(path), false);
     let (moved, kept): (Vec<_>, Vec<_>) = moved.into_iter().partition(|(path, oid)| {
@@ -301,7 +311,7 @@ async fn move_head(
 }
 
 /// `commit`'s files as the stream's snapshots see them: what the project's
-/// filter keeps: the files it watches, what the project marks generated left
+/// filter keeps: the files it watches, what the project marks build output left
 /// out (the snapshot part's rule, so the two parts agree).
 async fn head_files(
     svc: &Services,
@@ -835,11 +845,11 @@ mod tests {
         assert!(!snapshot_part, "the tree reads HEAD's file");
     }
 
-    /// A worktree's HEAD part follows what is generated: a HEAD file that
-    /// becomes generated leaves it (not as a delete the worktree made), and
+    /// A worktree's HEAD part follows what is build output: a HEAD file that
+    /// becomes build output leaves it (not as a delete the worktree made), and
     /// one unmarked joins it, without waiting for HEAD to move.
     #[tokio::test]
-    async fn a_worktrees_head_part_follows_the_generated_rules() {
+    async fn a_worktrees_head_part_follows_the_build_output_rules() {
         let dir = tempfile::tempdir().unwrap();
         crate::test_fixtures::init_git_repo(dir.path());
         let svc = Services::in_memory(dir.path()).await.unwrap();

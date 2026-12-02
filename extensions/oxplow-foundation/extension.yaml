@@ -462,6 +462,10 @@ advisories:
         SELECT path FROM v_turn_file
         WHERE turn_id = :turn_id AND claim IS NULL AND confidence = 'sole'
           AND instr(path, '/') > 0
+          -- Committed code a tool writes is `generated`: tracked, never
+          -- build output.
+          AND NOT EXISTS (SELECT 1 FROM v_file_kind_rule r
+                           WHERE r.kind = 'generated' AND glob_match(r.glob, path))
       ),
       dirs(path, dir, rest) AS (
         SELECT path, substr(path, 1, instr(path, '/') - 1), substr(path, instr(path, '/') + 1) FROM loose

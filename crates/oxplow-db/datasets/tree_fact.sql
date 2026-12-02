@@ -76,6 +76,34 @@ restated AS (
      AND NOT EXISTS (SELECT 1 FROM source('metric_capture_exclusion') x
                       WHERE x.capture_id = c.id AND x.path = fs.path)
   UNION
+  -- ...and in a worktree what HEAD changed at that snapshot: entries since
+  -- the stream's snapshot before it, each path at its latest, unless a row
+  -- of the stream's own log still counts there (the engine's
+  -- `HEAD_CHANGED_AT_CAPTURE`).
+  SELECT c.id, c.stream_id, c.producer, c.captured_at, h.path,
+         CASE WHEN h.oid IS NULL THEN 'deleted' ELSE 'git' END
+    FROM source('metric_capture') c
+    JOIN source('head_file_log') h
+      ON h.stream_id = c.stream_id
+     AND h.after_snapshot < c.snapshot_id
+     AND h.after_snapshot >= coalesce(
+           (SELECT s.id FROM source('snapshot') s
+             WHERE s.id < c.snapshot_id AND s.stream_id = c.stream_id
+             ORDER BY s.id DESC LIMIT 1), 0)
+     AND h.id = (SELECT h2.id FROM source('head_file_log') h2
+                  WHERE h2.stream_id = h.stream_id AND h2.path = h.path
+                    AND h2.after_snapshot < c.snapshot_id
+                  ORDER BY h2.after_snapshot DESC, h2.id DESC LIMIT 1)
+     AND NOT EXISTS (SELECT 1 FROM source('file_snapshot') f
+                      WHERE f.stream_id = h.stream_id AND f.path = h.path
+                        AND f.snapshot_id IS NOT NULL AND f.snapshot_id <= c.snapshot_id
+                        AND (f.yielded_after IS NULL OR f.yielded_after >= c.snapshot_id))
+   WHERE c.snapshot_id IS NOT NULL AND c.status = 'done'
+     AND c.scan_kind = 'delta'
+     AND c.producer IN (SELECT producer FROM rel)
+     AND NOT EXISTS (SELECT 1 FROM source('metric_capture_exclusion') x
+                      WHERE x.capture_id = c.id AND x.path = h.path)
+  UNION
   SELECT t.capture_id, t.stream_id, t.producer, t.captured_at, t.path, t.storage
     FROM anchor_tree t
    WHERE NOT EXISTS (SELECT 1 FROM source('metric_capture_exclusion') x

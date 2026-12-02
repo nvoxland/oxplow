@@ -1730,6 +1730,29 @@ pub struct CaptureEvent {
     pub build: Box<dyn Fn(i64) -> oxplow_domain::Envelope + Send + Sync>,
 }
 
+/// The paths HEAD changed in a worktree's tree at a delta capture `c`'s
+/// snapshot, besides its own rows: `head_file_log` entries `h` since the
+/// stream's snapshot before it, each path at its latest entry, unless a row of
+/// the stream's own log still counts for the path there. Join it after
+/// `FROM metric_capture c`; `h.oid IS NULL` is a file HEAD dropped. A delta
+/// capture restates these (`SqliteSnapshotStore::list_delta_files`' HEAD
+/// part; `v_tree_fact` and `v_change_fact` spell the same).
+const HEAD_CHANGED_AT_CAPTURE: &str = "JOIN head_file_log h
+       ON h.stream_id = c.stream_id
+      AND h.after_snapshot < c.snapshot_id
+      AND h.after_snapshot >= coalesce(
+            (SELECT s.id FROM snapshot s
+              WHERE s.id < c.snapshot_id AND s.stream_id = c.stream_id
+              ORDER BY s.id DESC LIMIT 1), 0)
+      AND h.id = (SELECT h2.id FROM head_file_log h2
+                   WHERE h2.stream_id = h.stream_id AND h2.path = h.path
+                     AND h2.after_snapshot < c.snapshot_id
+                   ORDER BY h2.after_snapshot DESC, h2.id DESC LIMIT 1)
+      AND NOT EXISTS (SELECT 1 FROM file_snapshot f
+                       WHERE f.stream_id = h.stream_id AND f.path = h.path
+                         AND f.snapshot_id IS NOT NULL AND f.snapshot_id <= c.snapshot_id
+                         AND (f.yielded_after IS NULL OR f.yielded_after >= c.snapshot_id))";
+
 /// The whole tree at each of `anchors`' snapshots (a table or subquery with
 /// `stream_id`, `snapshot_id` and `keys`): `(keys.., stream_id, anchor, path,
 /// storage)` per path, tombstones included — each path's latest log row up
@@ -3339,6 +3362,17 @@ impl SqliteFactStore {
                           AND NOT EXISTS (SELECT 1 FROM metric_capture_exclusion x
                                            WHERE x.capture_id = c.id AND x.path = fs.path)
                        UNION
+                       -- ...and in a worktree what HEAD changed at that snapshot.
+                       SELECT c.id, c.stream_id, c.producer, c.captured_at,
+                              h.path, CASE WHEN h.oid IS NULL THEN 'deleted' ELSE 'git' END
+                         FROM metric_capture c
+                         {HEAD_CHANGED_AT_CAPTURE}
+                        WHERE c.snapshot_id IS NOT NULL AND c.status = 'done'
+                          AND c.scan_kind = 'delta'
+                          AND c.producer IN (SELECT producer FROM rel)
+                          AND NOT EXISTS (SELECT 1 FROM metric_capture_exclusion x
+                                           WHERE x.capture_id = c.id AND x.path = h.path)
+                       UNION
                        -- A FULL capture (a baseline) restates the RECONSTRUCTED
                        -- tree as-of its snapshot — which lets a baseline anchor to an
                        -- ordinary delta snapshot instead of a fabricated full-tree one.
@@ -4039,6 +4073,15 @@ impl SqliteFactStore {
                         AND NOT EXISTS (SELECT 1 FROM metric_capture_exclusion x
                                          WHERE x.capture_id = c.id AND x.path = fs.path)
                      UNION
+                     SELECT c.id, h.path
+                       FROM metric_capture c
+                       {HEAD_CHANGED_AT_CAPTURE}
+                      WHERE c.snapshot_id IS NOT NULL AND c.status = 'done'
+                        AND c.scan_kind = 'delta'
+                        AND c.id IN ({placeholders})
+                        AND NOT EXISTS (SELECT 1 FROM metric_capture_exclusion x
+                                         WHERE x.capture_id = c.id AND x.path = h.path)
+                     UNION
                      SELECT t.capture_id, t.path FROM ({tree}) t
                       WHERE NOT EXISTS (SELECT 1 FROM metric_capture_exclusion x
                                         WHERE x.capture_id = t.capture_id AND x.path = t.path)
@@ -4640,6 +4683,41 @@ mod tests {
 
     fn pv(path: &str, v: f64) -> (String, f64) {
         (path.to_string(), v)
+    }
+
+    /// In a worktree a change's file can be one only HEAD has (no row of the
+    /// stream's own log): a full capture restates it, and a delta capture at
+    /// the first snapshot after HEAD changed it restates it again.
+    #[tokio::test]
+    async fn v_change_fact_reads_a_worktrees_head_files() {
+        let store = fixture().await;
+        let m = tree_measure(&store, "acme.hits").await;
+        head_files(&store, &[("h.rs", Some("o1"), 0)]).await;
+        snapshot_with(&store, 1, &[("a.rs", "oxplow")]).await;
+        full_capture(
+            &store,
+            "g",
+            1,
+            "2026-06-30T10:00:00.000000Z",
+            m,
+            &[("h.rs", 1.0), ("a.rs", 2.0)],
+        )
+        .await;
+        head_files(&store, &[("h.rs", Some("o1b"), 1)]).await;
+        snapshot_with(&store, 2, &[]).await;
+        gauge_capture(
+            &store,
+            "g",
+            2,
+            "2026-06-30T11:00:00.000000Z",
+            m,
+            &[("h.rs", 5.0)],
+        )
+        .await;
+        change_headed_at(&store, 10, "snap:1", None, &["h.rs"]).await;
+        change_headed_at(&store, 11, "snap:2", None, &["h.rs"]).await;
+        assert_eq!(change_facts(&store, 10).await, vec![pv("h.rs", 1.0)]);
+        assert_eq!(change_facts(&store, 11).await, vec![pv("h.rs", 5.0)]);
     }
 
     /// At the latest snapshot it is `v_tree_fact` for the change's paths; at
@@ -5735,6 +5813,78 @@ mod tests {
             .collect();
         paths.sort();
         assert_eq!(paths, vec!["a.rs", "b.rs", "clean.rs", "gone.rs", "h.rs"]);
+    }
+
+    /// A HEAD move (a pull, a merge) changes a worktree's files without rows
+    /// of its own: the first snapshot after it restates them in its delta,
+    /// so a changed file's new facts count and a dropped one's go; a file the
+    /// worktree has its own row for keeps its facts.
+    #[tokio::test]
+    async fn a_delta_capture_restates_what_head_changed() {
+        let store = fixture().await;
+        let m = tree_measure(&store, "acme.hits").await;
+        head_files(
+            &store,
+            &[
+                ("h.rs", Some("o1"), 0),
+                ("gone.rs", Some("o2"), 0),
+                ("mine.rs", Some("o3"), 0),
+            ],
+        )
+        .await;
+        snapshot_with(&store, 1, &[("mine.rs", "oxplow")]).await;
+        full_capture(
+            &store,
+            "g",
+            1,
+            "2026-06-30T10:00:00.000000Z",
+            m,
+            &[("h.rs", 1.0), ("gone.rs", 2.0), ("mine.rs", 3.0)],
+        )
+        .await;
+        // The pull: h.rs changes, gone.rs goes, mine.rs changes under the
+        // worktree's own row.
+        head_files(
+            &store,
+            &[
+                ("h.rs", Some("o1b"), 1),
+                ("gone.rs", None, 1),
+                ("mine.rs", Some("o3b"), 1),
+            ],
+        )
+        .await;
+        snapshot_with(&store, 2, &[]).await;
+        let cid = gauge_capture(
+            &store,
+            "g",
+            2,
+            "2026-06-30T11:00:00.000000Z",
+            m,
+            &[("h.rs", 5.0)],
+        )
+        .await;
+        let mut got: Vec<(String, f64)> = store
+            .latest_tree_facts(m, Some(1))
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|f| (f.path.unwrap_or_default(), f.value))
+            .collect();
+        got.sort_by(|a, b| a.0.cmp(&b.0));
+        assert_eq!(
+            got,
+            vec![("h.rs".to_string(), 5.0), ("mine.rs".to_string(), 3.0)]
+        );
+        dataset_agrees(&store, m).await;
+        let mut paths: Vec<String> = store
+            .scanned_paths_for_captures(vec![cid])
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|(_, p)| p)
+            .collect();
+        paths.sort();
+        assert_eq!(paths, vec!["gone.rs", "h.rs"]);
     }
 
     #[tokio::test]

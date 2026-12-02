@@ -78,7 +78,9 @@ welded to collection.
 > (`SqliteFactStore::latest_tree_facts`; per-capture trend via
 > `metric_engine::tree_state_series`). What a capture "scanned" is its
 > **`metric_capture.scan_kind`** (V58):
-> - **`delta`** (default) — the capture's own snapshot `file_snapshot` rows: the
+> - **`delta`** (default) — the capture's own snapshot `file_snapshot` rows,
+>   and in a worktree what HEAD changed since the snapshot before
+>   (`list_delta_files`; data-model.md "A HEAD move is a snapshot"): the
 >   ordinary incremental rescan of just-changed files.
 > - **`full`** — the **reconstructed tree as-of its snapshot** (`tree_at`'s
 >   tree: latest row per path ≤ the anchor that still counted, else, in a
@@ -509,8 +511,8 @@ welded to collection.
   path) it finds the producers that ever recorded a fact on the path, and per
   producer the winning capture among the captures at or before the head
   (`snapshot_id <= head`; a delta capture restates the paths of its own
-  snapshot, the latest such full capture the tree reconstructed as of its
-  anchor, an asserted one the paths it emitted — those bounded by the head
+  snapshot and what HEAD changed there, the latest such full capture the
+  path as the tree at its anchor has it (`TREE_AT`'s ranking), an asserted one the paths it emitted — those bounded by the head
   snapshot's `created_at`, none for `working`), minus exclusions and
   tombstones; a `git:<sha>` head has no snapshot and no rows. Tests hold it to
   `v_tree_fact` at the latest snapshot;

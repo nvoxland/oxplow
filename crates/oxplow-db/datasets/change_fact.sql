@@ -47,15 +47,53 @@ SELECT w.change_id AS change_id, f.id, c.id AS capture_id, m.key AS measure_key,
                 AND NOT EXISTS (SELECT 1 FROM source('metric_capture_exclusion') x
                                  WHERE x.capture_id = c.id AND x.path = k.path)
              UNION ALL
+             -- ...and in a worktree, the path when HEAD changed it at the
+             -- delta capture's snapshot (its latest HEAD change before that
+             -- snapshot came after the one before), unless a row of the
+             -- stream's own log still counts there (`v_tree_fact`'s
+             -- `head_changed`).
+             SELECT c.captured_at || '|' || printf('%012d', c.id) || '|'
+                    || CASE WHEN h.oid IS NULL THEN 'deleted' ELSE 'git' END
+               FROM source('head_file_log') h
+               CROSS JOIN source('metric_capture') c
+                 ON c.stream_id = h.stream_id
+                AND c.snapshot_id = (SELECT s.id FROM source('snapshot') s
+                                      WHERE s.id > h.after_snapshot AND s.stream_id = h.stream_id
+                                      ORDER BY s.id LIMIT 1)
+              WHERE h.stream_id = k.stream_id AND h.path = k.path
+                AND c.snapshot_id <= k.snap
+                AND c.producer = k.producer AND c.status = 'done' AND c.scan_kind = 'delta'
+                AND h.id = (SELECT h2.id FROM source('head_file_log') h2
+                             WHERE h2.stream_id = h.stream_id AND h2.path = h.path
+                               AND h2.after_snapshot < c.snapshot_id
+                             ORDER BY h2.after_snapshot DESC, h2.id DESC LIMIT 1)
+                AND NOT EXISTS (SELECT 1 FROM source('file_snapshot') f
+                                 WHERE f.stream_id = h.stream_id AND f.path = h.path
+                                   AND f.snapshot_id IS NOT NULL AND f.snapshot_id <= c.snapshot_id
+                                   AND (f.yielded_after IS NULL OR f.yielded_after >= c.snapshot_id))
+                AND NOT EXISTS (SELECT 1 FROM source('metric_capture_exclusion') x
+                                 WHERE x.capture_id = c.id AND x.path = k.path)
+             UNION ALL
              -- The latest full capture at or before the head restates the
-             -- tree reconstructed as of its own snapshot.
-             SELECT c.captured_at || '|' || printf('%012d', c.id) || '|' || t.storage
+             -- path as the tree at its own snapshot has it (the tree at a
+             -- snapshot: its log row that still counts there, else in a
+             -- worktree HEAD's file then; `TREE_AT`). A path not in that
+             -- tree is no candidate: its NULL sorts last and picks nothing.
+             SELECT c.captured_at || '|' || printf('%012d', c.id) || '|'
+                    || (SELECT cand2.storage FROM (
+                           SELECT f.storage, 1 AS src, f.snapshot_id AS ord, f.id AS seq
+                             FROM source('file_snapshot') f
+                            WHERE f.stream_id = k.stream_id AND f.path = k.path
+                              AND f.snapshot_id IS NOT NULL AND f.snapshot_id <= c.snapshot_id
+                              AND (f.yielded_after IS NULL OR f.yielded_after >= c.snapshot_id)
+                           UNION ALL
+                           SELECT CASE WHEN h.oid IS NULL THEN 'deleted' ELSE 'git' END,
+                                  0, h.after_snapshot, h.id
+                             FROM source('head_file_log') h
+                            WHERE h.stream_id = k.stream_id AND h.path = k.path
+                              AND h.after_snapshot < c.snapshot_id
+                         ) cand2 ORDER BY cand2.src DESC, cand2.ord DESC, cand2.seq DESC LIMIT 1)
                FROM source('metric_capture') c
-               JOIN (SELECT fs2.stream_id, fs2.snapshot_id AS up_to, fs2.storage AS storage
-                       FROM source('file_snapshot') fs2
-                      WHERE fs2.stream_id = k.stream_id AND fs2.path = k.path
-                        AND fs2.snapshot_id IS NOT NULL AND fs2.snapshot_id <= k.snap) t
-                 ON t.stream_id = c.stream_id AND t.up_to <= c.snapshot_id
               WHERE c.stream_id = k.stream_id AND c.producer = k.producer
                 AND c.scan_kind = 'full' AND c.status = 'done'
                 AND c.snapshot_id IS NOT NULL AND c.snapshot_id <= k.snap
@@ -68,10 +106,6 @@ SELECT w.change_id AS change_id, f.id, c.id AS capture_id, m.key AS measure_key,
                      AND c3.snapshot_id IS NOT NULL AND c3.snapshot_id <= k.snap
                      AND (c3.captured_at > c.captured_at
                           OR (c3.captured_at = c.captured_at AND c3.id > c.id)))
-                -- The path's row as of the capture's snapshot, not a later one.
-                AND t.up_to = (SELECT max(fs3.snapshot_id) FROM source('file_snapshot') fs3
-                                WHERE fs3.stream_id = c.stream_id AND fs3.path = k.path
-                                  AND fs3.snapshot_id IS NOT NULL AND fs3.snapshot_id <= c.snapshot_id)
              UNION ALL
              -- An asserted capture restates the paths it emitted facts for.
              SELECT c.captured_at || '|' || printf('%012d', c.id) || '|oxplow'
@@ -148,15 +182,53 @@ SELECT w.change_id, f.id, c.id AS capture_id, m.key AS measure_key, f.value, f.n
                 AND NOT EXISTS (SELECT 1 FROM source('metric_capture_exclusion') x
                                  WHERE x.capture_id = c.id AND x.path = k.path)
              UNION ALL
+             -- ...and in a worktree, the path when HEAD changed it at the
+             -- delta capture's snapshot (its latest HEAD change before that
+             -- snapshot came after the one before), unless a row of the
+             -- stream's own log still counts there (`v_tree_fact`'s
+             -- `head_changed`).
+             SELECT c.captured_at || '|' || printf('%012d', c.id) || '|'
+                    || CASE WHEN h.oid IS NULL THEN 'deleted' ELSE 'git' END
+               FROM source('head_file_log') h
+               CROSS JOIN source('metric_capture') c
+                 ON c.stream_id = h.stream_id
+                AND c.snapshot_id = (SELECT s.id FROM source('snapshot') s
+                                      WHERE s.id > h.after_snapshot AND s.stream_id = h.stream_id
+                                      ORDER BY s.id LIMIT 1)
+              WHERE h.stream_id = k.stream_id AND h.path = k.path
+                AND c.snapshot_id <= k.snap
+                AND c.producer = k.producer AND c.status = 'done' AND c.scan_kind = 'delta'
+                AND h.id = (SELECT h2.id FROM source('head_file_log') h2
+                             WHERE h2.stream_id = h.stream_id AND h2.path = h.path
+                               AND h2.after_snapshot < c.snapshot_id
+                             ORDER BY h2.after_snapshot DESC, h2.id DESC LIMIT 1)
+                AND NOT EXISTS (SELECT 1 FROM source('file_snapshot') f
+                                 WHERE f.stream_id = h.stream_id AND f.path = h.path
+                                   AND f.snapshot_id IS NOT NULL AND f.snapshot_id <= c.snapshot_id
+                                   AND (f.yielded_after IS NULL OR f.yielded_after >= c.snapshot_id))
+                AND NOT EXISTS (SELECT 1 FROM source('metric_capture_exclusion') x
+                                 WHERE x.capture_id = c.id AND x.path = k.path)
+             UNION ALL
              -- The latest full capture at or before the head restates the
-             -- tree reconstructed as of its own snapshot.
-             SELECT c.captured_at || '|' || printf('%012d', c.id) || '|' || t.storage
+             -- path as the tree at its own snapshot has it (the tree at a
+             -- snapshot: its log row that still counts there, else in a
+             -- worktree HEAD's file then; `TREE_AT`). A path not in that
+             -- tree is no candidate: its NULL sorts last and picks nothing.
+             SELECT c.captured_at || '|' || printf('%012d', c.id) || '|'
+                    || (SELECT cand2.storage FROM (
+                           SELECT f.storage, 1 AS src, f.snapshot_id AS ord, f.id AS seq
+                             FROM source('file_snapshot') f
+                            WHERE f.stream_id = k.stream_id AND f.path = k.path
+                              AND f.snapshot_id IS NOT NULL AND f.snapshot_id <= c.snapshot_id
+                              AND (f.yielded_after IS NULL OR f.yielded_after >= c.snapshot_id)
+                           UNION ALL
+                           SELECT CASE WHEN h.oid IS NULL THEN 'deleted' ELSE 'git' END,
+                                  0, h.after_snapshot, h.id
+                             FROM source('head_file_log') h
+                            WHERE h.stream_id = k.stream_id AND h.path = k.path
+                              AND h.after_snapshot < c.snapshot_id
+                         ) cand2 ORDER BY cand2.src DESC, cand2.ord DESC, cand2.seq DESC LIMIT 1)
                FROM source('metric_capture') c
-               JOIN (SELECT fs2.stream_id, fs2.snapshot_id AS up_to, fs2.storage AS storage
-                       FROM source('file_snapshot') fs2
-                      WHERE fs2.stream_id = k.stream_id AND fs2.path = k.path
-                        AND fs2.snapshot_id IS NOT NULL AND fs2.snapshot_id <= k.snap) t
-                 ON t.stream_id = c.stream_id AND t.up_to <= c.snapshot_id
               WHERE c.stream_id = k.stream_id AND c.producer = k.producer
                 AND c.scan_kind = 'full' AND c.status = 'done'
                 AND c.snapshot_id IS NOT NULL AND c.snapshot_id <= k.snap
@@ -169,10 +241,6 @@ SELECT w.change_id, f.id, c.id AS capture_id, m.key AS measure_key, f.value, f.n
                      AND c3.snapshot_id IS NOT NULL AND c3.snapshot_id <= k.snap
                      AND (c3.captured_at > c.captured_at
                           OR (c3.captured_at = c.captured_at AND c3.id > c.id)))
-                -- The path's row as of the capture's snapshot, not a later one.
-                AND t.up_to = (SELECT max(fs3.snapshot_id) FROM source('file_snapshot') fs3
-                                WHERE fs3.stream_id = c.stream_id AND fs3.path = k.path
-                                  AND fs3.snapshot_id IS NOT NULL AND fs3.snapshot_id <= c.snapshot_id)
              UNION ALL
              -- An asserted capture restates the paths it emitted facts for.
              SELECT c.captured_at || '|' || printf('%012d', c.id) || '|oxplow'

@@ -18,14 +18,16 @@ SELECT f.id, f.snapshot_id, f.stream_id, f.path, f.storage, f.size_bytes, f.cont
                 END) THEN NULL
          ELSE 'modified'
        END AS TEXT) AS kind
-  -- Each row with what it replaced: the stream's row before it, else (a
-  -- worktree's first row of a file that came from HEAD) the HEAD file it
-  -- kept (`prior_*`, set only on a path's first row).
+  -- Each row with what it replaced: the HEAD file it kept when the tree
+  -- read HEAD's file there as it was written (`prior_*`: a worktree's first
+  -- row of a file from HEAD, or one after its path's rows yielded to HEAD),
+  -- else the stream's row before it.
   FROM (SELECT f.*,
-               coalesce(p.storage, f.prior_storage) AS b_storage,
-               coalesce(p.blob_hash, f.prior_blob_hash) AS b_blob_hash,
-               coalesce(p.content_hash, f.prior_content_hash) AS b_content_hash,
-               p.size_bytes AS b_size_bytes, p.mtime_ms AS b_mtime_ms
+               CASE WHEN f.prior_storage IS NOT NULL THEN f.prior_storage ELSE p.storage END AS b_storage,
+               CASE WHEN f.prior_storage IS NOT NULL THEN f.prior_blob_hash ELSE p.blob_hash END AS b_blob_hash,
+               CASE WHEN f.prior_storage IS NOT NULL THEN f.prior_content_hash ELSE p.content_hash END AS b_content_hash,
+               CASE WHEN f.prior_storage IS NULL THEN p.size_bytes END AS b_size_bytes,
+               CASE WHEN f.prior_storage IS NULL THEN p.mtime_ms END AS b_mtime_ms
           FROM source('file_snapshot') f
           LEFT JOIN source('file_snapshot') p
             ON p.id = (SELECT q.id FROM source('file_snapshot') q
