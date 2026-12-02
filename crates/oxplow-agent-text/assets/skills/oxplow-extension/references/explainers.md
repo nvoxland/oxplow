@@ -37,6 +37,7 @@ changes after.
 | What happened, when, in what order? | `spans` (lanes, nested) | `v_agent_turn`, `v_tool_call`, `v_contribution_run`, `v_test_run` |
 | Where did the time (or the size) go? | `flame` / `treemap` over a `hierarchy` | durations, `v_symbol` extents, churn |
 | What depends on what? | `graph` | `v_code_relation`, `v_event.cause`, `parent_run_id` |
+| What touches what, at scale (many by many)? | `matrix` | folder by folder imports, file by week churn, test by run |
 | How did a number move? | `line` with `select_range` | `metric_grid`, datasets over time |
 | Which item is it? | `table` / `list` with a `select` column | any |
 

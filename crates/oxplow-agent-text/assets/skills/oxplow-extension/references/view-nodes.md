@@ -274,6 +274,38 @@ the heading too (a commit: its subject heads, its body is the lead).
     from: edges
     graph: { source: source, target: target, weight: n }
   ```
+- `matrix`: rows as the cells of a grid, each coloured by its value — what
+  touches what, at scale (folder by folder imports, file by week churn, test
+  by run results): `matrix: { row, column, value, label? }`. A number
+  `value` uses the shared five-step scale with its legend; a text `value`
+  takes a series colour each (a test's `pass`, `fail`). `label` is the
+  cell's text (the value when absent). A repeated (row, column) adds up its
+  numbers. The order is first seen, and a name that is both a row and a
+  column sits at the same place on both. At most 40 rows and 40 columns, the
+  ones with the largest totals; the left-out counts are said: aggregate in
+  SQL (`GROUP BY`, the folder of a path) to fit. A column's `select` on a
+  cell picks its row; else the viz's first `link` opens. Use a `graph` for
+  a few things with arrows, a `matrix` for many with a count.
+
+  ```yaml page
+  title: Folder import matrix
+  params: [{ name: stream_id }]
+  loaders:
+    imports:
+      sql: |
+        SELECT rtrim(path, replace(path, '/', '')) AS importer,
+               rtrim(target_path, replace(target_path, '/', '')) AS imported,
+               count(*) AS n
+        FROM v_code_relation
+        WHERE stream_id = :stream_id AND kind = 'import' AND target_path IS NOT NULL
+        GROUP BY 1, 2
+  view:
+    id: grid
+    title: Which folder imports which
+    viz: matrix
+    from: imports
+    matrix: { row: importer, column: imported, value: n }
+  ```
 - `walkthrough`: a guided walk through code, one step at a time, each beside
   the code it explains. `walkthrough: { title, body?, step? }` (`body` is
   Markdown; `step` a `role: view` param holding the step, so a link or a

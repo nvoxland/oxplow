@@ -20,11 +20,12 @@ visual pieces, why they are shaped this way, and where each lives.
   a line's point, a treemap or flame leaf, a span pick its row, as a table
   row does (`rowPicks`, `components/charts/chartMarks.ts`). The marks are
   one listbox and one tab stop, the arrow keys between them. A graph's node
-  is not a row: `graph.select` sets a param to the node's id.
+  is not a row: `graph.select` sets a param to the node's id. A matrix
+  cell is a row (the last of those that make it): a click picks it.
 - **The agent's text carries the same facts** (`viz_text.rs`): a person and
   an agent asking about the same page read the same answer.
 - **It says what it left out.** Each view has a cap (spans 1000, graph 50
-  nodes, the text form's line budget) and counts what is past it, the
+  nodes, matrix 40 rows and 40 columns, the text form's line budget) and counts what is past it, the
   deepest or least connected first.
 - **Theme tokens only**: `--chart-1..8` for categories, `--chart-seq-1..5`
   for a number (`theming.md`).
@@ -37,6 +38,7 @@ visual pieces, why they are shaped this way, and where each lives.
 | `spans` | what happened when, in lanes, nested | `viz/spans.ts`, `SpansViz.tsx` |
 | `treemap`, `flame` over `hierarchy` | where the size or the time went | `viz/hierarchy.ts`, `HierarchyViz.tsx` |
 | `graph` | what depends on what | `viz/graph.ts` (dagre), `GraphViz.tsx` |
+| `matrix` | what touches what, at scale (rows by columns, a colour per cell) | `viz/matrix.ts`, `MatrixViz.tsx`, `viz/colorScale.ts` (shared with `hierarchy`) |
 | `walkthrough` | how a flow runs, step by step, beside its code | `WalkthroughViz.tsx` |
 
 A walkthrough drives other nodes by data, not by a second param: rows of
@@ -87,5 +89,4 @@ has the view runs.
   servers fill on request, and a call-graph view on them. oxplow does not
   extract these by name (`language-support.md` "What oxplow reads from
   code itself").
-- A `matrix` view (tests against runs).
 - Read-only pages that send the reader's choice back to the agent.
