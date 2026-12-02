@@ -184,7 +184,21 @@ pub fn ops(target: ConfigTarget) -> Vec<Op> {
                     });
                 }
                 let key = oxplow_config::core_settings::keys::FILES_KINDS;
-                let mut kinds: Vec<Value> = inherited(&t.settings()?, key, Level::Project)?
+                let settings = t.settings()?;
+                // The level whose rules are in effect: the local one when it
+                // sets the key (a project write would be hidden by it), else
+                // the project's.
+                let local = settings
+                    .snapshot()
+                    .and_then(|snapshot| snapshot.get(key, Some(Level::Local)))
+                    .map_err(|error| CommandError::Invalid {
+                        field: Some("/glob".into()),
+                        message: error.to_string(),
+                    })?
+                    .value
+                    .is_some();
+                let level = if local { Level::Local } else { Level::Project };
+                let mut kinds: Vec<Value> = inherited(&settings, key, level)?
                     .map(serde_json::from_value)
                     .transpose()
                     .map_err(|error| CommandError::Invalid {
@@ -207,7 +221,7 @@ pub fn ops(target: ConfigTarget) -> Vec<Op> {
                     &t,
                     actor,
                     vec![(key.to_owned(), Some(json!(kinds)))],
-                    Level::Project,
+                    level,
                 )
             }),
         )
@@ -741,17 +755,52 @@ mod tests {
         );
     }
 
-    /// Mark as Generated adds a project `generated` file kind, keeping the
-    /// project's other rules (inherited ones copied to the project level);
-    /// unmarking takes only that rule off, and a local level is untouched.
+    /// Mark as Generated writes the level whose `oxplow.files.kinds` is in
+    /// effect: the project's (inherited rules copied there), or the local
+    /// one when it sets the key, which would otherwise hide the mark.
+    /// Unmarking takes only that rule off; other levels are untouched.
     #[tokio::test(flavor = "multi_thread")]
-    async fn generated_actions_change_only_the_project_file_kinds() {
+    async fn generated_actions_change_the_effective_file_kinds() {
         let (_dir, target, bus) = setup();
         let store = target.settings().unwrap();
         let key = "oxplow.files.kinds";
+        let at = |level| {
+            store
+                .snapshot()
+                .and_then(|snapshot| snapshot.get(key, Some(level)))
+                .unwrap()
+                .value
+        };
+        let mark = |glob: &'static str, on: bool| {
+            let bus = bus.clone();
+            async move {
+                bus.run(
+                    &Actor::Human,
+                    "oxplow.file.mark_generated",
+                    json!({"glob": glob, "generated": on}),
+                    false,
+                )
+                .await
+                .unwrap();
+            }
+        };
         store
             .set(key, json!([{"kind": "ci", "glob": "ci/**"}]), Level::Global)
             .unwrap();
+        target.refresh().unwrap();
+        mark("dist/**", true).await;
+        assert_eq!(
+            at(Level::Project),
+            Some(
+                json!([{"kind": "ci", "glob": "ci/**"}, {"kind": "generated", "glob": "dist/**"}])
+            )
+        );
+        mark("dist/**", false).await;
+        assert_eq!(
+            at(Level::Project),
+            Some(json!([{"kind": "ci", "glob": "ci/**"}]))
+        );
+
         store
             .set(
                 key,
@@ -760,42 +809,17 @@ mod tests {
             )
             .unwrap();
         target.refresh().unwrap();
-        let at = |level| {
-            store
-                .snapshot()
-                .and_then(|snapshot| snapshot.get(key, Some(level)))
-                .unwrap()
-                .value
-        };
-        bus.run(
-            &Actor::Human,
-            "oxplow.file.mark_generated",
-            json!({"glob":"dist/**"}),
-            false,
-        )
-        .await
-        .unwrap();
+        mark("out/**", true).await;
         assert_eq!(
-            at(Level::Project),
+            at(Level::Local),
             Some(
-                json!([{"kind": "ci", "glob": "ci/**"}, {"kind": "generated", "glob": "dist/**"}])
-            )
+                json!([{"kind": "generated", "glob": "private/**"}, {"kind": "generated", "glob": "out/**"}])
+            ),
+            "the local level is in effect"
         );
-        bus.run(
-            &Actor::Human,
-            "oxplow.file.mark_generated",
-            json!({"glob":"dist/**","generated":false}),
-            false,
-        )
-        .await
-        .unwrap();
         assert_eq!(
             at(Level::Project),
             Some(json!([{"kind": "ci", "glob": "ci/**"}]))
-        );
-        assert_eq!(
-            at(Level::Local),
-            Some(json!([{"kind": "generated", "glob": "private/**"}]))
         );
     }
 

@@ -1,7 +1,8 @@
 # A folder row's Mark as Generated adds a project `generated` file kind for
 # every folder of its name: the folder is then not tracked, so the directory
-# no longer lists it. A file row's names files of its name; a glob's own
-# characters in a name are matched as themselves.
+# no longer lists it, and Marked generated lists the rule, whose Unmark brings
+# it back. A file row's names files of its name; a glob's own characters in a
+# name are matched as themselves.
 given:
   - observe: { turn: { prompt: emu, write: { path: web/out/bundle.js, body: "x\n" } } }
   - observe: { turn: { prompt: owl, write: { path: web/owl.txt, body: "owl\n" } } }
@@ -26,3 +27,19 @@ steps:
       loaders:
         tree:
           rows: [{ name: "[id]" }, { name: owl.txt }]
+  # Its rule is listed under Marked generated, which unmarks it: the folder is back.
+  - when: { page: oxplow/directory, params: { stream_id: 1, path: web } }
+    expect:
+      loaders:
+        generated:
+          rows: [{ glob: "**/out/**" }]
+  - press: { action: unmark-generated, node: generated, row: { glob: "**/out/**" } }
+    expect: { ok: true }
+  - when: { page: oxplow/directory, params: { stream_id: 1, path: web } }
+    expect:
+      loaders:
+        tree:
+          rows:
+            contains: [{ name: out }, { name: owl.txt }]
+        generated:
+          rows: []

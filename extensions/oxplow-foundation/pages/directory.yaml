@@ -101,9 +101,7 @@ loaders:
              CASE WHEN f.is_dir THEN f.path || '/' ELSE rtrim(f.path, replace(f.path, '/', '')) END || 'new-folder' AS new_folder_path,
              f.generated_glob,
              (:is_local AND NOT EXISTS (SELECT 1 FROM v_file_kind_rule k
-                     WHERE k.extension = 'project-settings' AND k.kind = 'generated' AND k.glob = f.generated_glob)) AS can_mark,
-             (:is_local AND EXISTS (SELECT 1 FROM v_file_kind_rule k
-                     WHERE k.extension = 'project-settings' AND k.kind = 'generated' AND k.glob = f.generated_glob)) AS marked
+                     WHERE k.extension = 'project-settings' AND k.kind = 'generated' AND k.glob = f.generated_glob)) AS can_mark
       FROM (SELECT f.*,
                    -- Every file or folder of this name, as Mark as Generated writes
                    -- it: the name's glob characters matched as themselves.
@@ -122,6 +120,13 @@ loaders:
       is_local:
         from: row.is_local
   # The folder above it (none at the top of the filesystem).
+  # What the project marks generated: not tracked, so in no listing above;
+  # unmarked from here.
+  generated:
+    sql: |
+      SELECT glob, label FROM v_file_kind_rule
+       WHERE extension = 'project-settings' AND kind = 'generated'
+       ORDER BY glob
   parent_folder:
     sql: |
       SELECT CASE WHEN :path LIKE '%/%' THEN rtrim(rtrim(:path, replace(:path, '/', '')), '/') ELSE '' END AS title,
@@ -223,13 +228,24 @@ view:
       when: can_mark
       input:
         glob: '{{row.generated_glob}}'
+  - id: generated
+    title: Marked generated
+    from: generated
+    viz: table
+    fold: true
+    columns:
+    - key: glob
+      label: Not tracked
+    - key: label
+      label: What it is
+    empty: This project marks nothing generated.
+    actions:
     - id: unmark-generated
       label: Unmark as Generated
       command: oxplow.file.mark_generated
       row: true
-      when: marked
       input:
-        glob: '{{row.generated_glob}}'
+        glob: '{{row.glob}}'
         generated: false
 see_also:
   - { from: parent_folder }

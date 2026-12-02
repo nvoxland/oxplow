@@ -167,6 +167,11 @@ pub fn every_pack_on_yaml() -> String {
 /// `generated`, `vendored` or `lockfile` one is out of the language set's
 /// corpus.
 pub async fn refresh_file_kinds(svc: &crate::Services) {
+    // One at a time: a read of the rules and their setting run together, so
+    // an older read can't be applied after a newer one (an activation and a
+    // project restate at once).
+    static REFRESHING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let _one_at_a_time = REFRESHING.lock().await;
     let rows = svc
         .db
         .read(|c| {

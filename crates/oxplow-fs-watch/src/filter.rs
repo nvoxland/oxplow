@@ -55,7 +55,8 @@ struct Shared {
     dirs: RwLock<HashMap<PathBuf, bool>>,
     /// The project's `generated` globs.
     generated: GeneratedGlobs,
-    /// The generation of `generated` that `dirs` was judged under.
+    /// The rules generation (`generated`, declared folders) `dirs` was judged
+    /// under.
     generated_seen: AtomicU64,
 }
 
@@ -80,10 +81,18 @@ fn write<T>(lock: &RwLock<T>) -> std::sync::RwLockWriteGuard<'_, T> {
 /// extension catalog they come from: the host replaces it with each
 /// published generation, and every filter reads it.
 static DECLARED_FOLDERS: RwLock<Vec<String>> = RwLock::new(Vec::new());
+/// Counts the changes of [`DECLARED_FOLDERS`], so a filter forgets the
+/// folders it judged under the last set.
+static DECLARED_FOLDERS_GENERATION: AtomicU64 = AtomicU64::new(0);
 
 /// Replace the folders extensions declare watched (names under `.oxplow/`).
 pub fn set_declared_watched_folders(names: impl IntoIterator<Item = String>) {
-    *write(&DECLARED_FOLDERS) = names.into_iter().collect();
+    let names: Vec<String> = names.into_iter().collect();
+    let mut current = write(&DECLARED_FOLDERS);
+    if *current != names {
+        *current = names;
+        DECLARED_FOLDERS_GENERATION.fetch_add(1, Ordering::AcqRel);
+    }
 }
 
 fn is_watched_folder(name: &str) -> bool {
@@ -222,8 +231,17 @@ impl WorkspaceFilter {
         self.ignore(path, is_dir())
     }
 
+    /// What every remembered folder was judged under: the `generated` globs
+    /// and the declared watched folders, each counting its changes.
+    fn rules_generation(&self) -> u64 {
+        self.shared
+            .generated
+            .generation()
+            .wrapping_add(DECLARED_FOLDERS_GENERATION.load(Ordering::Acquire) << 32)
+    }
+
     fn dir_ignored(&self, dir: &Path) -> bool {
-        let generation = self.shared.generated.generation();
+        let generation = self.rules_generation();
         if self
             .shared
             .generated_seen
@@ -237,10 +255,14 @@ impl WorkspaceFilter {
         }
         let ignored = self.ignore(dir, true);
         let mut dirs = write(&self.shared.dirs);
-        if dirs.len() >= MAX_REMEMBERED_DIRS {
-            dirs.clear();
+        // Judged under rules that changed meanwhile: not remembered, or it
+        // would outlive the clear the change made.
+        if self.rules_generation() == generation {
+            if dirs.len() >= MAX_REMEMBERED_DIRS {
+                dirs.clear();
+            }
+            dirs.insert(dir.to_path_buf(), ignored);
         }
-        dirs.insert(dir.to_path_buf(), ignored);
         ignored
     }
 
@@ -419,6 +441,20 @@ mod tests {
         assert!(!f.ignore(Path::new(".oxplow/notes"), true));
         set_declared_watched_folders(Vec::new());
         assert!(f.ignore(page, false), "undeclared again");
+    }
+
+    /// A folder a watch already judged follows a change of the declared
+    /// watched folders: a burst under it is heard once it is declared.
+    #[test]
+    fn a_declared_folder_reaches_a_judged_change() {
+        let f = WorkspaceFilter::default();
+        let page = Path::new(".oxplow/jotter/a.md");
+        set_declared_watched_folders(Vec::new());
+        assert!(f.ignore_change(page, || false), "oxplow's own");
+        set_declared_watched_folders(["jotter".to_string()]);
+        assert!(!f.ignore_change(page, || false), "declared: heard");
+        set_declared_watched_folders(Vec::new());
+        assert!(f.ignore_change(page, || false), "undeclared again");
     }
 
     /// What a `generated` file kind names is out, folders and files, in an
