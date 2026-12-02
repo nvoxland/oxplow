@@ -1,8 +1,8 @@
 # A folder row's Mark as Build Output adds a project `build-output` file kind
-# for every folder of its name: the folder is then not tracked, so the
+# for that folder only, by its path: the folder is then not tracked, so the
 # directory no longer lists it, and Build output lists the rule, whose Unmark
-# brings it back. A file row's names files of its name; a glob's own characters in a
-# name are matched as themselves.
+# brings it back. A file row's names that file; a glob's own characters in a
+# path are matched as themselves.
 given:
   - observe: { turn: { prompt: emu, write: { path: web/out/bundle.js, body: "x\n" } } }
   - observe: { turn: { prompt: owl, write: { path: web/owl.txt, body: "owl\n" } } }
@@ -13,15 +13,15 @@ expect:
     tree:
       rows:
         contains:
-          - { name: out, can_mark: 1, build_output_glob: "**/out/**" }
-          - { name: owl.txt, can_mark: 1, build_output_glob: "**/owl.txt" }
-          - { name: "[id]", build_output_glob: "**/[[]id[]]/**" }
+          - { name: out, can_mark: 1, build_output_glob: "web/out/**" }
+          - { name: owl.txt, can_mark: 1, build_output_glob: "web/owl.txt" }
+          - { name: "[id]", build_output_glob: "web/[[]id[]]/**" }
 steps:
   - press: { action: mark-build-output, node: tree, row: { name: out } }
     expect: { ok: true }
   - when: { sql: "SELECT glob FROM v_file_kind_rule WHERE extension = 'project-settings' AND kind = 'build-output'" }
     expect:
-      rows: [{ glob: "**/out/**" }]
+      rows: [{ glob: "web/out/**" }]
   - when: { page: oxplow/directory, params: { stream_id: 1, path: web } }
     expect:
       loaders:
@@ -32,8 +32,8 @@ steps:
     expect:
       loaders:
         build_output:
-          rows: [{ glob: "**/out/**" }]
-  - press: { action: unmark-build-output, node: build-output, row: { glob: "**/out/**" } }
+          rows: [{ glob: "web/out/**" }]
+  - press: { action: unmark-build-output, node: build-output, row: { glob: "web/out/**" } }
     expect: { ok: true }
   - when: { page: oxplow/directory, params: { stream_id: 1, path: web } }
     expect:

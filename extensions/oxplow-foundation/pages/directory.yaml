@@ -103,10 +103,11 @@ loaders:
              (:is_local AND NOT EXISTS (SELECT 1 FROM v_file_kind_rule k
                      WHERE k.extension = 'project-settings' AND k.kind = 'build-output' AND k.glob = f.build_output_glob)) AS can_mark
       FROM (SELECT f.*,
-                   -- Every file or folder of this name, as Mark as Build Output writes
-                   -- it: the name's glob characters matched as themselves.
-                   '**/' || replace(replace(replace(replace(replace(replace(replace(replace(
-                       substr(f.path, length(rtrim(f.path, replace(f.path, '/', ''))) + 1),
+                   -- The row's own path, as Mark as Build Output writes it: a
+                   -- folder's contents, or the file; the path's glob characters
+                   -- matched as themselves.
+                   replace(replace(replace(replace(replace(replace(replace(replace(
+                       f.path,
                        '[', char(1)), ']', char(2)), char(1), '[[]'), char(2), '[]]'),
                        '*', '[*]'), '?', '[?]'), '{', '[{]'), '}', '[}]')
                      || CASE WHEN f.is_dir THEN '/**' ELSE '' END AS build_output_glob
