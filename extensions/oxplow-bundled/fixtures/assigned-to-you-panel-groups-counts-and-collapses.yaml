@@ -19,7 +19,7 @@ expect:
         rows:
           - { grp: In progress, title: Going }
           - { grp: Up next, title: Next }
-    text: "# Assigned to you (panel) [node lines]\n### In progress\n\n| Task |\n| --- |\n| Going |\n\n### Up next\n\n| Task |\n| --- |\n| Next |\n\n"
+    text: "# Assigned to you (panel) [node lines]\n### In progress\n\n| Task |\n| --- |\n| Going |\n\n### Up next\n\n| Task |\n| --- |\n| Next |\n\n(not shown: icon, uri, stage)\n"
   collapsed:
     loaders:
       line:
