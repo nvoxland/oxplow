@@ -52,7 +52,8 @@ read` (the *declared* needs: a collector's `input:` is baseline); a
 Starlark collector whose script calls an `ai_*` builtin → `ai`; an
 `ai_provider` implementation → `ai`; advisories, skills and
 implementations with skills → `agent`; a custom component's `commands`
-outside its namespace → `commands`. A script's composed commands can't be
+outside its namespace → `commands`; a page with a `grep` loader →
+`files: read`. A script's composed commands can't be
 known before it runs, so they are checked when it runs. A page's
 `answers:` are suggestions a person picks, not agent text, and need nothing.
 
@@ -401,7 +402,12 @@ extension may reach (its `permissions:`, approved when it was deployed —
   `grants::authority(ext, declared)`). Every extension run has one: a
   collector, an effect, a job, a script command,
   a provider's `host/call`s. Core's own work has none and is allowed what
-  it does (core commands).
+  it does (core commands). A page runs as its viewer, with one exception:
+  its `grep` loader reads repo files only under its extension's
+  `files.read` (`PageRunner::file_grant`, no `Authority`: the glob is fixed
+  in the page, so the check is the permission alone), and another
+  extension can't read that loader's rows; an inline or temp page greps as
+  its viewer ([extensions-pages.md](./extensions-pages.md) "grep").
 - **Decisions.** `run.decide(Need)` → `Allowed`, `Denied(why)` or
   `Unenforced(why)`, recorded on the run (`v_contribution_run.decisions`).
   `grant::decide` refuses what the contribution didn't declare ("not
