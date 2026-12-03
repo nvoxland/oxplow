@@ -443,23 +443,61 @@ test("a link to a ref of any kind opens through the page's openRef", () => {
   ]);
 });
 
-// A right-click on a row's link is the link's menu, not the row's; the link
-// opens nothing until a menu item says so.
-test("a right-click on a row's link opens the link's menu and opens nothing", async () => {
+const menuIds = () =>
+  Array.from(document.querySelectorAll("[data-testid^='menu-item-']"))
+    .map((e) => e.getAttribute("data-testid")!)
+    .filter((id) => !id.endsWith("-icon"));
+
+// A right-click on the link to what the row is about is one menu: the
+// link's Open, Open in new tab and Copy link, then the row's whole menu
+// (its actions too: a file's Rename on the Files page). The link opens
+// nothing until a menu item says so.
+test("a right-click on the link to what the row names opens the link's items and the row's menu", async () => {
   const opened: unknown[] = [];
   const nav = {
     navigate: () => {},
     openRef: (ref: string, how?: { newTab?: boolean }) => opened.push([ref, how?.newTab]),
   } as unknown as PageNavigation;
+  const withAction = { ...grouped, actions: [{ id: "finish", label: "Finish", command: "acme.issue.transition", input: {}, row: true }] };
   const view = render(
     <PageNavigationContext.Provider value={nav}>
-      <VizView run={runOf(grouped)} compact />
+      <VizView run={runOf(withAction as Partial<VizConfig>)} compact />
     </PageNavigationContext.Provider>,
   );
   fireEvent.contextMenu(view.getByTestId("viz-row-2").querySelector("button")!);
+  await waitFor(() => view.getByTestId("menu-item-viz-action-finish"));
+  expect(menuIds().slice(0, 5)).toEqual([
+    "menu-item-open",
+    "menu-item-open-new",
+    "menu-item-copy-link",
+    "menu-item-add-row-to-context",
+    "menu-item-viz-action-finish",
+  ]);
+  expect(opened).toEqual([]);
+  fireEvent.click(view.getByTestId("menu-item-open-new"));
+  expect(opened).toEqual([["oxplow:oxplow/task?id=tsk3&provider=oxtask", true]]);
+});
+
+// A row linking two different things is about neither: each link's
+// right-click is that link's own menu, with none of the row's.
+test("in a row linking two things, a right-click on a link is that link's menu alone", async () => {
+  const two = {
+    ...grouped,
+    viz: "table",
+    group: null,
+    depth: null,
+    columns: [
+      { key: "title", label: null, link: link("page", "uri"), unit: null, icon: null, tone: null },
+      { key: "bucket", label: null, link: link("page", "bucket_ref"), unit: null, icon: null, tone: null },
+    ],
+    actions: [{ id: "finish", label: "Finish", command: "acme.issue.transition", input: {}, row: true }],
+  };
+  const view = render(<VizView run={runOf(two as Partial<VizConfig>)} compact onOpenPage={() => {}} />);
+  const epic = Array.from(view.getByTestId("viz-row-0").querySelectorAll("button")).find((b) => b.textContent === "Epic")!;
+  fireEvent.contextMenu(epic);
   await waitFor(() => view.getByTestId("menu-item-open"));
   expect(view.queryByTestId("menu-item-add-row-to-context")).toBeNull();
-  expect(opened).toEqual([]);
+  expect(view.queryByTestId("menu-item-viz-action-finish")).toBeNull();
 });
 
 test("a highlighted column marks its param's value in the cell, as elements", () => {

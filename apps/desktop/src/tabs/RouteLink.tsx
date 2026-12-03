@@ -6,7 +6,8 @@ import type { PageNavigation } from "./PageNavigationContext.js";
 import type { Origin } from "./session.js";
 import { openRefInWindow } from "./openRef.js";
 import { useRowContextMenu } from "../components/useRowContextMenu.js";
-import { linkMenuAtOpen } from "./linkMenu.js";
+import { linkMenuAtOpen, rowLinkMenu } from "./linkMenu.js";
+import type { MenuItem } from "../menu.js";
 
 /**
  * Browser-style click semantics for any element that points at a page:
@@ -127,6 +128,10 @@ export interface RouteLinkProps {
   ariaLabel?: string;
   draggable?: boolean;
   onDragStart?: (e: React.DragEvent) => void;
+  /** The menu of the row this link names the subject of: its right-click
+   *  is then the link's Open items and the row's whole menu
+   *  (`rowLinkMenu`), not the link's menu alone. */
+  rowMenu?: () => MenuItem[] | Promise<MenuItem[]>;
 }
 
 /**
@@ -154,10 +159,11 @@ export function RouteLink({
   ariaLabel,
   draggable,
   onDragStart,
+  rowMenu,
 }: RouteLinkProps) {
   const { dispatch, handlers } = useRouteDispatch(to, { onNavigate, pinnedSlot, origin });
   const ref = typeof to === "string" ? to : to.id;
-  const menu = useRowContextMenu(() => linkMenuAtOpen(ref, dispatch));
+  const menu = useRowContextMenu(() => (rowMenu ? rowLinkMenu(ref, dispatch, rowMenu()) : linkMenuAtOpen(ref, dispatch)));
   return (
     <>
     <button

@@ -632,8 +632,11 @@ opens). Menu / Shift+F10 on a focused link opens it too. One builder makes it,
 opens it, so every link (a table cell, an item, an icon, a source chip, an
 open-page arrow) has it; a markdown link starts with the same head
 (`linkHeadItems`) and adds its Copy of the path, SHA or id. Inside a page's
-row, the right-click on a link is the link's menu and a right-click elsewhere
-in the row is the row's (below). The terminal and Monaco keep their own menus.
+row, the right-click on the link to **what the row is about** (`rowRef`) is
+one menu: that link's Open, Open in new tab and Copy link, then the row's
+whole menu (below), so a file's name on the Files page offers Rename and
+Delete beside Open In ▸ and Git ▸ (`rowLinkMenu`, RouteLink's `rowMenu`).
+A right-click on any other link in the row is that link's menu alone. The terminal and Monaco keep their own menus.
 
 The rule that keeps this honest: every page-bearing link resolves
 through one `linkRef(parsed)` and one `openRef(ref, { newTab })` call
@@ -840,9 +843,11 @@ is text on a coarse pointer (`useCoarsePointer`):
 > hunks, detail or sections row) opens its whole menu on a right-click
 > and on Menu / Shift+F10 when focused: Add to Context, the page's row
 > actions (`row: true`), Open In and the commands about what the row
-> links to. A right-click on one of the row's links is that link's menu
-> instead (Open, Open in new tab, Add to Context of its target, Open In,
-> its commands: "Links open where you ask them to"), so a row linking two
+> links to. A right-click on the link to what the row is about adds that
+> link's Open, Open in new tab and Copy link before the row's menu; a
+> right-click on one of the row's other links is that link's menu instead
+> (Open, Open in new tab, Add to Context of its target, Open In, its
+> commands: "Links open where you ask them to"), so a row linking two
 > files still offers each file's Open In from its own link. A row is about what it links to only when its links name one
 > thing (`rowNamesOneThing`, `viz/vizModel.ts`): a row linking two
 > different files (an import's file and the file it imports from) gets

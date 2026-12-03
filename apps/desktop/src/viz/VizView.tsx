@@ -656,6 +656,12 @@ function RowsBody({
     const action = rowActions0.find((a) => actionOffered(a, record));
     if (action) actions?.run(action, record);
   };
+  // The row's menu for a link to what the row is about (`rowRef`): a
+  // right-click on it offers the row's actions too (a file's Rename on the
+  // Files page). `rowItems` is defined below; it is called only on a
+  // right-click.
+  const subjectMenu = (ref: LinkTarget, row: SqlCell[]) =>
+    rowRef(viz, result.columns, row) === linkTargetId(ref) ? () => rowItems(row) : undefined;
   // `viz: icons`: a row as its first column's icon alone, its value the
   // hover and the name, its link what a click opens.
   const iconCell: CellRenderer = (row, c) => {
@@ -666,7 +672,7 @@ function RowsBody({
     const face = Glyph ? <Glyph size={14} aria-hidden /> : <span aria-hidden>{spec && "glyph" in spec ? spec.glyph : "•"}</span>;
     const ref = c.link && raw !== null ? cellLinkRef(c.link, c.key, row, result.columns) : null;
     return ref ? (
-      <RouteLink to={ref} onNavigate={tabNavigate(ref, onOpenPage)} origin={origins.get(c.key)?.(row)} testId="viz-icon-item" title={label} ariaLabel={label} className="ox-icon-item">
+      <RouteLink to={ref} onNavigate={tabNavigate(ref, onOpenPage)} origin={origins.get(c.key)?.(row)} rowMenu={subjectMenu(ref, row)} testId="viz-icon-item" title={label} ariaLabel={label} className="ox-icon-item">
         {face}
       </RouteLink>
     ) : (
@@ -740,8 +746,9 @@ function RowsBody({
     const ref = c.link && raw !== null ? cellLinkRef(c.link, c.key, row, result.columns) : null;
     const mine = ref ? badges.filter((b) => b.ref === linkTargetId(ref)) : [];
     const body = ref ? (
-      // A right-click on the link is the link's menu; elsewhere in the row, the row's.
-      <RouteLink to={ref} onNavigate={tabNavigate(ref, onOpenPage)} origin={origins.get(c.key)?.(row)} style={tone ? { ...linkStyle, color: tone } : linkStyle}>
+      // A right-click on the link to what the row is about is the link's
+      // Open items and the row's menu; on any other link, that link's menu.
+      <RouteLink to={ref} onNavigate={tabNavigate(ref, onOpenPage)} origin={origins.get(c.key)?.(row)} rowMenu={subjectMenu(ref, row)} style={tone ? { ...linkStyle, color: tone } : linkStyle}>
         {text}
       </RouteLink>
     ) : (

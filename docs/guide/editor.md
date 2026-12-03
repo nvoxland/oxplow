@@ -32,13 +32,19 @@ workspace root: even if your worktree happens to live inside a
 larger repo, the file browser stays inside the stream's
 checkout.
 
-Right-click a row for:
+Right-click a file, on its name or anywhere in its row, for
+everything you can do with it:
 
-- Open
-- Open to side
-- Local History
-- Reveal in OS file browser
+- Open, Open in new tab, Copy link
 - Add to Context
+- New File…, New Directory…, Rename…, Delete
+- Find Usages, Add (an untracked file), Mark as Build Output
+- **Open In ▸**: Reveal in Finder, Default App, Terminal
+- **Git ▸**: Annotate with Git Blame, Show History, Show Diff,
+  Compare with…, Rollback…, Add to .gitignore (each where it applies)
+- What extensions add for the file: a command an extension declares
+  with `ui.about: oxplow/file` shows here (narrowed by
+  `accepts.path` globs, such as `**/*.ipynb`).
 
 Git decorations show file state with colored badges: **A**
 added, **M** modified, **D** deleted, **R** renamed, **C**

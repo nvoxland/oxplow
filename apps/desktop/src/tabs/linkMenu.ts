@@ -38,6 +38,19 @@ export function linkMenuItems(ref: string, open: ((newTab: boolean) => void) | n
   ];
 }
 
+/** The menu of a link to what its row is about (a page's row whose links
+ *  name one thing): the link's Open, Open in new tab and Copy link, then
+ *  the row's whole menu (Add to Context, the page's row actions, Open In ▸,
+ *  Git ▸, the commands about it), so the name of a file on the Files page
+ *  offers Rename and Delete as well as Show History. */
+export async function rowLinkMenu(ref: string, open: ((newTab: boolean) => void) | null, row: MenuItem[] | Promise<MenuItem[]>): Promise<MenuItem[]> {
+  return [
+    ...linkHeadItems(ref, open).filter((i) => i.id !== "add-to-context"),
+    { id: "copy-link", label: "Copy link", enabled: true, run: () => void copyText(ref) },
+    ...(await row),
+  ];
+}
+
 /** `linkMenuItems` as the menu opens, with the commands about `ref` (their
  *  `ui.about`) the daemon says apply to it now. */
 export function linkMenuAtOpen(
