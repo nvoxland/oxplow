@@ -11,6 +11,7 @@ when:
 expect:
   loaders:
     fns:
+      truncated: true
       rows:
         - { path: src/a.rs, name: one }
         - { path: src/a.rs, name: two }

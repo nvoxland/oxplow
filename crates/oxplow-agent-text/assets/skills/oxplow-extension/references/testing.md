@@ -116,7 +116,7 @@ dataset the SQL reads and the command it runs. Prefer `answers:` on pages.
      steps run first, in order: `{ command, input?, as?,
      confirmed?, bind? }` or `{ rows: { <entity>: [..] } }`.
      `expect: { loaders: { <name>: { rows: n | $any | [ { col: val } ] |
-     { contains: [ { col: val } ] }, columns? } }, nodes: [{ id, kind?,
+     { contains: [ { col: val } ] }, columns?, truncated? } }, nodes: [{ id, kind?,
      viz?, actions? }], text: { contains: [..] } | "<exact>", alert?, badge?,
      inactive?, actions? }` (an `expect.nodes` key besides those four is
      refused, never ignored; a loader of an embedded or slot-mounted page

@@ -409,7 +409,7 @@ pub(super) async fn page_form_start(
 }
 
 /// What a loader's result is, shaped as the example's `rows` (and
-/// `columns`) expect: each row as its columns by name — or its cells,
+/// `columns`, `truncated`) expect: each row as its columns by name — or its cells,
 /// where the example lists that row as a list; a count where it gives one.
 fn result_got(result: &oxplow_db::SqlQueryResult, want: &Value) -> Value {
     let rows = &result.rows;
@@ -429,6 +429,9 @@ fn result_got(result: &oxplow_db::SqlQueryResult, want: &Value) -> Value {
     let mut got = json!({ "rows": got_rows });
     if want.get("columns").is_some() {
         got["columns"] = json!(result.columns);
+    }
+    if want.get("truncated").is_some() {
+        got["truncated"] = json!(result.truncated);
     }
     got
 }
@@ -688,7 +691,7 @@ pub(super) async fn view_context(
 /// `given` changes the state, an `expect` (with `params` over the
 /// example's, and `bind` to keep a value of the run) runs the page again
 /// and checks it. `expect: { loaders?: { <name>: { rows: n | $any | [ {
-/// col: val } | [ val, … ] ], columns? } }, nodes?: [{ id, kind?, actions?
+/// col: val } | [ val, … ] ], columns?, truncated? } }, nodes?: [{ id, kind?, actions?
 /// }], text?, alert?, badge?, label?, inactive?, actions?, see_also? }`. A row map matches when
 /// every column it names equals; a row list matches the loader's rows in
 /// order. Anything may use what was bound (`$name.path`).

@@ -479,9 +479,10 @@ a `KINDS` entry and a `dispatch` arm. The forms:
 - `when: { page: <slug | ext/slug>, params? }` with optional `given: [..]`,
   `view: { stream?, thread?, device? }` and `steps: [..]` beside `when`, and
   `expect: { loaders?: { <name>: { rows: n | $any | [ { col: val } | [ val,
-  … ] ] | { contains: [..] }, columns? } }, nodes?: [{ id, kind?,
+  … ] ] | { contains: [..] }, columns?, truncated? } }, nodes?: [{ id, kind?,
   actions? }], text?, alert?,
-  badge?, inactive?, actions? }` — the page runs (`PageRunner`, as a person,
+  badge?, inactive?, actions? }` (`truncated: true | false` on a loader
+  is its result's `truncated`, the cap a `grep` loader's `max` sets) — the page runs (`PageRunner`, as a person,
   from the `view`'s stream and thread) after the `given` steps, each `{
   command, input?, as?, confirmed?, bind? }` or `{ rows: { <entity>: [..] }
   }`, in order. Everything is compared by the one rule: a row is its
