@@ -1,0 +1,24 @@
+manifest: 2
+name: code-index
+description: The functions of the project's Rust files, found by a regex over the latest snapshot.
+engine: ">=0.7"
+version: 0.1.0
+# The page's grep loader reads the snapshot's files.
+permissions: [files.read]
+intent:
+  purpose: >-
+    Show a page's grep loader: a glob and a regex over the stream's latest
+    snapshot give one row per matching line, with a column for each named
+    capture, and a second loader counts them by file with SQL. It reads
+    files and writes nothing.
+  origin: null
+  examples:
+    - name: functions
+      input: { page: functions }
+      expect: one row per fn in src/**/*.rs, in path then line order, with its name
+    - name: the-cap-cuts-the-rows
+      input: { page: functions }
+      expect: no more rows than the loader's max (3)
+    - name: no-rust-files
+      input: { page: functions }
+      expect: no rows when no file matches the glob

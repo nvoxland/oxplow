@@ -1,0 +1,17 @@
+# The loader's `max` (3) stops the rows: the fourth fn is not listed, and
+# the rows kept are the first three in path then line order.
+given:
+  - observe:
+      snapshot:
+        files:
+          - { path: src/a.rs, body: "fn one() {}\nfn two() {}\nfn three() {}\n" }
+          - { path: src/b.rs, body: "fn four() {}\n" }
+when:
+  page: functions
+expect:
+  loaders:
+    fns:
+      rows:
+        - { path: src/a.rs, name: one }
+        - { path: src/a.rs, name: two }
+        - { path: src/a.rs, name: three }

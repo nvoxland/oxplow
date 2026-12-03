@@ -1,0 +1,25 @@
+# The grep loader gives a row per matching line of the files the glob keeps
+# (src/**/*.rs), in path then line order, with its `name` capture; the
+# README and a file outside src/ don't match. `by_file` counts them in SQL.
+given:
+  - observe:
+      snapshot:
+        files:
+          - { path: src/lib.rs, body: "pub fn alpha() {}\nlet x = 1;\nfn beta(a: i32) {}\n" }
+          - { path: src/util/io.rs, body: "// nothing\nasync fn read_all() {}\n" }
+          - { path: tools/build.rs, body: "fn outside() {}\n" }
+          - { path: README.md, body: "fn not_rust\n" }
+when:
+  page: functions
+expect:
+  loaders:
+    fns:
+      columns: [path, line, text, name]
+      rows:
+        - { path: src/lib.rs, line: 1, text: "pub fn alpha() {}", name: alpha }
+        - { path: src/lib.rs, line: 3, name: beta }
+        - { path: src/util/io.rs, line: 2, name: read_all }
+    by_file:
+      rows:
+        - { path: src/lib.rs, functions: 2 }
+        - { path: src/util/io.rs, functions: 1 }

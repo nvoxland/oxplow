@@ -1,0 +1,12 @@
+# A snapshot with no file the glob keeps gives no rows.
+given:
+  - observe:
+      snapshot:
+        files:
+          - { path: README.md, body: "fn not_rust\n" }
+when:
+  page: functions
+expect:
+  loaders:
+    fns: { rows: 0, columns: [path, line, text, name] }
+    by_file: { rows: 0 }
