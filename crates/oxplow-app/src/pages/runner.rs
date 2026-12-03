@@ -511,6 +511,7 @@ impl<'a> PageRunner<'a> {
     /// `content` loader already resolved, shared by every page asked about
     /// the same URI. Any loader's failure is the whole answer's, and each
     /// result is cut to [`ACCEPT_RESULT_BYTES`].
+    #[allow(clippy::too_many_arguments)]
     pub(crate) async fn run_loader_chain(
         &self,
         page: &Page,
@@ -519,6 +520,7 @@ impl<'a> PageRunner<'a> {
         ctx: &ViewContext,
         viewer: &Actor,
         content: Option<SqlQueryResult>,
+        reader: Option<&str>,
     ) -> Result<SqlQueryResult, String> {
         let params = self
             .params_of(page, &supplied, ctx)
@@ -551,10 +553,15 @@ impl<'a> PageRunner<'a> {
                 .map_err(|e| e.to_string())?;
             loaders.insert(decl.name.clone(), run);
         }
-        loaders
+        let run = loaders
             .remove(target)
-            .map(|r| r.result)
-            .ok_or_else(|| format!("no loader `{target}`"))
+            .ok_or_else(|| format!("no loader `{target}`"))?;
+        match reader {
+            Some(reader) if run.reads_files && reader != page.extension => {
+                Err(Page::file_rows_refusal(&page.id, target, &page.extension))
+            }
+            _ => Ok(run.result),
+        }
     }
 
     /// `page`'s params for this run, with `head_sha` (when declared and
@@ -619,11 +626,25 @@ impl<'a> PageRunner<'a> {
         let after = format!("{:?}|{:?}", decl.live, decl.anchors);
         let mut inputs = inputs;
         inputs.push(&after);
+        // Whether another page's loader may be read depends on who reads
+        // it: two extensions reading the same one don't share the answer.
+        let reader = match decl.loader {
+            Loader::Page { .. } => format!("reader:{:?}", page.reader()),
+            _ => String::new(),
+        };
+        inputs.push(&reader);
         let key = key_of(&decl.loader, &bound, stream, &inputs);
         if let Some(hit) = memo.get(&key) {
             return hit.clone();
         }
-        let mut reads_files = decl.reads_files;
+        // Rows a loader reads that came from repo files make its own rows
+        // file rows: the parse knows its own page's greps, not what a
+        // `page` loader brought.
+        let mut reads_files = decl.reads_files
+            || decl
+                .reads_loaders
+                .iter()
+                .any(|n| earlier.get(n).is_some_and(|r| r.reads_files));
         let outcome = match &decl.loader {
             Loader::Sql { sql, params: given } => match temp_tables(&decl.reads_loaders, earlier) {
                 Err(Unreadable::Failed(why)) => Err(why),

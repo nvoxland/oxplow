@@ -314,6 +314,7 @@ async fn page_rows(
     source: &str,
     params: &BTreeMap<String, SqlCell>,
     viewer: &Actor,
+    reader: Option<&str>,
 ) -> Result<oxplow_db::SqlQueryResult, CommandError> {
     super::options::source_rows(
         svc,
@@ -321,6 +322,7 @@ async fn page_rows(
         params,
         &crate::pages::spec::ViewContext::default(),
         viewer,
+        reader,
     )
     .await
     .map_err(|e| invalid("/source", e.to_string()))
@@ -346,6 +348,7 @@ async fn form_sources(
     params: &BTreeMap<String, SqlCell>,
     row: Option<&BTreeMap<String, SqlCell>>,
     viewer: &Actor,
+    reader: Option<&str>,
 ) -> Result<FormSources, CommandError> {
     let mut out_choices = BTreeMap::new();
     let mut open_choices = Vec::new();
@@ -358,7 +361,7 @@ async fn form_sources(
                 bound.insert(name.clone(), json_cell(value));
             }
         }
-        let rows = page_rows(svc, source.from(), &bound, viewer).await?;
+        let rows = page_rows(svc, source.from(), &bound, viewer, reader).await?;
         out_choices.insert(
             field.clone(),
             crate::viz_actions::choices_from(&rows, field, source.from())?,
@@ -371,7 +374,7 @@ async fn form_sources(
     let mut reads = Vec::new();
     for field in fields {
         let Some(source) = field.from() else { continue };
-        let rows = page_rows(svc, source, params, viewer).await?;
+        let rows = page_rows(svc, source, params, viewer, reader).await?;
         reads.push(rows.reads.clone());
         subfields.insert(
             field.name().to_string(),
@@ -476,6 +479,7 @@ pub async fn page_form(
         &holder.params,
         None,
         &Actor::Human,
+        holder.page.reader(),
     )
     .await?;
     Ok(crate::viz_actions::FormStart {
@@ -551,10 +555,11 @@ pub async fn page_action_form(
     let run = runs
         .get(run_id)
         .ok_or_else(|| invalid("/runId", format!("no open page run `{run_id}`")))?;
-    let (actions, params, rows): (
+    let (actions, params, rows, reader): (
         Vec<crate::pages::spec::PageAction>,
         BTreeMap<String, SqlCell>,
         Option<oxplow_db::SqlQueryResult>,
+        Option<String>,
     ) = match (
         node_path,
         node_path.map_or(Some(&run), |p| embedded(&run, p)),
@@ -571,9 +576,21 @@ pub async fn page_action_form(
                     .find(|a| a.id == action_id && a.form)
                     .cloned()
                     .ok_or_else(|| invalid("/action", format!("no form action `{action_id}`")))?;
-                return form_start(svc, action, &target.params, one.as_ref()).await;
+                return form_start(
+                    svc,
+                    action,
+                    &target.params,
+                    one.as_ref(),
+                    target.page.reader(),
+                )
+                .await;
             }
-            (target.page.actions.clone(), target.params.clone(), None)
+            (
+                target.page.actions.clone(),
+                target.params.clone(),
+                None,
+                target.page.reader().map(str::to_string),
+            )
         }
         (None, None) => unreachable!("no node is the page itself"),
         (Some(path), None) => {
@@ -587,6 +604,7 @@ pub async fn page_action_form(
                 viz_run.config.actions,
                 holder.params.clone(),
                 Some(viz_run.result),
+                holder.page.reader().map(str::to_string),
             )
         }
     };
@@ -619,7 +637,7 @@ pub async fn page_action_form(
         _ => None,
     };
     if one_row.is_some() {
-        return form_start(svc, action, &params, one_row.as_ref()).await;
+        return form_start(svc, action, &params, one_row.as_ref(), reader.as_deref()).await;
     }
     // A row the presser names must be one the run holds.
     let row = match (row, rows) {
@@ -648,7 +666,7 @@ pub async fn page_action_form(
         }
         (None, _) => None,
     };
-    form_start(svc, action, &params, row.as_ref()).await
+    form_start(svc, action, &params, row.as_ref(), reader.as_deref()).await
 }
 
 /// A form action's form: its input bound over `params` and `row`, its
@@ -658,9 +676,19 @@ async fn form_start(
     action: crate::pages::spec::PageAction,
     params: &BTreeMap<String, SqlCell>,
     row: Option<&BTreeMap<String, SqlCell>>,
+    reader: Option<&str>,
 ) -> Result<crate::viz_actions::FormStart, CommandError> {
     let values = crate::viz_actions::bind_input(&action.input, params, row, None, None)?;
-    let sources = form_sources(svc, &action.choices, &[], params, row, &Actor::Human).await?;
+    let sources = form_sources(
+        svc,
+        &action.choices,
+        &[],
+        params,
+        row,
+        &Actor::Human,
+        reader,
+    )
+    .await?;
     let name = action
         .command
         .clone()

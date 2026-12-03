@@ -1331,14 +1331,42 @@ fn check_cross_refs(out: &mut [Extension]) {
     // The loaders whose rows came from repo files, as a reference names
     // them (`<page>#<loader>`, and `<page>` for its default loader), each
     // with the extension that read them: another can't read their rows.
+    // A loader reads them when it greps, takes another page's loader that
+    // does, or reads one of its own page's that does: to a fixed point,
+    // since a page can take a loader of a page later in the list.
+    let mut tainted: BTreeSet<String> = BTreeSet::new();
+    loop {
+        let before = tainted.len();
+        for page in out.iter().filter(|e| e.enabled).flat_map(|e| &e.page_files) {
+            for decl in &page.loaders {
+                let named = format!("{}#{}", page.id, decl.name);
+                let reads = decl.reads_files
+                    || matches!(&decl.loader, crate::pages::schema::Loader::Page { page: p, loader: l, .. }
+                        if tainted.contains(&format!("{p}#{l}")))
+                    || decl
+                        .reads_loaders
+                        .iter()
+                        .any(|n| tainted.contains(&format!("{}#{n}", page.id)));
+                if reads {
+                    tainted.insert(named);
+                }
+            }
+        }
+        if tainted.len() == before {
+            break;
+        }
+    }
     let mut file_rows: BTreeMap<String, (String, String)> = BTreeMap::new();
     for ext in out.iter().filter(|e| e.enabled) {
         for page in &ext.page_files {
-            for decl in page.loaders.iter().filter(|d| d.reads_files) {
+            let reads = |d: &&crate::pages::schema::LoaderDecl| {
+                tainted.contains(&format!("{}#{}", page.id, d.name))
+            };
+            for decl in page.loaders.iter().filter(reads) {
                 let named = format!("{}#{}", page.id, decl.name);
                 file_rows.insert(named.clone(), (named, ext.name.clone()));
             }
-            if let Some(decl) = page.default_loader().filter(|d| d.reads_files) {
+            if let Some(decl) = page.default_loader().filter(reads) {
                 let named = format!("{}#{}", page.id, decl.name);
                 file_rows.insert(page.id.clone(), (named, ext.name.clone()));
             }
@@ -8234,6 +8262,18 @@ commands:
             ".oxplow/extensions/x/pages/shows.yaml",
             "title: S\nview: { id: theirs, embed: { page: y/fns } }\n",
         );
+        // Through another of y's pages: `y/relay#again` selects from a
+        // borrowed grep, so its rows are file rows too.
+        write(
+            root,
+            ".oxplow/extensions/y/pages/relay.yaml",
+            "title: R\nloaders:\n  got: { page: y/fns, loader: hits }\n  again: { sql: \"SELECT name FROM got\" }\nview: { viz: table, from: again }\n",
+        );
+        write(
+            root,
+            ".oxplow/extensions/x/pages/relayed.yaml",
+            "title: B\nloaders:\n  got: { page: y/relay, loader: again }\nview: { viz: table, from: got }\n",
+        );
         let exts = project_extensions(root);
         let x = exts.iter().find(|e| e.name == "x").unwrap();
         let errs = shown_errors(x);
@@ -8246,6 +8286,10 @@ commands:
             "{errs}"
         );
         assert!(errs.contains("`y/opts#rows` reads repo files"), "{errs}");
+        assert!(page_of(x, "relayed").is_none(), "{errs}");
+        assert!(errs.contains("`y/relay#again` reads repo files"), "{errs}");
+        let y = exts.iter().find(|e| e.name == "y").unwrap();
+        assert!(page_of(y, "relay").is_some(), "{}", shown_errors(y));
     }
 
     /// A param's options may be a loader of the page itself: `options_from:

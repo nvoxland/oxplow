@@ -31,7 +31,7 @@ async fn project() -> (tempfile::TempDir, Arc<crate::Services>) {
     write(
         dir.path(),
         ".oxplow/extensions/codex/pages/mine.yaml",
-        "title: Mine\nloaders:\n  got: { page: codex/fns, loader: names }\nview: { viz: table, from: got }\n",
+        "title: Mine\nloaders:\n  got: { page: codex/fns, loader: names }\n  again: { sql: \"SELECT name FROM got\" }\nview:\n  stack:\n    - { title: Got, viz: table, from: got }\n    - { title: Again, viz: table, from: again }\n",
     );
     write(
         dir.path(),
@@ -238,4 +238,122 @@ async fn an_extension_page_without_files_read_is_refused() {
         why.contains("codex") && why.contains("files.read") && why.contains("permissions"),
         "{why}"
     );
+}
+
+/// What a loader reads through a `page` loader is file rows too, however
+/// it gets there: another extension can't read a `sql` loader of codex's
+/// that selects from a borrowed grep (here `mine#again`), and a run that
+/// reads the same loader from two extensions doesn't share the answer.
+#[tokio::test]
+async fn file_rows_stay_file_rows_through_page_loaders_and_the_memo() {
+    let (dir, svc) = project().await;
+    snapshot(&svc, FILES).await;
+    let draft = |slug: &str, text: &str| {
+        super::schema::parse_page(
+            "other",
+            "other",
+            slug,
+            &format!("pages/{slug}.yaml"),
+            text,
+            super::schema::PageKind::Page,
+        )
+        .unwrap()
+    };
+    let mut runner = PageRunner::of(&svc);
+    runner.draft = Some(Draft {
+        extension: "other".into(),
+        checkout: dir.path().to_path_buf(),
+        pages: vec![
+            draft(
+                "chained",
+                "title: C\nloaders:\n  got: { page: codex/mine, loader: again }\nview: { viz: table, from: got }\n",
+            ),
+            draft("borrow", BORROW),
+        ],
+        grant: Default::default(),
+        broken: Vec::new(),
+    });
+    let mine = run(&runner, RunTarget::Page("codex/mine".into())).await;
+    assert_eq!(texts(&mine, "again", 0), ["alpha", "beta"]);
+    assert!(
+        mine.loaders["again"].reads_files,
+        "reads `got`, a borrowed grep"
+    );
+    let chained = run(&runner, RunTarget::Page("other/chained".into())).await;
+    let why = chained.loaders["got"].error.clone().expect("refused");
+    assert!(why.contains("codex/mine#again"), "{why}");
+
+    // codex's page reads `codex/fns#names` and embeds other's page, which
+    // reads the same loader: codex gets the rows, other a refusal.
+    let host = super::schema::parse_page(
+        "codex",
+        "codex",
+        "host",
+        "pages/host.yaml",
+        "title: H\nloaders:\n  got: { page: codex/fns, loader: names }\nview:\n  stack:\n    - { title: Got, viz: table, from: got }\n    - { id: theirs, embed: { page: other/borrow } }\n",
+        super::schema::PageKind::Page,
+    )
+    .unwrap();
+    let r = run(&runner, RunTarget::Spec(Arc::new(host))).await;
+    assert_eq!(texts(&r, "got", 0), ["alpha", "beta"]);
+    let theirs = r.tree.children[1].embed.as_ref().expect("the embed ran");
+    assert!(
+        theirs.loaders["got"].error.is_some(),
+        "the embed got codex's rows from the memo"
+    );
+}
+
+/// A list another extension's page reads as its options is refused as it
+/// runs, not only when it loads.
+#[tokio::test]
+async fn another_extensions_options_from_a_grep_are_refused_as_they_run() {
+    let (_dir, svc) = project().await;
+    snapshot(&svc, FILES).await;
+    let ctx = ViewContext::default();
+    let own = super::options::source_rows(
+        &svc,
+        "codex/fns#names",
+        &BTreeMap::new(),
+        &ctx,
+        &Actor::Human,
+        Some("codex"),
+    )
+    .await
+    .unwrap();
+    assert_eq!(own.rows.len(), 2);
+    let e = super::options::source_rows(
+        &svc,
+        "codex/fns#names",
+        &BTreeMap::new(),
+        &ctx,
+        &Actor::Human,
+        Some("other"),
+    )
+    .await
+    .unwrap_err()
+    .to_string();
+    assert!(
+        e.contains("codex/fns#names") && e.contains("files.read"),
+        "{e}"
+    );
+}
+
+/// `*` stays in a folder; `**` crosses them.
+#[tokio::test]
+async fn a_star_stays_in_its_folder() {
+    let (_dir, svc) = project().await;
+    let mut files = FILES.to_vec();
+    files.push(("src/sub/d.rs", "fn deep() {}\n"));
+    snapshot(&svc, &files).await;
+    let page = |glob: &str| {
+        parse_inline_page(&format!(
+            "title: T\nloaders:\n  hits: {{ grep: {{ files: \"{glob}\", match: 'fn (?<n>\\w+)' }} }}\nview: {{ viz: table, from: hits }}\n"
+        ))
+        .unwrap()
+    };
+    let runner = PageRunner::of(&svc);
+    let flat = run(&runner, RunTarget::Spec(Arc::new(page("src/*.rs")))).await;
+    assert_eq!(texts(&flat, "hits", 3), ["alpha", "beta", "gamma"]);
+    let deep = run(&runner, RunTarget::Spec(Arc::new(page("src/**/*.rs")))).await;
+    assert_eq!(texts(&deep, "hits", 3), ["alpha", "beta", "gamma", "deep"]);
 }

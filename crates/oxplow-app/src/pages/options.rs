@@ -40,12 +40,15 @@ pub fn resolve(svc: &Services, target: &str) -> Result<(Page, String), DomainErr
 
 /// The rows `target` means, run with the values of `supplied` the target
 /// declares as params, for `ctx` as `viewer`: only that loader's chain.
+/// `reader` is the extension whose page reads them (`Page::reader`):
+/// another extension's file rows are refused.
 pub async fn source_rows(
     svc: &Services,
     target: &str,
     supplied: &BTreeMap<String, SqlCell>,
     ctx: &ViewContext,
     viewer: &Actor,
+    reader: Option<&str>,
 ) -> Result<SqlQueryResult, DomainError> {
     let (page, loader) = resolve(svc, target)?;
     let given = supplied
@@ -54,7 +57,7 @@ pub async fn source_rows(
         .map(|(k, v)| (k.clone(), v.clone()))
         .collect();
     PageRunner::of(svc)
-        .run_loader_chain(&page, &loader, given, ctx, viewer, None)
+        .run_loader_chain(&page, &loader, given, ctx, viewer, None, reader)
         .await
         .map_err(DomainError::Invalid)
 }
@@ -92,7 +95,7 @@ pub async fn param_options(
                 "`{page_id}` has no param `{param}` with `options_from`"
             ))
         })?;
-    let rows = source_rows(svc, &from, supplied, ctx, viewer).await?;
+    let rows = source_rows(svc, &from, supplied, ctx, viewer, page.reader()).await?;
     if let Some(why) = Shape::Options.problem(&rows.columns) {
         return Err(DomainError::Invalid(format!("`{from}`: {why}")));
     }

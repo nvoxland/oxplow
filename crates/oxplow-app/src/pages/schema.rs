@@ -233,6 +233,12 @@ impl Page {
         self.extension == INLINE_ID || self.extension == TEMP_EXTENSION
     }
 
+    /// Who reads what this page reads from another page: its extension,
+    /// or `None` for a page that reads as the viewer.
+    pub fn reader(&self) -> Option<&str> {
+        (!self.reads_as_viewer()).then_some(self.extension.as_str())
+    }
+
     /// Why loader `loader` of `owner`'s page `page` can't be read by another
     /// extension: its rows came from repo files under `owner`'s grant.
     pub fn file_rows_refusal(page: &str, loader: &str, owner: &str) -> String {
@@ -889,9 +895,17 @@ fn grep_glob_problem(glob: &str) -> Option<String> {
     if glob.split('/').any(|part| part == "..") {
         return Some(format!("`{glob}` can't go above the project root (`..`)"));
     }
-    globset::Glob::new(glob)
-        .err()
-        .map(|e| format!("`{glob}` isn't a glob: {e}"))
+    grep_matcher(glob).err()
+}
+
+/// What a `grep` loader's `files` keeps: `*` stays in a folder, `**`
+/// crosses them.
+pub(crate) fn grep_matcher(glob: &str) -> Result<globset::GlobMatcher, String> {
+    globset::GlobBuilder::new(glob)
+        .literal_separator(true)
+        .build()
+        .map(|g| g.compile_matcher())
+        .map_err(|e| format!("`{glob}` isn't a glob: {e}"))
 }
 
 /// A viz node's own keys, beside `id`, `title`, `replaceable`, `size`
