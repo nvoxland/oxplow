@@ -750,7 +750,9 @@ tool: open_work              # offered as <namespace>_open_work
   extension `v_<namespace>_<entity>`) with its column docs and inputs;
   `v_dimension`, `v_metric_spec` and `v_measure` list the dimensions,
   metrics and measures, extension-declared ones included, each with its
-  scope.
+  scope. An agent's text cells are cut at 500 characters (`cut: { maxCellChars,
+  columns, cells }` names what was cut); select just those columns with
+  `max_cell_chars: 0` to read them whole. A page's loader reads whole cells.
 - A metric's numbers are SQL too: `SELECT bucket, MEASURE('<key>') FROM
   metric_grid('day'[, '<dim>'])` — sliced by a dimension, in any bucket.
   Changing metrics is the `metric.*` commands (`run_command`).
