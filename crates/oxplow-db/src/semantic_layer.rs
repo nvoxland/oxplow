@@ -121,6 +121,34 @@ pub struct Reads {
     /// facts landing for one of its `measures`. Sorted, distinct.
     #[serde(default)]
     pub measure_scoped: Vec<String>,
+    /// Datasets (also in `datasets`) the query read only at some keys: a
+    /// change to one reaches it only when the change carries a key it
+    /// read (or carries no keys). Sorted by dataset, then column.
+    #[serde(default)]
+    pub keyed: Vec<KeyedRead>,
+}
+
+/// A read of `dataset` at the values `keys` of its `column`, as when a
+/// page anchored to some files reads the stream's files only at their
+/// paths.
+#[derive(
+    Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, specta::Type, schemars::JsonSchema,
+)]
+#[serde(rename_all = "camelCase")]
+pub struct KeyedRead {
+    pub dataset: String,
+    pub column: String,
+    /// Sorted, distinct.
+    pub keys: Vec<String>,
+}
+
+/// A change to `dataset` that says where: the values of `column` it
+/// changed. A change that doesn't say is a plain dataset name.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KeyedChange {
+    pub dataset: String,
+    pub column: String,
+    pub keys: Vec<String>,
 }
 
 impl Reads {
@@ -139,7 +167,54 @@ impl Reads {
             tables: merge(|r| &r.tables),
             measures: merge(|r| &r.measures),
             measure_scoped: merge(|r| &r.measure_scoped),
+            keyed: {
+                // A dataset one run reads whole is read whole by the union.
+                let mut by: std::collections::BTreeMap<(String, String), BTreeSet<String>> =
+                    Default::default();
+                for r in all {
+                    for k in &r.keyed {
+                        by.entry((k.dataset.clone(), k.column.clone()))
+                            .or_default()
+                            .extend(k.keys.iter().cloned());
+                    }
+                }
+                by.into_iter()
+                    .filter(|((d, _), _)| {
+                        all.iter().all(|r| {
+                            !r.datasets.contains(d) || r.keyed.iter().any(|k| &k.dataset == d)
+                        })
+                    })
+                    .map(|((dataset, column), keys)| KeyedRead {
+                        dataset,
+                        column,
+                        keys: keys.into_iter().collect(),
+                    })
+                    .collect()
+            },
         }
+    }
+
+    /// Whether a change reaches this read: a dataset it read (other than
+    /// for its measures only) is in `whole`, or `keyed` changes it at a
+    /// key this read covers — or at any key when it read the dataset
+    /// whole.
+    pub fn reached_by(&self, whole: &[String], keyed: &[KeyedChange]) -> bool {
+        self.datasets
+            .iter()
+            .filter(|d| !self.measure_scoped.contains(d))
+            .any(|d| {
+                whole.contains(d)
+                    || keyed.iter().filter(|c| &c.dataset == d).any(|c| {
+                        match self
+                            .keyed
+                            .iter()
+                            .find(|k| &k.dataset == d && k.column == c.column)
+                        {
+                            Some(read) => c.keys.iter().any(|k| read.keys.contains(k)),
+                            None => true,
+                        }
+                    })
+            })
     }
 }
 
@@ -842,6 +917,7 @@ impl<'c> ReadSession<'c> {
             tables: tables.into_iter().collect(),
             measures: Vec::new(),
             measure_scoped: Vec::new(),
+            keyed: Vec::new(),
         }
     }
 

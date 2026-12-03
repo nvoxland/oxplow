@@ -1702,11 +1702,23 @@ pub fn unreached(
     datasets: &[String],
     measures: &[String],
 ) -> HashMap<String, LoaderRun> {
+    unreached_by(run, datasets, measures, &[])
+}
+
+/// [`unreached`], with changes that name the keys they changed
+/// (`oxplow_db::KeyedChange`): a keyed read is reached only at its keys.
+pub fn unreached_by(
+    run: &PageRun,
+    datasets: &[String],
+    measures: &[String],
+    keyed: &[oxplow_db::KeyedChange],
+) -> HashMap<String, LoaderRun> {
     let mut out = HashMap::new();
     fn walk(
         run: &PageRun,
         datasets: &[String],
         measures: &[String],
+        keyed: &[oxplow_db::KeyedChange],
         out: &mut HashMap<String, LoaderRun>,
     ) {
         let mut dirty: Vec<&str> = Vec::new();
@@ -1714,21 +1726,18 @@ pub fn unreached(
             let Some(r) = run.loaders.get(&decl.name) else {
                 continue;
             };
-            let reached =
-                decl.reads.iter().any(|m| datasets.contains(m))
-                    || decl.reads_params.iter().any(|p| {
-                        context_reads(&run.page, p)
-                            .iter()
-                            .any(|m| datasets.iter().any(|x| x == m))
-                    })
-                    || r.result.reads.datasets.iter().any(|m| {
-                        datasets.contains(m) && !r.result.reads.measure_scoped.contains(m)
-                    })
-                    || r.result.reads.measures.iter().any(|m| measures.contains(m))
-                    || decl
-                        .reads_loaders
+            let reached = decl.reads.iter().any(|m| datasets.contains(m))
+                || decl.reads_params.iter().any(|p| {
+                    context_reads(&run.page, p)
                         .iter()
-                        .any(|l| dirty.contains(&l.as_str()));
+                        .any(|m| datasets.iter().any(|x| x == m))
+                })
+                || r.result.reads.reached_by(datasets, keyed)
+                || r.result.reads.measures.iter().any(|m| measures.contains(m))
+                || decl
+                    .reads_loaders
+                    .iter()
+                    .any(|l| dirty.contains(&l.as_str()));
             if reached {
                 dirty.push(&decl.name);
             } else {
@@ -1749,10 +1758,10 @@ pub fn unreached(
             nodes(rail, &mut embedded);
         }
         for e in embedded {
-            walk(e, datasets, measures, out);
+            walk(e, datasets, measures, keyed, out);
         }
     }
-    walk(run, datasets, measures, &mut out);
+    walk(run, datasets, measures, keyed, &mut out);
     out
 }
 

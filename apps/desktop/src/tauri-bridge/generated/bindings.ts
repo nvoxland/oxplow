@@ -3087,6 +3087,18 @@ export type JobTool = {
 };
 
 /**
+ *  A read of `dataset` at the values `keys` of its `column`, as when a
+ *  page anchored to some files reads the stream's files only at their
+ *  paths.
+ */
+export type KeyedRead = {
+	dataset: string,
+	column: string,
+	/**  Sorted, distinct. */
+	keys: string[],
+};
+
+/**
  *  Launcher (Cmd+K) sections a viz can be listed under. Mirrors the
  *  renderer's `PageCategory`.
  */
@@ -4690,6 +4702,12 @@ export type Reads = {
 	 *  facts landing for one of its `measures`. Sorted, distinct.
 	 */
 	measureScoped?: string[],
+	/**
+	 *  Datasets (also in `datasets`) the query read only at some keys: a
+	 *  change to one reaches it only when the change carries a key it
+	 *  read (or carries no keys). Sorted by dataset, then column.
+	 */
+	keyed?: KeyedRead[],
 };
 
 /**  A recent-projects row plus a freshness flag for the UI. */

@@ -118,6 +118,63 @@ impl DatasetWatermarks {
     }
 }
 
+/// The dataset of the file captures, read keyed by `path`.
+pub const FILES_DATASET: &str = "v_snapshot_file";
+
+/// The paths the file captures changed, so a run that read `v_snapshot_file`
+/// only at some paths (a keyed read) re-runs when a capture touches one of
+/// them: the `file_snapshot` rows added since the last call.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct FileKeys {
+    file_snapshot: i64,
+}
+
+/// More paths than this in one change are not worth naming: the change is
+/// announced whole.
+const MAX_KEYED_PATHS: usize = 2_000;
+
+impl FileKeys {
+    /// Start at the table's current end.
+    pub async fn at_end(db: &Database) -> Result<Self, DomainError> {
+        db.read(|tx| {
+            tx.query_row("SELECT coalesce(max(id), 0) FROM file_snapshot", [], |r| {
+                Ok(Self {
+                    file_snapshot: r.get(0)?,
+                })
+            })
+            .map_err(oxplow_db::map_sql_err)
+        })
+        .await
+    }
+
+    /// The paths of the rows added since the last call, sorted; `None`
+    /// (announce the dataset whole) when no row was added or too many were.
+    pub async fn changed(&mut self, db: &Database) -> Result<Option<Vec<String>>, DomainError> {
+        let since = self.file_snapshot;
+        let (paths, next) = db
+            .read(move |tx| {
+                let mut st = tx
+                    .prepare("SELECT DISTINCT path, id FROM file_snapshot WHERE id > ?1")
+                    .map_err(oxplow_db::map_sql_err)?;
+                let rows = st
+                    .query_map([since], |r| {
+                        Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))
+                    })
+                    .map_err(oxplow_db::map_sql_err)?
+                    .collect::<rusqlite::Result<Vec<_>>>()
+                    .map_err(oxplow_db::map_sql_err)?;
+                let next = rows.iter().map(|(_, id)| *id).max().unwrap_or(since);
+                let paths: std::collections::BTreeSet<String> =
+                    rows.into_iter().map(|(p, _)| p).collect();
+                Ok((paths, next))
+            })
+            .await?;
+        self.file_snapshot = next;
+        Ok((!paths.is_empty() && paths.len() <= MAX_KEYED_PATHS)
+            .then(|| paths.into_iter().collect()))
+    }
+}
+
 /// Where the listener has read the capture and fact tables up to.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct CaptureListener {
@@ -340,6 +397,7 @@ pub fn spawn(
             tracing::warn!(%error, "the capture listener starts from the beginning");
             CaptureListener::default()
         });
+        let mut file_keys = FileKeys::at_end(&db).await.unwrap_or_default();
         loop {
             let received = tokio::select! {
                 _ = stopping.cancelled() => return,
@@ -357,7 +415,26 @@ pub fn spawn(
             if matches!(changed, Changed::Everything) {
                 page_runs.notify_everything();
             } else {
-                page_runs.notify_datasets(&datasets);
+                // The file captures name the paths they changed: a run
+                // that read them only at other paths keeps its rows.
+                let mut whole = datasets.clone();
+                if let Some(at) = whole.iter().position(|d| d == FILES_DATASET) {
+                    match file_keys.changed(&db).await {
+                        Ok(Some(paths)) => {
+                            whole.remove(at);
+                            page_runs.notify_keyed(&[oxplow_db::KeyedChange {
+                                dataset: FILES_DATASET.to_string(),
+                                column: "path".to_string(),
+                                keys: paths,
+                            }]);
+                        }
+                        Ok(None) => {}
+                        Err(error) => {
+                            tracing::warn!(%error, "reading the captured paths failed")
+                        }
+                    }
+                }
+                page_runs.notify_datasets(&whole);
             }
             if !datasets.is_empty() {
                 watermarks.mark(&datasets, Timestamp::now());
@@ -453,6 +530,44 @@ mod tests {
             vec!["v_thread"]
         );
         assert!(watermarks.freshness(&["v_snapshot".to_string()]).is_empty());
+    }
+
+    /// The paths a file capture changed are named, once each, and only the
+    /// rows added since the last read count.
+    #[tokio::test]
+    async fn the_file_keys_name_the_paths_captures_added() {
+        let f = crate::test_fixtures::services_with_thread().await;
+        let mut keys = FileKeys::at_end(&f.svc.db).await.unwrap();
+        assert_eq!(keys.changed(&f.svc.db).await.unwrap(), None);
+        let add = |paths: &'static [&'static str]| {
+            let db = f.svc.db.clone();
+            async move {
+                db.transaction(move |c| {
+                    for path in paths {
+                        c.execute(
+                            "INSERT INTO file_snapshot (stream_id, path, blob_hash, size_bytes, captured_at, storage)
+                             VALUES (1, ?1, 'h', 1, '2026-09-30T00:00:00.000000Z', 'oxplow')",
+                            [path],
+                        )
+                        .map_err(oxplow_db::map_sql_err)?;
+                    }
+                    Ok(())
+                })
+                .await
+                .unwrap()
+            }
+        };
+        add(&["b.rs", "a.rs", "b.rs"]).await;
+        assert_eq!(
+            keys.changed(&f.svc.db).await.unwrap(),
+            Some(vec!["a.rs".to_string(), "b.rs".to_string()])
+        );
+        assert_eq!(keys.changed(&f.svc.db).await.unwrap(), None);
+        add(&["c.rs"]).await;
+        assert_eq!(
+            keys.changed(&f.svc.db).await.unwrap(),
+            Some(vec!["c.rs".to_string()])
+        );
     }
 
     /// P7.B1: what landed in the capture and fact tables is announced per

@@ -605,6 +605,28 @@ Used by measure-data (and its `measure_branches` loader) and
 dimension-data; the metric
 data page is not converted. The hidden-tab pause (above) removes the cost of tabs not on screen.
 
+### The Work panel and line stop following every tool call (2026-12-02)
+
+`v_oxplow_thread_tasks` read `v_oxplow_request_link` for its Finished arm,
+whose per-request totals (turns, last ended) and join to `v_request` move
+with every turn and tool call, so the dataset, the Work line and the Work
+panel re-ran on each one (about 520 re-runs each in 3,000 log lines, 1.1 to
+1.5 s apiece under load; the read alone is about 120 ms). The arm needs
+only `task`, `basis` and the thread, which `request_task` rows carry, so it
+reads those and nothing else: the list now changes when tasks do. The
+panel's `now` (the thread's latest request state, which does change per
+tool call) is its own `latest` loader, so a tool call re-runs `latest` and
+the cheap join `work`, not the list.
+
+### Anchored pages re-run for their own files only (2026-12-02)
+
+An explainer with `anchors:` read `v_snapshot` and `v_symbol`, so it re-ran
+on every snapshot (128 times in 3,000 log lines while an agent edited
+unrelated files). It now reads `v_snapshot_file` as a keyed read at its
+anchors' paths and re-runs only when a capture adds a row for one of them
+(`Reads.keyed`, `FileKeys`, "Keyed reads" in extensions-page-host.md; pinned
+by `a_keyed_read_re_runs_only_for_its_keys`).
+
 ### `v_dataset` no longer follows the assets (measured 2026-11-01)
 
 `v_dataset` joined `asset_state` for `computed_at`, `events_to` and

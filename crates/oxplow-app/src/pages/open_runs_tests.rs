@@ -545,3 +545,35 @@ async fn a_roster_answers_which_runs_are_gone() {
     assert_eq!(gone, vec!["forgotten".to_string(), theirs]);
     assert!(runs.get(&held).is_some());
 }
+
+/// A page that reads a dataset only at some keys (an anchored page reads
+/// the captured files at its anchors' paths) re-runs when a change names
+/// one of them, ignores a change at other keys, and re-runs on a change
+/// that names none (the whole dataset).
+#[tokio::test]
+async fn a_keyed_read_re_runs_only_for_its_keys() {
+    let (_dir, svc) = fixture().await;
+    let runs = PageRuns::default();
+    let (id, _) = runs
+        .open(&svc, request("acme/anchored", &[]), "w")
+        .await
+        .unwrap();
+    let files = |keys: &[&str]| {
+        vec![oxplow_db::KeyedChange {
+            dataset: "v_snapshot_file".into(),
+            column: "path".into(),
+            keys: keys.iter().map(|k| k.to_string()).collect(),
+        }]
+    };
+    let seq = |runs: &PageRuns| runs.snapshot(&id).unwrap().seq;
+    let before = seq(&runs);
+    runs.changed_keyed(&svc, &[], &[], &files(&["other.txt"]))
+        .await;
+    assert_eq!(seq(&runs), before, "a capture of other files leaves it");
+    runs.changed_keyed(&svc, &[], &[], &files(&["other.txt", "a.txt"]))
+        .await;
+    assert_eq!(seq(&runs), before + 1, "a capture of its file re-runs it");
+    runs.changed(&svc, &["v_snapshot_file".to_string()], &[])
+        .await;
+    assert_eq!(seq(&runs), before + 2, "a change naming no keys re-runs it");
+}
