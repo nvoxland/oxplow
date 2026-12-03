@@ -1202,6 +1202,18 @@ fn the_skill_lists_every_fixture_kind_the_runner_runs() {
     );
 }
 
+/// A mismatch's `actual` is cut, not the whole loader result.
+#[test]
+fn a_mismatch_cuts_the_actual_value() {
+    let rows: Vec<Value> = (0..400)
+        .map(|i| json!({ "id": i, "pad": "x".repeat(40) }))
+        .collect();
+    let (at, _, got) = compare(&json!({ "rows": [] }), &json!({ "rows": rows })).unwrap();
+    assert_eq!(at, "/rows");
+    assert!(got.to_string().len() < 1000, "{got}");
+    assert!(got.to_string().contains("397 more items of 400"));
+}
+
 /// One rule compares every `expect`: an object only on the keys it
 /// names, a list item by item in order, `{ contains: [..] }` items a
 /// list has in any order, `$any` anything, `{ $exact: v }` the whole value.

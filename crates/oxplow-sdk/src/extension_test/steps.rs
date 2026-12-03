@@ -66,6 +66,7 @@ pub(super) fn compare(want: &Value, got: &Value) -> Option<(String, Value, Value
         }
     }
     walk("", want, got)
+        .map(|(at, want, got)| (at, want, oxplow_domain::diagnostic::cut_value(&got)))
 }
 
 /// `steps` (the example's `key`, `setup` or `given`), run in order on the

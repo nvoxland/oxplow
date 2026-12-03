@@ -81,7 +81,8 @@ contribution, message, fix, mismatch }`:
   it is about one; a problem of several (a cycle of `after:`) names none.
 - **`fix`** is what to change, apart from the problem's words.
 - **`mismatch`** (`{ pointer, expected, actual }`) is a fixture compare
-  that didn't hold.
+  that didn't hold; `actual` is cut (a list keeps 3 items, a text 200
+  characters, each saying how much was cut) so one mismatch stays short.
 
 A person reads `render(root)`: `<root>/<file>:<line>: <message> — fix:
 <fix>`, where `root` is the folder they edit — `Extension::root()`, the
