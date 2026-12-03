@@ -791,6 +791,7 @@ mod diff_tests {
                     },
                     error: None,
                     key: "value-key".into(),
+                    reads_files: false,
                 },
             )]),
             tree,

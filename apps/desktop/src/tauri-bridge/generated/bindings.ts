@@ -3202,6 +3202,16 @@ items: string | null } |
  */
 { kind: "parse"; format: ParseFormat; text: ArgSource } |
 /**
+ *  The lines of the files `files` keeps (a glob from the project root)
+ *  that `pattern` matches, in the stream's latest snapshot
+ *  (`pages/grep.rs`): rows `path`, `line`, `text` and one column per
+ *  named capture, at most `max`. An extension page reads only under its
+ *  extension's `files.read`.
+ */
+{ kind: "grep"; files: string; pattern: string; max: number;
+/**  The pattern's named groups, in order: its columns after `text`. */
+captures: string[] } |
+/**
  *  What the system knows of the resource a `for:` page shows: the
  *  record its `uri` param names (`pages/content.rs`). Never declared by
  *  an author: it is the first loader of every resource page, named
@@ -3250,6 +3260,12 @@ export type LoaderDecl = {
 	readsLoaders: string[],
 	/**  The page params it binds. */
 	readsParams: string[],
+	/**
+	 *  It reads repo files: a `grep` loader, or one that reads a loader of
+	 *  this page that does. Another extension can't read it
+	 *  (`extensions-pages.md` "grep").
+	 */
+	readsFiles: boolean,
 };
 
 /**  When a loader that reads outside the published datasets runs again. */
@@ -3269,6 +3285,11 @@ export type LoaderRun = {
 	 *  are the same rows.
 	 */
 	key: string,
+	/**
+	 *  Its rows came from repo files (a `grep`, or a loader that read
+	 *  one, on this page or another): another extension can't read it.
+	 */
+	readsFiles: boolean,
 };
 
 /**

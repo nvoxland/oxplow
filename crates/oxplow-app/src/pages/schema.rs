@@ -227,6 +227,21 @@ impl Page {
     /// Loader `name` and every loader it reads, directly or not, in the
     /// order they are declared (and run): all that answering `name` takes.
     /// Empty when there is no such loader.
+    /// An inline or temp page: it reads as its viewer, under no
+    /// extension's grant, and only shows.
+    pub fn reads_as_viewer(&self) -> bool {
+        self.extension == INLINE_ID || self.extension == TEMP_EXTENSION
+    }
+
+    /// Why loader `loader` of `owner`'s page `page` can't be read by another
+    /// extension: its rows came from repo files under `owner`'s grant.
+    pub fn file_rows_refusal(page: &str, loader: &str, owner: &str) -> String {
+        format!(
+            "`{page}#{loader}` reads repo files under extension `{owner}`'s `files.read`; \
+             another extension can't read its rows: embed the page instead"
+        )
+    }
+
     pub fn loader_chain(&self, name: &str) -> Vec<String> {
         let mut wanted = vec![name.to_string()];
         let mut at = 0;
@@ -439,6 +454,10 @@ pub struct LoaderDecl {
     pub reads_loaders: Vec<String>,
     /// The page params it binds.
     pub reads_params: Vec<String>,
+    /// It reads repo files: a `grep` loader, or one that reads a loader of
+    /// this page that does. Another extension can't read it
+    /// (`extensions-pages.md` "grep").
+    pub reads_files: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, specta::Type)]
@@ -478,6 +497,18 @@ pub enum Loader {
     Parse {
         format: ParseFormat,
         text: ArgSource,
+    },
+    /// The lines of the files `files` keeps (a glob from the project root)
+    /// that `pattern` matches, in the stream's latest snapshot
+    /// (`pages/grep.rs`): rows `path`, `line`, `text` and one column per
+    /// named capture, at most `max`. An extension page reads only under its
+    /// extension's `files.read`.
+    Grep {
+        files: String,
+        pattern: String,
+        max: u32,
+        /// The pattern's named groups, in order: its columns after `text`.
+        captures: Vec<String>,
     },
     /// What the system knows of the resource a `for:` page shows: the
     /// record its `uri` param names (`pages/content.rs`). Never declared by
@@ -815,6 +846,8 @@ struct LoaderFile {
     #[serde(default)]
     text: Option<ArgSource>,
     #[serde(default)]
+    grep: Option<GrepFile>,
+    #[serde(default)]
     columns: Vec<PageColumn>,
     #[serde(default)]
     reads: Vec<String>,
@@ -826,6 +859,39 @@ struct LoaderFile {
     live: Option<String>,
     #[serde(default)]
     anchors: Option<String>,
+}
+
+/// A `grep` loader's keys.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct GrepFile {
+    files: String,
+    #[serde(rename = "match")]
+    pattern: String,
+    #[serde(default)]
+    max: Option<u32>,
+}
+
+/// The most rows a `grep` loader returns, and its default.
+pub const GREP_MAX: u32 = oxplow_script::grep::MAX_HITS as u32;
+
+/// Why `glob` can't be a `grep` loader's `files`: it must be a relative
+/// glob inside the project.
+fn grep_glob_problem(glob: &str) -> Option<String> {
+    if glob.trim().is_empty() {
+        return Some("is empty".into());
+    }
+    if glob.starts_with('/') || glob.contains('\\') {
+        return Some(format!(
+            "`{glob}` must be relative to the project root, with `/`"
+        ));
+    }
+    if glob.split('/').any(|part| part == "..") {
+        return Some(format!("`{glob}` can't go above the project root (`..`)"));
+    }
+    globset::Glob::new(glob)
+        .err()
+        .map(|e| format!("`{glob}` isn't a glob: {e}"))
 }
 
 /// A viz node's own keys, beside `id`, `title`, `replaceable`, `size`
@@ -1501,6 +1567,7 @@ fn content_decl(loader: Loader) -> LoaderDecl {
         anchors: None,
         reads_loaders: Vec::new(),
         reads_params: vec!["uri".to_string()],
+        reads_files: false,
     }
 }
 
@@ -1565,10 +1632,12 @@ fn parse_loaders(
             file.page.is_some(),
             file.rows.is_some(),
             file.parse.is_some(),
+            file.grep.is_some(),
         ];
         if kinds.iter().filter(|k| **k).count() != 1 {
             return Err(format!(
-                "loader `{name}` needs exactly one of `sql`, `command`, `page`, `rows` or `parse`"
+                "loader `{name}` needs exactly one of `sql`, `command`, `page`, `rows`, `parse` \
+                 or `grep`"
             ));
         }
         if file.text.is_some() && file.parse.is_none() {
@@ -1702,6 +1771,34 @@ fn parse_loaders(
             })?;
             check_arg(&text, &mut reads_loaders, &mut reads_params)?;
             Loader::Parse { format, text }
+        } else if let Some(grep) = file.grep {
+            if let Some(why) = grep_glob_problem(&grep.files) {
+                return Err(format!("loader `{name}`: `files` {why}"));
+            }
+            let re = regex::Regex::new(&grep.pattern)
+                .map_err(|e| format!("loader `{name}`: `match` isn't a regular expression: {e}"))?;
+            let captures: Vec<String> = re.capture_names().flatten().map(String::from).collect();
+            if let Some(taken) = captures
+                .iter()
+                .find(|c| matches!(c.as_str(), "path" | "line" | "text"))
+            {
+                return Err(format!(
+                    "loader `{name}`: the capture `{taken}` is one of the columns every hit has \
+                     (`path`, `line`, `text`): name it something else"
+                ));
+            }
+            let max = grep.max.unwrap_or(GREP_MAX);
+            if !(1..=GREP_MAX).contains(&max) {
+                return Err(format!(
+                    "loader `{name}`: `max` is from 1 to {GREP_MAX}, not {max}"
+                ));
+            }
+            Loader::Grep {
+                files: grep.files,
+                pattern: grep.pattern,
+                max,
+                captures,
+            }
         } else {
             let rows = file.rows.unwrap_or_default();
             let mut columns: Vec<String> = Vec::new();
@@ -1732,7 +1829,12 @@ fn parse_loaders(
                 .collect();
             Loader::Rows { columns, rows }
         };
+        let reads_files = matches!(loader, Loader::Grep { .. })
+            || out
+                .iter()
+                .any(|d: &LoaderDecl| d.reads_files && reads_loaders.contains(&d.name));
         out.push(LoaderDecl {
+            reads_files,
             name,
             loader,
             columns: file.columns,

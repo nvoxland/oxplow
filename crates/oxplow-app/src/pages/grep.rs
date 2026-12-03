@@ -1,0 +1,97 @@
+//! A `grep` loader's rows: the lines of the files a glob keeps that a
+//! pattern matches, read from the stream's latest snapshot — the tree
+//! collectors and anchors read, which a fixture fills with
+//! `observe: { snapshot }`. Only the kept files are read.
+
+use oxplow_db::{SqlCell, SqlQueryResult};
+use oxplow_domain::vcs::Revision;
+use oxplow_domain::StreamId;
+
+use crate::Services;
+
+/// The dataset a grep reads: a new capture runs it again.
+pub(crate) const GREP_READS: &str = "v_snapshot_file";
+
+/// The rows of `pattern` over the files `glob` keeps in `stream`'s latest
+/// snapshot (the primary stream's when none): `path`, `line`, `text` and
+/// each of `captures`, at most `max`, `truncated` when more matched.
+pub(crate) async fn grep_rows(
+    svc: &Services,
+    stream: Option<i64>,
+    glob: &str,
+    pattern: &str,
+    max: u32,
+    captures: &[String],
+) -> Result<SqlQueryResult, String> {
+    let mut columns: Vec<String> = vec!["path".into(), "line".into(), "text".into()];
+    columns.extend(captures.iter().cloned());
+    let mut out = SqlQueryResult {
+        columns,
+        rows: Vec::new(),
+        truncated: false,
+        reads: oxplow_db::Reads::default(),
+        freshness: Vec::new(),
+        generation: None,
+        coverage: Vec::new(),
+    };
+    out.reads.datasets = vec![GREP_READS.to_string()];
+    let keep = globset::Glob::new(glob)
+        .map_err(|e| format!("`{glob}` isn't a glob: {e}"))?
+        .compile_matcher();
+    let re = regex::Regex::new(pattern).map_err(|e| e.to_string())?;
+    let (root, stream_id) = match stream {
+        Some(s) => (
+            crate::change_analysis::stream_root(&svc.worktrees, s).await,
+            StreamId::new(s),
+        ),
+        None => {
+            let primary = svc
+                .streams
+                .ensure_primary()
+                .await
+                .map_err(|e| e.to_string())?;
+            (
+                crate::collector_runner::primary_root(&svc.worktrees).await,
+                primary.id,
+            )
+        }
+    };
+    let Some(snapshot) = svc
+        .snapshot_store
+        .latest_snapshot_id_for_stream(stream_id)
+        .await
+        .map_err(|e| e.to_string())?
+    else {
+        // Nothing captured yet: no lines, and the first capture runs it again.
+        return Ok(out);
+    };
+    let files = svc
+        .trees
+        .corpus(&root, &Revision::Snapshot(snapshot), |p| keep.is_match(p))
+        .await
+        .map_err(|e| e.to_string())?;
+    let found = oxplow_script::grep::grep_lines(
+        files.iter().map(|(p, t)| (p.as_str(), t.as_str())),
+        &re,
+        max as usize,
+    );
+    out.truncated = found.truncated;
+    out.rows = found
+        .hits
+        .into_iter()
+        .map(|hit| {
+            let mut row = vec![
+                SqlCell::Text(hit.path),
+                SqlCell::Int(hit.line as i64),
+                SqlCell::Text(hit.text),
+            ];
+            row.extend(
+                hit.captures
+                    .into_iter()
+                    .map(|(_, v)| v.map(SqlCell::Text).unwrap_or(SqlCell::Null(()))),
+            );
+            row
+        })
+        .collect();
+    Ok(out)
+}

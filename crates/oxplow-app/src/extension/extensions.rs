@@ -1328,6 +1328,22 @@ fn check_cross_refs(out: &mut [Extension]) {
         .filter(|e| e.enabled)
         .flat_map(|e| e.page_files.iter().map(|p| (p.id.clone(), p.kind)))
         .collect();
+    // The loaders whose rows came from repo files, as a reference names
+    // them (`<page>#<loader>`, and `<page>` for its default loader), each
+    // with the extension that read them: another can't read their rows.
+    let mut file_rows: BTreeMap<String, (String, String)> = BTreeMap::new();
+    for ext in out.iter().filter(|e| e.enabled) {
+        for page in &ext.page_files {
+            for decl in page.loaders.iter().filter(|d| d.reads_files) {
+                let named = format!("{}#{}", page.id, decl.name);
+                file_rows.insert(named.clone(), (named, ext.name.clone()));
+            }
+            if let Some(decl) = page.default_loader().filter(|d| d.reads_files) {
+                let named = format!("{}#{}", page.id, decl.name);
+                file_rows.insert(page.id.clone(), (named, ext.name.clone()));
+            }
+        }
+    }
     for ext in out.iter_mut().filter(|e| e.enabled) {
         let root = ext.path.clone();
         let mut errors = Vec::new();
@@ -1340,6 +1356,39 @@ fn check_cross_refs(out: &mut [Extension]) {
             for (site, target) in crate::pages::refs::refs(page) {
                 let (id, _) = crate::pages::refs::split(&target);
                 if own.contains(id) {
+                    continue;
+                }
+                use crate::pages::refs::RefSite;
+                let rows_of = match &site {
+                    RefSite::PageLoader { loader } => {
+                        match page.loader(loader).map(|d| &d.loader) {
+                            Some(crate::pages::schema::Loader::Page { loader: taken, .. }) => {
+                                Some(format!("{id}#{taken}"))
+                            }
+                            _ => None,
+                        }
+                    }
+                    RefSite::OptionsFrom { .. }
+                    | RefSite::FormFrom { .. }
+                    | RefSite::FormChoices { .. } => Some(target.clone()),
+                    _ => None,
+                };
+                if let Some((named, owner)) = rows_of.and_then(|r| file_rows.get(&r)) {
+                    let (page_id, loader) = named.split_once('#').unwrap_or((named, ""));
+                    errors.push(
+                        Diagnostic::error(
+                            "page.invalid_ref",
+                            format!(
+                                "{}: {}",
+                                site.what(),
+                                crate::pages::schema::Page::file_rows_refusal(
+                                    page_id, loader, owner
+                                )
+                            ),
+                        )
+                        .at(at.clone(), None),
+                    );
+                    keep = false;
                     continue;
                 }
                 match known.get(id) {
@@ -3074,6 +3123,27 @@ fn needed_permissions(
             ..needs_permissions(&c.needs)
         };
         out.push((line("context", i), format!("context `{}`", c.id), needed));
+    }
+    for page in &ext.page_files {
+        if let Some(decl) = page
+            .loaders
+            .iter()
+            .find(|d| matches!(d.loader, crate::pages::schema::Loader::Grep { .. }))
+        {
+            out.push((
+                None,
+                format!(
+                    "page `{}` ({}), whose loader `{}` greps repo files,",
+                    page.id,
+                    page.file(),
+                    decl.name
+                ),
+                Permissions {
+                    files: Some(oxplow_domain::permissions::FilesAccess::Read),
+                    ..Permissions::default()
+                },
+            ));
+        }
     }
     for (i, c) in ext.custom_components.iter().enumerate() {
         let needed = Permissions {
@@ -8087,6 +8157,95 @@ commands:
             "{warns:?}"
         );
         assert!(x.warnings.iter().any(|w| w.code == "page.ref_not_loaded"));
+    }
+
+    /// A page that greps repo files needs `files.read` in its extension's
+    /// `permissions:`: the extension doesn't load without it.
+    #[test]
+    fn a_page_that_greps_needs_files_read() {
+        let grep = "title: T\nloaders:\n  hits: { grep: { files: \"src/*.rs\", match: TODO } }\nview: { viz: table, from: hits }\n";
+        let (_d, ext) = load_tree(&[("pages/todos.yaml", grep)]);
+        let errs = shown_errors(&ext);
+        assert!(
+            errs.contains("manifest.missing_permission") || errs.contains("files.read"),
+            "{errs}"
+        );
+        assert!(
+            ext.errors
+                .iter()
+                .any(|e| e.code == "manifest.missing_permission"
+                    && e.message.contains("x/todos")
+                    && e.message.contains("files.read")),
+            "{errs}"
+        );
+    }
+
+    /// Decided: another extension can't read the rows of a loader that
+    /// read repo files — as a `{ page, loader }` loader, an `options_from`
+    /// or a form's `choices` — but may embed the page.
+    #[test]
+    fn another_extension_cant_name_a_loader_that_reads_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        write(
+            root,
+            ".oxplow/extensions/y/extension.yaml",
+            "manifest: 2\nname: y\nintent:\n  purpose: test\npermissions: [files.read]\n",
+        );
+        write(
+            root,
+            ".oxplow/extensions/y/pages/fns.yaml",
+            "title: F\nloaders:\n  hits: { grep: { files: \"src/*.rs\", match: 'fn (?<name>\\w+)' } }\n  names: { sql: \"SELECT name FROM hits\" }\n  plain: { sql: \"SELECT 1 AS a\" }\nview: { viz: table, from: names }\n",
+        );
+        write(
+            root,
+            ".oxplow/extensions/y/queries/opts.yaml",
+            "title: O\nloaders:\n  hits: { grep: { files: \"src/*.rs\", match: 'fn (?<value>\\w+)' } }\n  rows: { sql: \"SELECT value, value AS label FROM hits\" }\n",
+        );
+        write(
+            root,
+            ".oxplow/extensions/x/extension.yaml",
+            "manifest: 2\nname: x\nintent:\n  purpose: test\n",
+        );
+        let borrow = |loader: &str| {
+            format!("title: B\nloaders:\n  got: {{ page: y/fns, loader: {loader} }}\nview: {{ viz: table, from: got }}\n")
+        };
+        write(
+            root,
+            ".oxplow/extensions/x/pages/borrow.yaml",
+            &borrow("names"),
+        );
+        write(
+            root,
+            ".oxplow/extensions/x/pages/plain.yaml",
+            &borrow("plain"),
+        );
+        write(
+            root,
+            ".oxplow/extensions/x/pages/opts.yaml",
+            &viz_page(
+                "params: [{ name: s, type: choice, options_from: y/opts }]\n",
+                "SELECT 1 AS a",
+                "",
+            ),
+        );
+        write(
+            root,
+            ".oxplow/extensions/x/pages/shows.yaml",
+            "title: S\nview: { id: theirs, embed: { page: y/fns } }\n",
+        );
+        let exts = project_extensions(root);
+        let x = exts.iter().find(|e| e.name == "x").unwrap();
+        let errs = shown_errors(x);
+        assert!(page_of(x, "borrow").is_none(), "{errs}");
+        assert!(page_of(x, "opts").is_none(), "{errs}");
+        assert!(page_of(x, "plain").is_some(), "{errs}");
+        assert!(page_of(x, "shows").is_some(), "{errs}");
+        assert!(
+            errs.contains("pages/borrow.yaml") && errs.contains("`y/fns#names` reads repo files"),
+            "{errs}"
+        );
+        assert!(errs.contains("`y/opts#rows` reads repo files"), "{errs}");
     }
 
     /// A param's options may be a loader of the page itself: `options_from:

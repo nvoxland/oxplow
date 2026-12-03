@@ -822,6 +822,7 @@ fn loader_source(loader: &crate::pages::schema::Loader) -> (&'static str, Option
         Loader::Page { page, loader, .. } => ("page", Some(format!("{page}#{loader}"))),
         Loader::Rows { .. } => ("rows", None),
         Loader::Parse { format, .. } => ("parse", Some(format!("{format:?}").to_lowercase())),
+        Loader::Grep { files, pattern, .. } => ("grep", Some(format!("{files}: {pattern}"))),
         Loader::Content { .. } => ("content", None),
     }
 }

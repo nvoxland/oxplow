@@ -164,7 +164,7 @@ export function fakePage(view: Node, over: Partial<Page> = {}): Page {
 
 /** A loader's declaration (what `labelRow` reads the order of). */
 export function decl(name: string): LoaderDecl {
-  return { name, loader: { kind: "rows", columns: [], rows: [] }, columns: [], reads: [], refresh: null, empty: null, live: null, anchors: null, readsLoaders: [], readsParams: [] };
+  return { name, loader: { kind: "rows", columns: [], rows: [] }, columns: [], reads: [], refresh: null, empty: null, live: null, anchors: null, readsLoaders: [], readsParams: [], readsFiles: false };
 }
 
 export function loader(columns: string[], rows: SqlCell[][], error: string | null = null): LoaderRun {
@@ -172,6 +172,7 @@ export function loader(columns: string[], rows: SqlCell[][], error: string | nul
     result: { columns, rows, truncated: false, reads: { datasets: [], tables: [], measures: [] } as never, freshness: [] },
     error,
     key: JSON.stringify([columns, rows]),
+    readsFiles: false,
   };
 }
 

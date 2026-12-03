@@ -1802,3 +1802,62 @@ fn a_part_takes_no_width() {
     .expect_err("width");
     assert!(why.contains("takes no `width`"), "{why}");
 }
+
+// --- the grep loader ----------------------------------------------------
+
+/// `grep` searches the files a glob keeps, a line at a time: its rows are
+/// `path`, `line`, `text` and the pattern's named captures. A loader that
+/// reads one reads files too.
+#[test]
+fn a_grep_loader_takes_a_glob_and_a_pattern_and_marks_what_reads_it() {
+    let p = page(
+        "title: T\nloaders:\n  routes:\n    grep:\n      files: \"src/**/*.clj\"\n      match: '\\(defendpoint\\s+:(?<method>\\w+)\\s+\"(?<route>[^\"]+)\"'\n      max: 500\n  gets: { sql: \"SELECT route FROM routes WHERE method = 'get'\" }\n  other: { rows: [{ a: 1 }] }\nview: { viz: table, from: gets }\n",
+    )
+    .unwrap();
+    let decl = p.loader("routes").unwrap();
+    assert_eq!(
+        decl.loader,
+        Loader::Grep {
+            files: "src/**/*.clj".into(),
+            pattern: r#"\(defendpoint\s+:(?<method>\w+)\s+"(?<route>[^"]+)""#.into(),
+            max: 500,
+            captures: vec!["method".into(), "route".into()],
+        }
+    );
+    assert!(decl.reads_files);
+    assert!(p.loader("gets").unwrap().reads_files, "reads routes");
+    assert!(!p.loader("other").unwrap().reads_files);
+    let plain = page("title: T\nloaders:\n  hits: { grep: { files: \"*.md\", match: TODO } }\nview: { viz: table, from: hits }\n").unwrap();
+    assert!(matches!(
+        plain.loader("hits").unwrap().loader,
+        Loader::Grep { max: 1000, .. }
+    ));
+}
+
+#[test]
+fn a_grep_loader_refuses_a_bad_pattern_glob_capture_or_max() {
+    let cases = [
+        ("{ files: \"*.rs\", match: \"(\" }", "`match`"),
+        ("{ files: \"/etc/*\", match: a }", "`files`"),
+        ("{ files: \"../x/*.rs\", match: a }", "`files`"),
+        ("{ files: \"src/[a\", match: a }", "`files`"),
+        ("{ files: \"*.rs\", match: \"(?<path>a)\" }", "`path`"),
+        ("{ files: \"*.rs\", match: a, max: 0 }", "`max`"),
+        ("{ files: \"*.rs\", match: a, max: 1001 }", "`max`"),
+        ("{ files: \"*.rs\" }", "match"),
+        ("{ files: \"*.rs\", match: a, regex: true }", "regex"),
+    ];
+    for (grep, says) in cases {
+        let e = refused(&format!(
+            "title: T\nloaders:\n  hits: {{ grep: {grep} }}\nview: {{ viz: table, from: hits }}\n"
+        ));
+        assert!(
+            e.contains("loader `hits`") && e.contains(says),
+            "{grep}: {e}"
+        );
+    }
+    let e = refused(
+        "title: T\nloaders:\n  hits: { grep: { files: \"*.rs\", match: a }, sql: SELECT 1 }\nview: { viz: table, from: hits }\n",
+    );
+    assert!(e.contains("`grep`"), "{e}");
+}

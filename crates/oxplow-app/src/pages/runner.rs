@@ -140,6 +140,9 @@ pub struct LoaderRun {
     /// Its definition and inputs, hashed: two loaders with the same key
     /// are the same rows.
     pub key: String,
+    /// Its rows came from repo files (a `grep`, or a loader that read
+    /// one, on this page or another): another extension can't read it.
+    pub reads_files: bool,
 }
 
 /// A node of a run's tree: the page's node by id, and what it resolved to.
@@ -205,6 +208,9 @@ pub struct Draft {
     pub extension: String,
     pub checkout: std::path::PathBuf,
     pub pages: Vec<Page>,
+    /// What the draft's own `permissions:` grant: a draft page that reads
+    /// files runs under its source's, not the deployed copy's.
+    pub grant: oxplow_domain::grant::Grant,
     /// Page files of the draft that were dropped (didn't parse, a bad icon
     /// or reference, a slug in two folders): (page id, the file's
     /// diagnostic rendered). A run of one answers with it, not "no page".
@@ -278,6 +284,7 @@ impl<'a> PageRunner<'a> {
                 Some((format!("{}/{slug}", loaded.namespace), d.render(&root)))
             })
             .collect();
+        let grant = crate::grants::grant_of(&loaded);
         let overlay = crate::extension::extensions::draft_overlay(
             &svc.sql,
             &svc.extension_catalog,
@@ -291,6 +298,7 @@ impl<'a> PageRunner<'a> {
             extension: extension.to_string(),
             checkout: checkout.to_path_buf(),
             pages,
+            grant,
             broken,
         });
         Ok(runner)
@@ -525,6 +533,7 @@ impl<'a> PageRunner<'a> {
                     result: result.clone(),
                     error: None,
                     key: "content".to_string(),
+                    reads_files: false,
                 },
                 (Loader::Content { .. }, None) => {
                     return Err("the page's content wasn't resolved".into())
@@ -614,6 +623,7 @@ impl<'a> PageRunner<'a> {
         if let Some(hit) = memo.get(&key) {
             return hit.clone();
         }
+        let mut reads_files = decl.reads_files;
         let outcome = match &decl.loader {
             Loader::Sql { sql, params: given } => match temp_tables(&decl.reads_loaders, earlier) {
                 Err(Unreadable::Failed(why)) => Err(why),
@@ -671,6 +681,7 @@ impl<'a> PageRunner<'a> {
                         Err(format!("page `{target}` has no loader `{loader}`"))
                     }
                     Ok(other) => {
+                        let owner = other.extension.clone();
                         let params = given
                             .into_iter()
                             .map(|(k, v)| (k, SqlCell::from(v)))
@@ -694,26 +705,46 @@ impl<'a> PageRunner<'a> {
                             )
                             .await
                         {
-                            Ok(run) => run
-                                .loaders
-                                .get(loader)
-                                .map(|r| match &r.error {
-                                    Some(e) => Err(e.clone()),
-                                    None => {
-                                        let mut result = r.result.clone();
-                                        result.reads = chain_reads(&run, loader);
-                                        Ok(result)
-                                    }
-                                })
-                                .unwrap_or_else(|| {
+                            Ok(run) => match run.loaders.get(loader) {
+                                None => {
                                     Err(format!("page `{target}`'s loader `{loader}` didn't run"))
-                                }),
+                                }
+                                Some(r)
+                                    if r.reads_files
+                                        && owner != page.extension
+                                        && !page.reads_as_viewer() =>
+                                {
+                                    Err(Page::file_rows_refusal(target, loader, &owner))
+                                }
+                                Some(r) => {
+                                    reads_files |= r.reads_files;
+                                    match &r.error {
+                                        Some(e) => Err(e.clone()),
+                                        None => {
+                                            let mut result = r.result.clone();
+                                            result.reads = chain_reads(&run, loader);
+                                            Ok(result)
+                                        }
+                                    }
+                                }
+                            },
                             Err(e) => Err(e.to_string()),
                         }
                     }
                 }
             }
             Loader::Rows { columns, rows } => Ok(table(columns.clone(), rows.clone())),
+            Loader::Grep {
+                files,
+                pattern,
+                max,
+                captures,
+            } => match self.file_grant(page) {
+                Err(why) => Err(why),
+                Ok(()) => {
+                    super::grep::grep_rows(self.svc, stream, files, pattern, *max, captures).await
+                }
+            },
             Loader::Parse { format, text } => {
                 let text = bind_args(
                     &BTreeMap::from([("text".to_string(), text.clone())]),
@@ -781,15 +812,42 @@ impl<'a> PageRunner<'a> {
                 result,
                 error: None,
                 key: key.clone(),
+                reads_files,
             },
             Err(error) => LoaderRun {
                 result: table(Vec::new(), Vec::new()),
                 error: Some(format!("loader `{}`: {error}", decl.name)),
                 key: key.clone(),
+                reads_files,
             },
         };
         memo.insert(key, run.clone());
         run
+    }
+
+    /// Whether `page` may read repo files: an inline or temp page reads as
+    /// its viewer; an extension's page only under its extension's
+    /// `files.read` (a draft's, its source's).
+    fn file_grant(&self, page: &Page) -> Result<(), String> {
+        if page.reads_as_viewer() {
+            return Ok(());
+        }
+        let need = oxplow_domain::grant::Need::Scope("files.read".into());
+        let allowed = match &self.draft {
+            Some(draft) if draft.extension == page.extension => draft.grant.permits(&need),
+            _ => self
+                .catalog
+                .named(self.root, &page.extension)
+                .map_err(|e| e.to_string())
+                .and_then(|ext| crate::grants::grant_of(&ext).permits(&need)),
+        };
+        allowed.map_err(|_| {
+            format!(
+                "`grep` reads repo files, and extension `{}` has no `files.read` in its \
+                 `permissions:` (add it: the person approves it at deploy)",
+                page.extension
+            )
+        })
     }
 
     /// `sql` with its `config('/key')` reads filled from `page`'s

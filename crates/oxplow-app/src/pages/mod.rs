@@ -6,6 +6,7 @@ pub mod actions;
 pub(crate) mod anchors;
 pub mod checks;
 pub mod content;
+pub(crate) mod grep;
 pub mod label;
 pub(crate) mod live;
 pub mod open_runs;
@@ -26,6 +27,8 @@ mod actions_tests;
 mod content_tests;
 #[cfg(test)]
 mod doc_examples_tests;
+#[cfg(test)]
+mod grep_tests;
 #[cfg(test)]
 mod open_runs_tests;
 #[cfg(test)]

@@ -514,6 +514,7 @@ async fn the_page_result_budget_is_shared_by_embeds_including_memo_copies_on_rer
         extension: "acme".into(),
         checkout: dir.path().to_path_buf(),
         pages: vec![child],
+        grant: Default::default(),
         broken: Vec::new(),
     });
     let request = RunRequest {
@@ -556,6 +557,7 @@ async fn a_page_loader_does_not_double_charge_its_transient_source_page_results(
         extension: "acme".into(),
         checkout: dir.path().to_path_buf(),
         pages: vec![child],
+        grant: Default::default(),
         broken: Vec::new(),
     });
     let run = runner

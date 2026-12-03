@@ -1,0 +1,241 @@
+//! The `grep` loader: lines of the files a glob keeps, from the stream's
+//! latest snapshot, read under the page's extension's `files.read` — and
+//! another extension can't read its rows.
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use oxplow_db::SqlCell;
+use oxplow_domain::Actor;
+
+use super::runner::*;
+use super::schema::parse_inline_page;
+use super::spec::ViewContext;
+use super::test_support::write;
+
+const ROUTES: &str = "title: Functions\nloaders:\n  fns: { grep: { files: \"src/**/*.rs\", match: 'fn (?<name>\\w+)\\((?<arg>\\w+)?', max: 2 } }\n  names: { sql: \"SELECT name FROM fns\" }\nview:\n  stack:\n    - { title: Functions, viz: table, from: fns }\n    - { title: Names, viz: table, from: names }\n";
+
+async fn project() -> (tempfile::TempDir, Arc<crate::Services>) {
+    let dir = tempfile::tempdir().unwrap();
+    crate::test_fixtures::init_git_repo(dir.path());
+    write(
+        dir.path(),
+        ".oxplow/extensions/codex/extension.yaml",
+        "manifest: 2\nname: codex\nintent:\n  purpose: test\npermissions: [files.read]\n",
+    );
+    write(
+        dir.path(),
+        ".oxplow/extensions/codex/pages/fns.yaml",
+        ROUTES,
+    );
+    write(
+        dir.path(),
+        ".oxplow/extensions/codex/pages/mine.yaml",
+        "title: Mine\nloaders:\n  got: { page: codex/fns, loader: names }\nview: { viz: table, from: got }\n",
+    );
+    write(
+        dir.path(),
+        ".oxplow/extensions/other/extension.yaml",
+        "manifest: 2\nname: other\nintent:\n  purpose: test\n",
+    );
+    write(
+        dir.path(),
+        ".oxplow/extensions/other/pages/shows.yaml",
+        "title: Shows\nview: { id: theirs, embed: { page: codex/fns } }\n",
+    );
+    let svc = crate::Services::in_memory(dir.path()).await.unwrap();
+    let problems = crate::test_fixtures::activate_with_problems(&svc).await;
+    assert!(problems.is_empty(), "{problems:?}");
+    (dir, svc)
+}
+
+/// Take a snapshot of the primary stream holding `files` (path, text).
+async fn snapshot(svc: &crate::Services, files: &[(&str, &str)]) {
+    use oxplow_db::{FileSnapshot, SnapshotStorage, TakeRecord};
+    let stream = svc.streams.ensure_primary().await.unwrap().id;
+    let rows = files
+        .iter()
+        .map(|(path, body)| FileSnapshot {
+            id: 0,
+            stream_id: stream,
+            path: path.to_string(),
+            blob_hash: Some(svc.blobs.write(body.as_bytes()).unwrap()),
+            size_bytes: body.len() as i64,
+            captured_at: oxplow_domain::Timestamp::now(),
+            storage: SnapshotStorage::Oxplow,
+            snapshot_id: None,
+            mtime_ms: Some(1),
+            content_hash: None,
+        })
+        .collect();
+    svc.snapshot_store
+        .record_take(TakeRecord {
+            stream_id: stream,
+            rows,
+            trigger: oxplow_domain::snapshot::SnapshotTrigger::Manual,
+            thread_id: None,
+            turn_id: None,
+            branch: None,
+            revision: None,
+            elapsed_ms: 1,
+            budget_ms: None,
+            source: "test".into(),
+            provider: None,
+            contents: false,
+            handle: None,
+            changed_at: Default::default(),
+            git_oids: Default::default(),
+        })
+        .await
+        .unwrap();
+}
+
+async fn run(runner: &PageRunner<'_>, target: RunTarget) -> PageRun {
+    runner
+        .run(RunRequest {
+            target,
+            params: BTreeMap::new(),
+            ctx: ViewContext::default(),
+            viewer: Actor::Human,
+        })
+        .await
+        .unwrap()
+}
+
+fn texts(run: &PageRun, loader: &str, column: usize) -> Vec<String> {
+    let l = &run.loaders[loader];
+    assert_eq!(l.error, None, "{loader}");
+    l.result
+        .rows
+        .iter()
+        .map(|r| match &r[column] {
+            SqlCell::Text(t) => t.clone(),
+            SqlCell::Null(()) => "-".into(),
+            other => format!("{other:?}"),
+        })
+        .collect()
+}
+
+const FILES: &[(&str, &str)] = &[
+    ("src/b.rs", "fn beta() {}\n  pub fn gamma(x: u8) {}\n"),
+    ("src/a.rs", "// none\npub fn alpha() {}\n"),
+    ("docs/c.rs", "fn delta() {}\n"),
+];
+
+#[tokio::test]
+async fn a_grep_loader_reads_the_files_its_glob_keeps_in_the_latest_snapshot() {
+    let (_dir, svc) = project().await;
+    let runner = PageRunner::of(&svc);
+    // Nothing captured yet: no rows, the columns it will have.
+    let empty = run(&runner, RunTarget::Page("codex/fns".into())).await;
+    assert_eq!(
+        empty.loaders["fns"].result.columns,
+        ["path", "line", "text", "name", "arg"]
+    );
+    assert!(empty.loaders["fns"].result.rows.is_empty());
+    snapshot(&svc, FILES).await;
+    let r = run(&runner, RunTarget::Page("codex/fns".into())).await;
+    let fns = &r.loaders["fns"];
+    assert_eq!(
+        texts(&r, "fns", 0),
+        ["src/a.rs", "src/b.rs"],
+        "max 2, path order"
+    );
+    assert_eq!(fns.result.rows[0][1], SqlCell::Int(2));
+    assert_eq!(texts(&r, "fns", 2), ["pub fn alpha() {}", "fn beta() {}"]);
+    assert_eq!(texts(&r, "fns", 3), ["alpha", "beta"]);
+    assert_eq!(texts(&r, "fns", 4), ["-", "-"]);
+    assert!(fns.result.truncated, "a third line matched");
+    assert!(fns.reads_files);
+    assert!(fns
+        .result
+        .reads
+        .datasets
+        .contains(&"v_snapshot_file".to_string()));
+    // A loader that reads it reads files too.
+    assert_eq!(texts(&r, "names", 0), ["alpha", "beta"]);
+    assert!(r.loaders["names"].reads_files);
+}
+
+const BORROW: &str = "title: Borrow\nloaders:\n  got: { page: codex/fns, loader: names }\nview: { viz: table, from: got }\n";
+
+/// Decided: another extension can't read the rows of a loader that read
+/// files under this one's grant, but may embed the page; its own pages and
+/// an inline page (the viewer's) may read them. Such a page doesn't load
+/// (`check_cross_refs`); a draft of one is refused as it runs.
+#[tokio::test]
+async fn another_extension_cant_read_grep_rows_but_may_embed_the_page() {
+    let (_dir, svc) = project().await;
+    snapshot(&svc, FILES).await;
+    let runner = PageRunner::of(&svc);
+    let mine = run(&runner, RunTarget::Page("codex/mine".into())).await;
+    assert_eq!(texts(&mine, "got", 0), ["alpha", "beta"]);
+    assert!(mine.loaders["got"].reads_files);
+
+    let mut drafting = PageRunner::of(&svc);
+    drafting.draft = Some(Draft {
+        extension: "other".into(),
+        checkout: _dir.path().to_path_buf(),
+        pages: vec![super::schema::parse_page(
+            "other",
+            "other",
+            "borrow",
+            "pages/borrow.yaml",
+            BORROW,
+            super::schema::PageKind::Page,
+        )
+        .unwrap()],
+        grant: Default::default(),
+        broken: Vec::new(),
+    });
+    let borrow = run(&drafting, RunTarget::Page("other/borrow".into())).await;
+    let why = borrow.loaders["got"].error.clone().expect("refused");
+    assert!(
+        why.contains("codex/fns#names") && why.contains("files.read") && why.contains("embed"),
+        "{why}"
+    );
+    assert!(borrow.loaders["got"].result.rows.is_empty());
+
+    let shows = run(&runner, RunTarget::Page("other/shows".into())).await;
+    let embed = shows.tree.embed.as_ref().expect("the embed ran");
+    assert_eq!(texts(embed, "fns", 3), ["alpha", "beta"]);
+
+    let inline = parse_inline_page(
+        "title: T\nloaders:\n  got: { page: codex/fns, loader: names }\n  own: { grep: { files: \"docs/*.rs\", match: 'fn (?<n>\\w+)' } }\nview:\n  stack:\n    - { title: Got, viz: table, from: got }\n    - { title: Own, viz: table, from: own }\n",
+    )
+    .unwrap();
+    let r = run(&runner, RunTarget::Spec(Arc::new(inline))).await;
+    assert_eq!(texts(&r, "got", 0), ["alpha", "beta"]);
+    assert_eq!(texts(&r, "own", 3), ["delta"]);
+}
+
+/// A draft runs under its source's `permissions:`: one without
+/// `files.read` is told to add it.
+#[tokio::test]
+async fn an_extension_page_without_files_read_is_refused() {
+    let (dir, svc) = project().await;
+    snapshot(&svc, FILES).await;
+    let page = super::schema::parse_page(
+        "codex",
+        "codex",
+        "fns",
+        "pages/fns.yaml",
+        ROUTES,
+        super::schema::PageKind::Page,
+    )
+    .unwrap();
+    let mut runner = PageRunner::of(&svc);
+    runner.draft = Some(Draft {
+        extension: "codex".into(),
+        checkout: dir.path().to_path_buf(),
+        pages: vec![page],
+        grant: Default::default(),
+        broken: Vec::new(),
+    });
+    let r = run(&runner, RunTarget::Page("codex/fns".into())).await;
+    let why = r.loaders["fns"].error.clone().expect("refused");
+    assert!(
+        why.contains("codex") && why.contains("files.read") && why.contains("permissions"),
+        "{why}"
+    );
+}

@@ -67,6 +67,7 @@ pub async fn dry_run(layer: &crate::sql_gateway::SqlGateway, page: &Page) -> Loa
                         result: result.clone(),
                         error: None,
                         key: String::new(),
+                        reads_files: decl.reads_files,
                     },
                 );
                 out.insert(decl.name.clone(), Ok(result));
