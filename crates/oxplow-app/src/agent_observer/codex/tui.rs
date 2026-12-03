@@ -129,6 +129,9 @@ async fn relay(
     conn: &Weak<CodexConnection>,
     owned: &mut HashSet<String>,
 ) -> Result<(), String> {
+    // tungstenite's handshake `Callback` sets this return type, so the large
+    // `ErrorResponse` can't be boxed.
+    #[allow(clippy::result_large_err)]
     let authenticate = |request: &Request, response: Response| {
         if request
             .headers()
