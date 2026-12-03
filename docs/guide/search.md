@@ -29,7 +29,7 @@ Results show in four groups, always in this order:
 
 - **Pages** that match.
 - **Actions**: commands you can run right now.
-- **Files** whose name matches.
+- **Files** whose name matches, shown by name only.
 - **Search**: the first few of everything else — tasks, knowledge
   pages, threads, agent sessions, commits, and files by their contents.
 
