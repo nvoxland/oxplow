@@ -172,11 +172,10 @@ pub fn cut_value(v: &Value) -> Value {
     const ITEMS: usize = 3;
     const CHARS: usize = 200;
     const WHOLE: usize = 600;
-    fn cut(v: &Value, depth: usize) -> Value {
+    fn cut(v: &Value) -> Value {
         match v {
             Value::Array(a) if a.len() > ITEMS => {
-                let mut kept: Vec<Value> =
-                    a.iter().take(ITEMS).map(|i| cut(i, depth + 1)).collect();
+                let mut kept: Vec<Value> = a.iter().take(ITEMS).map(cut).collect();
                 kept.push(Value::String(format!(
                     "… cut: {} more items of {}",
                     a.len() - ITEMS,
@@ -184,12 +183,8 @@ pub fn cut_value(v: &Value) -> Value {
                 )));
                 Value::Array(kept)
             }
-            Value::Array(a) => Value::Array(a.iter().map(|i| cut(i, depth + 1)).collect()),
-            Value::Object(o) => Value::Object(
-                o.iter()
-                    .map(|(k, i)| (k.clone(), cut(i, depth + 1)))
-                    .collect(),
-            ),
+            Value::Array(a) => Value::Array(a.iter().map(cut).collect()),
+            Value::Object(o) => Value::Object(o.iter().map(|(k, i)| (k.clone(), cut(i))).collect()),
             Value::String(t) if t.chars().count() > CHARS => {
                 let head: String = t.chars().take(CHARS).collect();
                 Value::String(format!(
@@ -203,7 +198,7 @@ pub fn cut_value(v: &Value) -> Value {
     if v.to_string().len() <= WHOLE {
         v.clone()
     } else {
-        cut(v, 0)
+        cut(v)
     }
 }
 
