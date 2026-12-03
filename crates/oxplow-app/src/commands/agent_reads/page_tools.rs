@@ -752,15 +752,12 @@ fn run_op(services: ServicesSlot) -> Op {
                                 run.page.id
                             );
                         }
-                        json!({
-                            "page": run.page.id,
-                            "title": run.page.title,
-                            "params": run.params,
-                            "text": text,
-                        })
+                        // Plain text: the tool answers it as is, not as JSON
+                        // with the text escaped inside.
+                        Value::String(text)
                     }
                 };
-                if let Some((stream, checkout)) = &draft_of {
+                if let (Some((stream, checkout)), true) = (&draft_of, result.is_object()) {
                     result["draft"] =
                         json!({ "stream": stream, "checkout": checkout.to_string_lossy() });
                 }
@@ -1337,10 +1334,7 @@ mod tests {
     async fn an_agent_reads_a_page_as_text_or_as_its_loaders_rows() {
         let (_dir, svc) = fixture().await;
         let text = run(&svc, "oxplow.page.run", json!({ "page": "acme/numbers" })).await;
-        assert!(
-            text["text"].as_str().unwrap().contains("[node big]"),
-            "{text}"
-        );
+        assert!(text.as_str().unwrap().contains("[node big]"), "{text}");
         let rows = run(
             &svc,
             "oxplow.page.run",
@@ -1998,10 +1992,7 @@ mod draft_tests {
         );
         let text = run(json!({ "page": "acme/numbers", "draft": true })).await;
         assert!(
-            text["text"]
-                .as_str()
-                .unwrap()
-                .starts_with("Draft of acme/numbers"),
+            text.as_str().unwrap().starts_with("Draft of acme/numbers"),
             "{text}"
         );
         let live = run(json!({ "page": "acme/numbers", "format": "json" })).await;

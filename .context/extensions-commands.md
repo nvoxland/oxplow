@@ -770,7 +770,7 @@ tool: open_work              # offered as <namespace>_open_work
   `default`), as the window's `renderers_for` lists them.
 - `oxplow_run_page { page | spec, params?, format?, loader?, draft? }`
   (`oxplow.page.run`): **what the UI shows** for those params, as the
-  page's text by default, or with `format: "json"` each loader's columns
+  page's text by default (the tool's plain text result, not JSON), or with `format: "json"` each loader's columns
   and rows (up to 200) and the tree. `spec` is an inline page of the
   agent's own (YAML); it only reads. `draft: true` reads the stream's
   draft of the page's extension.

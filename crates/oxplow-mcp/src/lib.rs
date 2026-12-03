@@ -896,6 +896,28 @@ mod tests {
             "{page}"
         );
 
+        let run_text = |format: Option<&str>| {
+            let mut input = serde_json::json!({
+                "page": "demo/streams",
+                "params": { "kind": "primary" },
+            });
+            if let Some(format) = format {
+                input["format"] = serde_json::json!(format);
+            }
+            let server = &server;
+            async move {
+                text_payload(
+                    call(
+                        server,
+                        &rmcp::model::Extensions::new(),
+                        "oxplow_run_page",
+                        input,
+                    )
+                    .await
+                    .unwrap(),
+                )
+            }
+        };
         let run = |format: Option<&str>| {
             let mut input = serde_json::json!({
                 "page": "demo/streams",
@@ -919,13 +941,11 @@ mod tests {
                 .unwrap()
             }
         };
-        // By default an agent reads the text rendering, not the rows.
-        let text = run(None).await;
-        assert!(text.get("loaders").is_none(), "{text}");
-        assert!(
-            text["text"].as_str().unwrap().contains("| primary |"),
-            "{text}"
-        );
+        // By default an agent reads the text rendering, not the rows: plain
+        // text, not JSON with the text escaped inside.
+        let text = run_text(None).await;
+        assert!(serde_json::from_str::<serde_json::Value>(&text).is_err());
+        assert!(text.contains("| primary |"), "{text}");
         let json = run(Some("json")).await;
         assert_eq!(
             json["loaders"]["streams"]["rows"],
