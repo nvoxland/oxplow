@@ -183,6 +183,19 @@ pub(super) async fn step_run(
     let shown = ex.shown;
     let at = report.errors.len();
     match (binds.substitute(when), binds.substitute(expect)) {
+        (Ok(_), Ok(expect)) if bad_expect_form(&expect).is_some() => {
+            let (path, why) = bad_expect_form(&expect).unwrap_or_default();
+            let at = if path.is_empty() { "/" } else { &path };
+            report.errors.push(
+                error(
+                    shown,
+                    ex.line("expect"),
+                    "fixture.expect_form",
+                    format!("`expect` at `{at}`: {why}"),
+                )
+                .fix(format!("write one of: {EXPECT_FORMS}")),
+            );
+        }
         (Ok(when), Ok(expect)) => {
             let run = Example {
                 when,

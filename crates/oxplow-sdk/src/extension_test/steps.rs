@@ -8,6 +8,53 @@ use super::*;
 /// the same way) in any order, among others; `$any` matches anything;
 /// `{ $exact: v }` compares the whole value, every key. `refused: <text>`
 /// holds when the reason it said no contains that text.
+/// The forms an `expect` value may take, for the error that names a bad one.
+pub(super) const EXPECT_FORMS: &str = "a value (compared as is; a number is its value); `$any` (a string: matches anything); \
+     an object (compares only the keys it names, e.g. `{ state: done }`); a list (every item, in order); \
+     `{ contains: [..] }` (a list having each item, any order); `{ $exact: v }` (the whole value, every key)";
+
+/// What is wrong with the form of `expect`, at its pointer: an object whose
+/// key starts with `$` that isn't `$exact` (`{ $any: true }` — `$any` is
+/// a string, not a key), or `{ contains: x }` where `x` isn't a list.
+pub(super) fn bad_expect_form(expect: &Value) -> Option<(String, String)> {
+    fn walk(path: &str, v: &Value) -> Option<(String, String)> {
+        match v {
+            Value::Object(o) => {
+                if let Some(k) = o.keys().find(|k| k.starts_with('$') && *k != "$exact") {
+                    let hint = if k == "$any" {
+                        " (`$any` is written as the string `\"$any\"`, not as a key)"
+                    } else {
+                        ""
+                    };
+                    return Some((
+                        path.to_string(),
+                        format!("`{k}` isn't an expect form{hint}"),
+                    ));
+                }
+                if o.len() == 1 {
+                    if let Some(c) = o.get("contains") {
+                        if !c.is_array() {
+                            return Some((
+                                path.to_string(),
+                                "`contains` takes a list: `{ contains: [..] }`".to_string(),
+                            ));
+                        }
+                    }
+                }
+                o.iter()
+                    .filter(|(k, _)| *k != "$exact")
+                    .find_map(|(k, v)| walk(&format!("{path}/{k}"), v))
+            }
+            Value::Array(a) => a
+                .iter()
+                .enumerate()
+                .find_map(|(i, v)| walk(&format!("{path}/{i}"), v)),
+            _ => None,
+        }
+    }
+    walk("", expect)
+}
+
 pub(super) fn compare(want: &Value, got: &Value) -> Option<(String, Value, Value)> {
     fn walk(path: &str, want: &Value, got: &Value) -> Option<(String, Value, Value)> {
         let differs = || {

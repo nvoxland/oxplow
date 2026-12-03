@@ -80,6 +80,8 @@ contribution, message, fix, mismatch }`:
 - **`contribution`** is the contribution's URI or a command's bus id, when
   it is about one; a problem of several (a cycle of `after:`) names none.
 - **`fix`** is what to change, apart from the problem's words.
+- **`fixture.expect_form`**: an `expect` whose form isn't one of the valid
+  ones (`{ $any: true }`: `$any` is a string); its fix lists them.
 - **`mismatch`** (`{ pointer, expected, actual }`) is a fixture compare
   that didn't hold; `actual` is cut (a list keeps 3 items, a text 200
   characters, each saying how much was cut) so one mismatch stays short.

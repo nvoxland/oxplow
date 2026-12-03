@@ -1202,6 +1202,18 @@ fn the_skill_lists_every_fixture_kind_the_runner_runs() {
     );
 }
 
+/// A bad `expect` form is named, with the valid ones.
+#[test]
+fn a_bad_expect_form_is_named() {
+    let (at, why) = bad_expect_form(&json!({ "rows": { "$any": true } })).unwrap();
+    assert_eq!(at, "/rows");
+    assert!(why.contains("`$any` is written as the string"), "{why}");
+    assert!(bad_expect_form(&json!({ "rows": "$any", "state": { "contains": [1] } })).is_none());
+    assert!(bad_expect_form(&json!({ "rows": { "contains": 3 } })).is_some());
+    assert!(bad_expect_form(&json!({ "a": [{ "$what": 1 }] })).is_some());
+    assert!(bad_expect_form(&json!({ "a": { "$exact": { "b": 1 } } })).is_none());
+}
+
 /// A mismatch's `actual` is cut, not the whole loader result.
 #[test]
 fn a_mismatch_cuts_the_actual_value() {
