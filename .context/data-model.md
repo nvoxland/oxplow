@@ -1747,11 +1747,21 @@ effect.
 **Sync projections come first.** Whatever its `after()`, an async
 consumer (a collector, an effect) handles an event only after every sync
 consumer has handled it and all earlier events: `run_slot` runs the sync
-consumers up to date before each batch it delivers (`run_sync`). A
+consumers up to date before a batch that holds an event it will deliver, and
+only when the projections' in-memory high-water mark (`sync_through`) is
+behind that event (`run_sync`). A
 collector's input may therefore read any projection (`v_tool_call_path`,
 `v_agent_turn`) of its trigger event without an `after:`. Between async
 consumers there is still no order but `after`; events reach one consumer
 in log order, so a collector sees what an earlier event's collector wrote.
+**Waking is routed.** `EventPump::wake` wakes only the sync loop. After its
+run the loop reads the new events once (`route`) and wakes the async
+consumers whose `handles` accepts one of their types, and any retrying a
+transient failure. A consumer run that changed something wakes the consumers
+ordered `after` it, not all of them; the rest catch up on the 5 s idle
+interval, their checkpoint moving over what they skipped. `log_reads()` counts
+the pump's log and checkpoint reads: one event with 42 consumers cost 1976
+before this, 13 after.
 
 Letters are `pending | retried | discarded`; the
 person's moves are `oxplow.delivery.retry { id }` (re-runs the consumer now;

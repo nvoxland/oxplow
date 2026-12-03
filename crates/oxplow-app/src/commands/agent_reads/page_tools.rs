@@ -1501,7 +1501,7 @@ mod tests {
             json!({ "page": "rank/gadget-kinds" }),
         )
         .await;
-        let text = read["text"].as_str().unwrap_or_default();
+        let text = read.as_str().unwrap_or_default();
         assert!(text.contains("| a | Alpha |"), "{read}");
         let part = run(
             &svc,
@@ -1510,10 +1510,7 @@ mod tests {
         )
         .await;
         assert!(
-            part["text"]
-                .as_str()
-                .unwrap_or_default()
-                .contains("Gadget section"),
+            part.as_str().unwrap_or_default().contains("Gadget section"),
             "{part}"
         );
     }

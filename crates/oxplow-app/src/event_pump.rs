@@ -34,7 +34,9 @@
 //!
 //! **Waking.** Producers call [`EventPump::wake`] after their transaction
 //! commits (the in-memory `OxplowEvent` broadcast is the UI's wake-up;
-//! this is the pump's). The loop also runs on boot and on a slow timer,
+//! this is the pump's). The sync loop reads the new events once and wakes
+//! only the async consumers that handle one of their types
+//! ([`EventPump::route`]). The loops also run on boot and on a slow timer,
 //! so a producer without a wake still delivers.
 
 use oxplow_domain::events::at_latest;
@@ -154,6 +156,14 @@ pub struct EventPump {
     run_lock: tokio::sync::Mutex<()>,
     notify: Notify,
     batch: usize,
+    /// Reads of the log and of checkpoints ([`Self::log_reads`]).
+    log_reads: std::sync::atomic::AtomicU64,
+    /// Every sync consumer has handled the log up to here (memory only): an
+    /// async batch ending at or before it needs no sync catch-up.
+    sync_through: std::sync::atomic::AtomicI64,
+    /// The newest `seq` the loop has routed to the consumers that handle it
+    /// (`-1`: not started).
+    routed_through: std::sync::atomic::AtomicI64,
     /// Set by [`Self::spawn`], so a consumer registered later gets its loop.
     spawned: std::sync::OnceLock<std::sync::Weak<EventPump>>,
 }
@@ -167,6 +177,9 @@ struct AsyncSlot {
     lock: tokio::sync::Mutex<()>,
     notify: Notify,
     checkpoint_changed: Notify,
+    /// A delivery failed transiently: the slot is woken again by the loop
+    /// until it catches up, wake or no wake.
+    retry: std::sync::atomic::AtomicBool,
 }
 
 /// How long the loop sleeps between unprompted runs.
@@ -186,6 +199,9 @@ impl EventPump {
             run_lock: tokio::sync::Mutex::new(()),
             notify: Notify::new(),
             batch: 64,
+            log_reads: std::sync::atomic::AtomicU64::new(0),
+            sync_through: std::sync::atomic::AtomicI64::new(0),
+            routed_through: std::sync::atomic::AtomicI64::new(-1),
             spawned: std::sync::OnceLock::new(),
         }
     }
@@ -213,6 +229,7 @@ impl EventPump {
             lock: tokio::sync::Mutex::new(()),
             notify: Notify::new(),
             checkpoint_changed: Notify::new(),
+            retry: std::sync::atomic::AtomicBool::new(false),
         });
         self.async_consumers.write().push(slot.clone());
         if let Some(pump) = self.spawned.get().and_then(std::sync::Weak::upgrade) {
@@ -322,22 +339,54 @@ impl EventPump {
         &self.consumers
     }
 
+    /// A slot's run changed something: the loop routes any events it
+    /// logged, and a consumer ordered `after` this one wakes, since it waits
+    /// on this one's checkpoint. No other slot has a reason to read.
     fn wake_others(&self, except: &AsyncSlot) {
         self.notify.notify_one();
+        let name = except.consumer.name();
         for slot in self.async_slots() {
-            if !std::ptr::eq(slot.as_ref(), except) {
+            if !std::ptr::eq(slot.as_ref(), except)
+                && slot.consumer.after().iter().any(|a| a == name)
+            {
                 slot.notify.notify_one();
             }
         }
     }
 
-    /// Tell the loops there is something new. Cheap; call it after a
-    /// producer's transaction commits.
+    /// Tell the loop there is something new. Cheap; call it after a
+    /// producer's transaction commits. The loop reads the new events once
+    /// and wakes only the consumers that handle one ([`Self::route`]).
     pub fn wake(&self) {
         self.notify.notify_one();
-        for slot in self.async_slots() {
-            slot.notify.notify_one();
+    }
+
+    /// Read the events logged since the last routing, once, and wake the
+    /// async consumers that handle one of their types (and those retrying a
+    /// transient failure). A consumer with nothing it handles stays asleep:
+    /// its checkpoint moves over the events it skipped on its next run.
+    async fn route(&self) -> Result<(), DomainError> {
+        use std::sync::atomic::Ordering::Relaxed;
+        let mut through = self.routed_through.load(Relaxed);
+        if through < 0 {
+            // First run: everything older is the boot run's business.
+            self.log_reads.fetch_add(1, Relaxed);
+            through = self.log.head_seq().await?;
         }
+        let mut types = std::collections::HashSet::new();
+        loop {
+            let events = self.read_after(through).await?;
+            let Some(last) = events.last() else { break };
+            through = last.seq;
+            types.extend(events.iter().map(|e| e.envelope.event_type.clone()));
+        }
+        self.routed_through.store(through, Relaxed);
+        for slot in self.async_slots() {
+            if slot.retry.load(Relaxed) || types.iter().any(|t| slot.consumer.handles(t)) {
+                slot.notify.notify_one();
+            }
+        }
+        Ok(())
     }
 
     /// Run the in-transaction (sync) consumers — the projections — until
@@ -356,15 +405,35 @@ impl EventPump {
         Ok(report)
     }
 
+    /// How many times the pump has read the log or a checkpoint: what a
+    /// wake costs, so a change that fans out reads shows.
+    pub fn log_reads(&self) -> u64 {
+        self.log_reads.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    async fn checkpoint_of(&self, consumer: &str) -> Result<i64, DomainError> {
+        self.log_reads
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.log.checkpoint(consumer.to_string()).await
+    }
+
+    async fn read_after(&self, after: i64) -> Result<Vec<StoredEvent>, DomainError> {
+        self.log_reads
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.log.read_after(after, self.batch).await
+    }
+
     /// The sync consumers, one run at a time.
     async fn run_sync(&self) -> Result<PumpReport, DomainError> {
         let _one_run = self.run_lock.lock().await;
         let mut report = PumpReport::default();
+        let mut through = i64::MAX;
         for consumer in &self.consumers {
             loop {
-                let cp = self.log.checkpoint(consumer.name().to_string()).await?;
-                let events = self.log.read_after(cp, self.batch).await?;
+                let cp = self.checkpoint_of(consumer.name()).await?;
+                let events = self.read_after(cp).await?;
                 if events.is_empty() {
+                    through = through.min(cp);
                     break;
                 }
                 for event in events {
@@ -377,6 +446,9 @@ impl EventPump {
                 }
             }
         }
+        // Only ever forward: a checkpoint never goes back.
+        self.sync_through
+            .fetch_max(through, std::sync::atomic::Ordering::Relaxed);
         Ok(report)
     }
 
@@ -388,8 +460,8 @@ impl EventPump {
         let mut report = PumpReport::default();
         {
             'consumer: loop {
-                let cp = self.log.checkpoint(consumer.name().to_string()).await?;
-                let events = self.log.read_after(cp, self.batch).await?;
+                let cp = self.checkpoint_of(consumer.name()).await?;
+                let events = self.read_after(cp).await?;
                 if events.is_empty() {
                     break;
                 }
@@ -397,7 +469,18 @@ impl EventPump {
                 // before a handler reads them: the sync loop and this one
                 // are independent, so without it a collector can read a
                 // projection (tool-call paths) its own event is ahead of.
-                self.run_sync().await?;
+                // Only a batch with something this consumer will handle reads
+                // them, and only past what the projections already reached.
+                let wanted_to = events
+                    .iter()
+                    .rev()
+                    .find(|e| delivers(consumer.handles(&e.envelope.event_type), e))
+                    .map(|e| e.seq);
+                if wanted_to.is_some_and(|seq| {
+                    seq > self.sync_through.load(std::sync::atomic::Ordering::Relaxed)
+                }) {
+                    self.run_sync().await?;
+                }
                 // The last event the consumer has no handler for, whose
                 // checkpoint isn't written yet: a run of them is one write
                 // (a handled event's checkpoint covers the ones before it).
@@ -649,6 +732,10 @@ impl EventPump {
             loop {
                 let Some(p) = pump.upgrade() else { return };
                 let ran = p.run_slot(&slot).await;
+                slot.retry.store(
+                    matches!(&ran, Ok(r) if r.deferred > 0),
+                    std::sync::atomic::Ordering::Relaxed,
+                );
                 // A handler may have logged events (`thread.checkpoint`) that
                 // other consumers wait on, and a consumer running `after`
                 // this one waits on its checkpoint.
@@ -699,6 +786,9 @@ impl EventPump {
                     Err(err) => {
                         tracing::warn!(error = %err, "event pump: run failed; retrying after the idle interval");
                     }
+                }
+                if let Err(err) = self.route().await {
+                    tracing::warn!(error = %err, "event pump: routing failed; every consumer wakes on the idle interval");
                 }
                 tokio::select! {
                     _ = self.notify.notified() => {}
@@ -1064,6 +1154,53 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(writes, 1, "one checkpoint write for ten skipped events");
+    }
+
+    /// A consumer that handles nothing: most of a booted app's.
+    struct Deaf(&'static str);
+    #[async_trait::async_trait]
+    impl AsyncEventConsumer for Deaf {
+        fn name(&self) -> &'static str {
+            self.0
+        }
+        fn handles(&self, _: &str) -> bool {
+            false
+        }
+        async fn handle(&self, _: &StoredEvent) -> Result<(), DomainError> {
+            unreachable!("it handles nothing")
+        }
+    }
+
+    /// One event with a loop per consumer costs a handful of log reads, not
+    /// hundreds: consumers that handle nothing are not woken by it, and the
+    /// sync projections are not re-run for each of them.
+    #[tokio::test]
+    async fn an_event_costs_reads_in_proportion_to_who_handles_it_not_to_every_consumer() {
+        let (db, store) = setup().await;
+        let recorder = Recorder::new("rec", None);
+        let pump = Arc::new(pump(&db, &store, vec![recorder.clone()]));
+        let rec = AsyncRecorder::new(vec![]);
+        pump.register_async(rec.clone());
+        for i in 0..40 {
+            let name: &'static str = Box::leak(format!("deaf{i}").into_boxed_str());
+            pump.register_async(Arc::new(Deaf(name)));
+        }
+        let _loops = pump.clone().spawn();
+        // Let the boot run settle.
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        let before = pump.log_reads();
+        store.append(config_changed("one")).await.unwrap();
+        pump.wake();
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while rec.seen().is_empty() && std::time::Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        // The cascade of wakes after it, if any.
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        let reads = pump.log_reads() - before;
+        println!("MEASURE reads for one event: {reads}");
+        assert_eq!(rec.seen(), vec!["one"]);
+        assert!(reads <= 30, "{reads} log reads for one event");
     }
 
     #[tokio::test]

@@ -1926,3 +1926,11 @@ rows (3 streams), replicated in memory (scripts kept locally):
   the log and a checkpoint each, on an empty in-memory log: 325 ms → 219 ms
   (`measure_hot_event_log_reads`, ignored; a real log's wider rows only add
   to the saved parse).
+- **The event pump wakes by event type** (2026-12-03). Every `wake` notified
+  every async consumer's loop; each read its checkpoint and the log, ran all
+  the sync consumers' reads again (checkpoint and log, per consumer), and, if
+  it only skipped, woke every other consumer, which did it all again. One
+  event with 42 consumers (1 sync, 40 handling nothing): 1976 log and
+  checkpoint reads. Now one routed read per wake, a catch-up only for a batch
+  a consumer will handle, and a wake of dependents only: 13 reads
+  (`an_event_costs_reads_in_proportion_to_who_handles_it_not_to_every_consumer`).

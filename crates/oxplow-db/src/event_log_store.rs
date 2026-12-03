@@ -229,6 +229,14 @@ pub fn read_after_tx(
         .map_err(map_sql_err)
 }
 
+/// The newest event's `seq`; `0` for an empty log.
+pub fn head_seq_tx(conn: &Connection) -> Result<i64, DomainError> {
+    conn.prepare_cached("SELECT COALESCE(MAX(seq), 0) FROM event_log")
+        .map_err(map_sql_err)?
+        .query_row([], |r| r.get(0))
+        .map_err(map_sql_err)
+}
+
 /// The id of the event logged under `dedupe_key`, if any.
 pub fn id_by_dedupe_tx(
     conn: &Connection,
@@ -463,6 +471,10 @@ impl SqliteEventLogStore {
         self.db
             .transaction(move |tx| append_tx(tx, &vocabulary.current(), &env))
             .await
+    }
+
+    pub async fn head_seq(&self) -> Result<i64, DomainError> {
+        self.db.call_mut(|conn| head_seq_tx(conn)).await
     }
 
     pub async fn read_after(
