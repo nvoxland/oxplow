@@ -1637,7 +1637,8 @@ The launcher does everything in one box:
   **Actions** (up to 5 commands that can run now: the bus's offers,
   `commandOffers` passed in as `offers`, through `searchableCommands`; the
   same offers feed the menu bar, `menuBar.ts`), **Files** (up to 5 of this
-  stream's files whose *name* matched, `tier < 5`) and **Search** (up to 8
+  stream's files whose *name* matched, `tier < 5`, each row just its
+  path: no snippet, as what a file says is Search's to show) and **Search** (up to 8
   of every other kind — tasks with their comments, knowledge pages,
   threads, agent sessions, turns, requests, commits, files by their
   contents, every extension's searchable kind; by tier, the files found

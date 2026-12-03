@@ -96,7 +96,9 @@ export function buildQuickOpenResults(input: {
   const commands = new Map(searchableCommands(input.commands).map((entry) => [commandUri(entry.id), entry]));
   const asFile = (hit: SearchHit, group: SearchGroup): QuickOpenResult => {
     const path = keyOf(hit.uri);
-    return path ? { kind: "file", path, snippet: hit.snippet, group, tier: hit.tier } : { kind: "hit", hit, group, tier: hit.tier };
+    // A Files row is a name: what the file says is Search's to show.
+    const snippet = group === "Files" ? "" : hit.snippet;
+    return path ? { kind: "file", path, snippet, group, tier: hit.tier } : { kind: "hit", hit, group, tier: hit.tier };
   };
   const take = (rows: QuickOpenResult[], group: SearchGroup) => rows.slice(0, GROUP_LIMITS[group]);
 

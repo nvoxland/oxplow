@@ -103,6 +103,20 @@ describe("buildQuickOpenResults", () => {
     expect(out.some((r) => r.kind === "file" && r.path === "body-only.rs" && r.group === "Files")).toBe(false);
   });
 
+  // Files is a list of names: what a file says is Search's to show.
+  test("a Files row shows no snippet of the file's contents", () => {
+    const out = buildQuickOpenResults({
+      query: "x",
+      pages,
+      commands,
+      hits: { ...none, files: [{ ...fileHit("x.rs", 1), snippet: "fn «x»()" }, { ...fileHit("notes.md", 5), snippet: "an «x» here" }] },
+    });
+    expect(out.flatMap((r) => (r.kind === "file" ? [[r.group, r.snippet]] : []))).toEqual([
+      ["Files", ""],
+      ["Search", "an «x» here"],
+    ]);
+  });
+
   // Search is every other kind and the files found only by their
   // contents, best first: a file found by name is Files', never Search's.
   test("Search holds the other kinds and the files found by their contents, by tier", () => {
@@ -231,9 +245,9 @@ describe("nextSectionIndex", () => {
   const R = {
     cat: (c: string): LauncherNavRow => ({ kind: "category", category: c as PageCategory, expanded: false }),
     page: (id: string): LauncherNavRow => ({ kind: "page", entry: page(id, id) }),
-    command: (): LauncherNavRow => ({ kind: "command", entry: cmd }),
-    file: (p: string): LauncherNavRow => ({ kind: "file", path: p, snippet: "" }),
-    hit: (id: string): LauncherNavRow => ({ kind: "hit", hit: hit("knowledge", id) }),
+    command: (): LauncherNavRow => ({ kind: "command", entry: cmd, group: "Actions", tier: 1 }),
+    file: (p: string): LauncherNavRow => ({ kind: "file", path: p, snippet: "", group: "Files", tier: 1 }),
+    hit: (id: string): LauncherNavRow => ({ kind: "hit", hit: hit("knowledge", id), group: "Search", tier: 1 }),
   };
 
   test("search mode: Tab jumps to the first row of the next group", () => {
