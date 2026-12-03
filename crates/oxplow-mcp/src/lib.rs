@@ -135,14 +135,20 @@ const ANONYMOUS_WRITE: &str = "this MCP connection carries no thread identity (i
 
 // ---------- request shapes ----------
 
-#[derive(Debug, Deserialize, Serialize, JsonSchema)]
+#[derive(Debug, Default, Deserialize, Serialize, JsonSchema)]
 pub struct RunCommandParams {
     /// The command id, as `list_commands` reports it (`oxplow.config.set`,
     /// `oxplow.thread.mark`).
+    #[serde(default)]
     pub id: String,
     /// The command's input, matching its `input_schema`.
     #[serde(default)]
     pub input: serde_json::Value,
+    /// Not a parameter: read only to tell a caller that sent `command`
+    /// where `id` goes.
+    #[serde(default, skip_serializing)]
+    #[schemars(skip)]
+    pub command: Option<String>,
 }
 
 #[derive(Debug, Default, Deserialize, Serialize, JsonSchema)]
@@ -316,7 +322,8 @@ impl OxplowMcp {
                        them in Alerts, and don't run it again; its \
                        `decision` is in `v_command_proposal`. \
                        Requires the connection's thread identity: an anonymous connection may \
-                       not write."
+                       not write. Example: `{ \"id\": \"oxtask.task.move\", \"input\": \
+                       { \"id\": \"tsk1\", \"stage\": \"done\" } }`."
     )]
     async fn run_command(
         &self,
@@ -513,6 +520,19 @@ impl OxplowMcp {
         caller: &McpCaller,
         params: RunCommandParams,
     ) -> Result<CallToolResult, McpError> {
+        if params.id.is_empty() {
+            let sent = params
+                .command
+                .map(|c| format!(" (you sent `command: {c}`)"))
+                .unwrap_or_default();
+            return Err(McpError::invalid_params(
+                format!(
+                    "`run_command` takes the command's `id`, not `command`{sent}: \
+                     `{{ \"id\": \"oxtask.task.move\", \"input\": {{ \"id\": \"tsk1\", \"stage\": \"done\" }} }}`"
+                ),
+                None,
+            ));
+        }
         let actor = self.verified_actor(caller).await?;
         let outcome = match self
             .services
@@ -896,6 +916,28 @@ mod tests {
             "{page}"
         );
 
+        let run_text = |format: Option<&str>| {
+            let mut input = serde_json::json!({
+                "page": "demo/streams",
+                "params": { "kind": "primary" },
+            });
+            if let Some(format) = format {
+                input["format"] = serde_json::json!(format);
+            }
+            let server = &server;
+            async move {
+                text_payload(
+                    call(
+                        server,
+                        &rmcp::model::Extensions::new(),
+                        "oxplow_run_page",
+                        input,
+                    )
+                    .await
+                    .unwrap(),
+                )
+            }
+        };
         let run = |format: Option<&str>| {
             let mut input = serde_json::json!({
                 "page": "demo/streams",
@@ -919,13 +961,11 @@ mod tests {
                 .unwrap()
             }
         };
-        // By default an agent reads the text rendering, not the rows.
-        let text = run(None).await;
-        assert!(text.get("loaders").is_none(), "{text}");
-        assert!(
-            text["text"].as_str().unwrap().contains("| primary |"),
-            "{text}"
-        );
+        // By default an agent reads the text rendering, not the rows: plain
+        // text, not JSON with the text escaped inside.
+        let text = run_text(None).await;
+        assert!(serde_json::from_str::<serde_json::Value>(&text).is_err());
+        assert!(text.contains("| primary |"), "{text}");
         let json = run(Some("json")).await;
         assert_eq!(
             json["loaders"]["streams"]["rows"],
@@ -1303,6 +1343,25 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn run_command_with_a_command_key_names_id() {
+        let (_proj, _services, server) = boot().await;
+        let params: RunCommandParams = serde_json::from_value(
+            serde_json::json!({ "command": "oxtask.task.move", "input": {} }),
+        )
+        .unwrap();
+        let err = server
+            .run_command_as(&McpCaller::default(), params)
+            .await
+            .unwrap_err();
+        let msg = err.to_string();
+        assert!(
+            msg.contains("takes the command's `id`, not `command`"),
+            "{msg}"
+        );
+        assert!(msg.contains("oxtask.task.move"), "{msg}");
+    }
+
+    #[tokio::test]
     async fn run_command_refuses_an_anonymous_connection_and_lists_for_agents() {
         let (_proj, _services, server) = boot().await;
         let err = server
@@ -1311,6 +1370,7 @@ mod tests {
                 RunCommandParams {
                     id: "oxplow.config.set".into(),
                     input: serde_json::json!({"key": "oxplow.snapshots.retentionDays", "value": 7}),
+                    ..Default::default()
                 },
             )
             .await
@@ -1324,6 +1384,7 @@ mod tests {
                 RunCommandParams {
                     id: "oxplow.metric.record".into(),
                     input: serde_json::json!({"key": "oxplow.rust.unsafe_blocks", "value": 1.0}),
+                    ..Default::default()
                 },
             )
             .await
@@ -1466,6 +1527,7 @@ mod tests {
         let list = || RunCommandParams {
             id: "oxplow.config.list_keys".into(),
             input: serde_json::json!({}),
+            ..Default::default()
         };
         let err = server
             .run_command_as(
@@ -1542,6 +1604,7 @@ mod tests {
                         "value": 21,
                         "level": "project"
                     }),
+                    ..Default::default()
                 }),
             )
             .await
@@ -1575,8 +1638,7 @@ mod tests {
                 },
                 RunCommandParams {
                     id: "oxplow.config.set".into(),
-                    input: serde_json::json!({"key": "oxplow.agentPromptAppend", "value": "be brief", "level": "project"}),
-                },
+                    input: serde_json::json!({"key": "oxplow.agentPromptAppend", "value": "be brief", "level": "project"}), ..Default::default() },
             )
             .await
             .unwrap();

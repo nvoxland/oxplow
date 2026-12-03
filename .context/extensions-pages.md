@@ -439,6 +439,9 @@ while nothing filters, the table of matches while something does. An embedded pa
   rows (`form`, `approvals`) has no `from`. The YAML only binds; logic is
   SQL or a read command. `hide_header: true` leaves a table's header row
   out, for columns that explain themselves (`DataTable`'s `header`).
+  `columns:` lists every column to show; the rest of the loader's are
+  hidden (they still exist for actions and links). A table's text, so
+  `oxplow_run_page`, ends with `(not shown: a, b)` naming them.
   There is no way to leave a section out for
   being empty (`hide_empty` is gone): it stays, over its `empty:` line,
   as a `form` over a loader with no rows does too ("A page keeps one

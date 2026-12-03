@@ -10051,7 +10051,7 @@ commands:
                 "",
             )
         };
-        let params = "  - { name: request_id, label: Request }\n  - { name: state, default: open }\n  - { name: q, role: filter }\n  - { name: thread_id }\n";
+        let params = "  - { name: request_id, label: Request }\n  - { name: state, default: open }\n  - { name: q, role: filter }\n  - { name: thread_id }\n  - { name: term, type: search }\n";
         let (_d, ext) = load_x(&[("p", &page("", params))], "");
         let warned: Vec<&Diagnostic> = ext
             .warnings

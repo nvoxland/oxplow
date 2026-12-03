@@ -539,6 +539,41 @@ fn markdown_table(header: &[String], rows: &[Vec<String>]) -> String {
 /// their labels), or every result column when none are declared; a
 /// grouped one, a section per group in the order each first appears.
 fn table(run: &VizRun) -> String {
+    let body = table_body(run);
+    let hidden = hidden_columns(run);
+    if hidden.is_empty() {
+        body
+    } else {
+        format!("{body}\n(not shown: {})", hidden.join(", "))
+    }
+}
+
+/// The loader columns a viz with `columns:` leaves out: the list names the
+/// columns to show, so the rest are hidden (they still exist for actions
+/// and links). Never the row-styling ones, which are left out on purpose.
+fn hidden_columns(run: &VizRun) -> Vec<String> {
+    let c = &run.config;
+    if c.columns.is_empty() {
+        return Vec::new();
+    }
+    let named: Vec<&String> = c
+        .columns
+        .iter()
+        .flat_map(|c| std::iter::once(&c.key).chain(c.badges.iter()))
+        .chain(c.group.iter().map(|g| &g.by))
+        .chain(c.emphasis.iter())
+        .chain(c.reveal.iter())
+        .chain(c.depth.iter())
+        .collect();
+    run.result
+        .columns
+        .iter()
+        .filter(|k| !named.contains(k))
+        .cloned()
+        .collect()
+}
+
+fn table_body(run: &VizRun) -> String {
     let shown = shown(run);
     let header: Vec<String> = shown.iter().map(|(_, l)| l.clone()).collect();
     let line = |r: &Vec<SqlCell>| -> Vec<String> {
@@ -2891,6 +2926,45 @@ mod tests {
             render(&r, &Resolved::default()),
             "**title**: Fix it\n**state**: done"
         );
+    }
+
+    /// A table with `columns:` says which loader columns it leaves out, so
+    /// an agent that edits one column does not lose the rest unseen.
+    #[test]
+    fn a_table_says_which_loader_columns_it_does_not_show() {
+        let col = |key: &str| crate::pages::spec::PageColumn {
+            key: key.into(),
+            label: None,
+            link: None,
+            unit: None,
+            icon: None,
+            tone: None,
+            badges: None,
+            width: None,
+            format: None,
+            highlight: None,
+            select: None,
+            expand: None,
+            when: None,
+            parents: None,
+        };
+        let all = run(
+            Viz::Table,
+            None,
+            &["title", "state", "owner"],
+            vec![vec![t("a"), t("done"), t("me")]],
+        );
+        // No `columns:`: every column shows, nothing to say.
+        assert!(!render(&all, &Resolved::default()).contains("not shown"));
+        let some = with(all, |c| c.columns = vec![col("title")]);
+        let out = render(&some, &Resolved::default());
+        assert!(out.ends_with("(not shown: state, owner)"), "{out}");
+        // The row-styling column is left out on purpose: not reported.
+        let styled = with(some, |c| {
+            c.columns = vec![col("title"), col("owner")];
+            c.emphasis = Some("state".into());
+        });
+        assert!(!render(&styled, &Resolved::default()).contains("not shown"));
     }
 
     /// A fact whose column has a `when` is left out while that column of

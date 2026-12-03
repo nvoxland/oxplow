@@ -165,10 +165,70 @@ pub fn valid_code(code: &str) -> bool {
         })
 }
 
+/// A value small enough to print in a mismatch: a list keeps its first
+/// three items, a long text its first 200 characters, and each says how
+/// much was cut. A value that is already short comes back whole.
+pub fn cut_value(v: &Value) -> Value {
+    const ITEMS: usize = 3;
+    const CHARS: usize = 200;
+    const WHOLE: usize = 600;
+    fn cut(v: &Value, depth: usize) -> Value {
+        match v {
+            Value::Array(a) if a.len() > ITEMS => {
+                let mut kept: Vec<Value> =
+                    a.iter().take(ITEMS).map(|i| cut(i, depth + 1)).collect();
+                kept.push(Value::String(format!(
+                    "… cut: {} more items of {}",
+                    a.len() - ITEMS,
+                    a.len()
+                )));
+                Value::Array(kept)
+            }
+            Value::Array(a) => Value::Array(a.iter().map(|i| cut(i, depth + 1)).collect()),
+            Value::Object(o) => Value::Object(
+                o.iter()
+                    .map(|(k, i)| (k.clone(), cut(i, depth + 1)))
+                    .collect(),
+            ),
+            Value::String(t) if t.chars().count() > CHARS => {
+                let head: String = t.chars().take(CHARS).collect();
+                Value::String(format!(
+                    "{head}… cut: {} more characters",
+                    t.chars().count() - CHARS
+                ))
+            }
+            other => other.clone(),
+        }
+    }
+    if v.to_string().len() <= WHOLE {
+        v.clone()
+    } else {
+        cut(v, 0)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn cut_value_keeps_short_values_and_trims_long_ones() {
+        let small = json!({ "a": [1, 2, 3, 4, 5] });
+        assert_eq!(cut_value(&small), small);
+        let big: Vec<Value> = (0..500)
+            .map(|i| json!({ "id": i, "pad": "x".repeat(50) }))
+            .collect();
+        let cut = cut_value(&Value::Array(big));
+        let items = cut.as_array().unwrap();
+        assert_eq!(items.len(), 4);
+        assert_eq!(items[3], json!("… cut: 497 more items of 500"));
+        let text = cut_value(&json!("y".repeat(5000)));
+        assert!(text
+            .as_str()
+            .unwrap()
+            .ends_with("… cut: 4800 more characters"));
+    }
 
     #[test]
     fn it_renders_under_the_folder_a_person_edits() {

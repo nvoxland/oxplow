@@ -750,7 +750,9 @@ tool: open_work              # offered as <namespace>_open_work
   extension `v_<namespace>_<entity>`) with its column docs and inputs;
   `v_dimension`, `v_metric_spec` and `v_measure` list the dimensions,
   metrics and measures, extension-declared ones included, each with its
-  scope.
+  scope. An agent's text cells are cut at 500 characters (`cut: { maxCellChars,
+  columns, cells }` names what was cut); select just those columns with
+  `max_cell_chars: 0` to read them whole. A page's loader reads whole cells.
 - A metric's numbers are SQL too: `SELECT bucket, MEASURE('<key>') FROM
   metric_grid('day'[, '<dim>'])` — sliced by a dimension, in any bucket.
   Changing metrics is the `metric.*` commands (`run_command`).
@@ -770,7 +772,7 @@ tool: open_work              # offered as <namespace>_open_work
   `default`), as the window's `renderers_for` lists them.
 - `oxplow_run_page { page | spec, params?, format?, loader?, draft? }`
   (`oxplow.page.run`): **what the UI shows** for those params, as the
-  page's text by default, or with `format: "json"` each loader's columns
+  page's text by default (the tool's plain text result, not JSON), or with `format: "json"` each loader's columns
   and rows (up to 200) and the tree. `spec` is an inline page of the
   agent's own (YAML); it only reads. `draft: true` reads the stream's
   draft of the page's extension.

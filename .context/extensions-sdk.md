@@ -80,8 +80,11 @@ contribution, message, fix, mismatch }`:
 - **`contribution`** is the contribution's URI or a command's bus id, when
   it is about one; a problem of several (a cycle of `after:`) names none.
 - **`fix`** is what to change, apart from the problem's words.
+- **`fixture.expect_form`**: an `expect` whose form isn't one of the valid
+  ones (`{ $any: true }`: `$any` is a string); its fix lists them.
 - **`mismatch`** (`{ pointer, expected, actual }`) is a fixture compare
-  that didn't hold.
+  that didn't hold; `actual` is cut (a list keeps 3 items, a text 200
+  characters, each saying how much was cut) so one mismatch stays short.
 
 A person reads `render(root)`: `<root>/<file>:<line>: <message> — fix:
 <fix>`, where `root` is the folder they edit — `Extension::root()`, the
@@ -117,7 +120,9 @@ check already reported is not repeated.
   for each renamed. A fixture must not depend on the name (a `commands:`
   list is sorted by name, so an example lists it with `contains:`).
 - **`scaffold(root, kind, name, origin)`** (`extension new <kind> <name>`)
-  writes `.oxplow/extensions/<name>/extension.yaml` (v2, an `intent` whose `origin` is the URI passed with `--origin`,
+  writes `.oxplow/extensions/<name>/extension.yaml` (v2, an `intent` whose `origin` is the URI passed with `--origin` (default: the session's thread,
+  `$OXPLOW_THREAD_ID`; `--purpose <text>` writes the purpose and description as quoted
+  YAML instead of the TODO),
   one example) and, but for a bare extension, that example's fixture
   `fixtures/basic.yaml` — then the kind's starter (P7.C6):
   - `page` — `pages/<name>.yaml`, the viewer's open threads, with
@@ -361,7 +366,9 @@ check already reported is not repeated.
   its `contributes` equal to a real oxplow's over the same project.
 - **The CLI** is `apps/desktop/src-tauri/src/extension_cli.rs`, dispatched
   by `main.rs` before Tauri boots exactly like `oxplow hook`. It takes a
-  bare name (under `--root` or the cwd) or the extension folder's path
+  bare name (under `--root`, else the project above the cwd: the nearest
+  folder holding `.oxplow/`, never the bare cwd; none found refuses and
+  names `--root`) or the extension folder's path
   (the project is read off `…/.oxplow/extensions/<name>`). `check` never
   opens the project's database (`check_never_reads_the_project_database`);
   only `--impact`, a review of what a change does to the person's pages,
