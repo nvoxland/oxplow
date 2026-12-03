@@ -379,3 +379,16 @@ async fn a_star_stays_in_its_folder() {
     let deep = run(&runner, RunTarget::Spec(Arc::new(page("src/**/*.rs")))).await;
     assert_eq!(texts(&deep, "hits", 3), ["alpha", "beta", "gamma", "deep"]);
 }
+
+#[test]
+fn a_globs_prefix_is_the_text_before_its_first_wildcard() {
+    use super::schema::glob_prefix;
+    assert_eq!(glob_prefix("src/**/api/*.clj"), "src/");
+    assert_eq!(glob_prefix("src/ap*.rs"), "src/ap");
+    assert_eq!(glob_prefix("a.rs"), "a.rs");
+    assert_eq!(glob_prefix("**/x"), "");
+    assert_eq!(glob_prefix("src/{a,b}/x"), "src/");
+    assert_eq!(glob_prefix("src/[ab]/x"), "src/");
+    assert_eq!(glob_prefix("src/a?/x"), "src/a");
+    assert_eq!(glob_prefix("src/a\\*/x"), "src/a");
+}

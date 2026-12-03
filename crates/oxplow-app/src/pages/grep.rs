@@ -99,6 +99,7 @@ pub(crate) async fn grep_rows(
         .walk_text(
             &root,
             &Revision::Snapshot(snapshot),
+            super::schema::glob_prefix(glob),
             |p| keep.is_match(p),
             MAX_FILE_BYTES,
             |path, text| search.file(path, text),

@@ -216,11 +216,12 @@ impl Trees {
         &self,
         ws: &Path,
         rev: &Revision,
+        prefix: &str,
         keep: impl Fn(&str) -> bool,
         max_bytes: u64,
         mut visit: impl FnMut(&str, &str) -> bool,
     ) -> Result<Vec<String>, DomainError> {
-        let (cells, _) = self.cells(ws, rev).await?;
+        let (cells, _) = self.cells_under(ws, rev, prefix).await?;
         let mut skipped = Vec::new();
         for (path, cell) in cells.into_iter().filter(|(p, _)| keep(p)) {
             if cell.size.is_some_and(|s| s > max_bytes) {
@@ -503,11 +504,23 @@ impl Trees {
 
     /// `rev`'s filtered `path → Cell` tree and its identity space.
     async fn cells(&self, ws: &Path, rev: &Revision) -> Result<(Cells, Space), DomainError> {
+        self.cells_under(ws, rev, "").await
+    }
+
+    /// [`Self::cells`] for the paths starting with `prefix`: a snapshot
+    /// reads only the rows under it, the other revisions list the whole
+    /// tree and keep those.
+    async fn cells_under(
+        &self,
+        ws: &Path,
+        rev: &Revision,
+        prefix: &str,
+    ) -> Result<(Cells, Space), DomainError> {
         let filter = self.filter(ws);
-        let keep = |p: &str| !filter.ignore(Path::new(p), false);
+        let keep = |p: &str| !filter.ignore(Path::new(p), false) && p.starts_with(prefix);
         match rev {
             Revision::Snapshot(id) => {
-                let tree = self.snapshots.tree_at(*id).await?;
+                let tree = self.snapshots.tree_at_prefix(*id, prefix).await?;
                 Ok((snapshot_cells(tree, &filter), Space::Snapshot))
             }
             Revision::Vcs { kind, rev } => {
@@ -762,6 +775,7 @@ mod tests {
             .walk_text(
                 &ws,
                 &rev,
+                "",
                 |_| true,
                 50,
                 |p, _| {
@@ -778,6 +792,7 @@ mod tests {
             .walk_text(
                 &ws,
                 &rev,
+                "",
                 |_| true,
                 50,
                 |p, _| {
@@ -788,6 +803,23 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(first, ["a.rs"], "the walk stopped after the first file");
+        let mut under = Vec::new();
+        let skipped = trees
+            .walk_text(
+                &ws,
+                &rev,
+                "b",
+                |_| true,
+                50,
+                |p, _| {
+                    under.push(p.to_string());
+                    false
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(under, ["b.rs"], "only the paths under the prefix");
+        assert_eq!(skipped, ["big.rs"]);
     }
 
     /// P5.B2: a snapshot reads through `Trees` — its files, one

@@ -898,6 +898,15 @@ fn grep_glob_problem(glob: &str) -> Option<String> {
     grep_matcher(glob).err()
 }
 
+/// The literal text every path `glob` keeps starts with: what comes before
+/// its first wildcard, class, alternation or escape (`src/**/api/*.clj` →
+/// `src/`, `a.rs` → `a.rs`, `**/x` → ``). A tree read narrowed to it holds
+/// every path the glob can keep.
+pub(crate) fn glob_prefix(glob: &str) -> &str {
+    let end = glob.find(['*', '?', '[', '{', '\\']).unwrap_or(glob.len());
+    &glob[..end]
+}
+
 /// What a `grep` loader's `files` keeps: `*` stays in a folder, `**`
 /// crosses them.
 pub(crate) fn grep_matcher(glob: &str) -> Result<globset::GlobMatcher, String> {

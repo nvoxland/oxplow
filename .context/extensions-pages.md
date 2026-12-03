@@ -364,7 +364,7 @@ includes its `live:` and `anchors:`.
   reads the stream's latest snapshot, only the files the glob keeps, one at
   a time in path order (`Trees::walk_text`), and matches line by line
   (`oxplow_script::grep::Searcher`, which `grep_lines` and so `grep_tree`
-  run too). No file after the one holding the first hit past `max` is read,
+  run too). The tree listing is narrowed to the glob's literal prefix (`src/` of `src/**/*.rs`): a snapshot reads only the rows under it. No file after the one holding the first hit past `max` is read,
   and a file over 2 MiB (`MAX_FILE_BYTES`) is not searched: the result's `notes` name it (up to five files, then a count), the viz draws them above the rows, the page text puts them under the rows in parentheses, and `oxplow_run_page` returns them as `notes`. Rows: `path`, `line`, `text` (trimmed, cut at
   300 characters), then each capture whole, NULL when its group took no part;
   path then line order; past `max` the result is `truncated`. A capture

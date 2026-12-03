@@ -1208,13 +1208,33 @@ fn tree_files_at_conn(
     rows.collect()
 }
 
-/// [`SqliteSnapshotStore::tree_at`] on a connection (also used inside
-/// transactions that need the tree).
-pub(crate) fn tree_at_conn(
+/// [`TREE_AT`] for the paths starting with `prefix` (`?3 <= path < ?4`), in
+/// path order. The range is on `path` in the log and in HEAD's rows alike,
+/// so a prefix reads only those rows, not the stream's whole tree.
+fn tree_files_under_conn(
     conn: &rusqlite::Connection,
     snapshot_id: i64,
-) -> rusqlite::Result<SnapshotTree> {
-    Ok(tree_files_at_conn(conn, snapshot_id)?
+    prefix: &str,
+) -> rusqlite::Result<Vec<FileSnapshot>> {
+    let Some(stream_id) = stream_of_snapshot(conn, snapshot_id)? else {
+        return Ok(Vec::new());
+    };
+    // Every UTF-8 string that starts with `prefix` sorts below `prefix` and
+    // the largest scalar value.
+    let end = format!("{prefix}\u{10FFFF}");
+    let sql = TREE_AT
+        .replace("/*one f*/", "AND f.path >= ?3 AND f.path < ?4")
+        .replace("/*one h*/", "AND h.path >= ?3 AND h.path < ?4");
+    let mut stmt = conn.prepare_cached(&format!("{sql} ORDER BY path"))?;
+    let rows = stmt.query_map(
+        params![stream_id, snapshot_id, prefix, end],
+        row_to_snapshot,
+    )?;
+    rows.collect()
+}
+
+fn tree_of(files: Vec<FileSnapshot>) -> SnapshotTree {
+    files
         .into_iter()
         .map(|f| {
             (
@@ -1228,7 +1248,16 @@ pub(crate) fn tree_at_conn(
                 },
             )
         })
-        .collect())
+        .collect()
+}
+
+/// [`SqliteSnapshotStore::tree_at`] on a connection (also used inside
+/// transactions that need the tree).
+pub(crate) fn tree_at_conn(
+    conn: &rusqlite::Connection,
+    snapshot_id: i64,
+) -> rusqlite::Result<SnapshotTree> {
+    Ok(tree_of(tree_files_at_conn(conn, snapshot_id)?))
 }
 
 /// Insert `file_snapshot` rows, returning their ids in order. An `oxplow`
@@ -2189,6 +2218,20 @@ impl SqliteSnapshotStore {
             .await
     }
 
+    /// [`Self::tree_at`]'s entries for the paths starting with `prefix`: the
+    /// same entries, read from only the rows under it (`""` is the whole
+    /// tree).
+    pub async fn tree_at_prefix(
+        &self,
+        snapshot_id: i64,
+        prefix: &str,
+    ) -> Result<SnapshotTree, DomainError> {
+        let prefix = prefix.to_string();
+        self.db
+            .call(move |conn| Ok(tree_of(tree_files_under_conn(conn, snapshot_id, &prefix)?)))
+            .await
+    }
+
     /// Make two trees comparable: hash (lazily, once, persisted) every
     /// un-hashed git entry that sits opposite an entry with a different
     /// identity — the only case where the OID-vs-xxh3 split could call
@@ -3137,6 +3180,50 @@ mod tests {
             t2.get("c.txt").map(TreeEntry::identity).as_deref(),
             Some("hC")
         );
+    }
+
+    /// A prefix keeps only the paths that start with it: the same entries
+    /// the whole tree has there, a deleted one still dropped.
+    #[tokio::test]
+    async fn tree_at_prefix_is_the_whole_trees_paths_under_a_prefix() {
+        let db = Database::in_memory();
+        let store = SqliteSnapshotStore::new(db.clone());
+        seed_snapshots(
+            &db,
+            &[
+                (1, "src/a.rs", Some("hA"), false),
+                (1, "src/lib/b.rs", Some("hB"), false),
+                (1, "srcx/c.rs", Some("hC"), false),
+                (1, "docs/d.md", Some("hD"), false),
+                (2, "src/lib/b.rs", Some("hB2"), false),
+                (2, "src/a.rs", None, false),
+            ],
+        )
+        .await;
+        for (snap, prefix) in [
+            (1, "src/"),
+            (2, "src/"),
+            (2, "src/lib/"),
+            (1, ""),
+            (1, "zz"),
+        ] {
+            let whole = store.tree_at(snap).await.unwrap();
+            let want: Vec<_> = whole
+                .iter()
+                .filter(|(p, _)| p.starts_with(prefix))
+                .map(|(p, e)| (p.clone(), e.identity()))
+                .collect();
+            let got: Vec<_> = store
+                .tree_at_prefix(snap, prefix)
+                .await
+                .unwrap()
+                .iter()
+                .map(|(p, e)| (p.clone(), e.identity()))
+                .collect();
+            assert_eq!(got, want, "snapshot {snap}, prefix {prefix:?}");
+        }
+        let src = store.tree_at_prefix(1, "src/").await.unwrap();
+        assert_eq!(src.keys().collect::<Vec<_>>(), ["src/a.rs", "src/lib/b.rs"]);
     }
 
     #[tokio::test]
