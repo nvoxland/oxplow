@@ -9137,8 +9137,8 @@ commands:
     /// param of the viz.
     #[test]
     fn a_graph_needs_its_ends_and_its_select_names_a_param() {
-        let params = "params: [{ name: node }]\n";
-        let sql = "SELECT 'a' AS s, 'b' AS t, :node AS n";
+        let params = "params: [{ name: pick }]\n";
+        let sql = "SELECT 'a' AS s, 'b' AS t, :pick AS n";
         let (_d, ext) = load_x(
             &[
                 (
@@ -9146,7 +9146,7 @@ commands:
                     &viz_page(
                         params,
                         sql,
-                        "viz: graph\ngraph: { source: s, target: t, select: node }\n",
+                        "viz: graph\ngraph: { source: s, target: t, select: pick }\n",
                     ),
                 ),
                 (

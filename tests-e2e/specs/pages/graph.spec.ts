@@ -4,17 +4,17 @@ import { open, shown } from "../../support/ui.js";
 
 const spec = `title: Graph Numbat
 params:
-- { name: node, role: view }
+- { name: pick, role: view }
 loaders:
   edges:
     sql: |
       SELECT 'app' AS s, 'db' AS t UNION ALL SELECT 'app', 'domain'
       UNION ALL SELECT 'db', 'domain' UNION ALL SELECT 'cli', 'app'
   picked:
-    sql: SELECT 'Picked ' || :node AS fact WHERE :node IS NOT NULL
+    sql: SELECT 'Picked ' || :pick AS fact WHERE :pick IS NOT NULL
 view:
   stack:
-  - { id: map, title: Map, viz: graph, from: edges, graph: { source: s, target: t, select: node } }
+  - { id: map, title: Map, viz: graph, from: edges, graph: { source: s, target: t, select: pick } }
   - { id: picked, title: Picked, viz: table, from: picked, columns: [{ key: fact, label: Fact }] }
 `;
 
