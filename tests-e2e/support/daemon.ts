@@ -30,9 +30,12 @@ export const LOG_DIR = join(dirname(fileURLToPath(import.meta.url)), "..", ".out
 /** The project's `.oxplow/project.yaml`: its threads run the fake terminal
  *  harness (the test extension's `scripted` provider, enabled here), so no
  *  spec ever starts a real agent CLI. The suite's extensions are on; the
- *  fixtures deploy them once the daemon has started (boot deploys nothing). */
+ *  fixtures deploy them once the daemon has started (boot deploys nothing).
+ *  The language packs whose `enabled_when: { files }` the suite's own
+ *  extensions match (`.sh`, `.star`, `.ts`) are switched here, so they don't
+ *  turn themselves on and each tell Alerts: a spec counts only its own. */
 function projectYaml(): string {
-  return `oxplow.agents.claude.enabled: false\noxplow.agents.codex.enabled: false\noxplow.agents.opencode.enabled: false\noxplow.extensions.e2e.enabled: true\noxplow.extensions.github.enabled: true\noxplow.extensionInstances:\n  e2e/scripted: { enabled: true, config: { team: core } }\n`;
+  return `oxplow.agents.claude.enabled: false\noxplow.agents.codex.enabled: false\noxplow.agents.opencode.enabled: false\noxplow.extensions.e2e.enabled: true\noxplow.extensions.github.enabled: true\noxplow.extensions.oxplow-bash.enabled: true\noxplow.extensions.oxplow-starlark.enabled: true\noxplow.extensions.oxplow-typescript.enabled: true\noxplow.extensionInstances:\n  e2e/scripted: { enabled: true, config: { team: core } }\n`;
 }
 
 /** Put the suite's test extension's source (`tests-e2e/fixtures/extension`)
