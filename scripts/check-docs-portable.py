@@ -28,6 +28,9 @@ NEEDLES = [
     ".context",
 ]
 URL = re.compile(r"https?://[^\s)>\]]+")
+# A project's own extensions sit under `.oxplow/extensions/` (the user's
+# `oxplow-custom` among them): those are not the checkout's.
+PROJECT_EXTENSIONS = re.compile(r"\.oxplow/extensions/")
 ROOTS = ["docs", "README.md"]
 EXTS = {".md", ".json", ".yaml", ".yml"}
 
@@ -47,7 +50,7 @@ def main() -> int:
     hits: list[str] = []
     for path in files():
         for n, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
-            prose = URL.sub("", line)
+            prose = PROJECT_EXTENSIONS.sub("", URL.sub("", line))
             for needle in NEEDLES:
                 if needle in prose:
                     hits.append(f"  {path}:{n}: `{needle}`")
