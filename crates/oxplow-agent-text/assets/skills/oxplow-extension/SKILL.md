@@ -28,17 +28,17 @@ read columns, never guess) → **write a fixture for the behavior first**
 (`fixtures/<example>.yaml`: `given` the data, `when` it runs, `expect`
 what it shows or does — a component's with `ui:` steps) → write the page
 (or command, effect, component) → `oxplow_validate_extension` after every
-edit → `$OXPLOW_BIN extension test <name>` until it passes (seconds; it
-runs on a throwaway oxplow with only the data your fixtures make, never
-the project's) → `oxplow.extension.deploy { name }` from the main stream
-(it replaces what runs, live; never ask for a restart) → tell the user
+edit → `$OXPLOW_BIN extension test <name>` until it passes (seconds, on a
+throwaway oxplow with only your fixtures' data) → `oxplow.extension.deploy { name }` from the main stream
+(live; never ask for a restart) → tell the user
 the title and how to open it (Cmd+P). `oxplow_run_page { draft: true }`
 shows a draft over real data: a look, not a test.
 
 **Open the reference for the task** (a file here, or `oxplow_get_skill
 { name: oxplow-extension, reference: <name> }`):
 
-- `references/page-format.md`: manifest, metadata, params, answers. Start here.
+- `references/cheat-sheet.md`: the common syntax on one page. Start here.
+- `references/page-format.md`: manifest, metadata, params, answers.
 - `references/loaders.md`: `loaders:`: sql, command, page, rows.
 - `references/view-nodes.md`: `view:`: layout, viz, columns, actions, embed.
 - `references/explainers.md`: pages that explain code from data.

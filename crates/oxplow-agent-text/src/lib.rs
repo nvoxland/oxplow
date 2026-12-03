@@ -88,6 +88,7 @@ const OXPLOW_SKILLS: &[SkillFiles] = &[
     skill!(
         "oxplow-extension",
         [
+            "cheat-sheet",
             "development-cycle",
             "scaffolding",
             "semantic-layer",
