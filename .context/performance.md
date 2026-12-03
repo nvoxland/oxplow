@@ -1943,8 +1943,12 @@ rows (3 streams), replicated in memory (scripts kept locally):
   rows); as `SELECT DISTINCT … FROM (… UNION ALL …)` 0.2–0.8 s, the same rows
   (an `EXCEPT` both ways over 40 delta, 1 full and 20 asserted captures: 52 956
   rows each, 35.7 s against 0.5 s). Each arm alone was already fast. A `full`
-  capture's reconstructed tree is the rest of the cost, about 2 s per capture
-  (53k paths) in either shape; caching a tree per snapshot, or telling the
-  fold "everything scanned" instead of listing paths, is the next step and is
-  not done. `measure_scanned_paths_on_a_copy` (ignored; `OXPLOW_PROFILE_DB`)
+  capture's reconstructed tree was the rest of the cost, 2–3 s per capture
+  (53k paths). The read wants paths only, and each path's latest row only
+  chose a `storage` it never used, so the full arm lists the distinct paths
+  of the rows that counted at the snapshot (plus HEAD's) with no window over
+  them: 1 capture 3.5 s → 0.57 s, 5 captures 4.2 s → 0.65 s, 25 captures
+  28 s → 2.6 s, the same rows (the measure test asserts it against
+  `anchored_tree_sql`). Caching a tree per snapshot would save little: 761
+  full captures sit on 597 snapshots. `measure_scanned_paths_on_a_copy` (ignored; `OXPLOW_PROFILE_DB`)
   repeats the numbers on a copy.

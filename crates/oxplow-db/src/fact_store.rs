@@ -1798,7 +1798,7 @@ fn anchored_tree_sql(anchors: &str, keys: &[&str]) -> String {
 /// compound select merges its arms in order, so the planner walked a stream's
 /// whole `file_snapshot` by path per capture to deliver the first arm sorted
 /// (500 delta captures on a 238k-row table: 284 s, now 0.2–0.8 s, the same
-/// rows). A full capture's reconstructed tree costs about 2 s either way.
+/// rows). A full capture's arm lists tree paths without a window.
 fn scanned_paths_sql(n: usize) -> String {
     let placeholders = vec!["?"; n].join(", ");
     // Mirrors `latest_tree_facts`' three scan kinds: delta = the
@@ -1809,7 +1809,24 @@ fn scanned_paths_sql(n: usize) -> String {
                        WHERE snapshot_id IS NOT NULL AND status = 'done' AND scan_kind = 'full'
                          AND id IN ({placeholders}))"
     );
-    let tree = anchored_tree_sql(&full, &["capture_id"]);
+    // The paths of the tree `anchored_tree_sql` rebuilds, without its
+    // window: each path's latest row picks a `storage`, which this read
+    // doesn't use, so every path with a row that counted at the anchor
+    // (and HEAD's, a worktree's) is the same set.
+    let tree = format!(
+        "SELECT a.capture_id AS capture_id, fs.path AS path
+                       FROM {full} a
+                       JOIN file_snapshot fs
+                         ON fs.stream_id = a.stream_id
+                        AND fs.snapshot_id IS NOT NULL
+                        AND fs.snapshot_id <= a.snapshot_id
+                      WHERE fs.yielded_after IS NULL OR fs.yielded_after >= a.snapshot_id
+                     UNION ALL
+                     SELECT a.capture_id, h.path
+                       FROM {full} a
+                       JOIN head_file_log h
+                         ON h.stream_id = a.stream_id AND h.after_snapshot < a.snapshot_id"
+    );
     format!(
         "SELECT DISTINCT id, path FROM (
                      SELECT c.id, fs.path
@@ -4164,11 +4181,35 @@ mod tests {
             let ids = ids_of(kind, n).await;
             let t = std::time::Instant::now();
             let rows = store.scanned_paths_for_captures(ids.clone()).await.unwrap();
+            let took = t.elapsed();
+            if kind == "full" {
+                // The windowed tree's paths, minus the exclusions: the set
+                // the windowless arm must equal.
+                let list = ids.iter().map(i64::to_string).collect::<Vec<_>>().join(",");
+                let full = format!(
+                    "(SELECT id AS capture_id, stream_id, snapshot_id FROM metric_capture WHERE id IN ({list}))"
+                );
+                let sql = format!(
+                    "SELECT t.capture_id, t.path FROM ({}) t WHERE NOT EXISTS (SELECT 1 FROM metric_capture_exclusion x WHERE x.capture_id = t.capture_id AND x.path = t.path)",
+                    anchored_tree_sql(&full, &["capture_id"])
+                );
+                let old: std::collections::BTreeSet<(i64, String)> = store
+                    .db
+                    .call(move |c| {
+                        let mut s = c.prepare(&sql)?;
+                        let r = s.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+                        r.collect::<rusqlite::Result<_>>()
+                    })
+                    .await
+                    .unwrap();
+                let new: std::collections::BTreeSet<(i64, String)> = rows.iter().cloned().collect();
+                assert_eq!(old, new, "the windowless tree lists the same paths");
+            }
             println!(
                 "MEASURE {kind} x{}: {} rows in {:?}",
                 ids.len(),
                 rows.len(),
-                t.elapsed()
+                took
             );
         }
     }
