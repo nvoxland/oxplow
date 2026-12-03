@@ -233,6 +233,7 @@ pub(super) async fn query_example(
         &supplied,
         &ctx,
         &oxplow_domain::Actor::Human,
+        id.split_once('/').map(|(ext, _)| ext),
     )
     .await
     {

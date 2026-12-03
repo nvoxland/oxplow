@@ -35,9 +35,7 @@ pub(crate) async fn grep_rows(
         coverage: Vec::new(),
     };
     out.reads.datasets = vec![GREP_READS.to_string()];
-    let keep = globset::Glob::new(glob)
-        .map_err(|e| format!("`{glob}` isn't a glob: {e}"))?
-        .compile_matcher();
+    let keep = super::schema::grep_matcher(glob)?;
     let re = regex::Regex::new(pattern).map_err(|e| e.to_string())?;
     let (root, stream_id) = match stream {
         Some(s) => (

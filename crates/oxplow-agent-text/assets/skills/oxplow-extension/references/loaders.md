@@ -169,7 +169,8 @@ view:
   it at deploy); without it the extension doesn't load. An inline page
   (`oxplow_show_page { spec }`, an `oxplow-page` block) needs nothing.
 - **Another extension can't read its rows**: a `{ page, loader }`,
-  `options_from` or form `choices` naming it (or a loader that reads it) is
+  `options_from` or form `choices` naming it, or any loader whose rows came
+  from it (on its page or through another of its extension's pages), is
   refused. Embedding the page is fine.
 - One line at a time: a fact that spans lines (a union's members, a
   function's docstring) is a later `sql` loader that joins the hits to

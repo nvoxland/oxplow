@@ -256,7 +256,15 @@ async fn accepts_content(
     } else {
         None
     };
-    let asked = runner.run_loader_chain(page, loader, supplied(page, uri), ctx, viewer, content);
+    let asked = runner.run_loader_chain(
+        page,
+        loader,
+        supplied(page, uri),
+        ctx,
+        viewer,
+        content,
+        page.reader(),
+    );
     matches!(
         tokio::time::timeout(timeout, asked).await,
         Ok(Ok(result)) if !result.rows.is_empty()

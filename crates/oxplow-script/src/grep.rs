@@ -46,13 +46,17 @@ pub fn grep_lines<'a>(
     let mut found = Hits::default();
     for (path, text) in files {
         for (i, line) in text.lines().enumerate() {
-            let Some(caps) = re.captures(line) else {
+            // Most lines don't match: test before paying for the groups.
+            if !re.is_match(line) {
                 continue;
-            };
+            }
             if found.hits.len() == max {
                 found.truncated = true;
                 return found;
             }
+            let Some(caps) = re.captures(line) else {
+                continue;
+            };
             found.hits.push(Hit {
                 path: path.to_string(),
                 line: i + 1,

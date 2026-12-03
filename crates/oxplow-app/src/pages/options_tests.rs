@@ -69,6 +69,7 @@ async fn a_params_options_come_from_its_own_loader() {
         &values(&[]),
         &ViewContext::default(),
         &Actor::Human,
+        Some("acme"),
     )
     .await
     .unwrap();
@@ -102,6 +103,7 @@ async fn a_source_without_value_and_label_is_refused() {
         &values(&[]),
         &ViewContext::default(),
         &Actor::Human,
+        Some("acme"),
     )
     .await
     .unwrap_err()

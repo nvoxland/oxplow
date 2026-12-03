@@ -379,14 +379,18 @@ includes its `live:` and `anchors:`.
   (`PageRunner::file_grant`; a draft's is its source's `permissions:`). An
   inline or temp page (`Page::reads_as_viewer`) greps as its viewer, with no
   grant: it only shows, and the viewer can read the repo. A loader that read
-  files (`LoaderDecl.reads_files`: a `grep`, or one reading such a loader of
-  its page; `LoaderRun.reads_files` carries it across `page` loaders as it
-  runs) can't be read by another extension: a `{ page, loader }` loader, an
-  `options_from`, a form's `choices` or a field's `from` naming one is
-  refused at load (`check_cross_refs`, `page.invalid_ref`) and as it runs
-  (`Page::file_rows_refusal`). Embedding the whole page stays allowed: the
-  viewer sees the owner's page, and the other extension's code never gets
-  the rows. An inline page may read one.
+  files (a `grep`, a `page` loader taking such a loader, or one reading
+  either on its page) can't be read by another extension: a `{ page, loader
+  }` loader, an `options_from`, a form's `choices` or a field's `from`
+  naming one is refused at load (`check_cross_refs` follows the chain across
+  pages to a fixed point, `page.invalid_ref`) and as it runs
+  (`LoaderRun.reads_files`, checked in the `page` loader and in
+  `run_loader_chain` against its `reader`, the reading page's
+  `Page::reader`; `Page::file_rows_refusal`). A `page` loader's memo key
+  holds its reader, so two extensions reading one loader in a run don't
+  share the answer. Embedding the whole page stays allowed: the viewer sees
+  the owner's page, and the other extension's code never gets the rows. An
+  inline page may read one.
 - `content` (never declared): a resource page's first loader, the record its
   `uri` names; read as `FROM content` / `{ from: content.<col> }`. The name
   is reserved: no loader or param is called `content`, and a standalone page
