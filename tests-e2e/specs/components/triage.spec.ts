@@ -54,9 +54,11 @@ async function install(daemon: Daemon) {
   await installExample(daemon, "triage");
 }
 
+/** The TODOs sorted in the spec's own `src/`: the example's own files, in
+ *  the project's `.oxplow/extensions/`, are tracked and have TODOs too. */
 async function facts(daemon: Daemon): Promise<unknown[][]> {
   const out = await ipc<{ rows: unknown[][] }>(daemon, "query_sql", {
-    sql: "SELECT path, line, kind FROM (SELECT path, line, rule AS kind FROM metric_findings('triage.todos')) ORDER BY path, line",
+    sql: "SELECT path, line, kind FROM (SELECT path, line, rule AS kind FROM metric_findings('triage.todos')) WHERE path LIKE 'src/%' ORDER BY path, line",
   });
   return out.rows;
 }
