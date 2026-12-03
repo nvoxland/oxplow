@@ -1,0 +1,20 @@
+# The Search page lists every hit of a search, best first, whatever its
+# kind, 20 a page: each hit's title, what it is and where it matched. The
+# pager counts them all, and page 2 is the next 20.
+when: { page: oxplow/search, params: { q: oxplow.agent.draft } }
+expect:
+  loaders:
+    hits:
+      rows:
+        contains:
+          - { title: oxplow.agent.draft, kind: Command, icon: zap, uri: "oxplow:oxplow/command?command=oxplow.agent.draft" }
+steps:
+  - params: { q: oxplow }
+    expect:
+      loaders:
+        hits: { rows: 20 }
+        count: { rows: [{ n: $any }] }
+  - params: { q: oxplow, page: 2 }
+    expect:
+      loaders:
+        hits: { rows: 20 }

@@ -1630,23 +1630,38 @@ The launcher does everything in one box:
   - **Persistence:** the open section is an app preference
     (`quickOpen.openSection`, `"Recent"` until the person picks another,
     null when they closed it).
-- **Typing** → one ranked list from the backend (`searchSite` with the
-  current stream; `ipc-and-stores.md` "Search index"): pages and their
-  switch sections, commands, this stream's files (by name, and by contents
-  when the content policy keeps them), tasks with their comments,
-  knowledge pages, threads, agent sessions, turns, requests, commits and
-  every extension's searchable kind, ranked on one scale by name, then
-  title, then body. Commands are the bus's offers (`commandOffers`,
-  passed in as `offers`) that can run now (`searchableCommands`); the same
-  offers feed the menu bar (`menuBar.ts`). A command hit whose offer
-  can't run here is left out. Each row leads with its kind's icon
-  (`pageKindIconComponent`) and ends in no kind word: a content hit's
-  kind name (`pageKindLabel`) is its icon's hover text; a hit is a ref, opened
-  through the ref opener (`openSearchHit` → `openRef` →
-  `tabs/refOpener.ts`), which may select a thread or switch stream. How
-  hits become rows is a pure helper — `buildQuickOpenResults` in
-  `components/quickOpenResults.ts` — so it's unit-tested without
-  mounting React.
+- **Typing** → fixed groups, in this order (`SearchGroup`,
+  `buildQuickOpenResults` in `components/quickOpenResults.ts`, a pure
+  helper unit-tested without React), each under a small header:
+  **Pages** (up to 5; a hit is the directory's page, its badge and ref),
+  **Actions** (up to 5 commands that can run now: the bus's offers,
+  `commandOffers` passed in as `offers`, through `searchableCommands`; the
+  same offers feed the menu bar, `menuBar.ts`), **Files** (up to 5 of this
+  stream's files whose *name* matched, `tier < 5`) and **Search** (up to 8
+  of every other kind — tasks with their comments, knowledge pages,
+  threads, agent sessions, turns, requests, commits, files by their
+  contents, every extension's searchable kind — without the files Files
+  shows), then a **More results…** row. Each group is its own
+  `searchSite` call (`resources` for the first three, `exclude_resources:
+  [oxplow/page, oxplow/command]` for Search; `GROUP_FETCH` asks for more
+  than a group shows), so one kind never crowds the others out of the
+  index's candidates; inside a group the backend's ranking holds
+  (`ipc-and-stores.md` "Search index"). An empty group shows no header.
+  The cursor starts on the **best-tier** row (`firstPick`: an exact file
+  name beats a page that only holds the word), so Enter takes the best
+  match whichever group holds it. Each row leads with its kind's icon
+  (`pageKindIconComponent`); a content hit's kind name (`pageKindLabel`)
+  is its icon's hover text; a hit is a ref, opened through the ref opener
+  (`openSearchHit` → `openRef` → `tabs/refOpener.ts`), which may select a
+  thread or switch stream.
+- **More results…**, or **Cmd/Ctrl+Enter** in the box at any time, opens
+  foundation's **Search** page (`pages/search.yaml`, `page=search&q=…`):
+  every hit of every kind in the one ranking, 20 a page, each its icon,
+  title, kind and where it matched (`format: snippet`), with a `pager`
+  under them. `q` is a `resource` param, so a new search is a new entry.
+  It reads up to 1500 hits once (`oxplow.search.find`, `refresh: manual`)
+  and slices them in SQL; the total is capped by the index's candidates. A
+  command hit there opens the command's page; it doesn't run it.
 
 Because the launcher lists every page (including Code Quality, Hook
 Events, Local History), no page needs a bespoke `CommandId` to be

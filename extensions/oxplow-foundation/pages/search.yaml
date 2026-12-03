@@ -1,0 +1,62 @@
+title: Search
+description: "Every result of a search, best first, 20 a page: pages, commands, files, tasks, knowledge and every other kind on one scale, as the launcher's More results (Cmd+Enter) opens it."
+icon: list-tree
+params:
+- name: q
+  type: search
+  label: Search for
+- name: page
+  type: page
+  size: 20
+- name: stream_id
+answers:
+- {"question":"Every search result for a word, a page at a time?","params":{"q":"commit"}}
+loaders:
+  # The search's stream, as the search names it (`str3`): its files are
+  # the ones found.
+  stream:
+    sql: SELECT uri_param(uri, 'id') AS stream FROM v_stream WHERE id = :stream_id
+  # Every hit the search ranks (at most its candidates, about 1500), best
+  # first; the page slices them. The index changes on no dataset a page
+  # reads, so it runs when the page does.
+  results:
+    command: oxplow.search.find
+    args: { query: { param: q }, stream_id: { from: stream.stream }, limit: 1500 }
+    refresh: manual
+  hits:
+    sql: |
+      SELECT h.title, coalesce(r.label, h.resource) AS kind, h.snippet,
+             coalesce(r.icon, 'file-text') AS icon, h.uri
+      FROM results h LEFT JOIN v_resource r ON r.resource = h.resource
+      ORDER BY h.rowid
+      LIMIT :page_limit OFFSET :page_offset
+  count:
+    sql: SELECT count(*) AS n FROM results
+  hint:
+    rows:
+    - { text: "Search from the Search box (Cmd+P): its **More results** (Cmd+Enter) opens every result here." }
+view:
+  stack:
+  - id: hits
+    title: Results
+    when: { not_empty: [q] }
+    from: hits
+    viz: list
+    columns:
+    - { key: title, label: Result, icon: icon, link: { kind: page, from: uri } }
+    - { key: kind, label: What }
+    - { key: snippet, label: Where it matched, format: snippet }
+    empty: Nothing matches.
+  - id: pages
+    title: Pages
+    hide_title: true
+    when: { not_empty: [q] }
+    from: count
+    viz: pager
+    pager: { param: page, total: n }
+  - id: nothing
+    title: Search
+    hide_title: true
+    when: { empty: [q] }
+    from: hint
+    viz: markdown

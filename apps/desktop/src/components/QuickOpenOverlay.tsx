@@ -6,7 +6,7 @@ import type { CSSProperties } from "react";
 import { useResources } from "../resources.js";
 import { formatShortcut } from "../keybindings.js";
 import { useListNav } from "../kit/index.js";
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useExtensions } from "../extensionsStore.js";
 import {
   listRecentPageVisits,
@@ -21,14 +21,18 @@ import {
   buildQuickOpenResults,
   buildRecentEntries,
   searchableCommands,
+  firstPick,
+  GROUP_FETCH,
+  type GroupHits,
+  type SearchGroup,
   nextSectionIndex,
-  snippetParts,
   type LauncherNavRow,
   type LauncherPageEntry,
   type LauncherSection,
   type QuickOpenResult,
 } from "./quickOpenResults.js";
 import { kindForTabId, PageKindIcon, pageKindLabel } from "../pageKinds.js";
+import { snippetParts } from "../viz/vizModel.js";
 import type { TabRef } from "../tabs/tabState.js";
 import { RAIL_HISTORY_EXCLUDE_KINDS } from "./RailHud/history.js";
 import { launcherDirectory, useLauncherCounts } from "./extensionLauncher.js";
@@ -60,8 +64,8 @@ type Result = QuickOpenResult;
  *  results (while searching). */
 type Row = LauncherNavRow;
 
-// How many ranked results one search shows.
-const SEARCH_LIMIT = 100;
+// Nothing found yet.
+const NO_HITS: GroupHits = { pages: [], commands: [], files: [], other: [] };
 // How long typing pauses before the search runs.
 const SEARCH_DEBOUNCE_MS = 60;
 
@@ -75,7 +79,7 @@ const rowA11y = ({ onMouseEnter: _hover, ...rest }: ReturnType<ReturnType<typeof
 
 export function QuickOpenOverlay({ open, initialQuery, stream, threadId, selectedFilePath, offers, onClose, onOpenFile, onOpenPage, onOpenSearchHit }: Props) {
   const [query, setQuery] = useState("");
-  const [siteHits, setSiteHits] = useState<SearchHit[]>([]);
+  const [groupHits, setGroupHits] = useState<GroupHits>(NO_HITS);
   // A hit of an extension's ref kind is drawn with that kind's icon and
   // label: redraw when the kinds change.
   useResources();
@@ -143,31 +147,37 @@ export function QuickOpenOverlay({ open, initialQuery, stream, threadId, selecte
     if (open && stream) inputRef.current?.focus();
   }, [open, stream?.id]);
 
-  // The one search: the backend ranks pages, commands, this stream's
-  // files, tasks, knowledge and every other searchable kind on one scale
-  // (`search_rank`), by name and by contents; the launcher keeps its
-  // order. Files are this stream's (`stream.id`); tasks and knowledge
-  // belong to the project.
+  // The search, a search per group: the backend ranks each on one scale
+  // (`search_rank`), by name and by contents, and the launcher keeps its
+  // order inside the group. Apart, so a group is never crowded out of the
+  // others' candidates (a short query's files would take every place).
+  // Files are this stream's (`stream.id`); everything else belongs to the
+  // project.
   useEffect(() => {
     if (!open || !stream) return;
     const q = query.trim();
     if (!q) {
-      setSiteHits([]);
+      setGroupHits(NO_HITS);
       setError(null);
       return;
     }
     let cancelled = false;
     const timer = setTimeout(() => {
-      searchSite(q, stream.id, { limit: SEARCH_LIMIT })
-        .then((rows) => {
+      Promise.all([
+        searchSite(q, stream.id, { resources: ["oxplow/page"], limit: GROUP_FETCH.Pages }),
+        searchSite(q, stream.id, { resources: ["oxplow/command"], limit: GROUP_FETCH.Actions }),
+        searchSite(q, stream.id, { resources: ["oxplow/file"], limit: GROUP_FETCH.Files }),
+        searchSite(q, stream.id, { exclude: ["oxplow/page", "oxplow/command"], limit: GROUP_FETCH.Search }),
+      ])
+        .then(([pages, commands, files, other]) => {
           if (cancelled) return;
-          setSiteHits(rows);
+          setGroupHits({ pages, commands, files, other });
           setAnswered(q);
           setError(null);
         })
         .catch((e) => {
           if (cancelled) return;
-          setSiteHits([]);
+          setGroupHits(NO_HITS);
           setError(String(e));
         });
     }, SEARCH_DEBOUNCE_MS);
@@ -220,11 +230,11 @@ export function QuickOpenOverlay({ open, initialQuery, stream, threadId, selecte
   const commands = useMemo(() => searchableCommands(offers), [offers]);
 
   // Empty input = launcher mode (pages only, grouped by category in the
-  // render below). With a query: the backend's ranked hits, in its order,
-  // each drawn as its kind's row (a pure helper, unit-testable).
+  // render below). With a query: the groups in their fixed order, each
+  // in the backend's order, then More results (a pure helper).
   const results: Result[] = useMemo(
-    () => buildQuickOpenResults({ query, pages: exts === null ? null : pages, commands, siteHits }),
-    [exts, pages, commands, siteHits, query],
+    () => buildQuickOpenResults({ query, pages: exts === null ? null : pages, commands, hits: groupHits }),
+    [exts, pages, commands, groupHits, query],
   );
   const launcherMode = query.trim() === "";
 
@@ -257,9 +267,15 @@ export function QuickOpenOverlay({ open, initialQuery, stream, threadId, selecte
   useEffect(() => {
     if (!pickWhenAnswered || stale) return;
     setPickWhenAnswered(false);
-    const row = rows[0];
+    const row = rows[firstPick(rows)];
     if (row) confirm(row);
   }, [pickWhenAnswered, stale, rows]);
+  // A search's answer puts the cursor on its best match, whichever group
+  // holds it, so Enter takes an exact file name over a page that only
+  // holds the word.
+  useEffect(() => {
+    if (!launcherMode && !stale) setSelectedIndex(firstPick(rows));
+  }, [answered]);
   // A fresh query each time it opens starts at the first row.
   useEffect(() => {
     if (open) setSelectedIndex(0);
@@ -278,9 +294,20 @@ export function QuickOpenOverlay({ open, initialQuery, stream, threadId, selecte
     return null;
   }
 
+  // The Search page: every result for the query, a page at a time.
+  function openSearchPage(q: string) {
+    if (!q) return;
+    onOpenPage({ id: pageUri("search", { q }) });
+    onClose();
+  }
+
   function confirm(result: Row) {
     if (result.kind === "category") {
       toggleSection(result.category);
+      return;
+    }
+    if (result.kind === "more") {
+      openSearchPage(result.query);
       return;
     }
     if (result.kind === "page") onOpenPage(result.entry.ref);
@@ -331,12 +358,17 @@ export function QuickOpenOverlay({ open, initialQuery, stream, threadId, selecte
           }}
           {...nav.inputProps}
           onKeyDown={(event) => {
-            if (event.key === "Enter" && stale) {
+            if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
+              // Every result, on the Search page; plain Enter takes a row.
+              event.preventDefault();
+              openSearchPage(query.trim());
+            } else if (event.key === "Enter" && stale) {
               event.preventDefault();
               setPickWhenAnswered(true);
             } else if (event.key === "Tab") {
               // Section jump: launcher mode hops header-to-header, search
-              // mode hops between result groups (page→command→file→hit).
+              // mode hops between result groups (Pages → Actions → Files →
+              // Search).
               event.preventDefault();
               setSelectedIndex(nextSectionIndex(rows, selectedIndex, event.shiftKey ? -1 : 1));
             } else if (event.key === "Home") {
@@ -361,7 +393,43 @@ export function QuickOpenOverlay({ open, initialQuery, stream, threadId, selecte
             <div style={emptyStyle}>No matches.</div>
           ) : (
             rows.map((result, index) => {
+              const header = groupHeader(rows, index);
+              const row = drawRow(result, index);
+              return header ? (
+                <Fragment key={`group:${header}`}>
+                  <div data-testid={`launcher-group-${header}`} role="presentation" style={groupHeaderStyle}>
+                    {header}
+                  </div>
+                  {row}
+                </Fragment>
+              ) : (
+                row
+              );
+            })
+          )}
+        </div>
+      </div>
+    </div>
+  );
+
+  function drawRow(result: Row, index: number) {
               const active = index === selectedIndex;
+              if (result.kind === "more") {
+                return (
+                  <button type="button"
+                    key="more"
+                    data-testid="launcher-more"
+                    data-row-index={index}
+                    {...rowA11y(nav.optionProps(index))}
+                    onClick={() => confirm(result)}
+                    style={{ ...resultStyle, background: active ? "var(--accent-soft-bg)" : "transparent", color: "var(--accent)" }}
+                  >
+                    <span style={{ width: 18 }} />
+                    <span style={{ flex: 1 }}>More results…</span>
+                    <span style={{ color: "var(--muted)", fontSize: "var(--text-xs)", fontFamily: "ui-monospace, monospace" }}>{formatShortcut("Ctrl/Cmd+Enter")}</span>
+                  </button>
+                );
+              }
               if (result.kind === "category") {
                 // Collapsible "start menu" section header. Collapsed by
                 // default so the empty launcher is a short list of
@@ -506,12 +574,16 @@ export function QuickOpenOverlay({ open, initialQuery, stream, threadId, selecte
                   ) : null}
                 </button>
               );
-            })
-          )}
-        </div>
-      </div>
-    </div>
-  );
+  }
+}
+
+/** The group a search row starts, when it is the first of its group (no
+ *  header in the empty launcher, whose sections are rows of their own). */
+function groupHeader(rows: readonly Row[], index: number): SearchGroup | null {
+  const row = rows[index];
+  if (!row || row.kind === "more" || !("group" in row) || !row.group) return null;
+  const before = index > 0 ? rows[index - 1] : undefined;
+  return before && "group" in before && before.group === row.group ? null : row.group;
 }
 
 // Transparent full-screen layer: it captures the outside-click that
@@ -531,6 +603,15 @@ const centeredFallbackCoords: CSSProperties = {
   top: "10vh",
   transform: "translateX(-50%)",
   width: "min(720px, calc(100vw - 32px))",
+};
+
+const groupHeaderStyle: CSSProperties = {
+  padding: "8px 10px 2px",
+  color: "var(--text-muted)",
+  fontSize: "var(--text-xs)",
+  fontWeight: 600,
+  textTransform: "uppercase",
+  letterSpacing: "0.04em",
 };
 
 const panelStyle: CSSProperties = {

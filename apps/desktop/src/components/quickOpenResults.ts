@@ -23,13 +23,43 @@ export interface CommandEntry {
   enabled?: boolean;
 }
 
+/// The groups a search shows, in this order: the pages that match, the
+/// actions (commands) that can run now, the files whose name matches,
+/// then the first few of every other kind (and files by their contents).
+export type SearchGroup = "Pages" | "Actions" | "Files" | "Search";
+
+/// How many rows each group shows.
+export const GROUP_LIMITS: Record<SearchGroup, number> = { Pages: 5, Actions: 5, Files: 5, Search: 8 };
+
+/// How many hits each group's search asks for: more than it shows, as
+/// some are left out here (a command that can't run now, most are; a
+/// file Files already shows, or one found only by its contents).
+export const GROUP_FETCH: Record<SearchGroup, number> = { Pages: 10, Actions: 100, Files: 10, Search: 14 };
+
+/// The tier of a match in the body alone (`search_rank::BODY`): a file
+/// that matched only there is not a Files row.
+const BODY_TIER = 5;
+
+/// What each group's search found, best first.
+export interface GroupHits {
+  pages: SearchHit[];
+  commands: SearchHit[];
+  files: SearchHit[];
+  other: SearchHit[];
+}
+
+/// A row while searching carries its group and its hit's tier.
+type InGroup = { group: SearchGroup; tier: number };
+
 export type QuickOpenResult =
-  | { kind: "page"; entry: PageDirectoryEntry }
-  | { kind: "command"; entry: CommandEntry }
+  | ({ kind: "page"; entry: PageDirectoryEntry } & Partial<InGroup>)
+  | ({ kind: "command"; entry: CommandEntry } & InGroup)
   /** A file of the current stream, by its path (and where its contents
    *  matched, when they did). */
-  | { kind: "file"; path: string; snippet: string }
-  | { kind: "hit"; hit: SearchHit };
+  | ({ kind: "file"; path: string; snippet: string } & InGroup)
+  | ({ kind: "hit"; hit: SearchHit } & InGroup)
+  /** Opens the Search page: every result for the query, a page at a time. */
+  | { kind: "more"; query: string; group: "Search" };
 
 /// The commands search offers: those that can run now — one that can't
 /// (nothing for it to act on) is left out rather than advertised. Every
@@ -41,19 +71,20 @@ export function searchableCommands(entries: CommandEntry[]): CommandEntry[] {
 
 /// Build the ordered launcher result list — what the one search shows.
 /// Empty query = launcher mode (pages only, in their fixed
-/// category-grouped order). With a query, the backend's search ranked
-/// everything — pages, commands, files of this stream, tasks, knowledge,
-/// … — on one scale (`search_rank`): its order is kept, each hit drawn
-/// as its kind's row. A page hit is the directory's page (its badge, its
-/// ref); a command hit runs the offer it names, and is left out when
-/// nothing here offers it or it can't run now (`searchableCommands`).
+/// category-grouped order). With a query, the groups in their fixed order
+/// (`SearchGroup`), each the first few of its own search's hits in the
+/// backend's order (`search_rank`), then a "More results" row: Pages (a
+/// hit is the directory's page, its badge and ref), Actions (a command
+/// hit runs the offer it names, left out when nothing here offers it or it
+/// can't run now), Files (by name: a file found only by its contents is
+/// Search's), Search (every other kind, without the files Files shows).
 export function buildQuickOpenResults(input: {
   query: string;
   /** The page directory; null while the extensions load — then nothing
    *  shows, so a quick Enter can't take a hit over the page it names. */
   pages: PageDirectoryEntry[] | null;
   commands: CommandEntry[];
-  siteHits: SearchHit[];
+  hits: GroupHits;
 }): QuickOpenResult[] {
   if (input.pages === null) return [];
   if (!input.query.trim()) {
@@ -61,24 +92,53 @@ export function buildQuickOpenResults(input: {
   }
   const pages = new Map(input.pages.map((entry) => [entry.ref.id, entry]));
   const commands = new Map(searchableCommands(input.commands).map((entry) => [commandUri(entry.id), entry]));
-  return input.siteHits.flatMap((hit): QuickOpenResult[] => {
-    switch (hit.resource) {
-      case "oxplow/page": {
-        const entry = pages.get(hit.uri);
-        return [entry ? { kind: "page", entry } : { kind: "hit", hit }];
-      }
-      case "oxplow/command": {
-        const entry = commands.get(hit.uri);
-        return entry ? [{ kind: "command", entry }] : [];
-      }
-      case "oxplow/file": {
-        const path = keyOf(hit.uri);
-        return [path ? { kind: "file", path, snippet: hit.snippet } : { kind: "hit", hit }];
-      }
-      default:
-        return [{ kind: "hit", hit }];
+  const asFile = (hit: SearchHit, group: SearchGroup): QuickOpenResult => {
+    const path = keyOf(hit.uri);
+    return path ? { kind: "file", path, snippet: hit.snippet, group, tier: hit.tier } : { kind: "hit", hit, group, tier: hit.tier };
+  };
+  const take = (rows: QuickOpenResult[], group: SearchGroup) => rows.slice(0, GROUP_LIMITS[group]);
+
+  const pageRows = take(
+    input.hits.pages.map((hit): QuickOpenResult => {
+      const entry = pages.get(hit.uri);
+      return entry ? { kind: "page", entry, group: "Pages", tier: hit.tier } : { kind: "hit", hit, group: "Pages", tier: hit.tier };
+    }),
+    "Pages",
+  );
+  const actionRows = take(
+    input.hits.commands.flatMap((hit): QuickOpenResult[] => {
+      const entry = commands.get(hit.uri);
+      return entry ? [{ kind: "command", entry, group: "Actions", tier: hit.tier }] : [];
+    }),
+    "Actions",
+  );
+  const fileHits = input.hits.files.filter((hit) => hit.tier < BODY_TIER).slice(0, GROUP_LIMITS.Files);
+  const fileRows = fileHits.map((hit) => asFile(hit, "Files"));
+  const shown = new Set(fileHits.map((hit) => hit.uri));
+  const searchRows = take(
+    input.hits.other
+      .filter((hit) => !shown.has(hit.uri))
+      .map((hit) => (hit.resource === "oxplow/file" ? asFile(hit, "Search") : { kind: "hit" as const, hit, group: "Search" as const, tier: hit.tier })),
+    "Search",
+  );
+  const rows = [...pageRows, ...actionRows, ...fileRows, ...searchRows];
+  return rows.length === 0 ? [] : [...rows, { kind: "more", query: input.query.trim(), group: "Search" }];
+}
+
+/// Where the cursor starts on a fresh search: the row of the best tier
+/// (an exact name beats a word inside one), the first in group order on a
+/// tie, so Enter takes the best match whichever group holds it.
+export function firstPick(rows: readonly LauncherNavRow[]): number {
+  let best = 0;
+  let bestTier = Number.POSITIVE_INFINITY;
+  rows.forEach((row, i) => {
+    const tier = "tier" in row && typeof row.tier === "number" ? row.tier : Number.POSITIVE_INFINITY;
+    if (tier < bestTier) {
+      best = i;
+      bestTier = tier;
     }
   });
+  return best;
 }
 
 /// The launcher's collapsible sections: the static page categories plus
@@ -164,34 +224,18 @@ export type LauncherNavRow = LauncherRow | QuickOpenResult;
 /// Index of the next/previous "section boundary" for Tab / Shift+Tab
 /// traversal. In launcher mode (any `category` rows present) a boundary
 /// is a category header, so Tab hops header-to-header. In search mode a
-/// boundary is the first row of a new *kind* run (page→command→file→hit),
-/// so Tab hops between result groups. Clamps to the last/first row when
-/// there's no further section. Pure so it's unit-testable.
+/// boundary is the first row of a new group (Pages → Actions → Files →
+/// Search). Clamps to the last/first row when there's no further section.
+/// Pure so it's unit-testable.
+const groupOf = (row: LauncherNavRow): string => ("group" in row && row.group ? row.group : row.kind);
+
 export function nextSectionIndex(rows: LauncherNavRow[], current: number, dir: 1 | -1): number {
   if (rows.length === 0) return 0;
   const hasCategories = rows.some((r) => r.kind === "category");
   const isBoundary = (i: number): boolean =>
-    hasCategories ? rows[i]!.kind === "category" : i === 0 || rows[i]!.kind !== rows[i - 1]!.kind;
+    hasCategories ? rows[i]!.kind === "category" : i === 0 || groupOf(rows[i]!) !== groupOf(rows[i - 1]!);
   for (let i = current + dir; i >= 0 && i < rows.length; i += dir) {
     if (isBoundary(i)) return i;
   }
   return dir > 0 ? rows.length - 1 : 0;
-}
-
-/** A part of a content hit's snippet: matched text (`hit`) or not. */
-export interface SnippetPart {
-  text: string;
-  hit: boolean;
-}
-
-/** A content hit's snippet as parts: the index marks each match with «
- *  and » (`search_store`'s `snippet()`), which are drawn as matches and
- *  never shown, and a markdown heading's `#`s aren't text. */
-export function snippetParts(snippet: string): SnippetPart[] {
-  const text = snippet.replace(/(^|\s)#{1,6}\s+/g, "$1");
-  const parts: SnippetPart[] = [];
-  for (const [i, piece] of text.split(/[«»]/).entries()) {
-    if (piece) parts.push({ text: piece, hit: i % 2 === 1 });
-  }
-  return parts;
 }

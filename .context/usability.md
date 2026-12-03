@@ -1163,24 +1163,26 @@ its right-click menu.
   shortcut — the old Cmd+K / Cmd+Shift+F aliases were removed:
   one door is clearer, and Cmd+P is the established dev quick-open
   reflex. There is no separate command palette or find-in-files overlay.
-  Do **not** add a new modal/overlay for discovery, and don't re-add
-  alias shortcuts; extend the launcher. See
+  The **Search** page is the launcher's own continuation, not a second
+  door: only the launcher's More results (Cmd/Ctrl+Enter) opens it, with
+  the query typed there. Do **not** add a new modal/overlay for
+  discovery, and don't re-add alias shortcuts; extend the launcher. See
   `.context/pages-and-tabs.md` → "One Search".
-- **Launcher search behavior (the pass).** One search, ranked in the
-  backend: `searchSite(q, stream.id)` from the first character (a 60 ms
-  pause). The backend ranks pages and their switch sections, commands,
-  this stream's files, tasks, knowledge and every searchable kind on one
-  scale (`search_rank`: exact name or id, then the name starts with the
-  query, then words starting words of the name, then words inside it,
-  then the title, then the body). Files are the current stream's; tasks
-  and knowledge belong to the project. The launcher keeps the order and
-  only draws each hit as its kind's row (`buildQuickOpenResults`): a
-  page hit is the directory's page, a command hit runs its offer and is
-  left out when it can't run here. "No matches." shows only once the
-  search for the query has answered.
-  Keyboard: ↑/↓ move the cursor (scrolled into view), **Tab/Shift+Tab
-  jump between sections** (`nextSectionIndex` — category headers in the
-  start menu, runs of one kind while searching), Home/End → first/last row.
+- **Launcher search behavior (the pass).** `searchSite` from the first
+  character (a 60 ms pause), one search per group, in a fixed order:
+  **Pages**, **Actions** (commands that can run now), **Files** (by name),
+  **Search** (every other kind, and files by contents), then **More
+  results…**. Inside a group the backend's ranking holds (`search_rank`:
+  exact name or id, then the name starts with the query, then words
+  starting words of the name, then words inside it, then the title, then
+  the body). Files are the current stream's; tasks and knowledge belong to
+  the project. "No matches." shows only once the search for the query has
+  answered.
+  Keyboard: the cursor starts on the best match (`firstPick`), ↑/↓ move it
+  (scrolled into view), **Tab/Shift+Tab jump between sections**
+  (`nextSectionIndex` — category headers in the start menu, groups while
+  searching), Home/End → first/last row, Enter takes the cursor's row,
+  **Cmd/Ctrl+Enter opens the Search page** for what is typed.
 - **The launcher is the main keyboard lever — keep it populated.** Every
   command the bus offers a person that can run now flows into the
   launcher's typed results (`searchableCommands` over the offers), and

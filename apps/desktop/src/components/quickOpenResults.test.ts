@@ -12,7 +12,7 @@ import {
   searchableCommands,
   type CommandEntry,
   nextSectionIndex,
-  snippetParts,
+  firstPick,
   type LauncherNavRow,
   type LauncherSection,
 } from "./quickOpenResults.js";
@@ -49,47 +49,95 @@ describe("buildQuickOpenResults", () => {
   const commands = [command("git.commit", "Commit Changes…"), command("git.pull", "Pull", false)];
   const commandHit = (id: string): SearchHit => ({ ...hit("command", id), uri: commandUri(id) });
   const pageHit = (uri: string): SearchHit => ({ ...hit("page", uri), uri });
+  const fileHit = (path: string, tier: number): SearchHit => ({ ...hit("file", path), tier });
+  const none = { pages: [], commands: [], files: [], other: [] };
+  const shape = (out: ReturnType<typeof buildQuickOpenResults>) => out.map((r) => `${"group" in r ? r.group : "-"}:${r.kind}`);
 
   // A search hit answering before the pages load would be the first row,
   // and Enter would take it in place of the page the query names.
   test("until the pages have loaded, a query has no results to take", () => {
-    const out = buildQuickOpenResults({ query: "Files", pages: null, commands, siteHits: [pageHit("oxplow:oxplow/page?page=files")] });
+    const out = buildQuickOpenResults({ query: "Files", pages: null, commands, hits: { ...none, pages: [pageHit("oxplow:oxplow/page?page=files")] } });
     expect(out).toEqual([]);
   });
 
   test("empty query is launcher mode — pages only, in given order", () => {
-    const out = buildQuickOpenResults({ query: "", pages, commands, siteHits: [] });
+    const out = buildQuickOpenResults({ query: "", pages, commands, hits: none });
     expect(out.map((r) => (r.kind === "page" ? r.entry.label : ""))).toEqual(["Git", "Files"]);
   });
 
-  // The backend ranks everything on one scale: the launcher keeps its
-  // order, drawing each hit as its kind's row.
-  test("keeps the backend's order, each hit drawn as its kind's row", () => {
+  // Fixed groups in a fixed order, each in the backend's order inside it,
+  // then a row that opens every result.
+  test("Pages, Actions, Files, then Search, then More results", () => {
     const out = buildQuickOpenResults({
       query: "git",
       pages,
       commands,
-      siteHits: [hit("file", "src/git.rs"), pageHit("oxplow:oxplow/page?page=git"), commandHit("git.commit"), hit("knowledge", "git-notes")],
+      hits: {
+        other: [hit("knowledge", "git-notes"), fileHit("docs/how.md", 5)],
+        files: [fileHit("src/git.rs", 2)],
+        commands: [commandHit("git.commit")],
+        pages: [pageHit("oxplow:oxplow/page?page=git")],
+      },
     });
-    expect(out.map((r) => r.kind)).toEqual(["file", "page", "command", "hit"]);
-    expect(out[0]).toMatchObject({ kind: "file", path: "src/git.rs" });
-    expect(out[1]).toMatchObject({ kind: "page", entry: { label: "Git" } });
-    expect(out[2]).toMatchObject({ kind: "command", entry: { id: "git.commit" } });
+    expect(shape(out)).toEqual(["Pages:page", "Actions:command", "Files:file", "Search:hit", "Search:file", "Search:more"]);
+    expect(out[0]).toMatchObject({ kind: "page", entry: { label: "Git" } });
+    expect(out[2]).toMatchObject({ kind: "file", path: "src/git.rs" });
+    expect(out[5]).toMatchObject({ kind: "more", query: "git" });
   });
 
-  test("a command that can't run here is left out", () => {
+  test("a group shows its first few; Files only names that match; Search leaves out what Files shows", () => {
+    const many = (n: number, f: (i: number) => SearchHit) => Array.from({ length: n }, (_, i) => f(i));
+    const out = buildQuickOpenResults({
+      query: "x",
+      pages,
+      commands,
+      hits: {
+        pages: many(7, (i) => pageHit(`oxplow:oxplow/page?page=p${i}`)),
+        commands: [],
+        files: [...many(6, (i) => fileHit(`f${i}.rs`, 2)), fileHit("body-only.rs", 5)],
+        other: [fileHit("f0.rs", 2), ...many(10, (i) => hit("task", `tsk${i}`))],
+      },
+    });
+    const counts = (g: string) => out.filter((r) => "group" in r && r.group === g && r.kind !== "more").length;
+    expect([counts("Pages"), counts("Files"), counts("Search")]).toEqual([5, 5, 8]);
+    expect(out.some((r) => r.kind === "file" && r.path === "body-only.rs" && r.group === "Files")).toBe(false);
+    expect(out.filter((r) => r.kind === "file" && r.path === "f0.rs")).toHaveLength(1);
+  });
+
+  test("a command that can't run here is left out, and an empty group shows nothing", () => {
     const out = buildQuickOpenResults({
       query: "pull",
       pages,
       commands,
-      siteHits: [commandHit("git.pull"), commandHit("not.offered"), hit("task", "tsk1")],
+      hits: { ...none, commands: [commandHit("git.pull"), commandHit("not.offered")], other: [hit("task", "tsk1")] },
     });
-    expect(out.map((r) => r.kind)).toEqual(["hit"]);
+    expect(shape(out)).toEqual(["Search:hit", "Search:more"]);
   });
 
-  test("a page the launcher doesn't list is still a hit", () => {
-    const out = buildQuickOpenResults({ query: "x", pages, commands, siteHits: [pageHit("oxplow:oxplow/page?page=hidden")] });
-    expect(out.map((r) => r.kind)).toEqual(["hit"]);
+  test("a page the launcher doesn't list is still a page hit", () => {
+    const out = buildQuickOpenResults({ query: "x", pages, commands, hits: { ...none, pages: [pageHit("oxplow:oxplow/page?page=hidden")] } });
+    expect(shape(out)).toEqual(["Pages:hit", "Search:more"]);
+  });
+
+  test("no hits at all: no rows, not even More results", () => {
+    expect(buildQuickOpenResults({ query: "zzz", pages, commands, hits: none })).toEqual([]);
+  });
+});
+
+describe("firstPick", () => {
+  // Enter on a fresh query takes the best match, wherever its group is:
+  // an exact file name beats a page that only holds the word.
+  test("the row of the best tier, the first in group order on a tie", () => {
+    const pages = [page("oxplow:oxplow/page?page=git", "Git")];
+    const hits = (pageTier: number, fileTier: number) => ({
+      pages: [{ ...hit("page", "x"), uri: "oxplow:oxplow/page?page=git", tier: pageTier }],
+      commands: [],
+      files: [{ ...hit("file", "git.rs"), tier: fileTier }],
+      other: [],
+    });
+    expect(firstPick(buildQuickOpenResults({ query: "git.rs", pages, commands: [], hits: hits(3, 0) }))).toBe(1);
+    expect(firstPick(buildQuickOpenResults({ query: "git", pages, commands: [], hits: hits(1, 1) }))).toBe(0);
+    expect(firstPick([])).toBe(0);
   });
 });
 
@@ -171,13 +219,14 @@ describe("nextSectionIndex", () => {
     hit: (id: string): LauncherNavRow => ({ kind: "hit", hit: hit("knowledge", id) }),
   };
 
-  test("search mode: Tab jumps to the first row of the next kind-run", () => {
-    const rows = [R.page("a"), R.page("b"), R.command(), R.file("x"), R.hit("h1"), R.hit("h2")];
-    expect(nextSectionIndex(rows, 0, 1)).toBe(2); // page-run → command
-    expect(nextSectionIndex(rows, 2, 1)).toBe(3); // command → file
-    expect(nextSectionIndex(rows, 3, 1)).toBe(4); // file → hit-run
-    expect(nextSectionIndex(rows, 4, 1)).toBe(5); // no further boundary → clamp to last
-    expect(nextSectionIndex(rows, 4, -1)).toBe(3); // back to the file run
+  test("search mode: Tab jumps to the first row of the next group", () => {
+    const g = (row: LauncherNavRow, group: string) => ({ ...row, group, tier: 1 }) as LauncherNavRow;
+    const rows = [g(R.page("a"), "Pages"), g(R.page("b"), "Pages"), g(R.command(), "Actions"), g(R.file("x"), "Files"), g(R.hit("h1"), "Search"), g(R.file("y"), "Search")];
+    expect(nextSectionIndex(rows, 0, 1)).toBe(2); // Pages → Actions
+    expect(nextSectionIndex(rows, 2, 1)).toBe(3); // Actions → Files
+    expect(nextSectionIndex(rows, 3, 1)).toBe(4); // Files → Search
+    expect(nextSectionIndex(rows, 4, 1)).toBe(5); // no further group → clamp to last
+    expect(nextSectionIndex(rows, 4, -1)).toBe(3); // back to Files
   });
 
   test("launcher mode: Tab hops category header to category header", () => {
@@ -201,26 +250,4 @@ describe("buildRecentEntries", () => {
     expect(entries[1]!.label).toBe("oxplow:oxplow/knowledge?id=architecture&store=oxwiki");
     expect(entries[1]!.ref.id).toBe("oxplow:oxplow/knowledge?id=architecture&store=oxwiki");
   });
-});
-
-// A content hit's snippet marks its matches with « and » (the index's
-// `snippet()`): they are drawn as matches, never shown, and a markdown
-// heading's `#` isn't text.
-test("a snippet's marks are its matches and its markdown heading marks are dropped", () => {
-  expect(snippetParts("# «QA» «note» Body text plain")).toEqual([
-    { text: "QA", hit: true },
-    { text: " ", hit: false },
-    { text: "note", hit: true },
-    { text: " Body text plain", hit: false },
-  ]);
-  expect(snippetParts("…before ## Heading «word» after")).toEqual([
-    { text: "…before Heading ", hit: false },
-    { text: "word", hit: true },
-    { text: " after", hit: false },
-  ]);
-  expect(snippetParts("plain")).toEqual([{ text: "plain", hit: false }]);
-  expect(snippetParts("issue #42 is «open»")).toEqual([
-    { text: "issue #42 is ", hit: false },
-    { text: "open", hit: true },
-  ]);
 });
