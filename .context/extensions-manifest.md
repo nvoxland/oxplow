@@ -188,7 +188,10 @@ does not make a contribution public.
   at each participating import; propagate these failures too. Remaining
   candidates activate dependencies first, with lexical tie-breaking.
 - Imports express compatibility, never permissions, subscriptions or event
-  conversion. Existing foreign-event subscriptions and upcasts stay intact.
+  conversion. An export does carry one permission: another extension may
+  read a file-derived dataset only when its owner exports it
+  ([extensions-permissions.md](./extensions-permissions.md) "Rows from repo
+  files"). Existing foreign-event subscriptions and upcasts stay intact.
   The host exposes public references and gates contributions that use an
   unavailable optional binding before catalog activation. The validator neither
   rewrites SQL nor invents a dynamic extension service/RPC surface.

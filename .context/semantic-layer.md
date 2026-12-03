@@ -270,6 +270,12 @@ it. The compiler, per owner, in one transaction:
 - orders the datasets so each is created after what it reads (a cycle is an
   error naming each dataset and where it wrote its first `ref()`);
 - drops the owner's previous views and creates the new ones;
+- marks **file-derived** datasets: one that refs an entity a file-reading
+  collector writes, or a dataset that does, gets `dataset.file_origin`
+  (its owner), and `dataset.shared` when its owner exports it; a `ref()` to
+  another extension's unshared one fails
+  ([extensions-permissions.md](./extensions-permissions.md) "Rows from repo
+  files");
 - checks **lineage**: everything the authorizer reports the view reading
   directly (`ReadSession::direct_inputs`) must be a declared `ref()` or
   `source()` — reading a table without `source()` fails. A dataset may

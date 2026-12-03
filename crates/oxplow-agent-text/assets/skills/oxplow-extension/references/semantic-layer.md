@@ -151,6 +151,14 @@ SELECT uri, title FROM ref('task') WHERE state = 'blocked'
 - **Let other extensions build on it** by exporting it:
   `exports: [{ contribution: "oxplow:oxplow/dataset?dataset=<namespace>/<name>", version: 1,
   visibility: stable }]` (the version is the dataset's). Unexported, it's yours alone.
+- **Rows from repo files stay yours unless exported.** An entity a
+  collector that reads files (`tree.read`, `files.read`) writes, and every
+  dataset over it, is file-derived (`v_dataset`'s owner read the files).
+  Another extension's `ref()`, page `sql`, collector `input:` or script
+  `sql.read` naming one is refused unless you export it; exporting one asks
+  the person at deploy. Export a curated dataset (counts, the fields that
+  matter), not the raw entity: what it reads stays yours. The person and
+  inline pages read everything.
 
 ### Importing another extension's dataset
 

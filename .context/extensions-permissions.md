@@ -408,6 +408,35 @@ extension may reach (its `permissions:`, approved when it was deployed —
   in the page, so the check is the permission alone), and another
   extension can't read that loader's rows; an inline or temp page greps as
   its viewer ([extensions-pages.md](./extensions-pages.md) "grep").
+- **Rows from repo files stay their extension's (decided 2026-12-03).** A
+  file grant approved for one extension must not reach another through a
+  dataset. An entity a collector that reads files writes
+  (`extensions::collector_reads_files`, the rule `needed_permissions` gives
+  `files` by; `EntityTable.from_files`) and every dataset that refs one are
+  file-derived: `dataset.file_origin` names the extension whose grant read
+  them. Another extension reads one only when its owner exports it
+  (`exports:` not private → `dataset.shared`, `Extension::shared_views`):
+  - at compile, a `ref()` to another's unshared file-derived dataset fails
+    (`datasets::file_derived_refusal`, `pass`);
+  - at query time, `SqlQuery.reader` (the run's contribution's extension in
+    `grants::bound_query`: collector `input:`, script `sql.read`, component
+    SQL; `Page::reader` for page `sql` loaders and their dry run) may name
+    no other extension's unshared file-derived dataset
+    (`semantic_layer::check_file_reads`). Only the names the query spells
+    (`sql_tokens::names`) are checked: SQLite reports views nested in a
+    named view as reads too, with no reliable way to tell them apart, and
+    what a named view reads was settled when it compiled. So an exported
+    dataset covers what it reads: an owner shares a curated dataset, not
+    its entity.
+  - The person (MCP `oxplow_query_sql`, core and inline/temp pages) sets no
+    reader and reads everything.
+  - Shared models aren't marked: filling one is publishing. Neither is what
+    an open dataset unions from a contributor (`adds_to:`), nor a fact
+    collector's facts.
+  - A deploy that newly exports a file-derived dataset
+    (`Extension::shared_file_views`) asks: "shares rows it reads from repo
+    files with every other extension: …". A rollback to a recorded
+    deployment doesn't re-ask.
 - **Decisions.** `run.decide(Need)` → `Allowed`, `Denied(why)` or
   `Unenforced(why)`, recorded on the run (`v_contribution_run.decisions`).
   `grant::decide` refuses what the contribution didn't declare ("not
