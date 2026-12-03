@@ -1934,3 +1934,17 @@ rows (3 streams), replicated in memory (scripts kept locally):
   checkpoint reads. Now one routed read per wake, a catch-up only for a batch
   a consumer will handle, and a wake of dependents only: 13 reads
   (`an_event_costs_reads_in_proportion_to_who_handles_it_not_to_every_consumer`).
+- **`scanned_paths_for_captures` as `UNION ALL` under `DISTINCT`** (2026-12-03,
+  a copy of this repository's live database: 3.5 GB, 238k `file_snapshot`
+  rows, 2.8M facts, 169k delta captures). The four arms were a compound
+  `UNION`, which SQLite merges in order: to hand the first arm over sorted by
+  `(capture, path)` the planner chose `idx_file_snapshot_stream_path` and
+  walked a stream's whole log per capture. 500 delta captures: 284 s (4430
+  rows); as `SELECT DISTINCT … FROM (… UNION ALL …)` 0.2–0.8 s, the same rows
+  (an `EXCEPT` both ways over 40 delta, 1 full and 20 asserted captures: 52 956
+  rows each, 35.7 s against 0.5 s). Each arm alone was already fast. A `full`
+  capture's reconstructed tree is the rest of the cost, about 2 s per capture
+  (53k paths) in either shape; caching a tree per snapshot, or telling the
+  fold "everything scanned" instead of listing paths, is the next step and is
+  not done. `measure_scanned_paths_on_a_copy` (ignored; `OXPLOW_PROFILE_DB`)
+  repeats the numbers on a copy.

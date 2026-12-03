@@ -1791,6 +1791,61 @@ fn anchored_tree_sql(anchors: &str, keys: &[&str]) -> String {
     )
 }
 
+/// The statement behind [`SqliteFactStore::scanned_paths_for_captures`] for
+/// `n` capture ids (each `IN (…)` list takes the ids once).
+///
+/// The arms are `UNION ALL` under one `DISTINCT`, not a compound `UNION`: a
+/// compound select merges its arms in order, so the planner walked a stream's
+/// whole `file_snapshot` by path per capture to deliver the first arm sorted
+/// (500 delta captures on a 238k-row table: 284 s, now 0.2–0.8 s, the same
+/// rows). A full capture's reconstructed tree costs about 2 s either way.
+fn scanned_paths_sql(n: usize) -> String {
+    let placeholders = vec!["?"; n].join(", ");
+    // Mirrors `latest_tree_facts`' three scan kinds: delta = the
+    // snapshot's own paths; full = the reconstructed tree as-of the
+    // snapshot; asserted = exactly the paths it emitted facts for.
+    let full = format!(
+        "(SELECT id AS capture_id, stream_id, snapshot_id FROM metric_capture
+                       WHERE snapshot_id IS NOT NULL AND status = 'done' AND scan_kind = 'full'
+                         AND id IN ({placeholders}))"
+    );
+    let tree = anchored_tree_sql(&full, &["capture_id"]);
+    format!(
+        "SELECT DISTINCT id, path FROM (
+                     SELECT c.id, fs.path
+                       FROM metric_capture c
+                       JOIN file_snapshot fs
+                         ON fs.snapshot_id = c.snapshot_id
+                        AND fs.stream_id = c.stream_id
+                      WHERE c.snapshot_id IS NOT NULL AND c.status = 'done'
+                        AND c.scan_kind = 'delta'
+                        AND c.id IN ({placeholders})
+                        AND NOT EXISTS (SELECT 1 FROM metric_capture_exclusion x
+                                         WHERE x.capture_id = c.id AND x.path = fs.path)
+                     UNION ALL
+                     SELECT c.id, h.path
+                       FROM metric_capture c
+                       {HEAD_CHANGED_AT_CAPTURE}
+                      WHERE c.snapshot_id IS NOT NULL AND c.status = 'done'
+                        AND c.scan_kind = 'delta'
+                        AND c.id IN ({placeholders})
+                        AND NOT EXISTS (SELECT 1 FROM metric_capture_exclusion x
+                                         WHERE x.capture_id = c.id AND x.path = h.path)
+                     UNION ALL
+                     SELECT t.capture_id, t.path FROM ({tree}) t
+                      WHERE NOT EXISTS (SELECT 1 FROM metric_capture_exclusion x
+                                        WHERE x.capture_id = t.capture_id AND x.path = t.path)
+                     UNION ALL
+                     SELECT c.id, fpath.path
+                       FROM metric_capture c
+                       JOIN fact f ON f.capture_id = c.id
+                       JOIN fact_path fpath ON fpath.id = f.path_id
+                      WHERE c.scan_kind = 'asserted'
+                        AND c.status = 'done'
+                        AND c.id IN ({placeholders}))"
+    )
+}
+
 #[derive(Clone)]
 pub struct SqliteFactStore {
     db: Database,
@@ -4051,52 +4106,11 @@ impl SqliteFactStore {
         }
         self.db
             .call(move |conn| {
+                let sql = scanned_paths_sql(capture_ids.len());
                 let placeholders = vec!["?"; capture_ids.len()].join(", ");
-                // Mirrors `latest_tree_facts`' three scan kinds: delta = the
-                // snapshot's own paths; full = the reconstructed tree as-of the
-                // snapshot; asserted = exactly the paths it emitted facts for.
-                let full = format!(
-                    "(SELECT id AS capture_id, stream_id, snapshot_id FROM metric_capture
-                       WHERE snapshot_id IS NOT NULL AND status = 'done' AND scan_kind = 'full'
-                         AND id IN ({placeholders}))"
-                );
-                let tree = anchored_tree_sql(&full, &["capture_id"]);
-                let sql = format!(
-                    "SELECT c.id, fs.path
-                       FROM metric_capture c
-                       JOIN file_snapshot fs
-                         ON fs.snapshot_id = c.snapshot_id
-                        AND fs.stream_id = c.stream_id
-                      WHERE c.snapshot_id IS NOT NULL AND c.status = 'done'
-                        AND c.scan_kind = 'delta'
-                        AND c.id IN ({placeholders})
-                        AND NOT EXISTS (SELECT 1 FROM metric_capture_exclusion x
-                                         WHERE x.capture_id = c.id AND x.path = fs.path)
-                     UNION
-                     SELECT c.id, h.path
-                       FROM metric_capture c
-                       {HEAD_CHANGED_AT_CAPTURE}
-                      WHERE c.snapshot_id IS NOT NULL AND c.status = 'done'
-                        AND c.scan_kind = 'delta'
-                        AND c.id IN ({placeholders})
-                        AND NOT EXISTS (SELECT 1 FROM metric_capture_exclusion x
-                                         WHERE x.capture_id = c.id AND x.path = h.path)
-                     UNION
-                     SELECT t.capture_id, t.path FROM ({tree}) t
-                      WHERE NOT EXISTS (SELECT 1 FROM metric_capture_exclusion x
-                                        WHERE x.capture_id = t.capture_id AND x.path = t.path)
-                     UNION
-                     SELECT c.id, fpath.path
-                       FROM metric_capture c
-                       JOIN fact f ON f.capture_id = c.id
-                       JOIN fact_path fpath ON fpath.id = f.path_id
-                      WHERE c.scan_kind = 'asserted'
-                        AND c.status = 'done'
-                        AND c.id IN ({placeholders})"
-                );
                 let mut stmt = conn.prepare_cached(&sql)?;
-                // The id list appears in every arm of the UNION (the full arm's
-                // anchors twice), so bind it once per appearance.
+                // The id list appears in every arm (the full arm's anchors
+                // twice), so bind it once per appearance.
                 let times = sql.matches(&format!("IN ({placeholders})")).count();
                 let binds = (0..times).flat_map(|_| capture_ids.iter());
                 let rows = stmt.query_map(rusqlite::params_from_iter(binds), |r| {
@@ -4112,6 +4126,52 @@ impl SqliteFactStore {
 mod tests {
     use super::*;
     use crate::fact_chain::MAX_CHAIN_DEPTH;
+
+    /// Measurement against a COPY of a real database (never the live one):
+    /// `OXPLOW_PROFILE_DB=<copy> cargo test … -- --ignored --nocapture`.
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "measurement"]
+    async fn measure_scanned_paths_on_a_copy() {
+        let Ok(path) = std::env::var("OXPLOW_PROFILE_DB") else {
+            return;
+        };
+        let store = SqliteFactStore::new(Database::open(std::path::Path::new(&path)).unwrap());
+        let ids_of = |kind: &'static str, n: i64| {
+            let db = store.db.clone();
+            async move {
+                db.call(move |c| {
+                    let mut s = c.prepare(
+                        "SELECT id FROM metric_capture WHERE status='done' AND scan_kind=?1 ORDER BY id DESC LIMIT ?2",
+                    )?;
+                    let ids = s.query_map(rusqlite::params![kind, n], |r| r.get::<_, i64>(0))?;
+                    ids.collect::<rusqlite::Result<Vec<i64>>>()
+                })
+                .await
+                .unwrap()
+            }
+        };
+        if let Ok(out) = std::env::var("OXPLOW_PROFILE_SQL") {
+            std::fs::write(out, scanned_paths_sql(3)).unwrap();
+            return;
+        }
+        for (kind, n) in [
+            ("delta", 500),
+            ("asserted", 500),
+            ("full", 1),
+            ("full", 5),
+            ("full", 25),
+        ] {
+            let ids = ids_of(kind, n).await;
+            let t = std::time::Instant::now();
+            let rows = store.scanned_paths_for_captures(ids.clone()).await.unwrap();
+            println!(
+                "MEASURE {kind} x{}: {} rows in {:?}",
+                ids.len(),
+                rows.len(),
+                t.elapsed()
+            );
+        }
+    }
 
     /// a store write runs in the retried write transaction — the
     /// measure seeding that failed a fresh daemon's boot with "database is
