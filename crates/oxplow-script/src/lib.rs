@@ -34,6 +34,7 @@ use serde::{Deserialize, Serialize};
 pub mod ai;
 pub mod change_diff;
 pub mod exec_io;
+pub mod grep;
 pub mod helpers;
 pub mod process_group;
 pub mod runtime;

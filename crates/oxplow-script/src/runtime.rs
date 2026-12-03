@@ -393,25 +393,17 @@ fn collect_helpers(builder: &mut starlark::environment::GlobalsBuilder) {
             }
             None => None,
         };
-        let max = max.clamp(1, 1000) as usize;
-        let mut files: Vec<(&String, &String)> = host
+        let files = host
             .files
             .iter()
             .filter(|(path, _)| globs.as_ref().is_none_or(|g| g.is_match(path.as_str())))
+            .map(|(path, text)| (path.as_str(), text.as_str()));
+        let found = crate::grep::grep_lines(files, &re, max.max(1) as usize);
+        let hits: Vec<serde_json::Value> = found
+            .hits
+            .into_iter()
+            .map(|h| serde_json::json!({ "path": h.path, "line": h.line, "text": h.text }))
             .collect();
-        files.sort_by(|a, b| a.0.cmp(b.0));
-        let mut hits = Vec::new();
-        'files: for (path, text) in files {
-            for (i, line) in text.lines().enumerate() {
-                if re.is_match(line) {
-                    let shown: String = line.trim().chars().take(300).collect();
-                    hits.push(serde_json::json!({ "path": path, "line": i + 1, "text": shown }));
-                    if hits.len() >= max {
-                        break 'files;
-                    }
-                }
-            }
-        }
         Ok(eval.heap().alloc(serde_json::Value::Array(hits)))
     }
 
