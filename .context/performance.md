@@ -1917,3 +1917,12 @@ rows (3 streams), replicated in memory (scripts kept locally):
   finds them once (`root`, the distinct endings through `code_ref_by_suffix`,
   V105) and joins. 0.71 s warm at 51k, 0.09 s at this repository's size
   (was 0.15), the same rows (an `EXCEPT` both ways on the live copy).
+- **The event pump's reads are prepared once** (2026-12-03). A daemon at
+  150–210% CPU with every consumer at the log head spent most of its samples
+  in SQLite's parser: `read_after_tx`, `checkpoint_tx` and `set_checkpoint_tx`
+  prepared their statement on every call (`query_row` and `execute` never use
+  the statement cache), a few hundred times per event. They use
+  `prepare_cached` now (the connection's cache holds 128). 20 000 reads of
+  the log and a checkpoint each, on an empty in-memory log: 325 ms → 219 ms
+  (`measure_hot_event_log_reads`, ignored; a real log's wider rows only add
+  to the saved parse).

@@ -220,7 +220,7 @@ pub fn read_after_tx(
     limit: usize,
 ) -> Result<Vec<StoredEvent>, DomainError> {
     let mut stmt = conn
-        .prepare("SELECT * FROM event_log WHERE seq > ?1 ORDER BY seq ASC LIMIT ?2")
+        .prepare_cached("SELECT * FROM event_log WHERE seq > ?1 ORDER BY seq ASC LIMIT ?2")
         .map_err(map_sql_err)?;
     let rows = stmt
         .query_map(params![after, limit as i64], row_to_event)
@@ -257,26 +257,26 @@ pub fn get_tx(conn: &Connection, id: &EventId) -> Result<Option<StoredEvent>, Do
 
 /// The consumer's last handled `seq`; `0` when it has never run.
 pub fn checkpoint_tx(conn: &Connection, consumer: &str) -> Result<i64, DomainError> {
-    conn.query_row(
-        "SELECT last_seq FROM event_consumer_checkpoint WHERE consumer = ?1",
-        params![consumer],
-        |r| r.get(0),
-    )
-    .optional()
-    .map_err(map_sql_err)
-    .map(|v| v.unwrap_or(0))
+    // Cached: the pump reads this per consumer per wake.
+    conn.prepare_cached("SELECT last_seq FROM event_consumer_checkpoint WHERE consumer = ?1")
+        .map_err(map_sql_err)?
+        .query_row(params![consumer], |r| r.get(0))
+        .optional()
+        .map_err(map_sql_err)
+        .map(|v| v.unwrap_or(0))
 }
 
 /// Record that `consumer` has handled everything up to `seq`. Commit it
 /// in the same transaction as the consumer's own writes.
 pub fn set_checkpoint_tx(conn: &Connection, consumer: &str, seq: i64) -> Result<(), DomainError> {
-    conn.execute(
+    conn.prepare_cached(
         "INSERT INTO event_consumer_checkpoint (consumer, last_seq, updated_at)
          VALUES (?1, ?2, ?3)
          ON CONFLICT (consumer) DO UPDATE SET last_seq = excluded.last_seq,
                                              updated_at = excluded.updated_at",
-        params![consumer, seq, ts_to_string(Timestamp::now())],
     )
+    .map_err(map_sql_err)?
+    .execute(params![consumer, seq, ts_to_string(Timestamp::now())])
     .map_err(map_sql_err)?;
     Ok(())
 }
@@ -790,6 +790,26 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(store.read_after(0, 10).await.unwrap().len(), 1);
+    }
+
+    /// Measurement, not a claim: what one hot read costs. `cargo test … -- --ignored --nocapture`.
+    #[tokio::test]
+    #[ignore = "measurement"]
+    async fn measure_hot_event_log_reads() {
+        let db = Database::in_memory();
+        let store = store(&db);
+        let t = std::time::Instant::now();
+        db.call_mut(|conn| {
+            for i in 0..20_000 {
+                read_after_tx(conn, i, 50)?;
+                checkpoint_tx(conn, "page_ref")?;
+            }
+            Ok(())
+        })
+        .await
+        .unwrap();
+        println!("MEASURE 20000 read_after+checkpoint: {:?}", t.elapsed());
+        let _ = store;
     }
 
     #[tokio::test]
