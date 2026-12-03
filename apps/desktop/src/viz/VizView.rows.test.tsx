@@ -443,9 +443,9 @@ test("a link to a ref of any kind opens through the page's openRef", () => {
   ]);
 });
 
-// A page row's right-click is its menu, on its link too: the link opens
-// nothing then (a new tab would hide the page the menu is on).
-test("a right-click on a row's link opens the row's menu and nothing else", async () => {
+// A right-click on a row's link is the link's menu, not the row's; the link
+// opens nothing until a menu item says so.
+test("a right-click on a row's link opens the link's menu and opens nothing", async () => {
   const opened: unknown[] = [];
   const nav = {
     navigate: () => {},
@@ -457,7 +457,8 @@ test("a right-click on a row's link opens the row's menu and nothing else", asyn
     </PageNavigationContext.Provider>,
   );
   fireEvent.contextMenu(view.getByTestId("viz-row-2").querySelector("button")!);
-  await waitFor(() => view.getByTestId("menu-item-add-row-to-context"));
+  await waitFor(() => view.getByTestId("menu-item-open"));
+  expect(view.queryByTestId("menu-item-add-row-to-context")).toBeNull();
   expect(opened).toEqual([]);
 });
 

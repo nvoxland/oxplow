@@ -15,9 +15,9 @@ test("a web link: Open In ▸ Browser and Oxplow, then Copy link", () => {
   const did: string[] = [];
   host(did);
   const items = linkMenu("https://example.com/a", () => {});
-  expect(items.map((i) => i.label)).toEqual(["Open In", "Copy link"]);
-  expect(items[0]!.submenu!.map((i) => i.label)).toEqual(["Browser", "Oxplow"]);
-  items[0]!.submenu![1]!.run!();
+  expect(items.map((i) => i.label)).toEqual(["Add to Context", "Open In", "Copy link"]);
+  expect(items[1]!.submenu!.map((i) => i.label)).toEqual(["Browser", "Oxplow"]);
+  items[1]!.submenu![1]!.run!();
   expect(did).toEqual(["app:https://example.com/a"]);
 });
 
@@ -25,15 +25,15 @@ test("a file link: Open, Open in new tab, Open In ▸ a terminal in its folder, 
   const did: string[] = [];
   host(did);
   const items = linkMenu("oxplow:oxplow/file?path=src%2Flib%2Fa.ts", () => {});
-  expect(items.map((i) => i.label)).toEqual(["Open", "Open in new tab", "Open In", "Copy path"]);
-  const terminal = items[2]!.submenu!.find((i) => i.label === "Terminal")!;
+  expect(items.map((i) => i.label)).toEqual(["Open", "Open in new tab", "Add to Context", "Open In", "Copy path"]);
+  const terminal = items[3]!.submenu!.find((i) => i.label === "Terminal")!;
   terminal.run!();
   expect(did).toEqual(["terminal:/w/src/lib"]);
 });
 
 test("a file at another revision has no Open In", () => {
   host([]);
-  expect(linkMenu("oxplow:oxplow/file?path=a.ts&rev=git%3AHEAD", () => {}).map((i) => i.label)).toEqual(["Open", "Open in new tab", "Copy path"]);
+  expect(linkMenu("oxplow:oxplow/file?path=a.ts&rev=git%3AHEAD", () => {}).map((i) => i.label)).toEqual(["Open", "Open in new tab", "Add to Context", "Copy path"]);
 });
 
 test("a directory at another revision, or a file on another filesystem, has no Open In", () => {
@@ -44,5 +44,5 @@ test("a directory at another revision, or a file on another filesystem, has no O
 });
 
 test("outside a window (no host) a file link has no Open In", () => {
-  expect(linkMenu("oxplow:oxplow/file?path=src%2Fa.ts", () => {}).map((i) => i.label)).toEqual(["Open", "Open in new tab", "Copy path"]);
+  expect(linkMenu("oxplow:oxplow/file?path=src%2Fa.ts", () => {}).map((i) => i.label)).toEqual(["Open", "Open in new tab", "Add to Context", "Copy path"]);
 });

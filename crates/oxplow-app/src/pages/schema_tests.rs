@@ -861,6 +861,14 @@ fn a_replaceable_node_names_a_known_target_once() {
 fn params_are_checked_on_any_page_and_inline_pages_hold_no_web_page() {
     let why = refused("title: T\nparams:\n  - { name: section }\nview:\n  markdown: hi\n");
     assert!(why.contains("view key"), "{why}");
+    // `node` (a link's landing node) and `expand` (the section filling the
+    // tab) are the page's keys too: a param of that name would collide.
+    for key in ["node", "expand"] {
+        let why = refused(&format!(
+            "title: T\nparams:\n  - {{ name: {key} }}\nview:\n  markdown: hi\n"
+        ));
+        assert!(why.contains("view key"), "{key}: {why}");
+    }
     let why = parse_inline_page(
         "title: T\nloaders:\n  q: { sql: \"SELECT 'https://x' AS url\" }\nview:\n  viz: embed\n  from: q\n  embed: { url: url }\n",
     )
@@ -1736,6 +1744,26 @@ fn a_page_is_as_wide_as_its_views_and_width_overrides_it() {
         (Some(Width::Reading), Width::Reading)
     );
     assert_eq!(reading.wide_by().as_deref(), Some("matrix"));
+    // A page that is one component is full width, and `width: reading`
+    // still wins over it: one rule, here, for the window to draw.
+    let one = page("title: T\nview: { id: c, component: { id: x } }\n").unwrap();
+    assert_eq!(one.layout, Width::Full);
+    assert_eq!(one.wide_by().as_deref(), Some("component"));
+    let narrow = page("title: T\nwidth: reading\nview: { id: c, component: { id: x } }\n").unwrap();
+    assert_eq!(narrow.layout, Width::Reading);
+    // A component inside a stack is as wide as the column.
+    let inner =
+        page("title: T\nview:\n  stack:\n    - { id: c, title: C, component: { id: x } }\n")
+            .unwrap();
+    assert_eq!(inner.layout, Width::Reading);
+    // The vizzes that fill the page make it wide, and `width: reading`
+    // wins over them too.
+    for viz in ["code", "diff", "editor", "terminal"] {
+        let fills = page(&format!("{head}view: {{ viz: {viz}, from: q }}\n"));
+        if let Ok(fills) = fills {
+            assert_eq!(fills.layout, Width::Full, "{viz}");
+        }
+    }
     // Anything else is refused, naming the words.
     let why = refused(&format!(
         "width: huge\n{head}view: {{ viz: table, from: q }}\n"

@@ -4,15 +4,17 @@
  * follows the viz's link (the same `LeafAct` a treemap leaf has). The cells
  * are one listbox and tab stop; nothing animates.
  */
-import { type KeyboardEvent, useId, useMemo } from "react";
+import { type KeyboardEvent, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 
 import { type ChartMarks, markProps, marksListProps, tabStop } from "../components/charts/chartMarks.js";
 import type { VizRun } from "../tauri-bridge/generated/bindings.js";
 import type { LeafAct } from "./HierarchyViz.js";
 import { ScaleLegend } from "./ScaleLegend.js";
-import { matrixLeftOut, matrixModel, matrixStep } from "./matrix.js";
+import { matrixCellWidth, matrixLeftOut, matrixModel, matrixStep } from "./matrix.js";
 
-const MIN_CELL_W = 28;
+const MIN_CELL_W = 18;
+/** A cell never grows past this: its text is clipped (the full text is in its title). */
+const MAX_CELL_W = 160;
 const CELL_H = 26;
 const FONT = 11;
 const CHAR = 6.5;
@@ -32,15 +34,40 @@ export function MatrixViz({ run, leaf }: { run: VizRun; leaf: LeafAct }) {
     pick: (i) => leaf.act(cells[i]!.source),
     selected: (i) => leaf.selected(cells[i]!.source),
   };
+  // The sticky labels sit on whatever surface the page draws the matrix
+  // on (the page, a card, a tile): the first opaque background above it.
+  const scroller = useRef<HTMLDivElement>(null);
+  const [surface, setSurface] = useState("var(--surface-app)");
+  useLayoutEffect(() => {
+    for (let el = scroller.current?.parentElement; el; el = el.parentElement) {
+      const bg = getComputedStyle(el).backgroundColor;
+      if (bg && bg !== "transparent" && !/^rgba\(.*,\s*0\)$/.test(bg)) return setSurface(bg);
+    }
+  }, []);
+  // The width the scroller has; 0 until measured (and in tests, which have no layout).
+  const [available, setAvailable] = useState(0);
+  useLayoutEffect(() => {
+    const el = scroller.current;
+    if (!el) return;
+    const measure = () => setAvailable(Math.floor(el.clientWidth));
+    measure();
+    if (typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(measure);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
   const stop = leaf.live ? tabStop(marks, cells.map((_, i) => i)) : -1;
   if (cells.length === 0) return <div data-testid="viz-matrix" />;
 
   // Cells are as wide as the widest text drawn in one (a sensible minimum
   // keeps a comfortable target); the grid grows with its rows and scrolls
   // sideways only when it must, its row labels held at the left edge.
-  const cellW = Math.max(MIN_CELL_W, Math.ceil(Math.max(...cells.map((c) => c.text.length)) * CHAR + 10));
+  const textW = Math.min(MAX_CELL_W, Math.ceil(Math.max(...cells.map((c) => c.text.length)) * CHAR + 10));
   const labelW = Math.min(MAX_LABEL, Math.max(...rows.map((r) => r.length)) * CHAR + 12);
   const headH = Math.min(MAX_HEAD, Math.max(...cols.map((c) => c.length)) * CHAR * 0.71 + 12);
+  // Then shrunk to the page's width: label column + cells + the header's
+  // slanted overhang fit; a cell narrower than its text draws no number.
+  const { cellW, showText } = matrixCellWidth({ available, cols: cols.length, labelW, overhang: headH * 0.7, textW, min: MIN_CELL_W });
   const cellsW = cols.length * cellW;
   const headW = cellsW + headH * 0.7;
   const height = rows.length * CELL_H;
@@ -56,7 +83,7 @@ export function MatrixViz({ run, leaf }: { run: VizRun; leaf: LeafAct }) {
 
   return (
     <div data-testid="viz-matrix">
-      <div data-testid="viz-matrix-scroll" style={{ overflowX: "auto", maxWidth: "100%" }}>
+      <div ref={scroller} data-testid="viz-matrix-scroll" style={{ overflowX: "auto", maxWidth: "100%", scrollPaddingLeft: labelW }}>
         <div style={{ display: "grid", gridTemplateColumns: `${labelW}px ${headW}px`, width: labelW + headW }}>
           <div />
           <svg width={headW} height={headH} viewBox={`0 0 ${headW} ${headH}`} style={{ display: "block" }} aria-hidden="true">
@@ -78,7 +105,7 @@ export function MatrixViz({ run, leaf }: { run: VizRun; leaf: LeafAct }) {
             width={labelW}
             height={height}
             viewBox={`0 0 ${labelW} ${height}`}
-            style={{ display: "block", position: "sticky", left: 0, zIndex: 1, background: "var(--surface-app)" }}
+            style={{ display: "block", position: "sticky", left: 0, zIndex: 1, background: surface }}
             aria-hidden="true"
           >
             {rows.map((r, i) => (
@@ -138,9 +165,11 @@ export function MatrixViz({ run, leaf }: { run: VizRun; leaf: LeafAct }) {
                     stroke={selected ? "var(--text-primary)" : onDiagonal ? "var(--text-muted)" : "var(--surface-app)"}
                     strokeWidth={selected ? 2 : onDiagonal ? 1.5 : 1}
                   />
-                  <text x={cx + cellW / 2} y={cy + CELL_H / 2 + 4} fontSize={FONT} textAnchor="middle" fill={scale.labelOf(c.value)} pointerEvents="none">
-                    {clip(c.text, cellW - 6)}
-                  </text>
+                  {showText ? (
+                    <text x={cx + cellW / 2} y={cy + CELL_H / 2 + 4} fontSize={FONT} textAnchor="middle" fill={scale.labelOf(c.value)} pointerEvents="none">
+                      {clip(c.text, cellW - 6)}
+                    </text>
+                  ) : null}
                 </g>
               );
             })}

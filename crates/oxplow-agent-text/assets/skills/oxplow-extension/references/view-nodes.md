@@ -28,7 +28,7 @@ another extension's page may take over) and `size`. A section may also have:
 
 **A section needs a `title`.** A section is a child of a `stack`, `grid` or
 `switch` (in `view:` or `rail:`). Its title says what it is: it is the
-heading, the entry in the rail's Contents, and the heading `oxplow_run_page`
+heading, the entry in the nav bar's Contents menu, and the heading `oxplow_run_page`
 text prints. A section with no `title`, or `title: ''`, is refused when the
 page loads. Hide a heading (`hide_title: true`) only for a section that
 fills the page (a diff, a terminal, the page's one tree) or is a one-line
@@ -42,7 +42,7 @@ A page whose whole `view:` is one node needs no title, and a `slot` or
 replaces it).
 
 Related pages are not a node: the page key `see_also:` (`page-format.md`) puts
-them in the rail as "See also", after Contents.
+them in the rail as "See also".
 
 ## Layout
 
@@ -232,7 +232,7 @@ the heading too (a commit: its subject heads, its body is the lead).
   arrow when `group_link` is set; a row with no group value stays at the
   groups' level. The
   subsections are real sections: their heading is one level below the
-  section the viz is in. A page with two or more sections has a Contents
+  section the viz is in. A page with two or more sections has a Contents menu in the nav bar
   (a `sections` viz's rows and groups count), which lists up to 10 of them
   under their parent (per group too) and then one "... N more" that goes to
   the parent (or the group). It stays in
@@ -297,8 +297,10 @@ the heading too (a commit: its subject heads, its body is the lead).
   and the columns are then the same keys in the same order (the union of
   both, first seen), so the diagonal is a key with itself and is drawn
   apart; the 40 limit counts the union, and the text form says the axes are
-  shared. The grid is sized from its widest value text, keeps its labels in
-  view while the cells scroll sideways, and grows in height with its rows.
+  shared. Cells are as wide as their widest value text, but shrink to
+  fit the page's width (down to 18px; a cell narrower than its text draws no
+  number, its colour, tooltip and the legend carry it). Only when even that
+  does not fit does it scroll sideways, the row labels held in view.
   Use a `graph` for
   a few things with arrows, a `matrix` for many with a count.
 

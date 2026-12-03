@@ -276,7 +276,10 @@ function TextEditor({ name, label, value, onApply, onDone: done }: EditorProps) 
       onChange={(e) => setDraft(e.target.value)}
       onKeyDown={(e) => {
         if (e.key === "Enter") commit();
-        if (e.key === "Escape") onDone();
+        if (e.key === "Escape") {
+          e.preventDefault();
+          onDone();
+        }
       }}
       onBlur={commit}
     />
@@ -312,6 +315,7 @@ function SearchEditor({ name, label, value, onApply, onDone: done }: EditorProps
           onDone();
         }
         if (e.key === "Escape") {
+          e.preventDefault();
           apply(opened.current);
           onDone();
         }
@@ -418,7 +422,12 @@ function SelectEditor({ name, label, value, onApply, onDone, options, empty, atR
         onDone();
       }}
       onKeyDown={(e) => {
-        if (e.key === "Escape") onDone();
+        // In place, it took the key; at rest it is no edit, so the key is
+        // the page's (a drawer closes).
+        if (e.key === "Escape" && !atRest) {
+          e.preventDefault();
+          onDone();
+        }
       }}
     >
       {empty ? <option value="">{empty.label}</option> : null}
@@ -468,7 +477,12 @@ function PickerEditor({ name, label, value, onApply, onDone, options, atRest = f
         onDone();
       }}
       onKeyDown={(e) => {
-        if (e.key === "Escape") onDone();
+        // In place, it took the key; at rest it is no edit, so the key is
+        // the page's (a drawer closes).
+        if (e.key === "Escape" && !atRest) {
+          e.preventDefault();
+          onDone();
+        }
       }}
     >
       {at === -1 ? <option value="">{value === null ? "—" : String(value)}</option> : null}
@@ -510,7 +524,10 @@ function RangeEditor({ name, label, value, onApply, onDone, presets, atRest = fa
           }
         }}
         onKeyDown={(e) => {
-          if (e.key === "Escape") onDone();
+          if (e.key === "Escape" && !atRest) {
+            e.preventDefault();
+            onDone();
+          }
         }}
       >
         {!open && current !== "" && !presets.includes(current) ? (

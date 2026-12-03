@@ -1,6 +1,8 @@
 import type { CSSProperties, ReactNode } from "react";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { PanelRight, PanelRightClose } from "lucide-react";
+import { PanelRight, PanelRightClose, X } from "lucide-react";
+import { hasOpenLayer } from "../kit/openLayer.js";
+import { useTabVisible } from "./TabVisible.js";
 import { openWithOf } from "../pages/renderers.js";
 import { PageNavBar } from "./PageNavBar.js";
 import { TabModalHostContext } from "../components/TabModal.js";
@@ -126,11 +128,11 @@ export interface PageProps {
    *  it. `open` is the page's to remember. `applied` says what the page
    *  has narrowed (its changed filters and picked rows), so a shut drawer
    *  never hides a narrowed page: the button's badge and label. The button
-   *  is always there on such a page, disabled when `rightRail` is absent. */
+   *  is there when `rightRail` has content, on every page, and only then. */
   drawer?: { open: boolean; onOpenChange(open: boolean): void; applied?: { count: number; summary: string } };
-  /** One section of the body fills the tab (`PageTree`'s Expand): the rail,
-   *  the drawer and its Details button hide (kept mounted, so they come back
-   *  as they were) and the body takes the whole width, reading or full. */
+  /** One section of a reading-width body fills the tab (`PageTree`'s
+   *  Expand): the rail hides (kept mounted, so it comes back as it was) and
+   *  the body takes the whole width. A full-width page has no Expand. */
   expanded?: boolean;
 }
 
@@ -268,7 +270,7 @@ export function Page({ title, titleIcon, chips: ownChips, actions, pin, seeAlso,
           openWith={effectiveNavBar.openWith}
           seeAlso={seeAlso}
           contents={expanded ? undefined : contents}
-          details={drawer && width === "full" && !expanded ? <DetailsToggle drawer={drawer} has={rightRail != null} /> : undefined}
+          details={drawer && width === "full" && rightRail != null ? <DetailsToggle drawer={drawer} /> : undefined}
         />
       ) : null}
       {!effectiveNavBar ? (
@@ -333,8 +335,8 @@ export function Page({ title, titleIcon, chips: ownChips, actions, pin, seeAlso,
             </div>
           )}
         </TabModalHostContext.Provider>
-        {drawer && width === "full" && rightRail != null && drawer.open ? (
-          <RailDrawer onClose={() => drawer.onOpenChange(false)} title={rightRailTitle} hidden={expanded}>{rightRail}</RailDrawer>
+        {drawer && width === "full" && rightRail != null ? (
+          <RailDrawer open={drawer.open} onClose={() => drawer.onOpenChange(false)} title={rightRailTitle}>{rightRail}</RailDrawer>
         ) : null}
         <div ref={setModalHost} data-testid="tab-modal-host" style={{ position: "absolute", inset: 0, zIndex: 20, pointerEvents: "none" }} />
       </div>
@@ -471,7 +473,7 @@ function RailBody({ children, width, fill, rightRail, rightRailTitle, expanded }
 /** The rail's panel — one look (card surface, tinted header band) as the
  *  side column (`aside`, sticky), stacked above a narrow page's body
  *  (`inline`), or the drawer over a full-width page's body. */
-function RailPanel({ variant, fill = false, shown = null, title, hidden = false, children }: { variant: "aside" | "inline" | "drawer"; fill?: boolean; shown?: number | null; title?: ReactNode; hidden?: boolean; children: ReactNode }) {
+function RailPanel({ variant, fill = false, shown = null, title, hidden = false, onClose, children }: { variant: "aside" | "inline" | "drawer"; fill?: boolean; shown?: number | null; title?: ReactNode; hidden?: boolean; onClose?(): void; children: ReactNode }) {
   return (
     <aside
       data-testid="page-rail"
@@ -522,6 +524,18 @@ function RailPanel({ variant, fill = false, shown = null, title, hidden = false,
         }}
       >
         <span style={{ flex: "1 0 auto" }}>{title ?? "Details"}</span>
+        {onClose ? (
+          <button
+            type="button"
+            data-testid="page-rail-close"
+            aria-label="Close details"
+            title="Close details"
+            onClick={onClose}
+            style={{ border: "none", background: "transparent", color: "var(--text-secondary)", cursor: "pointer", padding: 2, display: "inline-flex" }}
+          >
+            <X size={14} aria-hidden />
+          </button>
+        ) : null}
       </div>
       <div style={{ padding: 12 }}>{children}</div>
     </aside>
@@ -531,43 +545,46 @@ function RailPanel({ variant, fill = false, shown = null, title, hidden = false,
 /** The width of the drawer, px: the rail's column. */
 const DRAWER_WIDTH_PX = 320;
 
-/** A full-width page's rail, over the right side of its body (it covers
- *  the content, never pushes it). Escape closes it when nothing above it
- *  does (an open menu, a field that took the key), as does a press outside
- *  it that is not on the Details button (its own toggle) or in a menu or
- *  popover a control inside it opened. */
-function RailDrawer({ onClose, title, hidden = false, children }: { onClose(): void; title?: ReactNode; hidden?: boolean; children: ReactNode }) {
+/** A full-width page's rail: a pinned panel over the right side of its body
+ *  (it covers the content, never pushes it). It stays open until the
+ *  Details button, its × or Escape closes it (Escape goes to the topmost
+ *  layer first: an open menu or popover, a field that took the key); a press
+ *  elsewhere on the page does not. It stays mounted while shut (hidden), so
+ *  a half-typed rail field survives. Opening it by the button moves focus
+ *  in; closing it with focus inside gives focus back to the button. */
+function RailDrawer({ open, onClose, title, children }: { open: boolean; onClose(): void; title?: ReactNode; children: ReactNode }) {
   const self = useRef<HTMLDivElement>(null);
-  const close = useRef(onClose);
-  close.current = onClose;
+  const close = () => {
+    if (self.current?.contains(document.activeElement)) document.querySelector<HTMLElement>('[data-testid="page-nav-details"]')?.focus();
+    onClose();
+  };
+  const closeRef = useRef(close);
+  closeRef.current = close;
+  const visible = useTabVisible();
+  const was = useRef(open);
   useEffect(() => {
-    // Hidden behind an expanded section: it answers no key and no press.
-    if (hidden) return;
+    if (open && !was.current) self.current?.focus();
+    was.current = open;
+  }, [open]);
+  useEffect(() => {
+    if (!open || !visible) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key !== "Escape" || e.defaultPrevented || document.querySelector("[data-oxplow-menu]")) return;
+      if (e.key !== "Escape" || e.defaultPrevented || hasOpenLayer()) return;
       e.preventDefault();
-      close.current();
-    };
-    const onDown = (e: PointerEvent) => {
-      const el = e.target instanceof Element ? e.target : null;
-      if (!el || self.current?.contains(el)) return;
-      if (el.closest('[data-testid="page-nav-details"], [data-oxplow-menu], .ox-popover, [role="dialog"], [role="listbox"]')) return;
-      close.current();
+      closeRef.current();
     };
     window.addEventListener("keydown", onKey);
-    window.addEventListener("pointerdown", onDown);
-    return () => {
-      window.removeEventListener("keydown", onKey);
-      window.removeEventListener("pointerdown", onDown);
-    };
-  }, [hidden]);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [open, visible]);
   return (
     <div
       ref={self}
+      tabIndex={-1}
       data-testid="page-rail-drawer"
-      style={{ display: hidden ? "none" : undefined, position: "absolute", top: 0, right: 0, bottom: 0, width: `min(${DRAWER_WIDTH_PX}px, 100%)`, zIndex: 10, boxShadow: "var(--shadow-popover, -4px 0 16px rgba(0,0,0,0.25))" }}
+      data-open={open || undefined}
+      style={{ display: open ? undefined : "none", position: "absolute", top: 0, right: 0, bottom: 0, width: `min(${DRAWER_WIDTH_PX}px, 100%)`, zIndex: 10, boxShadow: "var(--shadow-drawer-right)", outline: "none" }}
     >
-      <RailPanel variant="drawer" title={title}>{children}</RailPanel>
+      <RailPanel variant="drawer" title={title} onClose={() => closeRef.current()}>{children}</RailPanel>
     </div>
   );
 }
@@ -575,11 +592,11 @@ function RailDrawer({ onClose, title, hidden = false, children }: { onClose(): v
 /** The nav bar's Details button: opens and shuts the drawer. Pressed while
  *  open (`aria-expanded`); a badge counts what the page has narrowed (the
  *  filters changed from their defaults, the rows picked), so a shut drawer
- *  never hides it; disabled, in the same place, when the rail has nothing. */
-function DetailsToggle({ drawer, has }: { drawer: NonNullable<PageProps["drawer"]>; has: boolean }) {
-  const applied = has ? drawer.applied : undefined;
+ *  never hides it. Drawn only when the rail has something. */
+function DetailsToggle({ drawer }: { drawer: NonNullable<PageProps["drawer"]> }) {
+  const applied = drawer.applied;
   const count = applied?.count ?? 0;
-  const label = !has ? "No details for this page" : count > 0 ? `Details: ${applied!.summary} applied` : "Details";
+  const label = count > 0 ? `Details: ${applied!.summary} applied` : "Details";
   const Icon = drawer.open ? PanelRightClose : PanelRight;
   return (
     <button
@@ -587,18 +604,14 @@ function DetailsToggle({ drawer, has }: { drawer: NonNullable<PageProps["drawer"
       data-testid="page-nav-details"
       title={label}
       aria-label={label}
-      aria-expanded={has ? drawer.open : undefined}
-      aria-disabled={!has || undefined}
-      onClick={() => {
-        if (has) drawer.onOpenChange(!drawer.open);
-      }}
+      aria-expanded={drawer.open}
+      onClick={() => drawer.onOpenChange(!drawer.open)}
       style={{
         position: "relative",
         border: "1px solid var(--border-subtle)",
-        background: has && drawer.open ? "var(--button-secondary-bg-hover, var(--surface-chrome))" : "transparent",
-        color: has ? "var(--text-primary)" : "var(--text-secondary)",
-        opacity: has ? 1 : 0.4,
-        cursor: has ? "pointer" : "default",
+        background: drawer.open ? "var(--button-secondary-bg-hover, var(--surface-chrome))" : "transparent",
+        color: "var(--text-primary)",
+        cursor: "pointer",
         borderRadius: 4,
         minWidth: "var(--control-height)",
         height: "var(--control-height)",
@@ -623,7 +636,7 @@ function DetailsToggle({ drawer, has }: { drawer: NonNullable<PageProps["drawer"
             boxSizing: "border-box",
             borderRadius: 8,
             background: "var(--accent)",
-            color: "var(--accent-contrast, var(--surface-card))",
+            color: "var(--accent-on-accent)",
             fontSize: "var(--text-xs)",
             fontWeight: 600,
             lineHeight: "16px",

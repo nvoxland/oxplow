@@ -27,7 +27,7 @@ pub async fn page_text(
         Some(_) => format!("# {} [node {}]\n", run.page.title, run.tree.id),
         None => format!("# {}\n", run.page.title),
     };
-    if let Some(layout) = layout_line(&run.page) {
+    if let Some(layout) = layout_line(run) {
         out.push_str(&layout);
     }
     write_tree(svc, root, run, &run.tree, "", 2, &mut out).await?;
@@ -47,11 +47,11 @@ pub async fn page_text(
 /// The line saying the page is drawn at full width, and why (a wide view
 /// or its own `width: full`); none for a reading column, which is the
 /// default and needs no line.
-fn layout_line(page: &Page) -> Option<String> {
-    if page.layout != Width::Full {
+fn layout_line(run: &PageRun) -> Option<String> {
+    if run.page.layout != Width::Full {
         return None;
     }
-    let why = match page.wide_by() {
+    let why = match run.wide_by() {
         Some(by) => by,
         None => "`width: full`".to_string(),
     };

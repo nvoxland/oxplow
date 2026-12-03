@@ -61,7 +61,7 @@ const CONTEXT_MENU_KEPT: Record<string, number> = {
   "launcher/Launcher.tsx": 1,
   "pages/DashboardGrid.tsx": 1,
   "tabs/BacklinksList.tsx": 3,
-  "tabs/RouteLink.tsx": 2,
+  "tabs/RouteLink.tsx": 1,
   "terminal/TerminalSurface.tsx": 1,
   "terminal/TerminalTabStrip.tsx": 1,
   // A page row's props (`rowMenu`): the one place a viz row's menu opens.

@@ -691,6 +691,8 @@ pub(crate) fn size_components(
     if let Some(rail) = page.rail.as_mut() {
         rail.for_each_mut(&mut sized);
     }
+    // A component that fills widens the page: derive its layout again.
+    page.layout = page.layout_for(false);
 }
 
 #[cfg(test)]

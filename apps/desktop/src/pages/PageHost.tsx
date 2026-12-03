@@ -246,11 +246,17 @@ export function PageHost({ pageKey, runs, focus = null, expanded = null, onExpan
   const openWith = useMemo(() => openWithOf(nav?.renderers, nav?.viewParams, nav?.patchViewParams), [nav?.renderers, nav?.viewParams, nav?.patchViewParams]);
   const hasRail = run ? railHas(run, { fills, saveOpen: !!(saveAs && viewFile), views: !!openWith }) : false;
   // The width the daemon derived from the views, or the page's `width:`
-  // (`Page::layout`): one rule, in Rust. A page that fills is full either way.
-  const full = fills || run?.page.layout === "full";
+  // (`Page::layout`, and a wide view inside an embed): one rule, in Rust,
+  // the window only draws it. `width: reading` wins even on a page that fills.
+  const full = run?.page.layout === "full";
   // A full-width page's rail is a drawer, shut until the person opens it;
   // the page remembers whether it was open (page memory, every tab of it).
   const [railOpen, setRailOpen] = usePageMemory("rail-open", false);
+  // The Save as form is drawn in the rail: opening it opens the drawer.
+  useEffect(() => {
+    if (saveAs && viewFile) setRailOpen(true);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [saveAs, viewFile]);
   // A section of the page fills the tab: only one the run offers (a link
   // naming another node, or a page that changed, shows the whole page).
   const sectionFills = !!(run && onExpand && expanded && expandableSections(run).has(expanded));

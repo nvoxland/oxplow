@@ -5,7 +5,7 @@
 /// view is a new key and Back and Forward show each entry's run. A change
 /// the page makes goes back through the tab: a filter replaces the entry,
 /// a pick or a section pushes one, another resource navigates.
-import { useEffect, useRef, useState } from "react";
+import { useState } from "react";
 
 import { useOptionalPageNavigation } from "../tabs/PageNavigationContext.js";
 import { withResourceParams } from "../tabs/pageRefs.js";
@@ -40,27 +40,16 @@ export function PageFileView({ page, resource, renders = null, stream, threadId,
   const focus = typeof view.node === "string" && view.node !== "" ? view.node : null;
   // The section filling the tab is the entry's `#expand=<id>`: shareable, a
   // link opens it expanded. Expanding pushes an entry (Back returns); giving
-  // the page back steps back when this view pushed it, else replaces the
-  // entry (a link opened it: there is nothing of ours to step back to).
-  // Outside a tab it is the view's own state.
+  // the page back removes `expand` from the entry now shown, so a pick or a
+  // filter made while expanded stays (history Back would land on an older
+  // entry without it). Outside a tab it is the view's own state.
   const [localExpand, setLocalExpand] = useState<string | null>(null);
   const inTab = !!nav?.patchViewParams;
   const expanded = inTab ? (typeof view.expand === "string" && view.expand !== "" ? view.expand : null) : localExpand;
-  const pushed = useRef(false);
-  useEffect(() => {
-    if (!expanded) pushed.current = false;
-  }, [expanded]);
   const onExpand = (id: string | null) => {
     if (!nav?.patchViewParams) return setLocalExpand(id);
-    if (id) {
-      pushed.current = true;
-      nav.patchViewParams({ expand: id }, { push: true });
-    } else if (pushed.current && nav.canGoBack) {
-      pushed.current = false;
-      nav.goBack();
-    } else {
-      nav.patchViewParams({ expand: undefined });
-    }
+    if (id) nav.patchViewParams({ expand: id }, { push: true });
+    else nav.patchViewParams({ expand: undefined });
   };
 
   const onChange = nav?.setViewParams

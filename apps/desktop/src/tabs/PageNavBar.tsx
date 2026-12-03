@@ -89,7 +89,8 @@ export interface PageNavBarProps {
   openWith?: OpenWithProps;
   /** The page's "See also" links, listed in the ☰. */
   seeAlso?: { links: ReadonlyArray<{ title: string; uri: string; description?: string | null }>; open(uri: string): void };
-  /** The page's Contents button (a menu of its sections), by the title. */
+  /** The page's Contents button (a menu of its sections), between the
+   *  arrows and the title. */
   contents?: ReactNode;
   /** The Details button that opens a full-width page's rail as a drawer,
    *  before the ☰. */
@@ -355,6 +356,10 @@ export function PageNavBar({
         </div>
       ) : null}
 
+      {/* Contents leads the title, after the arrows: at the bar's right end
+          beside the ☰ it was lost. */}
+      {contents}
+
       {title ? (
         <div
           style={{
@@ -394,8 +399,6 @@ export function PageNavBar({
       ) : (
         <div style={{ flex: 1 }} />
       )}
-
-      {contents}
 
       {bookmark ? (
         <div style={{ position: "relative", display: "inline-flex" }}>

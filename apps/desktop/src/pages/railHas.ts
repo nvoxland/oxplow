@@ -3,6 +3,7 @@
 /// rail"): the "Details" card exists only when something is in it.
 import { CONTENTS_FROM } from "../viz/Contents.js";
 import { nodeById } from "../viz/nodeRun.js";
+import { nodeTitle } from "./pageExpand.js";
 import { switchParams } from "./pageFiles.js";
 import type { Node, PageRun, RunNode } from "../tauri-bridge/generated/bindings.js";
 
@@ -26,18 +27,13 @@ function sectionCount(run: PageRun): number {
       }
     }
     if (def.kind === "stack" || def.kind === "slot") {
-      n += at.children.filter((c) => titleOf(run, c)).length;
+      n += at.children.filter((c) => nodeTitle(run, c)).length;
     }
     for (const c of at.children) n += walk(run, c);
     if (def.kind === "embed" && at.embed) n += walk(at.embed, at.embed.tree);
     return n;
   };
   return walk(run, run.tree);
-}
-
-function titleOf(run: PageRun, at: RunNode): string | null {
-  const def = nodeById(run.page, at.id);
-  return def?.title || (def?.kind === "embed" || !def ? (at.embed?.page.title ?? null) : null);
 }
 
 /** The vizzes that take the page's height when they are all of it: a

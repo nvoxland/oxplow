@@ -1,5 +1,7 @@
 import { afterEach, expect, test } from "bun:test";
-import { cleanup, fireEvent, render } from "@testing-library/react";
+import { cleanup, fireEvent, render, waitFor } from "@testing-library/react";
+
+import { setOpenInHost } from "../openIn.js";
 
 import { metricRef } from "./pageRefs.js";
 import { setWindowRefOpener } from "./openRef.js";
@@ -64,4 +66,62 @@ test("outside a page a ref string opens through the window's opener", () => {
   fireEvent.click(getByTestId("ref-link"));
   setWindowRefOpener(null);
   expect(opened).toEqual(["oxplow:oxplow/thread?id=thr3"]);
+});
+
+const nav = (opened: Array<[string, boolean | undefined]>) => ({
+  navigate: () => {},
+  openRef: (ref: string, how?: { newTab?: boolean }) => opened.push([ref, how?.newTab]),
+  goBack: () => {},
+  goForward: () => {},
+  canGoBack: false,
+  canGoForward: false,
+});
+
+// A right-click on any link opens the menu of what its target allows, in the
+// fixed order: Open, Open in new tab, Add to Context, Open In.
+test("a right-click opens the link's menu: Open, Open in new tab, Add to Context, Open In", async () => {
+  setOpenInHost({ worktree: "/w", openInApp: () => {}, openTerminalAt: () => {} });
+  const opened: Array<[string, boolean | undefined]> = [];
+  const ref = "oxplow:oxplow/file?path=src%2Fa.ts";
+  const view = render(
+    <PageNavigationContext.Provider value={nav(opened)}>
+      <RouteLink to={ref} testId="ref-link">
+        a.ts
+      </RouteLink>
+    </PageNavigationContext.Provider>,
+  );
+  fireEvent.contextMenu(view.getByTestId("ref-link"));
+  await waitFor(() => view.getByTestId("menu-item-open"));
+  const ids = Array.from(document.querySelectorAll("[data-testid^='menu-item-']"))
+    .map((e) => e.getAttribute("data-testid"))
+    .filter((id) => !id!.endsWith("-icon"));
+  expect(ids.slice(0, 4)).toEqual(["menu-item-open", "menu-item-open-new", "menu-item-add-to-context", "menu-item-open-in"]);
+  // The right-click opened nothing itself.
+  expect(opened).toEqual([]);
+  fireEvent.click(view.getByTestId("menu-item-open-new"));
+  expect(opened).toEqual([[ref, true]]);
+  setOpenInHost(null);
+});
+
+test("Shift+F10 on a focused link opens the same menu", async () => {
+  const view = render(
+    <PageNavigationContext.Provider value={nav([])}>
+      <RouteLink to="oxplow:oxplow/thread?id=thr1" testId="ref-link">
+        A thread
+      </RouteLink>
+    </PageNavigationContext.Provider>,
+  );
+  fireEvent.keyDown(view.getByTestId("ref-link"), { key: "F10", shiftKey: true });
+  await waitFor(() => view.getByTestId("menu-item-open"));
+  expect(view.queryByTestId("menu-item-add-to-context")).not.toBeNull();
+});
+
+test("a link given a tab ref gets the same menu", async () => {
+  const view = render(
+    <RouteLink to={metricRef("oxplow.tokens.total")} onNavigate={() => {}} testId="ref-link">
+      Total tokens
+    </RouteLink>,
+  );
+  fireEvent.contextMenu(view.getByTestId("ref-link"));
+  await waitFor(() => view.getByTestId("menu-item-open"));
 });

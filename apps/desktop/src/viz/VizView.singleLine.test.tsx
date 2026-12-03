@@ -58,8 +58,9 @@ test("a column's badges are pills at the end of its cell, each in its tone, and 
   expect(pills[0]!.style.color).toBe("var(--accent)");
   expect(pills[1]!.style.color).toBe("var(--status-waiting)");
   expect(view.getByTestId("viz-row-1").querySelectorAll("[data-testid=viz-cell-badge]").length).toBe(0);
-  // Its two columns' and the ☰'s; no badges column.
-  expect(view.container.querySelectorAll("thead th").length).toBe(3);
+  // Its two columns'; no badges column (and no ☰: its rows' menu is only
+  // Add to Context).
+  expect(view.container.querySelectorAll("thead th").length).toBe(2);
 });
 
 test("single_line cuts every cell to one line; without it, text wraps", () => {

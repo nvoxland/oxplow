@@ -14,7 +14,7 @@ use oxplow_db::{SqlCell, SqlQueryResult, TempTable};
 use oxplow_domain::{Actor, DomainError};
 use serde::{Deserialize, Serialize};
 
-use super::schema::{ArgSource, Loader, LoaderDecl, Node, NodeKind, Page};
+use super::schema::{ArgSource, Loader, LoaderDecl, Node, NodeKind, Page, Width};
 
 #[path = "result_budget.rs"]
 mod result_budget;
@@ -100,6 +100,34 @@ pub struct PageInactive {
     pub needs: Vec<String>,
     /// What a person reads.
     pub message: String,
+}
+
+impl PageRun {
+    /// What makes this page full width, its own views' reason or an
+    /// embed's (`<view>, in embed <node>`): the reason the text form names.
+    /// None when it is drawn as a reading column only because of it.
+    pub fn wide_by(&self) -> Option<String> {
+        self.page.wide_by().or_else(|| self.embedded_wide_by())
+    }
+
+    /// The first embed (in its view, not its rail) whose page is full width.
+    pub fn embedded_wide_by(&self) -> Option<String> {
+        fn walk(run: &PageRun, at: &RunNode) -> Option<String> {
+            if let (Some(embed), Some(node)) = (
+                &at.embed,
+                run.page.nodes().into_iter().find(|n| n.id == at.id),
+            ) {
+                if matches!(node.kind, NodeKind::Embed { .. }) && embed.page.layout == Width::Full {
+                    let why = embed
+                        .wide_by()
+                        .unwrap_or_else(|| "`width: full`".to_string());
+                    return Some(format!("{why}, in embed {}", at.id));
+                }
+            }
+            at.children.iter().find_map(|c| walk(run, c))
+        }
+        walk(self, &self.tree)
+    }
 }
 
 /// A loader's result in a run.
@@ -451,7 +479,7 @@ impl<'a> PageRunner<'a> {
                 Some(evaluate_alert(a, &loaders.get(watched)?.result))
             });
             let see_also = self.see_also(&page, &params, &loaders);
-            Ok(PageRun {
+            let mut run = PageRun {
                 inactive: None,
                 page,
                 params,
@@ -461,7 +489,11 @@ impl<'a> PageRunner<'a> {
                 alert,
                 badge,
                 see_also,
-            })
+            };
+            // A wide view inside an embed widens this page too: the layout
+            // is derived here, where the embedded pages are known.
+            run.page.layout = run.page.layout_for(run.embedded_wide_by().is_some());
+            Ok(run)
         })
     }
 

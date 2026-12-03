@@ -56,3 +56,10 @@ test("subtreeHas finds a node through children and embeds", () => {
   expect(subtreeHas(run, run.tree, "", "nope")).toBe(false);
   expect(subtreeHas(run, run.tree.children[1]!, "", "intro")).toBe(false);
 });
+
+test("a full-width page has none: its sections already have the width", () => {
+  const run = withItems(
+    fakePage(node.stack("s", [items("a", { title: "A" }), items("b", { title: "B" })]), { loaders: [decl("items")], layout: "full" }),
+  );
+  expect(expandableSections(run).size).toBe(0);
+});

@@ -175,6 +175,14 @@ async fn a_run_carries_each_custom_components_declared_size() {
         crate::pages::schema::NodeKind::Viz { config, .. } => (*config).clone(),
         _ => panic!("a viz"),
     };
+    // A page whose view has a `size: fill` component is full width: the
+    // layout is re-derived once the sizes are in.
+    assert_eq!(r.page.layout, crate::pages::schema::Width::Full);
+    assert_eq!(
+        r.page.wide_by().as_deref(),
+        Some("custom"),
+        "the viz that fills says why"
+    );
     let board = viz("board");
     assert_eq!(board.sizing, Some(ComponentSize::Fill));
     assert!(board.fills, "a component that fills makes its viz fill");
@@ -835,4 +843,16 @@ async fn a_parse_loader_reads_json_or_yaml_as_a_tree() {
         assert!(r.loaders[name].result.rows.is_empty(), "{name}");
         assert_eq!(r.loaders[name].result.columns[0], "id", "{name}");
     }
+}
+
+/// A wide view inside an embed makes the embedding page full width: the
+/// layout is derived where the embed is resolved, with the same rule.
+#[tokio::test]
+async fn a_wide_view_inside_an_embed_makes_the_page_full_width() {
+    use crate::pages::schema::Width;
+    let (_dir, svc) = fixture().await;
+    let r = run(&svc, "acme/narrow-host", &[]).await;
+    assert_eq!(r.page.wide_by(), None, "its own views are narrow");
+    assert_eq!(r.page.layout, Width::Full);
+    assert_eq!(r.wide_by().as_deref(), Some("matrix, in embed inside"));
 }

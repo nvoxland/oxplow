@@ -16,7 +16,7 @@ set**, and a surface never builds its own:
   a revision, a directory, a commit, a record of any shared model's store — a
   task, a knowledge page —, an extension's resource) opens through the page's navigation (`openRef`);
   Cmd/Ctrl-click or middle-click opens it in a new tab; right-click
-  offers Open, Open in new tab, Open In ▸ (the file manager, the default
+  offers Open, Open in new tab, Add to Context, Open In ▸ (the file manager, the default
   app, a terminal, the browser: `openIn.ts`, [usability.md](./usability.md)
   "Open In ▸ on every path and URL") and a Copy of what it names (path, SHA,
   id, link). An extension's `links:` make prose a link too
@@ -90,7 +90,7 @@ set**, and a surface never builds its own:
   (`baseAsRead`) only when the document is the tab's own file and the
   page drawing it isn't the default (the tab's address has no key then),
   so a README shown inside a commit page carries nothing of that page.
-- **Headings** are `h2`/`h3` under `.oxplow-md`: a page's Contents rail
+- **Headings** are `h2`/`h3` under `.oxplow-md`: the nav bar's Contents menu
   lists them (either mode).
 - **Add to Context** on a selection: the editor's right-click menu has
   Add Selection to Context, the text from the URI the owner gives

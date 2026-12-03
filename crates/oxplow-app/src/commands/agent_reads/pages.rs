@@ -292,14 +292,36 @@ async fn open(svc: &Services, input: OpenPageInput) -> Result<Value, CommandErro
         .and_then(|l| l.detail_json.as_deref())
         .and_then(|d| serde_json::from_str(d).ok())
         .unwrap_or(Value::Null);
+    // What it is (the URI without its `#`) and how it's viewed (the `#`'s
+    // params: a filter, a pick, a line); a URI that isn't oxplow's is as it is.
+    let (page, view) = match oxplow_domain::uri::oxplow_uri::OxplowUri::parse(&tab.id) {
+        Ok(u) => (u.identity(), u.view().clone()),
+        Err(_) => (tab.id.clone(), Default::default()),
+    };
+    let view: serde_json::Map<String, Value> = view
+        .into_iter()
+        .map(|(k, v)| (k, Value::String(v)))
+        .collect();
     // A page: the window's own open run, as the person sees it.
     let page_run = match detail.get("runId").and_then(Value::as_str) {
         Some(run_id) => match svc.page_runs.get(run_id) {
             Some(run) => {
-                let text = crate::pages::text::page_text(svc, svc.worktrees.project_dir(), &run)
-                    .await
-                    .map_err(failed)?;
+                let mut text =
+                    crate::pages::text::page_text(svc, svc.worktrees.project_dir(), &run)
+                        .await
+                        .map_err(failed)?;
+                // The section filling the tab hides the rest from the person.
+                let expanded = view
+                    .get("expand")
+                    .and_then(Value::as_str)
+                    .filter(|e| !e.is_empty());
+                if let Some(id) = expanded {
+                    text = format!(
+                        "The person has the section `{id}` expanded: it fills the tab, the rest of the page is hidden.\n{text}"
+                    );
+                }
                 json!({
+                    "expanded": expanded,
                     "page": run.page.id,
                     "title": run.page.title,
                     "params": run.params,
@@ -312,16 +334,6 @@ async fn open(svc: &Services, input: OpenPageInput) -> Result<Value, CommandErro
         },
         None => Value::Null,
     };
-    // What it is (the URI without its `#`) and how it's viewed (the `#`'s
-    // params: a filter, a pick, a line); a URI that isn't oxplow's is as it is.
-    let (page, view) = match oxplow_domain::uri::oxplow_uri::OxplowUri::parse(&tab.id) {
-        Ok(u) => (u.identity(), u.view().clone()),
-        Err(_) => (tab.id.clone(), Default::default()),
-    };
-    let view: serde_json::Map<String, Value> = view
-        .into_iter()
-        .map(|(k, v)| (k, Value::String(v)))
-        .collect();
     let others: Vec<Value> = selected
         .iter()
         .filter(|(d, _)| d.device != device.device)
@@ -861,7 +873,7 @@ mod page_run_tests {
             )
             .await
             .unwrap();
-        let id = "oxplow:oxplow/page?page=acme/numbers#n=3&node=big";
+        let id = "oxplow:oxplow/page?page=acme/numbers#n=3&node=big&expand=big";
         store(&svc, "w1", thread, &[(id, "Numbers")], 0).await;
         connect(&svc, "w1");
         svc.client_reports.report(
@@ -891,7 +903,14 @@ mod page_run_tests {
         let page = &open["pageRun"];
         assert_eq!(page["page"], json!("acme/numbers"), "{open}");
         assert_eq!(page["focus"], json!({ "node": "big" }), "{open}");
+        // The section filling the tab (`#expand=`) is named, as a field and
+        // as the first line of the text.
+        assert_eq!(page["expanded"], json!("big"), "{open}");
         let text = page["text"].as_str().unwrap();
+        assert!(
+            text.starts_with("The person has the section `big` expanded: it fills the tab, the rest of the page is hidden.\n"),
+            "{text}"
+        );
         assert!(
             text.contains("[node big]") && text.contains("| 3 |"),
             "{text}"

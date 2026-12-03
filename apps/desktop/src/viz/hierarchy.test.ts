@@ -52,7 +52,7 @@ describe("hierarchyColors", () => {
     expect(colors.legend.map((l) => l.label)).toEqual(["0", "50", "100"]);
   });
 
-  test("an outlier is its own step: the rest keep their differences", () => {
+  test("the top step holds the largest values (an outlier shares it): the rest keep their differences", () => {
     const rows = Array.from({ length: 40 }, (_, i) => [`f${i}`, 1, i === 39 ? 100_000 : i]);
     const tree = hierarchyTree(config({ path: "p", color: "c" }), result(["p", "n", "c"], rows));
     const colors = hierarchyColors(tree);

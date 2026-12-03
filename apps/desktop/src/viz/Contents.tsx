@@ -198,6 +198,13 @@ export function ContentsMenu({ root }: { root: HTMLElement | null }) {
 
   if (headings.length === 0) return null;
   const move = (e: KeyboardEvent, i: number) => {
+    if (e.key === "Tab") {
+      // Tabbing out of a menu closes it; focus goes back to its button.
+      e.preventDefault();
+      setOpen(false);
+      button.current?.focus();
+      return;
+    }
     const to = e.key === "ArrowDown" ? Math.min(headings.length - 1, i + 1) : e.key === "ArrowUp" ? Math.max(0, i - 1) : null;
     if (to === null) return;
     e.preventDefault();
@@ -244,6 +251,7 @@ export function ContentsMenu({ root }: { root: HTMLElement | null }) {
               onKeyDown={(e) => move(e, i)}
               onClick={() => {
                 setOpen(false);
+                button.current?.focus({ preventScroll: true });
                 h.el.scrollIntoView({ block: "start", behavior: "smooth" });
               }}
             >
@@ -276,7 +284,7 @@ const navStyle: React.CSSProperties = {
 const menuStyle: React.CSSProperties = {
   position: "absolute",
   top: "calc(100% + 4px)",
-  right: 0,
+  left: 0,
   zIndex: 20,
   minWidth: 220,
   maxWidth: 360,
@@ -288,5 +296,5 @@ const menuStyle: React.CSSProperties = {
   background: "var(--surface-chrome)",
   border: "1px solid var(--border-subtle)",
   borderRadius: 6,
-  boxShadow: "var(--shadow-popover, 0 4px 16px rgba(0,0,0,0.3))",
+  boxShadow: "var(--shadow-pop)",
 };

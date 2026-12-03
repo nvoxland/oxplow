@@ -82,7 +82,11 @@ a typo is an error at the line):
   full width; anything else is a reading column. The key overrides that
   either way; set it only to override. `Page.layout` is the result, sent
   to the window (`PageRun.page`), and `oxplow_run_page`'s text says it when
-  full (`Layout: full width (matrix)`). A full-width page's rail is a
+  full (`Layout: full width (matrix)`; a wide view inside an embed says
+  `(matrix, in embed <id>)`). A page that is one `component`, or has a custom viz
+  whose component sizes `fill`, is full width too, and `width: reading` wins
+  over every wide view (the check warns). `expand` and `node` are reserved view
+  keys like `section`: a param may not take the name. A full-width page's rail is a
   drawer behind a Details button and its Contents a nav-bar menu
   ("A page's controls are in its rail" in usability.md). The check
   `page.layout` warns when `width: reading` is set on a page whose view
@@ -378,7 +382,7 @@ those. A catalog change (a deploy) re-runs every open run
 `view:` is one node, usually a `stack`. Every node has an `id` (default:
 its loader, embedded page, slot or component; else `stack`, `stack-2`, …),
 unique in the page. `#node=<id>` in a link lands on it; `#expand=<id>` opens a titled
-section filling the tab (every titled section of a page with more than one has an Expand
+section filling the tab (every titled section of a reading-width page with more than one has an Expand
 button; authors write nothing for it). `title`,
 `replaceable` and `size` are on any node, and `when`: `when: { empty: [q,
 author] }` shows the node only while every listed param is empty (absent,

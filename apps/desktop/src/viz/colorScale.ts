@@ -9,7 +9,10 @@ import type { SqlCell } from "../tauri-bridge/generated/bindings.js";
 import { formatCell } from "./vizModel.js";
 
 const SEQ_STEPS = 5;
-const fmt = (v: number) => (Number.isInteger(v) ? String(v) : v.toFixed(Math.abs(v) < 10 ? 1 : 0));
+/** A legend number: whole numbers whole, others to one decimal (none from
+ *  10 up) plus `extra` more digits, which the legend adds until its steps
+ *  read differently. */
+const fmt = (v: number, extra = 0) => (Number.isInteger(v) ? String(v) : v.toFixed((Math.abs(v) < 10 ? 1 : 0) + extra));
 
 export const text = (v: SqlCell | undefined): string | null => (v === null || v === undefined || v === "" ? null : String(v));
 const DECIMAL = /^[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?$/;
@@ -42,7 +45,8 @@ const LIGHT_STEPS = new Set(["var(--chart-seq-4)", "var(--chart-seq-5)"]);
 
 /** A scale over `values`. When any is a number the scale is sequential in
  *  quantile steps (edges from the sorted values, so whole numbers stay whole;
- *  equal edges collapse into fewer steps; the legend gives each step's real
+ *  a tied value fills one step and the rest is split again, so distinct
+ *  values keep distinct steps up to five; the legend gives each step's real
  *  range, the top one open: `120 and up`); else any text
  *  takes a series colour each, in the order given, so a value keeps its
  *  colour wherever it is drawn. */
@@ -57,13 +61,22 @@ export function colorScale(values: readonly SqlCell[]): ColorScale {
   if (numbers.length > 0) {
     const sorted = [...numbers].sort((x, y) => x - y);
     const n = sorted.length;
-    const k = Math.min(SEQ_STEPS, new Set(sorted).size);
-    // Quantile steps: step i ends at the value that closes its share of the
-    // sorted values; a repeated end value collapses the steps into one.
+    // Quantile steps: step i ends at the value that closes its share of what
+    // is left. A step takes every value equal to its end, so a tied value
+    // (80 ones) fills one step and the rest is split again among the steps
+    // still to come: distinct values get distinct steps, up to five.
     const uppers: number[] = [];
-    for (let i = 1; i < k; i++) {
-      const upper = sorted[Math.ceil((i * n) / k) - 1]!;
-      if (upper < sorted[n - 1]! && upper > (uppers[uppers.length - 1] ?? -Infinity)) uppers.push(upper);
+    let from = 0;
+    let left = Math.min(SEQ_STEPS, new Set(sorted).size);
+    while (left > 1) {
+      const distinct = new Set(sorted.slice(from)).size;
+      left = Math.min(left, distinct);
+      if (left <= 1) break;
+      const upper = sorted[from + Math.ceil((n - from) / left) - 1]!;
+      if (upper >= sorted[n - 1]!) break;
+      uppers.push(upper);
+      while (from < n && sorted[from]! <= upper) from++;
+      left--;
     }
     const steps = uppers.length + 1;
     const bin = (v: number) => {
@@ -73,19 +86,27 @@ export function colorScale(values: readonly SqlCell[]): ColorScale {
     // Few steps spread over the scale, low to high.
     const tone = (b: number) => `var(--chart-seq-${steps === 1 ? SEQ_STEPS : Math.round((b / (steps - 1)) * (SEQ_STEPS - 1)) + 1})`;
     // Each step's real range: its smallest and largest value; the top one is open.
-    const label = (i: number) => {
+    const range = (i: number) => {
       const inStep = sorted.filter((v) => bin(v) === i);
-      const [from, to] = [inStep[0]!, inStep[inStep.length - 1]!];
-      if (from === to) return fmt(from);
-      return i === steps - 1 ? `${fmt(from)} and up` : `${fmt(from)} – ${fmt(to)}`;
+      return [inStep[0]!, inStep[inStep.length - 1]!] as const;
     };
+    const label = (i: number, extra: number) => {
+      const [lo, hi] = range(i);
+      if (lo === hi) return fmt(lo, extra);
+      return i === steps - 1 ? `${fmt(lo, extra)} and up` : `${fmt(lo, extra)} – ${fmt(hi, extra)}`;
+    };
+    // Digits enough that no two steps read the same and no range is "0.1 – 0.1".
+    const labels = (extra: number) => Array.from({ length: steps }, (_, i) => label(i, extra));
+    let extra = 0;
+    while (extra < 6 && (new Set(labels(extra)).size < steps || labels(extra).some((l, i) => range(i)[0] !== range(i)[1] && /^(.+) – \1$/.test(l)))) extra++;
+    const legendLabels = labels(extra);
     return withLabels(
       "numeric",
       (v) => {
         const x = num(v);
         return x === null ? tone(0) : tone(bin(x));
       },
-      Array.from({ length: steps }, (_, i) => ({ label: label(i), color: tone(i) })),
+      Array.from({ length: steps }, (_, i) => ({ label: legendLabels[i]!, color: tone(i) })),
     );
   }
   const series = new Map<string, string>();

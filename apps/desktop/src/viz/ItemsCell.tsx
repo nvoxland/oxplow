@@ -2,7 +2,7 @@
  * A column with `format: items`: its value is a list of items, drawn
  * inline separated by " · ". An item's `hint` is its hover text (and its
  * accessible description); its `uri` makes it a link to that page. A
- * cell is in a row: its right-click is the row's menu.
+ * link's right-click is its own menu (`RouteLink`); elsewhere in the row, the row's.
  */
 import { Fragment, type CSSProperties } from "react";
 
@@ -24,7 +24,7 @@ export function ItemsCell({
         <Fragment key={i}>
           {i > 0 ? " · " : null}
           {item.uri && parseUri(item.uri) ? (
-            <RouteLink to={item.uri} testId="viz-item" title={item.hint} style={linkStyle} inRowMenu>
+            <RouteLink to={item.uri} testId="viz-item" title={item.hint} style={linkStyle}>
               {item.text}
             </RouteLink>
           ) : (

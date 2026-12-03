@@ -188,21 +188,36 @@ impl Page {
         out
     }
 
-    /// What in its view wants the full width: `grid`, or the name of the
-    /// first wide viz (`Viz::wide`: a matrix, a graph, a walkthrough, spans, a
-    /// treemap, a flame graph, a code or board viz, and the vizzes that
-    /// fill the page). None: its views read as a column. Its rail is not
-    /// counted.
+    /// What in its view wants the full width: `grid`, a page that is one
+    /// component, or the name of the first wide viz (`Viz::wide`: a matrix,
+    /// a graph, a walkthrough, spans, a treemap, a flame graph, a code or
+    /// board viz, the vizzes that fill the page, and a custom viz whose
+    /// component sizes `fill`). None: its views read as a column. Its rail
+    /// is not counted; a wide view inside an embed is (`PageRun::wide_by`,
+    /// where the embedded page is known).
     pub fn wide_by(&self) -> Option<String> {
         let mut nodes = Vec::new();
         self.view.walk(&mut nodes);
         nodes.into_iter().find_map(|n| match &n.kind {
             NodeKind::Grid { .. } => Some("grid".to_string()),
-            NodeKind::Viz { config, .. } if config.viz.wide() => {
+            NodeKind::Component { .. } if n.id == self.view.id => Some("component".to_string()),
+            NodeKind::Viz { config, .. } if config.viz.wide() || config.fills => {
                 Some(format!("{:?}", config.viz).to_lowercase())
             }
             _ => None,
         })
+    }
+
+    /// The width it is drawn at: `width:` when it says, else full when a
+    /// view is wide (`wide_by`, or `embedded`: one inside an embed), else
+    /// reading. The one rule; the window draws `layout`.
+    pub fn layout_for(&self, embedded: bool) -> Width {
+        self.width
+            .unwrap_or(if embedded || self.wide_by().is_some() {
+                Width::Full
+            } else {
+                Width::Reading
+            })
     }
 
     pub fn loader(&self, name: &str) -> Option<&LoaderDecl> {
@@ -1125,11 +1140,7 @@ pub fn parse_page(
         see_also,
         origin,
     };
-    page.layout = page.width.unwrap_or(if page.wide_by().is_some() {
-        Width::Full
-    } else {
-        Width::Reading
-    });
+    page.layout = page.layout_for(false);
     check_page(&page)?;
     Ok(page)
 }

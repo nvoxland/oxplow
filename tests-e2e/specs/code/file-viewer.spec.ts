@@ -17,7 +17,8 @@ test("a file on the running extensions opens read-only in the Text view", async 
   await expect(tabDirty(page, uri)).not.toBeVisible();
   await expect(shown(page).getByTestId("viz-code-path")).toHaveText("oxplow-foundation/extension.yaml");
   await expect(shown(page).getByTestId("viz-code-file")).toContainText("@oxplow:extensions");
-  // A page that fills, with no filter, selection or rail node, has no
-  // Details card.
-  await expect(shown(page).getByTestId("page-rail")).toHaveCount(0);
+  // A page with no filter, selection or rail node has nothing in its rail:
+  // no Details button and no drawer, whatever the page's width.
+  await expect(shown(page).getByTestId("page-nav-details")).toHaveCount(0);
+  await expect(shown(page).getByTestId("page-rail-drawer")).toHaveCount(0);
 });

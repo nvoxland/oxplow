@@ -622,13 +622,18 @@ click is the confirmation — plus saying what is about to happen.
 
 Any link that resolves to a page — knowledge page, task, file, directory, commit —
 supports the browser conventions: **Cmd/Ctrl-click or middle-click opens
-it in a new tab**, plain click navigates in place. The right-click menu
-carries the same pair (Open / Open in new tab) so the gesture is
-discoverable without knowing the modifier. Opening it outside oxplow
-is the menu's Open In ▸ (below). A link inside a page's row leaves the
-right-click to the row: the row's menu opens and the link opens nothing
-(`RouteLink`'s `inRowMenu`), or a new tab would hide the page the menu
-is on.
+it in a new tab**, plain click navigates in place. **A right-click on any
+link opens the link's menu**, about the link's target, in this order: Open,
+Open in new tab, Add to Context (the target, not the row), Open In ▸ (a
+file, directory or web URL), Copy link, then the commands about the target
+(Git ▸ for a file, the extensions' groups: `ui.about`, asked as the menu
+opens). Menu / Shift+F10 on a focused link opens it too. One builder makes it,
+`linkMenuItems` / `linkMenuAtOpen` in `tabs/linkMenu.ts`, and `RouteLink`
+opens it, so every link (a table cell, an item, an icon, a source chip, an
+open-page arrow) has it; a markdown link starts with the same head
+(`linkHeadItems`) and adds its Copy of the path, SHA or id. Inside a page's
+row, the right-click on a link is the link's menu and a right-click elsewhere
+in the row is the row's (below). The terminal and Monaco keep their own menus.
 
 The rule that keeps this honest: every page-bearing link resolves
 through one `linkRef(parsed)` and one `openRef(ref, { newTab })` call
@@ -758,9 +763,10 @@ hold's hint bubble gives way to it.
 
 **Escape closes the topmost layer only.** A menu closes itself; a field
 that takes Escape (an inline title) prevents its default; a `Slideover`
-under them closes on Escape only when neither did (`Slideover.tsx`). A full-width page's Details drawer and its Contents
-menu follow the same rule (a menu has `data-oxplow-menu`, which the drawer
-checks); the drawer is its own component in `tabs/Page.tsx` rather than a
+under them closes on Escape only when neither did (`Slideover.tsx`). A full-width page's Details drawer, an expanded section and the Contents
+menu follow the same rule (a menu has `data-oxplow-menu`, a field that took
+the key has `defaultPrevented`: the param editors in `kit/ParamControls.tsx`
+prevent default on the Escape they take; `kit/openLayer.ts` is the check); the drawer is its own component in `tabs/Page.tsx` rather than a
 `Slideover`, because a `Slideover` is `position: fixed` over the whole
 window with a backdrop and the drawer floats over the page's body only,
 below the nav bar.
@@ -834,10 +840,22 @@ is text on a coarse pointer (`useCoarsePointer`):
 > hunks, detail or sections row) opens its whole menu on a right-click
 > and on Menu / Shift+F10 when focused: Add to Context, the page's row
 > actions (`row: true`), Open In and the commands about what the row
-> links to. Only a table row ends in a ☰ button that opens the same menu
+> links to. A right-click on one of the row's links is that link's menu
+> instead (Open, Open in new tab, Add to Context of its target, Open In,
+> its commands: "Links open where you ask them to"), so a row linking two
+> files still offers each file's Open In from its own link. A row is about what it links to only when its links name one
+> thing (`rowNamesOneThing`, `viz/vizModel.ts`): a row linking two
+> different files (an import's file and the file it imports from) gets
+> no Open In and no commands, and Add to Context adds the row as text,
+> since picking one would be a guess. Only a table row ends in a ☰ button that opens the same menu
 > (lucide `Menu`, `rowMenu.button` in `viz/VizView.tsx`, testid
 > `viz-row-menu-<i>`, label "Actions"), so a touch screen reaches a
-> table's actions. The other rows draw none: a ☰ on every line of a
+> table's actions. A table row whose menu would hold only Add to Context
+> (no row action offered to it, nothing it names to open or ask commands
+> about, no touch select or move) draws no ☰, and a table none of whose
+> rows has one has no column for it (`rowMenu.has`): a ☰ for one entry on
+> every line is noise, and the right-click (a long press on touch) still
+> has Add to Context. The other rows draw none: a ☰ on every line of a
 > tree or a dense list (the Git panel's files) was more chrome than
 > content. A primary form action has no
 > icon of its own: the row's click opens it and the ☰ holds it. Surfaces that are not page
@@ -1480,25 +1498,27 @@ reading` is set on a page with a wide view.
 rail is a column at the right (inline above the body when narrow), as
 above. On a full-width page it is not a column: the body takes the whole
 width and the rail is a **drawer** over the body's right side, shut until
-the **Details button** (a `PanelRight` icon in the nav bar, always there on
-such a page, disabled with the tip "No details for this page" when the rail
-would be empty, so its place never moves) opens it. The drawer covers the
-content and never pushes it. Escape (the topmost layer only: an open menu
-or a field that took the key goes first), a press outside it, or the button
-closes it. A shut drawer must not hide that the page is narrowed: the
+the **Details button** (a `PanelRight` icon in the nav bar, drawn only when
+the rail has content, on every page alike; never greyed) opens it. The drawer
+is a pinned panel: it covers the content, never pushes it, and stays open
+until its button, its × or Escape (the topmost layer only: an open menu or a
+field that took the key goes first) closes it. A press on the page or a picked
+row does not close it. It stays mounted while shut, so a half-typed rail value
+survives. It opens itself when the page draws something into the rail on
+demand (a Save as form). Focus moves into it when the button opens it and back
+to the button when it closes with focus inside. A shut drawer must not hide that the page is narrowed: the
 button carries a numeric badge and its label says "Details: 2 filters
 applied" when filters differ from their defaults (the ones the rail's
 Reset undoes) or a row is picked (Selection); at defaults there is none.
 Whether the drawer was open is page memory (`usePageMemory`): the same in
 every tab of the page, kept across restarts.
 
-**A section can fill the tab.** Every titled section of a page, top level
-or nested, has an **Expand** icon button (`Maximize2`, icon-only, `title` and
+**A section can fill the tab.** Every titled section of a reading-width
+page, top level or nested, has an **Expand** icon button (`Maximize2`, icon-only, `title` and
 `aria-label` "Expand <section title>", `aria-pressed`) at the end of its
 heading row, after the ⓘ (`kit/Section.tsx`). It opens that section so it
-fills the tab's content area: the page's other nodes, the rail or drawer
-(and its Details button) and the nav bar's Contents hide, the section takes
-the whole width whether the page reads or is full width, and a bar over it
+fills the tab's content area: the page's other nodes, the rail and the nav
+bar's Contents hide, the section takes the whole width, and a bar over it
 says "Showing one section of this page" with a **Back to the page** button.
 The nav bar and tab strip stay. Escape (the topmost layer only: an open
 menu, dialog, popover or a field that took the key goes first), Back to the
@@ -1509,13 +1529,15 @@ returning. Nothing is remounted: the rest of the page is hidden with CSS
 by `oxplow-kit.css`), so a walkthrough's step, a matrix's scroll, a table's
 sort and an open form stay, and a click in the section still sets the page's
 params. Which sections get the button is one function, `expandableSections`
-(`pages/pageExpand.ts`): none on a page with only one titled section, a page
+(`pages/pageExpand.ts`): none on a full-width page (its sections have the
+width already; Expand exists to give width), a page with only one titled section, a page
 whose body is a node that fills (a file, a terminal) or one component, a
 section whose heading is hidden, a tile of a grid or a compact rail panel.
 The expanded section is the tab's `#expand=<id>` (see `pages-and-tabs.md`).
 
 **Contents is a nav-bar menu, on every page.** An icon button
-(`TableOfContents`, titled "Contents") by the title, shown when the page
+(`TableOfContents`, titled "Contents") between the back/forward arrows and
+the title (at the bar's right end, beside the ☰, it was lost), shown when the page
 has two or more sections or markdown headings to list (`contentsHas`). It
 opens a menu of the same entries (a `sections` viz's rows under their
 parent, the first 10, then "… N more"), the one in view marked

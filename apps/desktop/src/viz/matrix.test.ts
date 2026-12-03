@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 
 import type { VizConfig } from "../tauri-bridge/generated/bindings.js";
-import { matrixModel, matrixLeftOut } from "./matrix.js";
+import { matrixModel, matrixLeftOut, matrixCellWidth } from "./matrix.js";
 
 const config = (m: Partial<NonNullable<VizConfig["matrix"]>> = {}) =>
   ({ matrix: { row: "r", column: "c", value: "v", label: null, ...m } }) as VizConfig;
@@ -98,5 +98,25 @@ describe("matrixModel", () => {
     expect(matrixLeftOut(m.left, true)).toBe(
       "Left out (the 40 keys with the largest totals are drawn on both axes): 1 key. Aggregate in SQL (GROUP BY) to fit.",
     );
+  });
+});
+
+describe("matrixCellWidth", () => {
+  const base = { cols: 40, labelW: 100, overhang: 60, textW: 40, min: 18 };
+  test("an unmeasured width (0) keeps the text-derived width", () => {
+    expect(matrixCellWidth({ ...base, available: 0 })).toEqual({ cellW: 40, showText: true });
+  });
+  test("a roomy page never grows a cell past its text", () => {
+    expect(matrixCellWidth({ ...base, available: 5000 })).toEqual({ cellW: 40, showText: true });
+  });
+  test("a narrow page shrinks cells so label + cells + overhang fit, and drops the numbers", () => {
+    // (1000 - 100 - 60) / 40 = 21
+    expect(matrixCellWidth({ ...base, available: 1000 })).toEqual({ cellW: 21, showText: false });
+  });
+  test("never below the minimum (the scroller scrolls then)", () => {
+    expect(matrixCellWidth({ ...base, available: 300 })).toEqual({ cellW: 18, showText: false });
+  });
+  test("a minimum wider than the text keeps the text width", () => {
+    expect(matrixCellWidth({ ...base, textW: 10, available: 300 })).toEqual({ cellW: 10, showText: true });
   });
 });

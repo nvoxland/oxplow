@@ -725,8 +725,8 @@ function RowsBody({
     const ref = c.link && raw !== null ? cellLinkRef(c.link, c.key, row, result.columns) : null;
     const mine = ref ? badges.filter((b) => b.ref === linkTargetId(ref)) : [];
     const body = ref ? (
-      // Every cell is in a row (or a detail) whose right-click is its menu.
-      <RouteLink to={ref} onNavigate={tabNavigate(ref, onOpenPage)} origin={origins.get(c.key)?.(row)} style={tone ? { ...linkStyle, color: tone } : linkStyle} inRowMenu>
+      // A right-click on the link is the link's menu; elsewhere in the row, the row's.
+      <RouteLink to={ref} onNavigate={tabNavigate(ref, onOpenPage)} origin={origins.get(c.key)?.(row)} style={tone ? { ...linkStyle, color: tone } : linkStyle}>
         {text}
       </RouteLink>
     ) : (
@@ -921,8 +921,19 @@ function RowsBody({
     },
     ...(picks ? { "aria-selected": picks.selected(row) } : {}),
   });
+  // Whether the row's menu holds more than Add to Context: a select or move
+  // on touch, a row action offered to it, or something it names (Open In,
+  // the commands about its ref). A ☰ for Add to Context alone is noise on
+  // every line; the right-click (a long press on touch) still has it.
+  const rowMenuHasMore = (row: SqlCell[]) =>
+    (marks !== undefined && touchMarks) ||
+    rowActions.some((a) => actionOffered(a, rowRecord(result.columns, row))) ||
+    rowOpenInRef(viz, result.columns, row) !== null ||
+    rowRef(viz, result.columns, row) !== null ||
+    (coarse && touchMoveItems(row).length > 0);
   const rowMenu: RowMenu = Object.assign(rowProps, {
-    button: (row: SqlCell[]) => (
+    has: rowMenuHasMore,
+    button: (row: SqlCell[]) => !rowMenuHasMore(row) ? null : (
       <button
         type="button"
         className="ox-icon-button ox-row-menu"
@@ -1296,7 +1307,9 @@ type RowMenuProps = {
 /** A row's props (focus, keys, click, right-click): every row component
  *  spreads them. `button` is the ☰ that opens its menu, which only a table
  *  row draws, at its end. */
-type RowMenu = ((row: SqlCell[]) => RowMenuProps) & { button(row: SqlCell[]): ReactNode };
+/** A row's menu: its props (right-click, keyboard), whether it holds more
+ *  than Add to Context (`has`), and its ☰ (`button`, null when it does not). */
+type RowMenu = ((row: SqlCell[]) => RowMenuProps) & { has(row: SqlCell[]): boolean; button(row: SqlCell[]): ReactNode };
 
 function Viz({
   run,
@@ -2114,7 +2127,7 @@ function TimelineViz({
             <div style={{ fontSize: "var(--text-xs)", color: "var(--text-secondary)" }}>{e.at}</div>
             <div>
               {ref ? (
-                <RouteLink to={ref} style={linkStyle} inRowMenu>
+                <RouteLink to={ref} style={linkStyle}>
                   {e.label}
                 </RouteLink>
               ) : (
@@ -2505,9 +2518,10 @@ function TableViz({ rows, cols, cell, rowMenu, view, header, revealed, singleLin
     const el = tableRef.current?.querySelector<HTMLElement>('[data-reveal="true"]');
     el?.scrollIntoView?.({ block: "nearest" });
   }, [revealedAt]);
-  // Every row ends in its menu's button.
+  // A row ends in its menu's button when the menu holds more than Add to
+  // Context; a table none of whose rows does has no column for it.
   // The ☰'s box plus room: 36px with a mouse, a finger's size on touch.
-  columns.push({ key: "__row-menu", label: "", width: "calc(var(--hit-min) + 12px)", truncate: false, wrap: "nowrap", render: ([row]) => rowMenu.button(row) });
+  if (rows.some((row) => rowMenu.has(row))) columns.push({ key: "__row-menu", label: "", width: "calc(var(--hit-min) + 12px)", truncate: false, wrap: "nowrap", render: ([row]) => rowMenu.button(row) });
   const parts = sections(rows, view);
   return (
     <div ref={tableRef} style={{ display: "contents" }}>

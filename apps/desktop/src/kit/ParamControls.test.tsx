@@ -226,3 +226,24 @@ test("a typed value has no caret and an empty search says Search…; a choice is
   const choice = setup(param({ name: "mode", type: "choice", default: "a", options: [{ value: "a", label: "A", icon: null }] }), "a");
   expect(choice.edit().className).not.toContain("ox-param-typed");
 });
+
+// A field that took Escape says so (`defaultPrevented`): the rail drawer and
+// an expanded section close on Escape only when nothing took it first.
+test("a text edit and a search take Escape; a select at rest does not", () => {
+  const text = setup(param({ name: "q", type: "text" }), "a");
+  fireEvent.click(text.valueButton());
+  expect(fireEvent.keyDown(text.edit(), { key: "Escape" })).toBe(false);
+  cleanup();
+  const search = setup(param({ name: "s", type: "search" }), "a");
+  fireEvent.click(search.valueButton());
+  expect(fireEvent.keyDown(search.edit(), { key: "Escape" })).toBe(false);
+  cleanup();
+  const choice = setup(param({ name: "mode", type: "choice", default: "a", options: [{ value: "a", label: "A" }] }), "a");
+  expect(fireEvent.keyDown(choice.edit(), { key: "Escape" })).toBe(true);
+});
+
+test("a custom range's popover takes Escape", () => {
+  const { edit, view } = setup(param({ name: "range", type: "date_range", default: "30d" }), "30d");
+  fireEvent.change(edit(), { target: { value: "__custom__" } });
+  expect(fireEvent.keyDown(view.getByTestId("page-param-range-from"), { key: "Escape" })).toBe(false);
+});

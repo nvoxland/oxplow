@@ -88,6 +88,7 @@ test("a component node is fed every loader of its page, its params and props, an
 test("a page whose view is one component fills the page: its title and actions are core's, its rail the page's", async () => {
   const page = fakePage(node.component("board", "board"), {
     title: "Board",
+    layout: "full",
     loaders: [decl("cards")],
     rail: node.viz("legend", "legend", { columns: [{ key: "k" }] }),
   });

@@ -327,7 +327,7 @@ value. Naming convention:
   inlining hex.
 - `--chart-seq-<n>` (1–5) — a sequential scale, low to high (magma-like:
   dim on the surface at the low end, hot at the high end): a number a
-  treemap or flame graph colours by, binned into five steps with a legend;
+  treemap or flame graph colours by, binned into up to five quantile steps with a legend;
   text on its two bright top steps is `--chart-label-on-light`.
 
 ## Related

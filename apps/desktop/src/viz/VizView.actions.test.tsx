@@ -123,6 +123,18 @@ test("a row action's confirmation shows wherever the row is", async () => {
   await waitFor(() => expect(queryByTestId("viz-action-confirm") === null).toBe(true));
 });
 
+// A ☰ that would hold only Add to Context is noise on every line: a table
+// whose rows have no action, no link and nothing to open draws none (and
+// no column for it); the right-click menu still has Add to Context.
+test("a table row whose menu is only Add to Context has no menu button", () => {
+  const plain: VizRun = { config: { ...viz, actions: [] }, params: {}, result: { columns: ["name"], rows: [["a"], ["b"]], truncated: false } };
+  const view = render(<VizView run={plain} onOpenPage={() => {}} />);
+  expect(view.queryByTestId("viz-row-menu-0")).toBeNull();
+  expect(view.queryByTestId("viz-row-menu-1")).toBeNull();
+  fireEvent.contextMenu(view.getByTestId("viz-row-0"));
+  expect(view.queryByTestId("menu-item-add-row-to-context")).not.toBeNull();
+});
+
 // Every row of every row component has the row menu (Add to Context and
 // the viz's row actions): from a right-click, and from the keyboard —
 // Menu key or Shift+F10 on the focused row. A table row also ends in a ☰
@@ -255,4 +267,45 @@ test("an action with options offers each option, the row's own checked", async (
   expect(own.disabled).toBe(true);
   fireEvent.click(getByTestId("menu-item-viz-action-mark-done"));
   await waitFor(() => expect(options).toEqual(["done"]));
+});
+
+// A row that links to two different files has no menu of its own about
+// either, but a right-click on one of its links opens that link's menu
+// (Open In, Add to Context of its target); a right-click elsewhere in the row
+// still opens the row's menu.
+test("a right-click on a link in a two-link row opens that link's menu; elsewhere opens the row's", async () => {
+  const two: VizRun = {
+    config: {
+      ...viz,
+      actions: [],
+      columns: [
+        { key: "file", label: null, link: { kind: "page", from: null, line: null, base: null, head: null } },
+        { key: "from", label: null, link: { kind: "page", from: null, line: null, base: null, head: null } },
+        { key: "note", label: null, link: null },
+      ],
+    } as unknown as VizConfig,
+    params: {},
+    result: {
+      columns: ["file", "from", "note"],
+      rows: [["oxplow:oxplow/file?path=a.ts", "oxplow:oxplow/file?path=b.ts", "hello"]],
+      truncated: false,
+    },
+  };
+  const { setOpenInHost } = await import("../openIn.js");
+  setOpenInHost({ worktree: "/w", openInApp: () => {}, openTerminalAt: () => {} });
+  const view = render(<VizView run={two} onOpenPage={() => {}} />);
+  await new Promise((r) => setTimeout(r, 20));
+  const link = view.getAllByRole("button").find((b) => b.textContent?.includes("a.ts"))!;
+  fireEvent.contextMenu(link);
+  await waitFor(() => view.getByTestId("menu-item-open"));
+  expect(view.queryByTestId("menu-item-open-in")).not.toBeNull();
+  expect(view.queryByTestId("menu-item-add-to-context")).not.toBeNull();
+  expect(view.queryByTestId("menu-item-add-row-to-context")).toBeNull();
+  cleanup();
+  const again = render(<VizView run={two} onOpenPage={() => {}} />);
+  await new Promise((r) => setTimeout(r, 20));
+  fireEvent.contextMenu(again.getByText("hello"));
+  await waitFor(() => again.getByTestId("menu-item-add-row-to-context"));
+  expect(again.queryByTestId("menu-item-open")).toBeNull();
+  setOpenInHost(null);
 });

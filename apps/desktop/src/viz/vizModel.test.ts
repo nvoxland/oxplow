@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Extension, VizConfig, VizRun, SqlCell } from "../tauri-bridge/generated/bindings.js";
-import { rowMention, markParts, treeNodes, lazyTreeNodes, lazyTreeProblem, drawnTreeRows, wantedBranches, timelineEntries, stepItems, sectionRows, sectionParts, itemList, hunkRows, codeRows, diffRow, editorRow, embedRow, parseLines, mergeDirectory, barRows, lineSeries, sparklineValues, numericRowId, cellLinkRef, rowOpenInRef, changedParams, foldedAway, displayColumns, formatCell, parseParamInput, limitRows, slugify, isTimestamp, rowGroups, rowEmphasized, rowDepth, columnWrap, nestRows, actionOptionsOf } from "./vizModel.js";
+import { rowMention, rowRef, rowContext, markParts, treeNodes, lazyTreeNodes, lazyTreeProblem, drawnTreeRows, wantedBranches, timelineEntries, stepItems, sectionRows, sectionParts, itemList, hunkRows, codeRows, diffRow, editorRow, embedRow, parseLines, mergeDirectory, barRows, lineSeries, sparklineValues, numericRowId, cellLinkRef, rowOpenInRef, changedParams, foldedAway, displayColumns, formatCell, parseParamInput, limitRows, slugify, isTimestamp, rowGroups, rowEmphasized, rowDepth, columnWrap, nestRows, actionOptionsOf } from "./vizModel.js";
 import { formatMetricValue, formatShortDateTime } from "../components/format.js";
 import { diffSpecOf, duplicateBlockOf, isPage, lineOf, pagePayload } from "../tabs/pageRefs.js";
 import type { TabRef } from "../tabs/tabState.js";
@@ -249,9 +249,17 @@ describe("chart data", () => {
   test("bar rows read chart.x / chart.y", () => {
     const l = viz({ viz: "bar", chart: { x: "day", y: "n", series: null, label: null, size: null, group: null } });
     expect(barRows(l, result(["day", "n"], [["mon", 3], ["tue", null]]))).toEqual([
-      { label: "mon", value: 3, row: ["mon", 3] },
-      { label: "tue", value: 0, row: ["tue", null] },
+      { label: "mon", value: 3, row: ["mon", 3], time: false },
+      { label: "tue", value: 0, row: ["tue", null], time: false },
     ]);
+  });
+  test("bar rows know a time axis from the raw values, not the formatted label", () => {
+    const l = viz({ viz: "bar", chart: { x: "at", y: "n", series: null, label: null, size: null, group: null } });
+    const zoned = barRows(l, result(["at", "n"], [["2026-11-01T09:00:00Z", 1], ["2026-11-02T09:00:00+02:00", 2]]));
+    expect(zoned.map((r) => r.time)).toEqual([true, true]);
+    expect(zoned[0]!.label).not.toMatch(/^2026-11-01T/);
+    expect(barRows(l, result(["at", "n"], [["2026-11-01", 1]]))[0]!.time).toBe(true);
+    expect(barRows(l, result(["at", "n"], [["2026-oxplow", 1]]))[0]!.time).toBe(false);
   });
   test("line series split by chart.series and parse times", () => {
     const l = viz({ viz: "line", chart: { x: "at", y: "v", series: "s", label: null, size: null, group: null } });
@@ -849,6 +857,18 @@ describe("rowOpenInRef", () => {
     // A diff to the working copy names its file; one between commits doesn't.
     expect(rowOpenInRef(v, ["target"], ["oxplow:oxplow/page?page=diff&path=src/a.ts&left=git:HEAD&right=working"])).toBe("oxplow:oxplow/file?path=src/a.ts");
     expect(rowOpenInRef(v, ["target"], ["oxplow:oxplow/page?page=diff&path=src/a.ts&left=git:a&right=git:b"])).toBeNull();
+  });
+  // A row whose links name different things (an import's file and the
+  // file it imports from) is about none of them: its menu offers no Open
+  // In, no commands and no ref to add, which one would be a guess.
+  test("a row linking to two different things names neither; two links to the same thing name it", () => {
+    const v = viz({ columns: [col("file", { kind: "file" }), col("from", { kind: "file" })] });
+    expect(rowOpenInRef(v, ["file", "from"], ["src/a.rs", "src/b.rs"])).toBeNull();
+    expect(rowRef(v, ["file", "from"], ["src/a.rs", "src/b.rs"])).toBeNull();
+    expect(rowContext(v, ["file", "from"], ["src/a.rs", "src/b.rs"])).toEqual({ text: rowMention(v.id, ["file", "from"], ["src/a.rs", "src/b.rs"]).trim() });
+    expect(rowOpenInRef(v, ["file", "from"], ["src/a.rs", "src/a.rs"])).toBe("oxplow:oxplow/file?path=src/a.rs");
+    // One link left empty: the row names the other.
+    expect(rowRef(v, ["file", "from"], ["src/a.rs", null])).toBe("oxplow:oxplow/file?path=src/a.rs");
   });
   test("a diff to the working copy names the file; one between commits names nothing", () => {
     const v = viz({ columns: [col("path", { kind: "diff-at", base: "base", head: "head" })] });

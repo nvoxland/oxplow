@@ -132,3 +132,15 @@ async fn a_full_width_page_says_its_layout_after_the_title() {
         "{text}"
     );
 }
+
+/// The reason a wide view inside an embed gives is named with the embed.
+#[tokio::test]
+async fn the_layout_line_names_a_wide_view_in_an_embed() {
+    let (_dir, svc) = fixture().await;
+    let r = run(&svc, "acme/narrow-host", &[]).await;
+    let text = page_text(&svc, &svc.layout.project_dir, &r).await.unwrap();
+    assert!(
+        text.starts_with("# Narrow host\nLayout: full width (matrix, in embed inside)\n"),
+        "{text}"
+    );
+}

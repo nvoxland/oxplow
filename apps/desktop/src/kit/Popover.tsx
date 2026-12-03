@@ -69,6 +69,7 @@ export function Popover({ anchor, label, onClose, children, testId }: PopoverPro
       style={at}
       onKeyDown={(e) => {
         if (e.key === "Escape") {
+          e.preventDefault();
           e.stopPropagation();
           close();
         }

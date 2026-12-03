@@ -582,9 +582,23 @@ export function slugify(title: string): string {
   return slug || "viz";
 }
 
-/** The first canonical ref a viz row links to, if any: what the row is
- *  about (Ask About This, the row's extension commands). */
+/** Whether a row's links name one thing at most. A row linking to two
+ *  different things (an import's file and the file it imports from) is
+ *  about neither: `rowRef` and `rowOpenInRef` name nothing for it, since
+ *  picking one would be a guess. Each link still opens its own target. */
+function rowNamesOneThing(viz: VizConfig, columns: string[], row: SqlCell[]): boolean {
+  const targets = new Set<string>();
+  for (const c of viz.columns) {
+    const ref = c.link ? cellLinkRef(c.link, c.key, row, columns) : null;
+    if (ref) targets.add(linkTargetId(ref));
+  }
+  return targets.size <= 1;
+}
+
+/** The canonical ref a viz row links to, if any and only one: what the
+ *  row is about (Ask About This, the row's extension commands). */
 export function rowRef(viz: VizConfig, columns: string[], row: SqlCell[]): string | null {
+  if (!rowNamesOneThing(viz, columns, row)) return null;
   for (const c of viz.columns) {
     const ref = c.link ? cellLinkRef(c.link, c.key, row, columns) : null;
     if (ref && parseUri(linkTargetId(ref))) return linkTargetId(ref);
@@ -595,8 +609,9 @@ export function rowRef(viz: VizConfig, columns: string[], row: SqlCell[]): strin
 /** What a row's Open In ▸ is for (`openIn.ts`): the file a `file` link
  *  names, the file or directory URI or web URL a `page` link names, or the
  *  file of a `diff-at` link whose newer side is the working copy. Null
- *  when the row names none. */
+ *  when the row names none, or its links name more than one thing. */
 export function rowOpenInRef(viz: VizConfig, columns: string[], row: SqlCell[]): string | null {
+  if (!rowNamesOneThing(viz, columns, row)) return null;
   for (const c of viz.columns) {
     const link = c.link;
     if (!link) continue;
@@ -634,7 +649,7 @@ export function rowMention(id: string, columns: string[], row: SqlCell[]): strin
   return `[oxplow page ${id} row: ${fields}] `;
 }
 
-/** Add to Context on a viz row: the first page the row links to, else
+/** Add to Context on a viz row: the one thing the row links to, else
  *  the row itself as text (a viz mention). */
 export function rowContext(viz: VizConfig, columns: string[], row: SqlCell[]): { uri: string } | { text: string } {
   const ref = rowRef(viz, columns, row);
@@ -1114,13 +1129,17 @@ export function embedRow(viz: VizConfig, result: SqlQueryResult): { url: string 
   return typeof url === "string" && url ? { url } : null;
 }
 
+const TIME_AXIS_VALUE = /^\d{4}-\d{2}(-\d{2})?([T ]|$)/;
+
 /** `bar` viz rows: `chart.x` labels and `chart.y` values (NULL → 0), and
  *  the row each bar draws (so a click can pick it). */
-export function barRows(viz: VizConfig, result: SqlQueryResult): { label: string; value: number; row: SqlCell[] }[] {
+export function barRows(viz: VizConfig, result: SqlQueryResult): { label: string; value: number; row: SqlCell[]; time: boolean }[] {
   const xs = columnValues(result, viz.chart?.x);
   const ys = columnValues(result, viz.chart?.y);
   if (!xs || !ys) return [];
-  return xs.map((x, i) => ({ label: formatCell(x), value: Number(ys[i] ?? 0) || 0, row: result.rows[i]! }));
+  // `time` is read from the raw value: a timestamp's label is formatted
+  // (`Nov 1, 9:00 AM`), which no longer looks like a date.
+  return xs.map((x, i) => ({ label: formatCell(x), value: Number(ys[i] ?? 0) || 0, row: result.rows[i]!, time: typeof x === "string" && TIME_AXIS_VALUE.test(x) }));
 }
 
 /** A time or number as epoch-ms (numbers pass through). */

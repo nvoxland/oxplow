@@ -2,6 +2,7 @@ import { afterEach, expect, test } from "bun:test";
 import { cleanup, fireEvent, render, within } from "@testing-library/react";
 import { useState } from "react";
 
+import { TabVisibleContext } from "../tabs/TabVisible.js";
 import { PageTree } from "./PageTree.js";
 import { decl, fakePage, fakeRun, loader, node } from "./testing/fakeRun.js";
 import type { PageRun } from "../tauri-bridge/generated/bindings.js";
@@ -99,6 +100,46 @@ test("Escape closes a layer above it first: a menu, a dialog, a field that took 
   expect(view.queryByTestId("section-expand-bar")).toBeNull();
 });
 
+test("a chart's listbox is no open layer: Escape still returns", () => {
+  const view = render(<Host run={run()} start="b" />);
+  const chart = document.createElement("div");
+  chart.setAttribute("role", "listbox");
+  document.body.appendChild(chart);
+  fireEvent.keyDown(window, { key: "Escape" });
+  chart.remove();
+  expect(view.queryByTestId("section-expand-bar")).toBeNull();
+});
+
+test("a menu or dialog in a hidden tab is no open layer", () => {
+  const view = render(<Host run={run()} start="b" />);
+  const hidden = document.createElement("div");
+  hidden.style.display = "none";
+  const menu = document.createElement("div");
+  menu.setAttribute("data-oxplow-menu", "");
+  hidden.appendChild(menu);
+  document.body.appendChild(hidden);
+  fireEvent.keyDown(window, { key: "Escape" });
+  hidden.remove();
+  expect(view.queryByTestId("section-expand-bar")).toBeNull();
+});
+
+test("Escape is ignored while the tab holding the page is hidden", () => {
+  const hiddenTab = render(
+    <TabVisibleContext.Provider value={false}>
+      <Host run={run()} start="b" />
+    </TabVisibleContext.Provider>,
+  );
+  fireEvent.keyDown(window, { key: "Escape" });
+  expect(hiddenTab.queryByTestId("section-expand-bar")).not.toBeNull();
+  hiddenTab.rerender(
+    <TabVisibleContext.Provider value={true}>
+      <Host run={run()} start="b" />
+    </TabVisibleContext.Provider>,
+  );
+  fireEvent.keyDown(window, { key: "Escape" });
+  expect(hiddenTab.queryByTestId("section-expand-bar")).toBeNull();
+});
+
 test("focus goes to Back to the page when expanded, and to the Expand button when it returns", () => {
   const view = render(<Host run={run()} />);
   fireEvent.click(view.getByLabelText("Expand Beta"));
@@ -150,4 +191,21 @@ test("a nested section expands inside its parent: the parent's heading and the s
   expect(hiddenStyle(view.container, "in2")).toBe("none");
   expect(hiddenStyle(view.container, "c")).toBe("none");
   expect(hiddenStyle(view.container, "outer")).toBe("");
+});
+
+test("a nested section under a collapsed parent still shows when it is the expanded one", () => {
+  const nested = fakeRun(
+    fakePage(
+      node.stack("s", [
+        items("a", { title: "Alpha" }),
+        node.stack("group", [items("inner", { title: "Inner" }), items("other", { title: "Other" })], { title: "Group", collapsed: true }),
+      ]),
+      { loaders: [decl("items")] },
+    ),
+    { loaders: { items: loader(["id"], [["row1"]]) } },
+  );
+  const view = render(<Host run={nested} start="inner" />);
+  expect(state(view.container, "inner")).toBe("self");
+  expect(view.container.querySelector('[data-section="group"]')!.getAttribute("data-collapsed")).toBeNull();
+  expect(view.container.querySelector('[data-node="inner"] table, [data-node="inner"] [data-testid^="viz"]')).not.toBeNull();
 });

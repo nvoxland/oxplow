@@ -5,13 +5,16 @@ import { useOptionalPageNavigation } from "./PageNavigationContext.js";
 import type { PageNavigation } from "./PageNavigationContext.js";
 import type { Origin } from "./session.js";
 import { openRefInWindow } from "./openRef.js";
+import { useRowContextMenu } from "../components/useRowContextMenu.js";
+import { linkMenuAtOpen } from "./linkMenu.js";
 
 /**
  * Browser-style click semantics for any element that points at a page:
  * a `TabRef`, or a ref string of any kind, which opens where its kind's
  * page says (`openRef`; a note opens its thread). Returns a `dispatch(newTab)` function plus a bundle of
  * mouse event handlers that map plain-click → in-tab navigate,
- * cmd/ctrl-click + middle-click + right-click → open in a new tab.
+ * cmd/ctrl-click + middle-click → open in a new tab. A right-click opens
+ * the link's menu (`linkMenu.ts`); `RouteLink` does that.
  *
  * Use this from `RouteLink` (button) and from list/tree rows that
  * need to keep their existing `<div>` markup (file tree rows, note
@@ -68,7 +71,7 @@ export function routeDispatch(
 }
 
 /** Browser-style click handlers for `dispatch`: plain → in this tab,
- *  Cmd/Ctrl-click, middle- and right-click → a new tab. */
+ *  Cmd/Ctrl-click and middle-click → a new tab. */
 export function routeHandlers(dispatch: (newTab: boolean) => void) {
   return {
     onClick: (e: MouseEvent) => dispatch(e.metaKey || e.ctrlKey),
@@ -78,14 +81,6 @@ export function routeHandlers(dispatch: (newTab: boolean) => void) {
         e.preventDefault();
         dispatch(true);
       }
-    },
-    onContextMenu: (e: MouseEvent) => {
-      // Right-click → open in new tab. A richer popover (Open / Open
-      // in new tab / Copy link) is planned but the consistent
-      // "right-click never destroys the current view" contract is
-      // honored by routing this to the new-tab path for now.
-      e.preventDefault();
-      dispatch(true);
     },
   };
 }
@@ -132,18 +127,16 @@ export interface RouteLinkProps {
   ariaLabel?: string;
   draggable?: boolean;
   onDragStart?: (e: React.DragEvent) => void;
-  /** The link sits in a row whose right-click is its menu (a page's row):
-   *  the right-click is the row's, and the link opens nothing then. */
-  inRowMenu?: boolean;
 }
 
 /**
  * Browser-style link to another page. Click semantics:
  *  - Left-click → in-tab navigation (or new tab when `pinnedSlot`)
  *  - Cmd/Ctrl-click, middle-click → new tab
- *  - Right-click → today: also new tab (popover menu lives in
- *    Phase 1.5; this stub keeps the contract consistent), except in a
- *    row with its own menu (`inRowMenu`): that menu opens instead
+ *  - Right-click, or Menu / Shift+F10 when focused → the link's menu
+ *    (`linkMenu.ts`: Open, Open in new tab, Add to Context, Open In ▸, the
+ *    commands about its target), also inside a page's row, whose own menu
+ *    a right-click elsewhere in the row still opens
  *
  * Outside a `PageNavigationContext` provider, `onNavigate` MUST be
  * supplied — there's no current tab to navigate within.
@@ -161,10 +154,12 @@ export function RouteLink({
   ariaLabel,
   draggable,
   onDragStart,
-  inRowMenu = false,
 }: RouteLinkProps) {
-  const { handlers } = useRouteDispatch(to, { onNavigate, pinnedSlot, origin });
+  const { dispatch, handlers } = useRouteDispatch(to, { onNavigate, pinnedSlot, origin });
+  const ref = typeof to === "string" ? to : to.id;
+  const menu = useRowContextMenu(() => linkMenuAtOpen(ref, dispatch));
   return (
+    <>
     <button
       type="button"
       data-testid={testId}
@@ -174,11 +169,14 @@ export function RouteLink({
       onDragStart={onDragStart}
       onClick={handlers.onClick}
       onAuxClick={handlers.onAuxClick}
-      onContextMenu={inRowMenu ? undefined : handlers.onContextMenu}
+      onContextMenu={menu.onContextMenu}
+      onKeyDown={menu.onKeyDown}
       className={className}
       style={style}
     >
       {children}
     </button>
+    {menu.menu}
+    </>
   );
 }

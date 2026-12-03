@@ -56,6 +56,25 @@ describe("colorScale", () => {
     expect(s.of(1)).not.toBe(s.of(9));
   });
 
+  test("a tied step does not eat the others: what remains is split again", () => {
+    const skew = colorScale([...Array(80).fill(1), ...Array.from({ length: 20 }, (_, i) => (i === 19 ? 1582 : 2 + i * 5))]);
+    expect(skew.legend.length).toBe(5);
+    expect(skew.legend[0]!.label).toBe("1");
+    expect(skew.of(1)).not.toBe(skew.of(1582));
+    const few = colorScale([1, 1, 1, 1, 1, 1, 1, 1, 2, 9]);
+    expect(few.legend.map((l) => l.label)).toEqual(["1", "2", "9"]);
+    expect(new Set([few.of(1), few.of(2), few.of(9)]).size).toBe(3);
+  });
+
+  test("decimal steps get enough digits to tell them apart", () => {
+    const labels = colorScale([0.11, 0.12, 0.13, 0.14, 0.15]).legend.map((l) => l.label);
+    expect(labels).toEqual(["0.11", "0.12", "0.13", "0.14", "0.15 and up"].map((l, i) => (i === 4 ? "0.15" : l)));
+    expect(new Set(labels).size).toBe(labels.length);
+    const ranged = colorScale([0.101, 0.102, 0.103, 0.104, 0.105, 0.106, 0.107, 0.108, 0.109, 0.11]).legend.map((l) => l.label);
+    expect(new Set(ranged).size).toBe(ranged.length);
+    for (const l of ranged) expect(l).not.toMatch(/^(0\.\d+) – \1$/);
+  });
+
   test("whole numbers get whole steps, never the same label twice", () => {
     expect(colorScale([100, 101]).legend.map((l) => l.label)).toEqual(["100", "101"]);
   });

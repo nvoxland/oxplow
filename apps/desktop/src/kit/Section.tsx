@@ -62,6 +62,9 @@ export interface SectionProps {
    *  heading row ("Expand <name>", "Back to the page" while `expanded`).
    *  The page decides what the section does (`PageTree`); this is the button. */
   expand?: { name: string; expanded: boolean; onToggle(): void };
+  /** The body shows whatever the section's fold says: an expanded section
+   *  (or what holds one) is never folded shut. */
+  forceOpen?: boolean;
   children?: ReactNode;
 }
 
@@ -84,6 +87,7 @@ export function Section({
   fill = false,
   keepEmpty = false,
   expand,
+  forceOpen = false,
   children,
 }: SectionProps) {
   const level = useSectionLevel();
@@ -91,7 +95,7 @@ export function Section({
   const coarse = useCoarsePointer();
   const Heading = `h${level}` as "h2";
   const collapse = useSectionCollapse(id, collapsible, defaultCollapsed);
-  const open = collapse ? collapse.expanded : true;
+  const open = forceOpen || (collapse ? collapse.expanded : true);
   const Icon = iconFor(icon);
   // A finger cannot hover the ? for its help: the help is a line of the
   // body instead (shown while the body is, with the section's description).
@@ -125,11 +129,11 @@ export function Section({
                 type="button"
                 className="ox-section-toggle"
                 data-testid={`${collapse.prefix}-section-toggle-${id}`}
-                aria-expanded={collapse.expanded}
+                aria-expanded={open}
                 onClick={collapse.toggle}
               >
                 <span aria-hidden className="ox-section-chevron">
-                  <DisclosureGlyph open={collapse.expanded} />
+                  <DisclosureGlyph open={open} />
                 </span>
                 <span>{title}</span>
               </button>

@@ -131,8 +131,8 @@ test("a tree row shows its `value` and `count` beside its label: one line, the w
 
 test("a table with `hide_header` draws its rows and no header row", () => {
   const shown = render(<VizView run={run({ viz: "table" }, ["id"], [[1]])} onOpenPage={() => {}} />);
-  // Its one column, and the column of its rows' ☰.
-  expect(shown.queryAllByRole("columnheader")).toHaveLength(2);
+  // Its one column (its rows' menu is only Add to Context: no ☰ column).
+  expect(shown.queryAllByRole("columnheader")).toHaveLength(1);
   cleanup();
   const hidden = render(<VizView run={run({ viz: "table", hideHeader: true }, ["id"], [[1]])} onOpenPage={() => {}} />);
   expect(hidden.queryAllByRole("columnheader")).toHaveLength(0);
@@ -392,22 +392,42 @@ test("a matrix with nothing to pick or open is not a control, and says what it l
   expect(container.querySelector('[data-testid="viz-matrix-note"]')!.textContent).toContain("Aggregate in SQL");
 });
 
-test("a matrix fits: no inner height limit, cells as wide as their text, labels apart from the scrolling cells", () => {
+test("a matrix fits: no inner height cap, cells as wide as their text, labels apart from the scrolling cells", () => {
   const rows = Array.from({ length: 27 }, (_, i) => [`crate${i}`, `crate${(i + 1) % 27}`, 1582]);
   const { container } = render(
     <VizView run={run({ viz: "matrix", matrix: { row: "r", column: "c", value: "n", label: null } }, ["r", "c", "n"], rows)} onOpenPage={() => {}} />,
   );
   const scroll = container.querySelector<HTMLElement>('[data-testid="viz-matrix-scroll"]')!;
+  // The page scrolls down; the matrix only sideways, when even its
+  // narrowest cells do not fit.
   expect(scroll.style.maxHeight).toBe("");
-  expect(scroll.style.overflowY).toBe("");
+  expect(scroll.style.overflowX).toBe("auto");
   const rect = container.querySelector('[data-testid="viz-matrix-cell"] rect')!;
   // "1,582" does not fit in 28px at 11px text: the cell grows to its text.
   expect(Number(rect.getAttribute("width"))).toBeGreaterThan(28);
   // The row labels are their own sticky svg, so the cells scroll under them.
-  const labels = [...container.querySelectorAll<HTMLElement>("svg")].find((s) => s.style.position === "sticky");
+  const labels = [...container.querySelectorAll<HTMLElement>("svg")].find((s) => s.style.left === "0px");
   expect(labels).toBeDefined();
   expect(labels!.textContent).toContain("crate26");
   expect(container.querySelectorAll('[data-testid="viz-matrix-cell"]').length).toBe(27);
+});
+
+test("a matrix wider than its page shrinks its cells to fit and draws no number in a cell narrower than its text", () => {
+  const desc = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "clientWidth");
+  Object.defineProperty(HTMLElement.prototype, "clientWidth", { configurable: true, get: () => 700 });
+  try {
+    const rows = Array.from({ length: 27 }, (_, i) => [`crate${i}`, `crate${(i + 1) % 27}`, 1582]);
+    const { container } = render(
+      <VizView run={run({ viz: "matrix", matrix: { row: "r", column: "c", value: "n", label: null } }, ["r", "c", "n"], rows)} onOpenPage={() => {}} />,
+    );
+    const rect = container.querySelector('[data-testid="viz-matrix-cell"] rect')!;
+    expect(Number(rect.getAttribute("width"))).toBeLessThan(30);
+    expect(container.querySelector('[data-testid="viz-matrix-cell"] text')).toBeNull();
+    expect(container.querySelector('[data-testid="viz-matrix-cell"] title')!.textContent).toContain("1,582");
+  } finally {
+    if (desc) Object.defineProperty(HTMLElement.prototype, "clientWidth", desc);
+    else delete (HTMLElement.prototype as unknown as Record<string, unknown>).clientWidth;
+  }
 });
 
 test("a square matrix draws its diagonal apart, empty or filled", () => {
@@ -794,4 +814,17 @@ test("a node click focuses its neighbours, sets the select param, and Show all u
   expect(node("cli").getAttribute("data-dim")).toBe("true");
   fireEvent.click(getByRole("button", { name: "Show all" }));
   expect(node("cli").getAttribute("data-dim")).toBeNull();
+});
+
+test("a matrix caps a cell's width and clips its text; a focused cell is not under the sticky labels", () => {
+  const long = "x".repeat(60);
+  const { container } = render(
+    <VizView run={run({ viz: "matrix", matrix: { row: "r", column: "c", value: "n", label: null } }, ["r", "c", "n"], [["alpha", "beta", long]])} onOpenPage={() => {}} />,
+  );
+  const rect = container.querySelector('[data-testid="viz-matrix-cell"] rect')!;
+  expect(Number(rect.getAttribute("width"))).toBeLessThanOrEqual(162);
+  expect(container.querySelector('[data-testid="viz-matrix-cell"] text')!.textContent!.endsWith("…")).toBe(true);
+  const scroll = container.querySelector<HTMLElement>('[data-testid="viz-matrix-scroll"]')!;
+  const labels = [...container.querySelectorAll<SVGElement>("svg")].find((s) => (s as unknown as HTMLElement).style.left === "0px")!;
+  expect(scroll.style.scrollPaddingLeft).toBe(`${labels.getAttribute("width")}px`);
 });

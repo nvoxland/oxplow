@@ -25,6 +25,8 @@ import { actionOptionsOf } from "../viz/vizModel.js";
 import { CollapsibleSections } from "../components/CollapsibleSections.js";
 import { actionHelp, actionEnabled, offeredWholePage } from "../viz/vizActions.js";
 import { CommandConfirm } from "../components/CommandConfirm.js";
+import { hasOpenLayer } from "../kit/openLayer.js";
+import { useTabVisible } from "../tabs/TabVisible.js";
 import { nodeById, nodeRunOf } from "../viz/nodeRun.js";
 import { vizFills } from "./railHas.js";
 import type { TabRef } from "../tabs/tabState.js";
@@ -35,7 +37,7 @@ import { ComponentNode } from "./PageComponent.js";
 import { pageData } from "../viz/componentBridge.js";
 import { declaredParams, namedLoader, parsePageRef, usePageReads } from "./pageReads.js";
 import { firstLoader } from "./firstLoader.js";
-import { expandableSections, subtreeHas, titleFromRow } from "./pageExpand.js";
+import { expandableSections, nodeTitle, subtreeHas } from "./pageExpand.js";
 import { TablePresentation } from "./TablePresentation.js";
 import { VizPagesContext, type ExpansionProps, type VizPages } from "../viz/vizPages.js";
 import { HostedViewContext } from "../viz/hostedView.js";
@@ -214,7 +216,7 @@ function NodeView(props: NodeViewProps) {
     );
   // A page a slot mounted, or an embed with no title, is titled by its own
   // page: an embed's heading is not drawn.
-  const title = titleFromRow(run, def) || def?.title || (def?.kind === "embed" || !def ? (at.embed?.page.title ?? null) : null);
+  const title = nodeTitle(run, at);
   const ex = useContext(ExpandContext);
   const inside = useContext(ExpandedInsideContext);
   // The expanded node: itself, what holds it (its heading is hidden), or
@@ -250,6 +252,7 @@ function NodeView(props: NodeViewProps) {
           opens={at.link ? { to: at.link, name: title } : undefined}
           fill={fills}
           expand={toggle}
+          forceOpen={mode === "self" || mode === "ancestor"}
         >
           {body}
         </Section>
@@ -274,12 +277,15 @@ type ExpandMode = "self" | "ancestor" | "hidden";
 function ExpandBar({ onBack }: { onBack(): void }) {
   const back = useRef(onBack);
   back.current = onBack;
+  // The tabs stay mounted: a page in a hidden tab answers no key.
+  const shown = useRef(true);
+  shown.current = useTabVisible();
   const button = useRef<HTMLButtonElement>(null);
   useEffect(() => {
     button.current?.focus();
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== "Escape" || e.defaultPrevented) return;
-      if (document.querySelector('[data-oxplow-menu], [role="dialog"], [role="listbox"], .ox-popover')) return;
+      if (!shown.current || hasOpenLayer()) return;
       const el = e.target instanceof HTMLElement ? e.target : null;
       if (el && (el.isContentEditable || /^(input|textarea|select)$/i.test(el.tagName))) return;
       e.preventDefault();

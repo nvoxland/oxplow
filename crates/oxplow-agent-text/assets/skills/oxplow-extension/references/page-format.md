@@ -104,11 +104,11 @@ examples.
 - `rail:` a second node tree drawn first in the page's rail, under its
   root's `title` as a group: a fact about the page as a whole, or a picker
   (`view-nodes.md`).
-- Every titled section of a page that has more than one gets an Expand button
+- Every titled section of a reading-width page that has more than one gets an Expand button
   by the app (the section fills the tab; `#expand=<id>` in a link opens it
   so): authors write nothing for it.
-- `see_also:` related pages, drawn as "See also" in the page's rail after
-  Contents: each entry is `{ page: <page id>, params? }` (a link titled with
+- `see_also:` related pages, drawn as "See also" in the page's rail, after
+  its filters: each entry is `{ page: <page id>, params? }` (a link titled with
   that page's title; `params` bind as an embed's) or `{ from: <loader> }` (a
   link per row, from its `title` and `uri` columns, `description` as the
   hover). Use it for pages about the same thing and the list a thing belongs

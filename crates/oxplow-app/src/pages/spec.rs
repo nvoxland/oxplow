@@ -1538,10 +1538,11 @@ pub(crate) fn param_problem(params: &[PageParam]) -> Option<String> {
 }
 
 /// The keys of a page's `#` view that are the page's, never a viz
-/// param's: `section`, the section a link lands on. (`comment` is the
+/// param's: `section`, the section a link lands on; `node`, the node it
+/// lands on; `expand`, the section filling the tab. (`comment` is the
 /// page's only on a page that takes comments; the Comments viz nodes pick a
 /// comment by that name.)
-pub const RESERVED_VIEW_KEYS: &[&str] = &["section"];
+pub const RESERVED_VIEW_KEYS: &[&str] = &["section", "node", "expand"];
 
 /// `params` with each one's type written out, so a page never infers it.
 pub(crate) fn typed(params: Vec<PageParam>) -> Vec<PageParam> {

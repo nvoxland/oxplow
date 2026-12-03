@@ -1,7 +1,7 @@
 /**
  * What a link in markdown does, the same in the viewer and the editor:
  * a click opens it (Cmd/Ctrl-click or middle-click in a new tab), and a
- * right-click offers Open, Open in new tab, Open In ▸ (the browser, the
+ * right-click offers Open, Open in new tab, Add to Context, Open In ▸ (the browser, the
  * file manager, a terminal: `openIn.ts`) and a Copy of what it names.
  * A page link opens through the page's navigation (`openRef`); a web
  * link opens in the app's web page when the allowlist takes it, else in
@@ -15,6 +15,7 @@ import { openInBrowser, openInForRef, openInForWorktreePath, withLinkOffers } fr
 import { WORKING } from "../../revision.js";
 import { fileUri, parseUri } from "../../uri/uri.js";
 import { recordLabel, recordOf } from "../../recordStores.js";
+import { linkHeadItems } from "../../tabs/linkMenu.js";
 import { linkRef, parseMarkdownLink } from "./markdownLinks.js";
 import { copyText } from "../../clipboard.js";
 
@@ -62,7 +63,7 @@ const copy = (id: string, label: string, text: string): MenuItem => ({
 export function linkMenu(href: string, open: OpenRef, base: string | null = null): MenuItem[] {
   const parsed = parseMarkdownLink(href, base);
   if (parsed.kind === "external") {
-    const items: MenuItem[] = [];
+    const items: MenuItem[] = /^https?:\/\//i.test(href) ? linkHeadItems(href, null) : [];
     const elsewhere = /^https?:\/\//i.test(href) ? openInForRef(href) : null;
     if (elsewhere) items.push(elsewhere);
     else items.push({ id: "open-ext", label: "Open in browser", enabled: true, run: () => openInBrowser(href) });
@@ -70,13 +71,8 @@ export function linkMenu(href: string, open: OpenRef, base: string | null = null
     return items;
   }
   const target = linkRef(parsed);
-  const items: MenuItem[] =
-    target && open
-      ? [
-          { id: "open", label: "Open", enabled: true, run: () => open(target, { newTab: false }) },
-          { id: "open-new", label: "Open in new tab", enabled: true, run: () => open(target, { newTab: true }) },
-        ]
-      : [];
+  // Open, Open in new tab and Add to Context: the same head every link's menu has.
+  const items: MenuItem[] = target ? linkHeadItems(target, open ? (newTab) => open(target, { newTab }) : null) : [];
   switch (parsed.kind) {
     case "file":
     case "directory": {

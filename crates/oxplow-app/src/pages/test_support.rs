@@ -506,6 +506,27 @@ loaders:
 view: { viz: table, from: w }
 "#,
     ),
+    (
+        "wide-child",
+        r#"
+title: Wide child
+loaders:
+  q: { sql: "SELECT 'a' AS r, 'b' AS c, 1 AS v" }
+view: { viz: matrix, from: q, matrix: { row: r, column: c, value: v } }
+"#,
+    ),
+    (
+        "narrow-host",
+        r#"
+title: Narrow host
+loaders:
+  rows: { sql: "SELECT 1 AS v" }
+view:
+  stack:
+    - { id: facts, title: Facts, viz: table, from: rows }
+    - { id: inside, title: Inside, embed: { page: acme/wide-child } }
+"#,
+    ),
 ];
 
 /// The queries beside `PAGES`: what a choice's `options_from` names.

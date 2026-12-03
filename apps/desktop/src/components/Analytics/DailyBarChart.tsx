@@ -12,12 +12,28 @@ import { type ChartMarks, allMarks, markProps, marksListProps, tabStop } from ".
  *  horizontal, and the full text is in the title. */
 const MAX_LABELS = 12;
 const DATE_LABEL = /^\d{4}-\d{2}(-\d{2})?([T ]|$)/;
-/** A time axis (days): the first and last label say the range. */
-const isTimeAxis = (rows: DailyBarRow[]) => rows.every((r) => DATE_LABEL.test(r.label));
+/** A time axis (days): the first and last label say the range. A row says
+ *  so itself (`time`, read from the raw value: a formatted timestamp no
+ *  longer looks like a date); without it, an ISO date label is one. */
+const isTimeAxis = (rows: DailyBarRow[]) => rows.every((r) => r.time ?? DATE_LABEL.test(r.label));
+
+/** What the bars' labels share, up to the last separator: it is the same
+ *  on every bar, so it only fills the room the part that tells them apart
+ *  needs (`oxplow-foundation`, `oxplow-python`). Empty when nothing is shared. */
+function sharedPrefix(labels: string[]): string {
+  if (labels.length < 2) return "";
+  let at = 0;
+  while (at < labels[0]!.length && labels.every((l) => l[at] === labels[0]![at])) at++;
+  const cut = labels[0]!.slice(0, at).search(/[-_/. ][^-_/. ]*$/);
+  const prefix = cut < 0 ? "" : labels[0]!.slice(0, cut + 1);
+  return labels.every((l) => l.length > prefix.length) ? prefix : "";
+}
 
 export interface DailyBarRow {
   label: string;
   value: number;
+  /** The x values are times (a date axis). */
+  time?: boolean;
 }
 
 export function DailyBarChart({
@@ -46,6 +62,7 @@ export function DailyBarChart({
   const max = Math.max(1, ...rows.map((r) => r.value));
   const stop = marks ? tabStop(marks, allMarks(rows.length)) : -1;
   const step = Math.max(1, Math.ceil(rows.length / MAX_LABELS));
+  const prefix = sharedPrefix(rows.map((r) => r.label));
   const total = rows.reduce((sum, r) => sum + r.value, 0);
   return (
     <div
@@ -89,17 +106,20 @@ export function DailyBarChart({
           <span>{rows[rows.length - 1]?.label}</span>
         </div>
       ) : (
-        <div style={{ display: "flex", gap: 2, marginTop: 4, fontSize: "var(--text-xs)", color: "var(--text-muted)" }}>
-          {rows.map((r, i) => (
-            <span
-              key={`${r.label}-${i}`}
-              data-testid="viz-bar-label"
-              title={r.label}
-              style={{ flex: 1, minWidth: 0, textAlign: "center", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}
-            >
-              {i % step === 0 ? r.label : ""}
-            </span>
-          ))}
+        // Each shown label spans the `step` bars it stands for.
+        <div style={{ display: "grid", gridTemplateColumns: `repeat(${rows.length}, minmax(4px, 1fr))`, gap: 2, marginTop: 4, fontSize: "var(--text-xs)", color: "var(--text-muted)" }}>
+          {rows.map((r, i) =>
+            i % step === 0 ? (
+              <span
+                key={`${r.label}-${i}`}
+                data-testid="viz-bar-label"
+                title={r.label}
+                style={{ gridColumn: `${i + 1} / span ${Math.min(step, rows.length - i)}`, minWidth: 0, textAlign: "center", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}
+              >
+                {r.label.slice(prefix.length)}
+              </span>
+            ) : null,
+          )}
         </div>
       )}
     </div>

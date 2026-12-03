@@ -167,3 +167,17 @@ export function matrixStep(model: MatrixModel, from: number, key: string): numbe
   });
   return best;
 }
+
+/** The width of one cell: the text-derived `textW` when the page has room
+ *  (or is not measured, `available` 0), else what makes the label column,
+ *  the cells and the header's slanted overhang fit `available`, never below
+ *  `min`. `showText` is false when the cell is narrower than its text (the
+ *  colour, the title and the legend carry the value then). */
+export function matrixCellWidth(p: { available: number; cols: number; labelW: number; overhang: number; textW: number; min: number }): {
+  cellW: number;
+  showText: boolean;
+} {
+  const fit = p.available > 0 ? Math.floor((p.available - p.labelW - p.overhang) / Math.max(1, p.cols)) : p.textW;
+  const cellW = Math.min(p.textW, Math.max(Math.min(p.min, p.textW), fit));
+  return { cellW, showText: cellW >= p.textW };
+}

@@ -16,8 +16,8 @@ const cols = { columns: [{ key: "id" }] };
 const filter = { name: "q", role: "filter", type: "text", default: null } as PageParam;
 const selection = { name: "picked", role: "selection", type: "text" } as PageParam;
 
-const run = (view: Node, params: PageParam[] = [], rail: Node | null = null) =>
-  fakeRun(fakePage(view, { params, rail, loaders: [decl("items")] }), { loaders: { items, other: items } });
+const run = (view: Node, params: PageParam[] = [], rail: Node | null = null, layout: "full" | "reading" = "reading") =>
+  fakeRun(fakePage(view, { params, rail, loaders: [decl("items")], layout }), { loaders: { items, other: items } });
 const sections = (n: number) => node.stack("s", Array.from({ length: n }, (_, i) => node.viz(`v${i}`, "items", cols, { title: `Section ${i}` })));
 const withSections = (rows: number, pad = 0) =>
   fakeRun(
@@ -105,16 +105,18 @@ const host = (r: ReturnType<typeof run>) =>
   );
 
 test("PageHost: a page that fills with no filter draws no Details", async () => {
-  const view = host(run(filling()));
+  // A page that fills is full width: the daemon says so (`Page.layout`).
+  const view = host(run(filling(), [], null, "full"));
   await view.findByTestId("page-file");
   expect(view.queryByTestId("page-rail")).toBeNull();
+  expect(view.queryByTestId("page-nav-details")).toBeNull();
   expect(view.queryByTestId("page-nav-contents")).toBeNull();
 });
 
 test("PageHost: a page that fills with a filter has its Details in a drawer, shut, and no Contents", async () => {
-  const view = host(run(filling(), [filter]));
+  const view = host(run(filling(), [filter], null, "full"));
   await view.findByTestId("page-nav-details");
-  expect(view.queryByTestId("page-rail")).toBeNull();
+  expect((view.getByTestId("page-rail-drawer") as HTMLElement).style.display).toBe("none");
   fireEvent.click(view.getByTestId("page-nav-details"));
   await view.findByTestId("page-rail-filters");
   expect(view.queryByTestId("page-nav-contents")).toBeNull();
@@ -204,8 +206,8 @@ const wideRun = (params: Record<string, SqlCell> = {}, pageParams: PageParam[] =
 test("PageHost: a full-width page has no rail column, a shut drawer and a Details button", async () => {
   const view = host(wideRun());
   await view.findByTestId("page-file");
-  expect(view.queryByTestId("page-rail")).toBeNull();
   expect(view.queryByTestId("page-rail-body")).toBeNull();
+  expect((view.getByTestId("page-rail-drawer") as HTMLElement).style.display).toBe("none");
   expect(view.getByTestId("page-nav-details").getAttribute("aria-expanded")).toBe("false");
 });
 
@@ -224,15 +226,16 @@ test("PageHost: the Details button opens the drawer with the rail's filters; Esc
   const view = host(wideRun({ q: "abc" }));
   fireEvent.click(await view.findByTestId("page-nav-details"));
   await view.findByTestId("page-rail-filters");
-  expect(view.getByTestId("page-rail-drawer")).toBeTruthy();
+  expect((view.getByTestId("page-rail-drawer") as HTMLElement).style.display).toBe("");
   fireEvent.keyDown(window, { key: "Escape" });
-  await waitFor(() => expect(view.queryByTestId("page-rail-drawer") === null).toBe(true));
+  await waitFor(() => expect((view.getByTestId("page-rail-drawer") as HTMLElement).style.display).toBe("none"));
 });
 
-test("PageHost: a full-width page with nothing in its rail has its Details button disabled", async () => {
+test("PageHost: a full-width page with nothing in its rail has no Details button, never a greyed one", async () => {
   const view = host(wideRun({}, []));
   await view.findByTestId("page-file");
-  expect(view.getByTestId("page-nav-details").getAttribute("aria-disabled")).toBe("true");
+  expect(view.queryByTestId("page-nav-details")).toBeNull();
+  expect(view.queryByTestId("page-rail-drawer")).toBeNull();
 });
 
 test("PageHost: a reading-width page keeps its rail column and gets no Details button", async () => {

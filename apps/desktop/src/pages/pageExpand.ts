@@ -14,23 +14,33 @@ export function titleFromRow(run: PageRun, def: Node | undefined): string | null
   return typeof value === "string" ? value : null;
 }
 
+/** A node's section title, whether its heading is drawn or not: its
+ *  `title_from` row, its `title`, or (a page a slot mounted, an embed with
+ *  no title, a node the page no longer has) its own page's title. The one
+ *  rule `PageTree`, Expand and the rail's section count share. */
+export function nodeTitle(run: PageRun, at: RunNode): string | null {
+  const def = nodeById(run.page, at.id);
+  return titleFromRow(run, def) || def?.title || (def?.kind === "embed" || !def ? (at.embed?.page.title ?? null) : null);
+}
+
 /** The heading a node draws as a section, or null: none, or not drawn
- *  (`hide_title`). A page a slot mounted, or an embed with no title, is
- *  titled by its own page. */
+ *  (`hide_title`). */
 export function sectionTitle(run: PageRun, at: RunNode): string | null {
   const def = nodeById(run.page, at.id);
-  const title = titleFromRow(run, def) || def?.title || (def?.kind === "embed" || !def ? (at.embed?.page.title ?? null) : null);
+  const title = nodeTitle(run, at);
   const hidden = def ? def.hideTitle || (def.kind === "embed" && !def.title) : false;
   return title && !hidden ? title : null;
 }
 
 /** The (prefixed) ids of the nodes that offer Expand: titled sections, top
- *  level and nested, of a page that has more than one and whose body is not
- *  a node that fills (a file, a terminal) or one component. Not a tile's:
- *  a grid gives its tiles their width. */
+ *  level and nested, of a reading-width page that has more than one and
+ *  whose body is not a node that fills (a file, a terminal) or one
+ *  component. Not on a full-width page: Expand gives a section width, and
+ *  there it has it already. Not a tile's: a grid gives its tiles their
+ *  width. */
 export function expandableSections(run: PageRun): ReadonlySet<string> {
   const out = new Set<string>();
-  if (viewFills(run) || run.page.view.kind === "component") return out;
+  if (run.page.layout === "full" || viewFills(run) || run.page.view.kind === "component") return out;
   const walk = (r: PageRun, at: RunNode, placement: "bare" | "section" | "tile", prefix: string) => {
     const id = `${prefix}${at.id}`;
     const def = nodeById(r.page, at.id);

@@ -280,3 +280,19 @@ test("Escape closes the menu, and so does a press outside it", async () => {
   fireEvent.pointerDown(document.body);
   await waitFor(() => expect(view.queryByTestId("page-nav-contents-menu") === null).toBe(true));
 });
+
+test("Tab out of the menu closes it and focus returns to its button; so does picking an entry", async () => {
+  const view = render(<ContentsMenu root={body(3)} />);
+  const menu = await openMenu(view);
+  const items = Array.from(menu.querySelectorAll("button"));
+  await waitFor(() => expect(document.activeElement).toBe(items[2]));
+  fireEvent.keyDown(items[2]!, { key: "Tab" });
+  await waitFor(() => expect(view.queryByTestId("page-nav-contents-menu") === null).toBe(true));
+  expect(document.activeElement).toBe(view.getByTestId("page-nav-contents"));
+  const again = await openMenu(view);
+  const first = again.querySelectorAll("button")[0]!;
+  first.focus();
+  fireEvent.click(first);
+  await waitFor(() => expect(view.queryByTestId("page-nav-contents-menu") === null).toBe(true));
+  expect(document.activeElement).toBe(view.getByTestId("page-nav-contents"));
+});

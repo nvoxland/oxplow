@@ -25,9 +25,13 @@ visual pieces, why they are shaped this way, and where each lives.
   matrix with `square: true` has the same keys on both axes (the union, first
   seen), so the diagonal is a key with itself; the 40 limit counts the union.
 - **One colour scale for numbers** (`viz/colorScale.ts`, shared by `matrix`
-  and the hierarchy vizes): quantile steps, each holding about the same
-  number of values, so a skewed sample (a few huge counts) still shows its
-  small differences; the legend gives each step's real range.
+  and the hierarchy vizes): up to five quantile steps, each holding about the
+  same number of values, so a skewed sample (a few huge counts) still shows its
+  small differences; a tied value fills one step and what remains is split
+  again, so distinct values get distinct steps; the legend gives each step's
+  real range, with enough decimals that no two read the same. A treemap or
+  flame folder is coloured by its leaves' weighted mean, which can fall between
+  two steps' ranges; it takes the step it falls in.
 - **The agent's text carries the same facts** (`viz_text.rs`): a person and
   an agent asking about the same page read the same answer.
 - **It says what it left out.** Each view has a cap (spans 1000, graph 50
@@ -41,15 +45,29 @@ visual pieces, why they are shaped this way, and where each lives.
 | View | Answers | Code |
 |---|---|---|
 | `bar`, `line` (+ `select_range`) | how a number moved; drag a range to filter | `DailyBarChart`, `TrendChart` |
-
-Bar labels: a date axis (`YYYY-MM-DD`) shows the first and last label; category
-bars each carry a clipped label (ellipsis, full text in the title), thinned to
-every k-th past 12 bars. Every bar's tooltip is `label: value`.
 | `spans` | what happened when, in lanes, nested | `viz/spans.ts`, `SpansViz.tsx` |
 | `treemap`, `flame` over `hierarchy` | where the size or the time went | `viz/hierarchy.ts`, `HierarchyViz.tsx` |
 | `graph` | what depends on what | `viz/graph.ts` (dagre), `GraphViz.tsx` |
 | `matrix` | what touches what, at scale (rows by columns, a colour per cell) | `viz/matrix.ts`, `MatrixViz.tsx`, `viz/colorScale.ts` (shared with `hierarchy`) |
 | `walkthrough` | how a flow runs, step by step, beside its code | `WalkthroughViz.tsx` |
+
+Matrix sizing (`matrixCellWidth`, `MatrixViz.tsx`): a cell is as wide as its
+widest text (at most 160px), then shrunk so the label column, the cells and the
+header's slanted overhang fit the scroller's measured width (ResizeObserver; an
+unmeasured 0 keeps the text width), never below 18px. A cell narrower than its
+text draws no number: its colour, title, aria label and the legend carry the
+value. Only below the minimum does it scroll sideways (`overflow-x: auto`, the
+row labels sticky left); it has no height cap of its own, the page scrolls down.
+A height-capped box with a sticky header was tried and dropped: fitting the
+width makes it rare, and the inner scroll fought the page's.
+
+Bar labels: a date axis shows the first and last label (it is a date axis when
+the raw x values are times, `barRows` `time`; a formatted timestamp label is
+still one); category bars each carry a clipped label (ellipsis, full text in the
+title), thinned to every k-th past 12 bars; a shown label spans the k bars it
+stands for, and a prefix every label shares (`oxplow-`) is left off the drawn text
+(the title keeps the whole name) so the part that differs is what shows. Every
+bar's tooltip is `label: value`.
 
 A walkthrough drives other nodes by data, not by a second param: rows of
 another node carry the step they belong to (its 0-based index) in a column

@@ -60,7 +60,7 @@ export function RailSelection({
   );
 }
 
-/** The page's "See also" links (its `see_also:`), after Contents: related
+/** The page's "See also" links (its `see_also:`), after the filters: related
  *  pages and the list a thing belongs to. A description is a link's hover.
  *  Below them, one "View as" link per other renderer of the tab's URI
  *  (`openWith`, what the nav bar's View as lists): the same item, drawn
