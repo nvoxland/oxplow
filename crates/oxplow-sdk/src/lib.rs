@@ -187,7 +187,7 @@ pub fn scaffold(
     name: &str,
     origin: Option<&str>,
 ) -> Result<Scaffolded, SdkError> {
-    scaffold_with(root, kind, name, origin, &MetricStarter::default())
+    scaffold_with(root, kind, name, origin, None, &MetricStarter::default())
 }
 
 /// Copy the example extension `example` (one oxplow ships) into
@@ -262,6 +262,7 @@ pub fn scaffold_with(
     kind: Kind,
     name: &str,
     origin: Option<&str>,
+    purpose: Option<&str>,
     metric: &MetricStarter,
 ) -> Result<Scaffolded, SdkError> {
     if !oxplow_domain::contribution::valid_extension_name(name) {
@@ -380,8 +381,8 @@ pub fn scaffold_with(
     };
     let mut manifest = extensions::scaffold_manifest(&extensions::ManifestScaffold {
         name,
-        description: "TODO: one line on what this extension shows or does",
-        purpose: "TODO: the question this answers, or the job it does",
+        description: purpose.unwrap_or("TODO: one line on what this extension shows or does"),
+        purpose: purpose.unwrap_or("TODO: the question this answers, or the job it does"),
         origin,
         example_name: "basic",
         example_input: &example_input,

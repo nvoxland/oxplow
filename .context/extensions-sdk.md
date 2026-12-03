@@ -120,7 +120,9 @@ check already reported is not repeated.
   for each renamed. A fixture must not depend on the name (a `commands:`
   list is sorted by name, so an example lists it with `contains:`).
 - **`scaffold(root, kind, name, origin)`** (`extension new <kind> <name>`)
-  writes `.oxplow/extensions/<name>/extension.yaml` (v2, an `intent` whose `origin` is the URI passed with `--origin`,
+  writes `.oxplow/extensions/<name>/extension.yaml` (v2, an `intent` whose `origin` is the URI passed with `--origin` (default: the session's thread,
+  `$OXPLOW_THREAD_ID`; `--purpose <text>` writes the purpose and description as quoted
+  YAML instead of the TODO),
   one example) and, but for a bare extension, that example's fixture
   `fixtures/basic.yaml` — then the kind's starter (P7.C6):
   - `page` — `pages/<name>.yaml`, the viewer's open threads, with

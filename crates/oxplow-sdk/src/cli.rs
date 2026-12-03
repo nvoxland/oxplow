@@ -14,9 +14,11 @@ use oxplow_app::extension::extensions::EXTENSIONS_DIR;
 
 const USAGE: &str = "\
 usage:
-  oxplow extension new <page|extension|provider|implementation|collector|metric|command|effect|component|advisory|context|skill|panel|job|query> <name> [--origin <ref>] [--capability <cap>] [--language <lang>] [--glob <glob>] [--root <dir>]
+  oxplow extension new <page|extension|provider|implementation|collector|metric|command|effect|component|advisory|context|skill|panel|job|query> <name> [--origin <ref>] [--purpose <text>] [--capability <cap>] [--language <lang>] [--glob <glob>] [--root <dir>]
       scaffold .oxplow/extensions/<name>/ with a v2 manifest, an intent
-      (--origin = the request/thread ref that asked for it), one example
+      (--origin = the request/thread ref that asked for it, by default the
+      session's thread ($OXPLOW_THREAD_ID); --purpose = what
+      it is for, in place of the TODO), one example
       and its fixture, and the kind's starter: a page with a row action; a
       provider of --capability (snapshots, the default,
       agent_harness or filesystem)
@@ -128,6 +130,9 @@ impl From<crate::SdkError> for Failure {
 struct Parsed {
     positional: Vec<String>,
     origin: Option<String>,
+    /// `new --purpose`: the extension's purpose (and description), written
+    /// as a quoted YAML string, in place of the TODO.
+    purpose: Option<String>,
     /// `new provider --capability`, `new implementation --capability`: the
     /// capability it implements.
     capability: Option<String>,
@@ -158,6 +163,7 @@ fn parse(args: &[String]) -> Result<Parsed, Failure> {
     let mut p = Parsed {
         positional: Vec::new(),
         origin: None,
+        purpose: None,
         from: None,
         list_examples: false,
         capability: None,
@@ -188,6 +194,13 @@ fn parse(args: &[String]) -> Result<Parsed, Failure> {
                 p.origin = Some(
                     it.next()
                         .ok_or_else(|| Failure::Usage("--origin needs a ref".into()))?
+                        .clone(),
+                )
+            }
+            "--purpose" => {
+                p.purpose = Some(
+                    it.next()
+                        .ok_or_else(|| Failure::Usage("--purpose needs a sentence".into()))?
                         .clone(),
                 )
             }
@@ -321,13 +334,24 @@ fn run_inner(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> Resul
                         .into(),
                 ));
             }
+            let origin = p
+                .origin
+                .clone()
+                .or_else(|| origin_of_thread(std::env::var("OXPLOW_THREAD_ID").ok().as_deref()));
             let starter = crate::MetricStarter::new(
                 &oxplow_app::extension::language_set::shipped(),
                 p.language.as_deref(),
                 p.glob.as_deref(),
             )
             .map_err(Failure::Usage)?;
-            let made = crate::scaffold_with(&root, kind, name, p.origin.as_deref(), &starter)?;
+            let made = crate::scaffold_with(
+                &root,
+                kind,
+                name,
+                origin.as_deref(),
+                p.purpose.as_deref(),
+                &starter,
+            )?;
             let _ = writeln!(out, "created {}", made.dir);
             for f in &made.files {
                 let _ = writeln!(out, "  {f}");
@@ -480,6 +504,13 @@ fn run_inner(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> Resul
         }
         other => Err(Failure::Usage(format!("unknown subcommand `{other}`"))),
     }
+}
+
+/// The `--origin` an agent session implies: its thread, as the canonical
+/// ref (`$OXPLOW_THREAD_ID` is `thr3`). Nothing outside a session.
+fn origin_of_thread(thread: Option<&str>) -> Option<String> {
+    let id = thread?.trim();
+    (!id.is_empty()).then(|| format!("oxplow:oxplow/thread?id={id}"))
 }
 
 /// The project root above `start`: the nearest folder that holds `.oxplow/`,
@@ -1181,6 +1212,33 @@ mod tests {
             run_to(&["grammar".into(), "nope".into()], &mut out, &mut err),
             2
         );
+    }
+
+    #[test]
+    fn the_origin_defaults_to_the_sessions_thread() {
+        assert_eq!(
+            origin_of_thread(Some("thr3")).as_deref(),
+            Some("oxplow:oxplow/thread?id=thr3")
+        );
+        assert_eq!(origin_of_thread(Some(" ")), None);
+        assert_eq!(origin_of_thread(None), None);
+        assert!(oxplow_domain::uri::OxplowUri::parse("oxplow:oxplow/thread?id=thr3").is_ok());
+    }
+
+    #[test]
+    fn new_takes_a_purpose_and_quotes_it() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().to_str().unwrap();
+        let purpose = "Show it: what's 'open' - #1";
+        let (code, _, err) = cli(&["new", "page", "x", "--purpose", purpose, "--root", root]);
+        assert_eq!(code, 0, "{err}");
+        let manifest =
+            std::fs::read_to_string(tmp.path().join(".oxplow/extensions/x/extension.yaml"))
+                .unwrap();
+        let doc: serde_yaml::Value = serde_yaml::from_str(&manifest).unwrap();
+        assert_eq!(doc["intent"]["purpose"].as_str(), Some(purpose));
+        assert_eq!(doc["description"].as_str(), Some(purpose));
+        assert!(!manifest.contains("TODO"), "{manifest}");
     }
 
     #[test]
