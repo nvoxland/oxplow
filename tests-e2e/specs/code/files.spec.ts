@@ -9,8 +9,11 @@ import { open, shown } from "../../support/ui.js";
 test("New File… from a file's menu opens the new file in the Editor", async ({ page, daemon }) => {
   writeFileSync(join(daemon.project, "emu.txt"), "emu\n");
   await open(page, daemon, "oxplow:oxplow/page?page=files");
-  // A tree row has no ☰: its menu opens on a right-click.
-  await shown(page).getByTestId("page-file").getByRole("button", { name: "emu.txt" }).filter({ visible: true }).click({ button: "right" });
+  // A tree row has no ☰: its menu opens on a right-click of the row away
+  // from its link (a right-click on the file name is the link's menu).
+  const row = shown(page).getByTestId("page-file").locator('[data-testid="viz-tree-row"]:visible').filter({ hasText: "emu.txt" });
+  const box = (await row.boundingBox())!;
+  await row.click({ button: "right", position: { x: box.width - 4, y: box.height / 2 } });
   await page.getByTestId("menu-item-viz-action-new-file").click();
   const field = page.getByTestId("viz-action-form-fields-path");
   await field.fill("kiwi.txt");
