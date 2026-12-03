@@ -32,6 +32,61 @@ pub struct Hits {
     pub truncated: bool,
 }
 
+/// A search fed one file at a time, in path order: it says when it has all
+/// it will return, so a caller reading the files stops reading.
+pub struct Searcher<'r> {
+    re: &'r Regex,
+    names: Vec<&'r str>,
+    max: usize,
+    found: Hits,
+}
+
+impl<'r> Searcher<'r> {
+    /// A search for `re` keeping at most `max` hits (clamped to
+    /// 1..=[`MAX_HITS`]).
+    pub fn new(re: &'r Regex, max: usize) -> Self {
+        Self {
+            re,
+            names: re.capture_names().flatten().collect(),
+            max: max.clamp(1, MAX_HITS),
+            found: Hits::default(),
+        }
+    }
+
+    /// Search one file. `true` once a further hit proved there are more than
+    /// `max`: the rest of the files need not be read.
+    pub fn file(&mut self, path: &str, text: &str) -> bool {
+        for (i, line) in text.lines().enumerate() {
+            // Most lines don't match: test before paying for the groups.
+            if !self.re.is_match(line) {
+                continue;
+            }
+            if self.found.hits.len() == self.max {
+                self.found.truncated = true;
+                return true;
+            }
+            let Some(caps) = self.re.captures(line) else {
+                continue;
+            };
+            self.found.hits.push(Hit {
+                path: path.to_string(),
+                line: i + 1,
+                text: line.trim().chars().take(LINE_CHARS).collect(),
+                captures: self
+                    .names
+                    .iter()
+                    .map(|n| (n.to_string(), caps.name(n).map(|m| m.as_str().to_string())))
+                    .collect(),
+            });
+        }
+        false
+    }
+
+    pub fn finish(self) -> Hits {
+        self.found
+    }
+}
+
 /// Search `files` (path, text) for `re`, in path then line order, keeping at
 /// most `max` hits (clamped to 1..=[`MAX_HITS`]).
 pub fn grep_lines<'a>(
@@ -39,36 +94,15 @@ pub fn grep_lines<'a>(
     re: &Regex,
     max: usize,
 ) -> Hits {
-    let max = max.clamp(1, MAX_HITS);
-    let names: Vec<&str> = re.capture_names().flatten().collect();
     let mut files: Vec<(&str, &str)> = files.into_iter().collect();
     files.sort_by(|a, b| a.0.cmp(b.0));
-    let mut found = Hits::default();
+    let mut search = Searcher::new(re, max);
     for (path, text) in files {
-        for (i, line) in text.lines().enumerate() {
-            // Most lines don't match: test before paying for the groups.
-            if !re.is_match(line) {
-                continue;
-            }
-            if found.hits.len() == max {
-                found.truncated = true;
-                return found;
-            }
-            let Some(caps) = re.captures(line) else {
-                continue;
-            };
-            found.hits.push(Hit {
-                path: path.to_string(),
-                line: i + 1,
-                text: line.trim().chars().take(LINE_CHARS).collect(),
-                captures: names
-                    .iter()
-                    .map(|n| (n.to_string(), caps.name(n).map(|m| m.as_str().to_string())))
-                    .collect(),
-            });
+        if search.file(path, text) {
+            break;
         }
     }
-    found
+    search.finish()
 }
 
 #[cfg(test)]
@@ -108,6 +142,25 @@ mod tests {
             ]
         );
         assert_eq!(found.hits[0].captures[1], ("arg".to_string(), None));
+    }
+
+    /// Fed file by file, the search says when to stop reading.
+    #[test]
+    fn a_searcher_says_when_the_rest_of_the_files_need_not_be_read() {
+        let re = Regex::new(r"fn \w+").unwrap();
+        let mut search = Searcher::new(&re, 1);
+        assert!(!search.file("a.rs", "fn one() {}\n"));
+        assert!(
+            search.file("b.rs", "fn two() {}\n"),
+            "a second hit: more than max"
+        );
+        let found = search.finish();
+        assert!(found.truncated);
+        assert_eq!(found.hits.len(), 1);
+        // A file with no more than max hits is not "done".
+        let mut search = Searcher::new(&re, 2);
+        assert!(!search.file("a.rs", "fn one() {}\nfn two() {}\n"));
+        assert!(!search.finish().truncated);
     }
 
     #[test]

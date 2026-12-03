@@ -361,9 +361,11 @@ includes its `live:` and `anchors:`.
   `{ grep: { files: <glob>, match: <regex>, max? } }`. `files` is a glob
   from the project root (no `/` start, no `..`); `match` a Rust regex whose
   named groups are columns; `max` 1 to 1000 (`GREP_MAX`, the default). It
-  reads the stream's latest snapshot, only the files the glob keeps
-  (`Trees::corpus`), and matches line by line (`oxplow_script::grep::grep_lines`,
-  which `grep_tree` runs too). Rows: `path`, `line`, `text` (trimmed, cut at
+  reads the stream's latest snapshot, only the files the glob keeps, one at
+  a time in path order (`Trees::walk_text`), and matches line by line
+  (`oxplow_script::grep::Searcher`, which `grep_lines` and so `grep_tree`
+  run too). No file after the one holding the first hit past `max` is read,
+  and a file over 2 MiB (`MAX_FILE_BYTES`) is not searched (logged, not shown). Rows: `path`, `line`, `text` (trimmed, cut at
   300 characters), then each capture whole, NULL when its group took no part;
   path then line order; past `max` the result is `truncated`. A capture
   named `path`, `line` or `text` is refused. No snapshot yet is no rows. Its

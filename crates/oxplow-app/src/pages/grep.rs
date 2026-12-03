@@ -12,9 +12,15 @@ use crate::Services;
 /// The dataset a grep reads: a new capture runs it again.
 pub(crate) const GREP_READS: &str = "v_snapshot_file";
 
+/// The largest file a grep reads: a bigger one is left out of the search.
+pub(crate) const MAX_FILE_BYTES: u64 = 2 * 1024 * 1024;
+
 /// The rows of `pattern` over the files `glob` keeps in `stream`'s latest
 /// snapshot (the primary stream's when none): `path`, `line`, `text` and
-/// each of `captures`, at most `max`, `truncated` when more matched.
+/// each of `captures`, at most `max`, `truncated` when more matched. The
+/// files are read one at a time, in path order, and no file after the one
+/// holding the first hit past `max` is read; a file over [`MAX_FILE_BYTES`]
+/// is not searched.
 pub(crate) async fn grep_rows(
     svc: &Services,
     stream: Option<i64>,
@@ -63,16 +69,28 @@ pub(crate) async fn grep_rows(
         // Nothing captured yet: no lines, and the first capture runs it again.
         return Ok(out);
     };
-    let files = svc
+    // One file at a time in path order, until the search has `max` hits and
+    // one more: no file after that is read.
+    let mut search = oxplow_script::grep::Searcher::new(&re, max as usize);
+    let skipped = svc
         .trees
-        .corpus(&root, &Revision::Snapshot(snapshot), |p| keep.is_match(p))
+        .walk_text(
+            &root,
+            &Revision::Snapshot(snapshot),
+            |p| keep.is_match(p),
+            MAX_FILE_BYTES,
+            |path, text| search.file(path, text),
+        )
         .await
         .map_err(|e| e.to_string())?;
-    let found = oxplow_script::grep::grep_lines(
-        files.iter().map(|(p, t)| (p.as_str(), t.as_str())),
-        &re,
-        max as usize,
-    );
+    if !skipped.is_empty() {
+        tracing::warn!(
+            skipped = skipped.len(),
+            first = %skipped[0],
+            "grep loader: files over {MAX_FILE_BYTES} bytes are not searched"
+        );
+    }
+    let found = search.finish();
     out.truncated = found.truncated;
     out.rows = found
         .hits

@@ -81,6 +81,8 @@ enum Space {
 struct Cell {
     id: String,
     source: Source,
+    /// Its size in bytes, when the tree knows it without reading.
+    size: Option<u64>,
 }
 
 type Cells = BTreeMap<String, Cell>;
@@ -202,6 +204,43 @@ impl Trees {
             }
         }
         Ok(out)
+    }
+
+    /// The text of the files in `rev` that `keep` accepts, one at a time in
+    /// path order, each given to `visit` (`true` stops the walk): only a file
+    /// `visit` is about to see is read, and one over `max_bytes` is skipped,
+    /// not read when its size is known. Binary and unreadable files are left
+    /// out. The paths of the oversize files skipped come back. What a grep
+    /// reads: a search that has its answer stops reading.
+    pub async fn walk_text(
+        &self,
+        ws: &Path,
+        rev: &Revision,
+        keep: impl Fn(&str) -> bool,
+        max_bytes: u64,
+        mut visit: impl FnMut(&str, &str) -> bool,
+    ) -> Result<Vec<String>, DomainError> {
+        let (cells, _) = self.cells(ws, rev).await?;
+        let mut skipped = Vec::new();
+        for (path, cell) in cells.into_iter().filter(|(p, _)| keep(p)) {
+            if cell.size.is_some_and(|s| s > max_bytes) {
+                skipped.push(path);
+                continue;
+            }
+            let Some(bytes) = self.read(ws, &cell.source).await? else {
+                continue;
+            };
+            if bytes.len() as u64 > max_bytes {
+                skipped.push(path);
+                continue;
+            }
+            if let Ok(text) = String::from_utf8(bytes) {
+                if visit(&path, &text) {
+                    break;
+                }
+            }
+        }
+        Ok(skipped)
     }
 
     /// Every file in `rev` that `keep` accepts, each with its content id
@@ -485,6 +524,7 @@ impl Trees {
                             Cell {
                                 id: id.0.clone(),
                                 source: Source::Object(id),
+                                size: None,
                             },
                         )
                     })
@@ -544,6 +584,7 @@ impl Trees {
                     Cell {
                         id,
                         source: Source::File(entry.path().to_path_buf()),
+                        size: None,
                     },
                 );
             }
@@ -618,7 +659,8 @@ fn snapshot_cells(tree: SnapshotTree, filter: &WorkspaceFilter) -> Cells {
         .map(|(path, entry)| {
             let id = entry.identity();
             let source = snapshot_source(entry.storage, entry.address.as_deref());
-            (path, Cell { id, source })
+            let size = u64::try_from(entry.size_bytes).ok();
+            (path, Cell { id, source, size })
         })
         .collect()
 }
@@ -695,6 +737,57 @@ mod tests {
                 .unwrap();
         }
         id
+    }
+
+    /// A walk gives the files in path order, stops when told, and skips what
+    /// is over the size cap without handing it over.
+    #[tokio::test]
+    async fn a_walk_stops_when_told_and_skips_oversize_files() {
+        let f = services_with_thread().await;
+        let (trees, ws) = (&f.svc.trees, f.svc.layout.project_dir.clone());
+        let big = "x".repeat(100);
+        let snap = snapshot(
+            &f,
+            &[
+                ("b.rs", Some("fn b() {}\n")),
+                ("a.rs", Some("fn a() {}\n")),
+                ("big.rs", Some(big.as_str())),
+                ("c.rs", Some("fn c() {}\n")),
+            ],
+        )
+        .await;
+        let rev = Revision::Snapshot(snap);
+        let mut seen = Vec::new();
+        let skipped = trees
+            .walk_text(
+                &ws,
+                &rev,
+                |_| true,
+                50,
+                |p, _| {
+                    seen.push(p.to_string());
+                    false
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(seen, ["a.rs", "b.rs", "c.rs"], "path order, big left out");
+        assert_eq!(skipped, ["big.rs"]);
+        let mut first = Vec::new();
+        trees
+            .walk_text(
+                &ws,
+                &rev,
+                |_| true,
+                50,
+                |p, _| {
+                    first.push(p.to_string());
+                    true
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(first, ["a.rs"], "the walk stopped after the first file");
     }
 
     /// P5.B2: a snapshot reads through `Trees` — its files, one

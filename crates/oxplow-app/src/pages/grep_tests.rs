@@ -157,6 +157,23 @@ async fn a_grep_loader_reads_the_files_its_glob_keeps_in_the_latest_snapshot() {
     assert!(r.loaders["names"].reads_files);
 }
 
+/// A file over the size cap is left out of the search, however many lines match.
+#[tokio::test]
+async fn a_grep_leaves_out_a_file_over_the_size_cap() {
+    let (_dir, svc) = project().await;
+    let huge = "fn zeta() {}\n".repeat(super::grep::MAX_FILE_BYTES as usize / 13 + 1);
+    assert!(huge.len() as u64 > super::grep::MAX_FILE_BYTES);
+    snapshot(
+        &svc,
+        &[("src/a.rs", "fn alpha() {}\n"), ("src/huge.rs", &huge)],
+    )
+    .await;
+    let runner = PageRunner::of(&svc);
+    let r = run(&runner, RunTarget::Page("codex/fns".into())).await;
+    assert_eq!(texts(&r, "fns", 3), ["alpha"]);
+    assert!(!r.loaders["fns"].result.truncated);
+}
+
 const BORROW: &str = "title: Borrow\nloaders:\n  got: { page: codex/fns, loader: names }\nview: { viz: table, from: got }\n";
 
 /// Decided: another extension can't read the rows of a loader that read
