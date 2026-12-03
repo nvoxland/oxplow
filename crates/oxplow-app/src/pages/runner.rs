@@ -668,6 +668,7 @@ impl<'a> PageRunner<'a> {
                                 .limit(None)
                                 .stream(stream);
                             query.temp = temp;
+                            query.reader = page.reader().map(str::to_string);
                             self.sql.run(query).await.map_err(|e| e.to_string())
                         }
                     }

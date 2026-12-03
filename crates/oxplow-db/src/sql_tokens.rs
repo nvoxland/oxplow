@@ -724,6 +724,17 @@ pub fn table_reads(sql: &str) -> Result<Vec<String>, DomainError> {
         .collect())
 }
 
+/// Every name `sql` spells, lowercased: each bare word and quoted
+/// identifier. What a query names itself, as against what the views it
+/// names read.
+pub fn names(sql: &str) -> Result<std::collections::BTreeSet<String>, DomainError> {
+    Ok(tokenize(sql)?
+        .iter()
+        .filter_map(ident_text)
+        .map(|n| n.to_lowercase())
+        .collect())
+}
+
 fn ident_text(t: &Token<'_>) -> Option<String> {
     match t.kind {
         TokenKind::Word => Some(t.text.to_string()),

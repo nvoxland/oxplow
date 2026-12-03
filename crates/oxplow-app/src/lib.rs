@@ -76,6 +76,8 @@ mod event_view_tests;
 pub mod events;
 pub mod extension;
 pub mod external_process;
+#[cfg(test)]
+mod file_derived_tests;
 pub mod file_ref_version;
 #[cfg(test)]
 pub(crate) mod filesystem_conformance;

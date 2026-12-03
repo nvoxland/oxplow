@@ -127,6 +127,7 @@ mod tests {
         SqliteCollectorStore::new(db)
             .replace_rows(vec![(
                 EntityTable {
+                    from_files: false,
                     extension: "my-gh".into(),
                     namespace: "my_gh".into(),
                     entity: "pr".into(),

@@ -49,6 +49,7 @@ pub async fn dry_run(layer: &crate::sql_gateway::SqlGateway, page: &Page) -> Loa
         }
         let mut query = oxplow_db::SqlQuery::new(sql).named(named).limit(Some(200));
         query.temp = temp;
+        query.reader = page.reader().map(str::to_string);
         match layer.run(query).await {
             Ok(mut result) => {
                 // The columns `anchors:` adds, so a node or a later loader

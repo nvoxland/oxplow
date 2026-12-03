@@ -89,6 +89,9 @@ pub fn authority(ext: &Extension, declared: GrantRequest) -> Authority {
 /// Carry a run's dataset authority into SQLite preparation. The policy is
 /// host-owned and covers nested and materialized dataset references.
 pub fn bound_query(run: &oxplow_domain::run::RunContext, query: &mut oxplow_db::SqlQuery) {
+    // An extension's run reads as its extension: another's rows from repo
+    // files are refused unless shared.
+    query.reader = run.contribution_ref().map(|c| c.extension.clone());
     if run.has_dataset_bounds() {
         let run = run.clone();
         query.dataset_policy = Some(oxplow_db::semantic_layer::DatasetReadPolicy::new(

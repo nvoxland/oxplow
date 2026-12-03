@@ -2479,7 +2479,7 @@ pub async fn publish_declared_rows(
                 .find(|e| &e.name == name)
                 .map(|entity| (spec, entity))
         });
-        let Some((_, entity)) = declared else {
+        let Some((spec, entity)) = declared else {
             let names: Vec<&str> = ext
                 .collectors
                 .iter()
@@ -2497,7 +2497,7 @@ pub async fn publish_declared_rows(
         };
         let coerced = coerce_rows(entity, entity_rows.clone()).map_err(DomainError::Invalid)?;
         writes.push((
-            entity_table(&ext.name, &ext.namespace, entity),
+            entity_table(&ext.name, &ext.namespace, spec, entity),
             EntityWrite::Replace(coerced),
         ));
     }
@@ -2515,14 +2515,22 @@ pub(crate) fn declared_entity_tables(
             ext.collectors.iter().flat_map(move |spec| {
                 spec.entities
                     .iter()
-                    .map(move |entity| entity_table(&ext.name, &ext.namespace, entity))
+                    .map(move |entity| entity_table(&ext.name, &ext.namespace, spec, entity))
             })
         })
         .collect()
 }
 
-fn entity_table(owner: &str, namespace: &str, entity: &EntityDecl) -> EntityTable {
+/// `spec`'s `entity` as the store writes it: file-derived when `spec`
+/// reads repo files.
+fn entity_table(
+    owner: &str,
+    namespace: &str,
+    spec: &CollectorSpec,
+    entity: &EntityDecl,
+) -> EntityTable {
     EntityTable {
+        from_files: crate::extension::extensions::collector_reads_files(spec),
         extension: owner.to_string(),
         namespace: namespace.to_string(),
         entity: entity.name.clone(),
@@ -2567,7 +2575,7 @@ fn plan_writes(
                 }
             }
         };
-        writes.push((entity_table(owner, namespace, entity), write));
+        writes.push((entity_table(owner, namespace, spec, entity), write));
     }
     Ok(writes)
 }

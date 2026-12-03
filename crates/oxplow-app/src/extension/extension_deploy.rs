@@ -526,6 +526,21 @@ fn active_build(svc: &Services, name: &str) -> Option<String> {
     running(svc, name).and_then(|e| e.build).map(|b| b.run)
 }
 
+/// What a deploy that newly exports datasets built from repo files asks a
+/// person: those rows reach every other extension.
+fn shares_line(views: &std::collections::BTreeSet<String>) -> Option<String> {
+    (!views.is_empty()).then(|| {
+        format!(
+            "shares rows it reads from repo files with every other extension: {}",
+            views
+                .iter()
+                .map(|v| format!("`{v}`"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        )
+    })
+}
+
 /// What a deploy that runs a new or changed build command asks a person:
 /// the command runs with their authority (`.context/extensions-deploy.md`
 /// "Builds"). `shown` is the source folder as the person knows it.
@@ -568,9 +583,18 @@ fn approved(
     declared: &Permissions,
     build: Option<&str>,
     shown: &str,
+    shares: Option<&std::collections::BTreeSet<String>>,
     confirmed: bool,
 ) -> Result<(), DeployError> {
-    let adds = approval_lines(svc, name, declared, build, shown);
+    let mut adds = approval_lines(svc, name, declared, build, shown);
+    if let Some(line) = shares.and_then(|views| {
+        let now = running(svc, name)
+            .map(|e| e.shared_file_views())
+            .unwrap_or_default();
+        shares_line(&views.difference(&now).cloned().collect())
+    }) {
+        adds.push(line);
+    }
     if adds.is_empty() || confirmed {
         Ok(())
     } else {
@@ -952,6 +976,7 @@ async fn stage_deploy(
         if let Some(build) = &loaded.build {
             adds.push(build_line(&build.run, &shown));
         }
+        adds.extend(shares_line(&loaded.shared_file_views()));
         return Err(DeployError::NeedsApproval {
             name: name.to_string(),
             adds,
@@ -977,6 +1002,7 @@ async fn stage_deploy(
             &loaded.permissions,
             loaded.build.as_ref().map(|b| b.run.as_str()),
             &crate::extension::extensions::shown(&project, &source),
+            Some(&loaded.shared_file_views()),
             confirmed,
         )?;
     }
@@ -1201,6 +1227,7 @@ pub async fn rollback(
         &target_permissions,
         target_row.and_then(|r| r.build_run.as_deref()),
         &shown_source,
+        None,
         confirmed,
     )?;
     activate(svc, &LiveChanges::from([(name.to_string(), hash)])).await?;
@@ -1919,6 +1946,64 @@ mod tests {
             Err(DeployError::NeedsApproval { adds, .. }) => adds,
             other => panic!("expected it to ask, got {other:?}"),
         }
+    }
+
+    /// Exporting a dataset built from repo files shares those rows with
+    /// every other extension: a deploy that newly exports one asks first,
+    /// naming it; one that only keeps it shared doesn't.
+    #[tokio::test]
+    async fn a_deploy_that_shares_rows_from_repo_files_asks_first() {
+        let fx = crate::test_fixtures::services_with_thread().await;
+        let svc = &fx.svc;
+        let with = |title: &str, exports: &str| {
+            let dir = source_with(
+                svc,
+                title,
+                &format!(
+                    "permissions: [files.read]\n\
+                     collectors:\n\
+                     \x20 - id: hits\n    runtime: starlark\n    entry: hits.star\n    needs: [tree.read]\n    entities:\n      - {{ name: hits, key: name, columns: {{ name: text }} }}\n\
+                     datasets:\n\
+                     \x20 - {{ name: names, version: 1, description: Names., fields: [{{ name: name, type: TEXT, doc: A name. }}] }}\n\
+                     \x20 - {{ name: plain, version: 1, description: Plain., fields: [{{ name: name, type: TEXT, doc: A name. }}] }}\n\
+                     {exports}"
+                ),
+            );
+            write(
+                &dir,
+                "hits.star",
+                "def transform(input):\n    return {\"entities\": {}}\n",
+            );
+            write(
+                &dir,
+                "datasets/names.sql",
+                "SELECT CAST(name AS TEXT) AS name FROM ref('hits')",
+            );
+            write(
+                &dir,
+                "datasets/plain.sql",
+                "SELECT CAST('a' AS TEXT) AS name",
+            );
+        };
+        with("One", "");
+        deploy(svc, "acme", true).await.unwrap();
+        let export = |name: &str| {
+            format!(
+                "exports:\n  - {{ contribution: \"oxplow:oxplow/dataset?dataset=acme/{name}\", version: 1, visibility: stable }}\n"
+            )
+        };
+        // Sharing a dataset that isn't from files asks nothing.
+        with("Two", &export("plain"));
+        deploy(svc, "acme", false).await.unwrap();
+        with("Three", &export("names"));
+        let adds = asked(deploy(svc, "acme", false).await);
+        assert_eq!(
+            adds,
+            ["shares rows it reads from repo files with every other extension: `v_acme_names`"]
+        );
+        deploy(svc, "acme", true).await.unwrap();
+        with("Four", &export("names"));
+        deploy(svc, "acme", false).await.unwrap();
     }
 
     /// A deploy that reaches no further than what runs goes live at once.

@@ -243,6 +243,11 @@ pub struct SqlQuery {
     /// Host policy over prepared dataset lineage, before executing SQL.
     /// Never supplied by the authored query or the extension itself.
     pub dataset_policy: Option<DatasetReadPolicy>,
+    /// The extension whose code wrote this query, when one did: a dataset it
+    /// names that holds another extension's rows from repo files
+    /// (`dataset.file_origin`) is refused unless that one shares it. `None`
+    /// for the person's own reads. Set by the host, never the query.
+    pub reader: Option<String>,
 }
 
 type DatasetCheck = dyn Fn(&str) -> Result<(), String> + Send + Sync;
@@ -300,6 +305,7 @@ impl SqlQuery {
             temp: Vec::new(),
             temp_views: Vec::new(),
             dataset_policy: None,
+            reader: None,
         }
     }
 
@@ -1105,6 +1111,10 @@ fn run_read_only(
     } else {
         Default::default()
     };
+    let file_rows = match &query.reader {
+        Some(_) => file_derived(conn)?,
+        None => Default::default(),
+    };
     let session = ReadSession::open(conn, access, &query.sql)?;
     // `read_measure()` may run while the statement is prepared or run.
     let _measure_reads = crate::sql_functions::MeasureReads::begin();
@@ -1118,6 +1128,9 @@ fn run_read_only(
     let reads = session.reads();
     if let Some(policy) = &query.dataset_policy {
         check_dataset_policy(&reads, policy, &dependencies)?;
+    }
+    if let Some(reader) = &query.reader {
+        check_file_reads(&query.sql, &reads, reader, &file_rows)?;
     }
     bind(&mut stmt, &query.params)?;
     session.query_only()?;
@@ -1209,6 +1222,10 @@ pub fn check_query_on(conn: &rusqlite::Connection, query: &SqlQuery) -> Result<R
     } else {
         Default::default()
     };
+    let file_rows = match &query.reader {
+        Some(_) => file_derived(conn)?,
+        None => Default::default(),
+    };
     let session = ReadSession::open(conn, access, &query.sql)?;
     {
         let stmt = match conn.prepare(&query.sql) {
@@ -1224,7 +1241,68 @@ pub fn check_query_on(conn: &rusqlite::Connection, query: &SqlQuery) -> Result<R
     if let Some(policy) = &query.dataset_policy {
         check_dataset_policy(&reads, policy, &dependencies)?;
     }
+    if let Some(reader) = &query.reader {
+        check_file_reads(&query.sql, &reads, reader, &file_rows)?;
+    }
     Ok(reads)
+}
+
+/// The file-derived datasets, each with the extension that read the files
+/// and whether it shares it: read before installing the authorizer.
+fn file_derived(
+    conn: &rusqlite::Connection,
+) -> Result<std::collections::HashMap<String, (String, bool)>, DomainError> {
+    let has_column: bool = conn
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('dataset') WHERE name = 'file_origin')",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(crate::database::map_sql_err)?;
+    if !has_column {
+        return Ok(Default::default());
+    }
+    let mut statement = conn
+        .prepare_cached(
+            "SELECT view, file_origin, shared FROM dataset WHERE file_origin IS NOT NULL",
+        )
+        .map_err(crate::database::map_sql_err)?;
+    let rows = statement
+        .query_map([], |row| Ok((row.get(0)?, (row.get(1)?, row.get(2)?))))
+        .map_err(crate::database::map_sql_err)?
+        .collect::<rusqlite::Result<_>>()
+        .map_err(crate::database::map_sql_err)?;
+    Ok(rows)
+}
+
+/// `reader`'s query may name another extension's file-derived dataset only
+/// when that one shares it. Only what the query names itself: what a view
+/// it names reads was settled when that view compiled (a `ref()` across
+/// extensions is checked there), so a shared dataset covers what it reads.
+fn check_file_reads(
+    sql: &str,
+    reads: &Reads,
+    reader: &str,
+    file_rows: &std::collections::HashMap<String, (String, bool)>,
+) -> Result<(), DomainError> {
+    if file_rows.is_empty() {
+        return Ok(());
+    }
+    let named = crate::sql_tokens::names(sql)?;
+    for dataset in reads
+        .datasets
+        .iter()
+        .filter(|d| named.contains(&d.to_lowercase()))
+    {
+        if let Some((origin, shared)) = file_rows.get(dataset) {
+            if origin != reader && !shared {
+                return Err(DomainError::Invalid(crate::datasets::file_derived_refusal(
+                    dataset, origin,
+                )));
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Read registry lineage before installing the authorizer. The connection

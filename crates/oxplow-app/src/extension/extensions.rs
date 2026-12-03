@@ -575,6 +575,37 @@ impl Extension {
             .collect()
     }
 
+    /// The views it exports whose rows come from repo files its collectors
+    /// read: a file entity, or one of its datasets that refs one (to a
+    /// fixed point). Each shares those rows with every other extension.
+    pub fn shared_file_views(&self) -> BTreeSet<String> {
+        let shared = self.shared_views();
+        let mut from_files = self.file_entity_views();
+        let view_of = |name: &str| match name.split_once('/') {
+            Some((ns, n)) => oxplow_config::collectors::entity_view_name(ns, n),
+            None => oxplow_config::collectors::entity_view_name(&self.namespace, name),
+        };
+        loop {
+            let before = from_files.len();
+            for d in &self.datasets {
+                let refs = oxplow_db::sql_tokens::calls(&d.sql, "ref").unwrap_or_default();
+                let reads_files = refs.iter().any(|call| {
+                    call.args
+                        .first()
+                        .and_then(|a| oxplow_db::sql_tokens::string_literal(a))
+                        .is_some_and(|name| from_files.contains(&view_of(&name)))
+                });
+                if reads_files {
+                    from_files.insert(view_of(&d.decl.name));
+                }
+            }
+            if from_files.len() == before {
+                break;
+            }
+        }
+        from_files.intersection(&shared).cloned().collect()
+    }
+
     /// Its datasets as the compiler takes them, with `config`.
     pub fn compiled_datasets(
         &self,

@@ -2366,11 +2366,23 @@ fn pass(
                             });
                         }
                         done.insert(m.view.clone());
-                        if m.refs
+                        let from_files = m
+                            .refs
                             .iter()
-                            .any(|r| !joined(r) && file_derived.contains_key(r))
-                        {
+                            .any(|r| !joined(r) && file_derived.contains_key(r));
+                        if from_files {
                             file_derived.insert(m.view.clone(), ext.clone());
+                        }
+                        if mode == Pass::Publish {
+                            tx.execute(
+                                "UPDATE dataset SET file_origin = ?2, shared = ?3 WHERE view = ?1",
+                                rusqlite::params![
+                                    m.view,
+                                    from_files.then_some(&ext),
+                                    shared.contains(&m.view)
+                                ],
+                            )
+                            .map_err(map_sql_err)?;
                         }
                         published.push((ext.clone(), m.source));
                     }

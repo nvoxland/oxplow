@@ -49,6 +49,9 @@ pub struct EntityTable {
     /// What the entity is, for the catalog (`v_dataset.description`).
     pub description: String,
     pub columns: Vec<EntityColumn>,
+    /// A collector that reads repo files writes it: its rows are
+    /// file-derived (`dataset.file_origin`).
+    pub from_files: bool,
 }
 
 /// One column of an entity: stored as `stored`, documented by `doc` (its
@@ -552,13 +555,14 @@ fn register_entity(
             .collect::<Vec<_>>(),
     )
     .map_err(|e| DomainError::Invalid(e.to_string()))?;
-    let current: Option<(String, String, Option<String>)> = tx
+    let file_origin = t.from_files.then(|| t.extension.clone());
+    let current: Option<(String, String, Option<String>, Option<String>)> = tx
         .query_row(
-            "SELECT m.description, m.sql, c.columns_json FROM dataset m
+            "SELECT m.description, m.sql, c.columns_json, m.file_origin FROM dataset m
              LEFT JOIN dataset_contract c ON c.view = m.view AND c.version = m.version
              WHERE m.view = ?1",
             [&t.view],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
         )
         .optional()
         .map_err(map_sql_err)?;
@@ -567,17 +571,28 @@ fn register_entity(
             t.description.clone(),
             select.to_string(),
             Some(contract.clone()),
+            file_origin.clone(),
         ))
     {
         return Ok(());
     }
     let now = ts_to_string(oxplow_domain::Timestamp::now());
     tx.execute(
-        "INSERT INTO dataset (view, name, owner, version, description, sql, compiled_at, kind)
-         VALUES (?1, ?2, ?3, 1, ?4, ?5, ?6, 'entity')
+        "INSERT INTO dataset (view, name, owner, version, description, sql, compiled_at, kind,
+                              file_origin)
+         VALUES (?1, ?2, ?3, 1, ?4, ?5, ?6, 'entity', ?7)
          ON CONFLICT (view) DO UPDATE SET description = excluded.description,
-             sql = excluded.sql, compiled_at = excluded.compiled_at",
-        params![t.view, t.entity, t.extension, t.description, select, now],
+             sql = excluded.sql, compiled_at = excluded.compiled_at,
+             file_origin = excluded.file_origin",
+        params![
+            t.view,
+            t.entity,
+            t.extension,
+            t.description,
+            select,
+            now,
+            file_origin
+        ],
     )
     .map_err(map_sql_err)?;
     tx.execute(
@@ -750,6 +765,7 @@ mod tests {
 
     fn pr_table(cols: &[(&str, StoredType)]) -> EntityTable {
         EntityTable {
+            from_files: false,
             extension: "my-gh".into(),
             namespace: "my_gh".into(),
             entity: "pr".into(),
@@ -815,6 +831,7 @@ mod tests {
         );
         // A second extension whose view name would collide.
         let other = EntityTable {
+            from_files: false,
             extension: "my".into(),
             namespace: "my".into(),
             entity: "gh_pr".into(),
@@ -834,6 +851,7 @@ mod tests {
         assert!(err.to_string().contains("belongs to `my-gh`"), "{err}");
         // A core dataset's view.
         let core = EntityTable {
+            from_files: false,
             extension: "turn".into(),
             namespace: "turn".into(),
             entity: "file".into(),
@@ -1220,6 +1238,7 @@ mod tests {
         let store = SqliteCollectorStore::new(db.clone());
         let sl = SemanticLayer::new(db);
         let table = |extension: &str, view: &str| EntityTable {
+            from_files: false,
             extension: extension.into(),
             namespace: extension.replace('-', "_"),
             view: view.into(),
@@ -1253,6 +1272,7 @@ mod tests {
         let store = SqliteCollectorStore::new(db.clone());
         let sl = SemanticLayer::new(db.clone());
         let table = |extension: &str, entity: &str| EntityTable {
+            from_files: false,
             extension: extension.into(),
             namespace: "gh".into(),
             entity: entity.into(),
@@ -1302,6 +1322,7 @@ mod tests {
         // extension `agent` + entity `turn` would be
         // `v_agent_turn`, a core view.
         let t = EntityTable {
+            from_files: false,
             extension: "agent".into(),
             namespace: "agent".into(),
             entity: "turn".into(),
