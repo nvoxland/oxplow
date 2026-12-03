@@ -5263,6 +5263,12 @@ export type SqlQueryResult = {
 	 *  keeps current carry no entry.
 	 */
 	coverage?: SourceCoverage[],
+	/**
+	 *  What the rows leave out that the reader should know, in a line each
+	 *  (a `grep` loader's files over the size cap). A loader fills it; a
+	 *  viz shows it above the rows and `run_page` returns it.
+	 */
+	notes?: string[],
 };
 
 /**

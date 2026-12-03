@@ -75,6 +75,7 @@ pub fn node_run(run: &PageRun, node: &Node) -> Option<VizRun> {
             freshness: Vec::new(),
             generation: None,
             coverage: Vec::new(),
+            notes: Vec::new(),
         },
     };
     Some(VizRun {

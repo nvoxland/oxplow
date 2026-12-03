@@ -116,6 +116,7 @@ fn table(columns: Vec<String>, rows: Vec<Vec<SqlCell>>) -> SqlQueryResult {
         freshness: Vec::new(),
         generation: None,
         coverage: Vec::new(),
+        notes: Vec::new(),
     }
 }
 

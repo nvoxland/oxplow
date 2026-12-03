@@ -172,6 +172,11 @@ async fn a_grep_leaves_out_a_file_over_the_size_cap() {
     let r = run(&runner, RunTarget::Page("codex/fns".into())).await;
     assert_eq!(texts(&r, "fns", 3), ["alpha"]);
     assert!(!r.loaders["fns"].result.truncated);
+    // The result says which file was left out, not only the log.
+    assert_eq!(
+        r.loaders["fns"].result.notes,
+        ["src/huge.rs is over 2 MiB: not searched"]
+    );
 }
 
 const BORROW: &str = "title: Borrow\nloaders:\n  got: { page: codex/fns, loader: names }\nview: { viz: table, from: got }\n";

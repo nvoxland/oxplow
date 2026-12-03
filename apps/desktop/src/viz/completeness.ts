@@ -10,6 +10,8 @@ export interface Completeness {
   rows: string | null;
   /** One line per source that isn't current. */
   coverage: string[];
+  /** What the loader says its rows leave out, a line each. */
+  notes: string[];
 }
 
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
@@ -66,5 +68,5 @@ export function completeness(result: SqlQueryResult, now: Date = new Date()): Co
     const l = line(c, now);
     return l ? [l] : [];
   });
-  return { rows, coverage };
+  return { rows, coverage, notes: result.notes ?? [] };
 }

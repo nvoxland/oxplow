@@ -26,9 +26,14 @@ const entry = (over: Partial<SourceCoverage> = {}): SourceCoverage => ({
 });
 
 describe("completeness", () => {
+  test("a loader's notes come through, a line each", () => {
+    const c = completeness(result({ notes: ["big.rs is over 2 MiB: not searched"] }), now);
+    expect(c.notes).toEqual(["big.rs is over 2 MiB: not searched"]);
+  });
+
   test("a whole, current result says nothing", () => {
-    expect(completeness(result({ coverage: [entry()] }), now)).toEqual({ rows: null, coverage: [] });
-    expect(completeness(result(), now)).toEqual({ rows: null, coverage: [] });
+    expect(completeness(result({ coverage: [entry()] }), now)).toEqual({ rows: null, coverage: [], notes: [] });
+    expect(completeness(result(), now)).toEqual({ rows: null, coverage: [], notes: [] });
   });
 
   test("a truncated result says how many rows it shows", () => {

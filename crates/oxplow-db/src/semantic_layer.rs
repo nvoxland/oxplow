@@ -44,6 +44,11 @@ pub struct SqlQueryResult {
     /// keeps current carry no entry.
     #[serde(default)]
     pub coverage: Vec<SourceCoverage>,
+    /// What the rows leave out that the reader should know, in a line each
+    /// (a `grep` loader's files over the size cap). A loader fills it; a
+    /// viz shows it above the rows and `run_page` returns it.
+    #[serde(default)]
+    pub notes: Vec<String>,
 }
 
 impl SqlQueryResult {
@@ -1167,6 +1172,7 @@ fn run_read_only(
             freshness: Vec::new(),
             generation: None,
             coverage: Vec::new(),
+            notes: Vec::new(),
         })
     })();
 

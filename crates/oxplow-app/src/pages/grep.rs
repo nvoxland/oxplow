@@ -15,6 +15,27 @@ pub(crate) const GREP_READS: &str = "v_snapshot_file";
 /// The largest file a grep reads: a bigger one is left out of the search.
 pub(crate) const MAX_FILE_BYTES: u64 = 2 * 1024 * 1024;
 
+/// The files named in a note before it says how many more.
+const NOTED_FILES: usize = 5;
+
+/// A line per file left out for its size (the first [`NOTED_FILES`]), then
+/// one counting the rest.
+fn skipped_notes(skipped: &[String]) -> Vec<String> {
+    let mib = MAX_FILE_BYTES / (1024 * 1024);
+    let mut notes: Vec<String> = skipped
+        .iter()
+        .take(NOTED_FILES)
+        .map(|p| format!("{p} is over {mib} MiB: not searched"))
+        .collect();
+    if skipped.len() > NOTED_FILES {
+        notes.push(format!(
+            "{} more files over {mib} MiB: not searched",
+            skipped.len() - NOTED_FILES
+        ));
+    }
+    notes
+}
+
 /// The rows of `pattern` over the files `glob` keeps in `stream`'s latest
 /// snapshot (the primary stream's when none): `path`, `line`, `text` and
 /// each of `captures`, at most `max`, `truncated` when more matched. The
@@ -39,6 +60,7 @@ pub(crate) async fn grep_rows(
         freshness: Vec::new(),
         generation: None,
         coverage: Vec::new(),
+        notes: Vec::new(),
     };
     out.reads.datasets = vec![GREP_READS.to_string()];
     let keep = super::schema::grep_matcher(glob)?;
@@ -89,6 +111,7 @@ pub(crate) async fn grep_rows(
             first = %skipped[0],
             "grep loader: files over {MAX_FILE_BYTES} bytes are not searched"
         );
+        out.notes = skipped_notes(&skipped);
     }
     let found = search.finish();
     out.truncated = found.truncated;

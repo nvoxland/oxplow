@@ -356,11 +356,14 @@ pub fn render(run: &VizRun, resolved: &Resolved) -> String {
             table(run)
         ),
     };
+    let mut out = body;
     if run.result.truncated {
-        format!("{body}\n(the query stopped at its row limit)")
-    } else {
-        body
+        out.push_str("\n(the query stopped at its row limit)");
     }
+    for note in &run.result.notes {
+        out.push_str(&format!("\n({note})"));
+    }
+    out
 }
 
 fn cell(c: &SqlCell) -> String {
@@ -2256,6 +2259,7 @@ mod tests {
                 freshness: Vec::new(),
                 generation: None,
                 coverage: Vec::new(),
+                notes: Vec::new(),
             },
         }
     }
@@ -2271,6 +2275,17 @@ mod tests {
             series: series.map(str::to_string),
             ..VizChart::default()
         })
+    }
+
+    /// What a loader says its rows leave out reads under them, a line each.
+    #[test]
+    fn a_result_note_reads_under_the_rows() {
+        let mut r = run(Viz::Table, None, &["n"], vec![vec![SqlCell::Int(1)]]);
+        r.result.notes = vec!["big.rs is over 2 MiB: not searched".into()];
+        assert_eq!(
+            render(&r, &Resolved::default()),
+            "| n |\n| --- |\n| 1 |\n\n(big.rs is over 2 MiB: not searched)"
+        );
     }
 
     /// A bar chart reads as its labels and values, with the total.

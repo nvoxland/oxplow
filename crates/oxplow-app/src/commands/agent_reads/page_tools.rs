@@ -453,10 +453,13 @@ fn target(page: Option<String>, spec: Option<String>) -> Result<RunTarget, Comma
 }
 
 /// A run's loaders as JSON: columns, rows (up to [`JSON_ROWS`]), whether
-/// more were cut, and any error.
-fn loaders_json(run: &PageRun, only: Option<&str>) -> Value {
+/// more were cut, what the rows leave out (`notes`) and any error.
+fn loaders_json(
+    loaders: &BTreeMap<String, crate::pages::runner::LoaderRun>,
+    only: Option<&str>,
+) -> Value {
     let mut out = serde_json::Map::new();
-    for (name, l) in &run.loaders {
+    for (name, l) in loaders {
         if only.is_some_and(|o| o != name) {
             continue;
         }
@@ -468,6 +471,7 @@ fn loaders_json(run: &PageRun, only: Option<&str>) -> Value {
                 "rows": rows,
                 "rowCount": l.result.rows.len(),
                 "truncated": l.result.truncated || l.result.rows.len() > JSON_ROWS,
+                "notes": l.result.notes,
                 "error": l.error,
             }),
         );
@@ -744,7 +748,7 @@ fn run_op(services: ServicesSlot) -> Op {
                         "page": run.page.id,
                         "title": run.page.title,
                         "params": run.params,
-                        "loaders": loaders_json(&run, p.loader.as_deref()),
+                        "loaders": loaders_json(&run.loaders, p.loader.as_deref()),
                         "tree": run.tree,
                     }),
                     _ => {
@@ -1309,6 +1313,27 @@ fn run_action_op(services: ServicesSlot) -> Op {
 
 #[cfg(test)]
 mod tests {
+    /// A loader's notes (a grep's files left out) reach the agent's JSON.
+    #[test]
+    fn a_loader_s_notes_are_in_the_json() {
+        let mut result = oxplow_db::SqlQueryResult::default();
+        result.notes = vec!["big.rs is over 2 MiB: not searched".into()];
+        let loaders = std::collections::BTreeMap::from([(
+            "fns".to_string(),
+            crate::pages::runner::LoaderRun {
+                result,
+                error: None,
+                key: String::new(),
+                reads_files: false,
+            },
+        )]);
+        let json = super::loaders_json(&loaders, None);
+        assert_eq!(
+            json["fns"]["notes"],
+            json!(["big.rs is over 2 MiB: not searched"])
+        );
+    }
+
     use oxplow_domain::Actor;
     use serde_json::json;
 

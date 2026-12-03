@@ -163,7 +163,8 @@ view:
   then one column per **named group** (`(?<name>…)`), whole; NULL when the
   group took no part. In path then line order. Past `max` the result says
   `truncated`, and the files after that hit are not read. A file over 2 MiB
-  is not searched.
+  is not searched; the page says which, in a note under the rows
+  (`notes` in `oxplow_run_page`'s json).
 - It reads the stream's latest snapshot, so it follows the code as the
   work changes it, and runs again after each capture.
 - **The extension needs `permissions: [files.read]`** (the person approves

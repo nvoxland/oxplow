@@ -689,6 +689,7 @@ mod tests {
                 freshness: Vec::new(),
                 generation: None,
                 coverage: Vec::new(),
+                notes: Vec::new(),
             })
         })
     }
