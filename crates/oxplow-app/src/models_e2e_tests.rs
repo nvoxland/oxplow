@@ -88,7 +88,12 @@ async fn a_script_sets_its_own_field_on_a_stores_item() {
         hits = fx
             .svc
             .search_store
-            .search("Dune", None, &["shelf/book".to_string()], 10)
+            .search(
+                "Dune",
+                None,
+                &oxplow_db::KindFilter::only(["shelf/book"]),
+                10,
+            )
             .await
             .unwrap()
             .into_iter()

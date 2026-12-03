@@ -69,7 +69,7 @@ export const commands = {
 	 *  implementation and its docs live on the core. A request
 	 *  over Tauri IPC names no caller.
 	 */
-	search: (query: string, streamId: string | null, resources: string[] | null, limit: number | null, options?: InvokeOptions) => typedError<SearchHit[], IpcError>(__TAURI_INVOKE("search", { query, streamId, resources, limit }, options)),
+	search: (query: string, streamId: string | null, resources: string[] | null, excludeResources: string[] | null, limit: number | null, options?: InvokeOptions) => typedError<SearchHit[], IpcError>(__TAURI_INVOKE("search", { query, streamId, resources, excludeResources, limit }, options)),
 	/**
 	 *  Generated from the command table in `oxplow-rpc`; the
 	 *  implementation and its docs live on the core.

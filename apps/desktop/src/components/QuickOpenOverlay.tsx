@@ -158,7 +158,7 @@ export function QuickOpenOverlay({ open, initialQuery, stream, threadId, selecte
     }
     let cancelled = false;
     const timer = setTimeout(() => {
-      searchSite(q, stream.id, null, SEARCH_LIMIT)
+      searchSite(q, stream.id, { limit: SEARCH_LIMIT })
         .then((rows) => {
           if (cancelled) return;
           setSiteHits(rows);

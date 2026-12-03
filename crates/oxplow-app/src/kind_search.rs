@@ -811,7 +811,7 @@ resources:
         for _ in 0..100 {
             hits = svc
                 .search_store
-                .search(query, None, &["acme/pr".to_string()], 10)
+                .search(query, None, &oxplow_db::KindFilter::only(["acme/pr"]), 10)
                 .await
                 .unwrap()
                 .into_iter()
@@ -868,7 +868,7 @@ resources:
         assert_eq!(found(svc, "widget", &["12"]).await.len(), 1);
         let hit = svc
             .search_store
-            .search("frobnication", None, &[], 10)
+            .search("frobnication", None, &oxplow_db::KindFilter::default(), 10)
             .await
             .unwrap();
         assert_eq!(hit[0].stream_id.as_deref(), Some("1"), "{hit:?}");
@@ -913,7 +913,7 @@ resources:
         assert_eq!(found(svc, "widget", &["12"]).await.len(), 1);
         let hit = svc
             .search_store
-            .search("widget frob", None, &[], 10)
+            .search("widget frob", None, &oxplow_db::KindFilter::default(), 10)
             .await
             .unwrap();
         assert_eq!(hit[0].tier, 1, "the name starts with the query: {hit:?}");
@@ -978,7 +978,7 @@ resources:
         // Found by its body too, with the hit's snippet from it.
         let by_body = svc
             .search_store
-            .search("frobnication", None, &[], 10)
+            .search("frobnication", None, &oxplow_db::KindFilter::default(), 10)
             .await
             .unwrap();
         assert_eq!(
@@ -1116,7 +1116,7 @@ resources:
             .unwrap();
         let left: Vec<String> = svc
             .search_store
-            .search("widget", None, &[], 10)
+            .search("widget", None, &oxplow_db::KindFilter::default(), 10)
             .await
             .unwrap()
             .into_iter()
@@ -1165,7 +1165,7 @@ resources:
             .unwrap();
         let mut left: Vec<String> = svc
             .search_store
-            .search("widget", None, &[], 10)
+            .search("widget", None, &oxplow_db::KindFilter::default(), 10)
             .await
             .unwrap()
             .into_iter()
@@ -1234,7 +1234,7 @@ resources:
             .unwrap();
         let left: Vec<String> = svc
             .search_store
-            .search("widget", None, &[], 10)
+            .search("widget", None, &oxplow_db::KindFilter::default(), 10)
             .await
             .unwrap()
             .into_iter()
@@ -1319,7 +1319,7 @@ mod core_tests {
     async fn found(svc: &Services, q: &str, stream: Option<StreamId>, kind: &str) -> bool {
         let stream = stream.map(|s| s.to_string());
         svc.search_store
-            .search(q, stream.as_deref(), &[], 10)
+            .search(q, stream.as_deref(), &oxplow_db::KindFilter::default(), 10)
             .await
             .unwrap()
             .iter()
@@ -1347,7 +1347,12 @@ mod core_tests {
             let svc = svc.clone();
             async move {
                 svc.search_store
-                    .search("integrations", None, &["oxplow/page".to_string()], 10)
+                    .search(
+                        "integrations",
+                        None,
+                        &oxplow_db::KindFilter::only(["oxplow/page"]),
+                        10,
+                    )
                     .await
                     .unwrap()
                     .into_iter()
@@ -1375,7 +1380,12 @@ mod core_tests {
             let svc = svc.clone();
             async move {
                 svc.search_store
-                    .search(q, None, &["oxplow/command".to_string()], 50)
+                    .search(
+                        q,
+                        None,
+                        &oxplow_db::KindFilter::only(["oxplow/command"]),
+                        50,
+                    )
                     .await
                     .unwrap()
                     .into_iter()

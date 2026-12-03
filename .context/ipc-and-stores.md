@@ -867,6 +867,11 @@ per-domain store. It is **fed**, not written by its callers.
   versioned by its blob (or as name-only), so only changed files are read;
   blobs are read off the async workers, and each write chunk plans again
   in its own transaction. An archived stream is skipped.
+- **Kinds.** A search keeps every kind, or `only` some (`resources`), and
+  leaves out the `except` ones (`exclude_resources`): the launcher asks
+  for each of its groups apart (`KindFilter`). How many hits a search can
+  rank is capped by its candidates (500 by text, 1000 by name), so "all"
+  results are at most about that many.
 - **Scope.** Only files belong to a stream. A search for a stream returns
   that stream's files and every other entry (tasks, knowledge, threads,
   pages, commands), whatever stream it is in. Archiving a stream

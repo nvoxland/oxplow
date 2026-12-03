@@ -9,12 +9,14 @@ use crate::error::IpcError;
 /// the URI it found. `stream_id` scopes file/stream-bound hits to one
 /// worktree (project-global hits like knowledge pages always included); `None`
 /// searches everything. `resources` optionally restricts to some of those
-/// (`oxplow/knowledge`, or `oxplow/file`). Results are ranked best-first.
+/// (`oxplow/knowledge`, or `oxplow/file`); `exclude_resources` leaves
+/// some out. Results are ranked best-first.
 pub async fn search(
     req: &crate::RpcRequest<'_>,
     query: String,
     stream_id: Option<String>,
     resources: Option<Vec<String>>,
+    exclude_resources: Option<Vec<String>>,
     limit: Option<u32>,
 ) -> Result<Vec<SearchHit>, IpcError> {
     crate::commands::bus::read_as_person(
@@ -24,6 +26,7 @@ pub async fn search(
             "query": query,
             "stream_id": stream_id,
             "resources": resources,
+            "exclude_resources": exclude_resources,
             "limit": limit,
         }),
     )

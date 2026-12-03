@@ -307,7 +307,7 @@ function useRefSearch(): RefSearch {
       };
     }
     const [hits, paths] = await Promise.all([
-      q.length >= 2 ? searchSite(q, streamId, null, REF_LIMIT).catch(() => []) : Promise.resolve([]),
+      q.length >= 2 ? searchSite(q, streamId, { limit: REF_LIMIT }).catch(() => []) : Promise.resolve([]),
       streamId && files.current ? files.current.paths : Promise.resolve([]),
     ]);
     if (signal.aborted) return [];

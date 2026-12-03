@@ -52,6 +52,32 @@ pub struct SearchHit {
     pub score: f64,
 }
 
+/// Which kinds (resources) a search keeps: `only` these when it names
+/// any, and never the `except` ones. The default keeps every kind.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct KindFilter {
+    pub only: Vec<String>,
+    pub except: Vec<String>,
+}
+
+impl KindFilter {
+    /// Keep only these kinds.
+    pub fn only<S: Into<String>>(kinds: impl IntoIterator<Item = S>) -> Self {
+        Self {
+            only: kinds.into_iter().map(Into::into).collect(),
+            except: Vec::new(),
+        }
+    }
+
+    /// Keep every kind but these.
+    pub fn except<S: Into<String>>(kinds: impl IntoIterator<Item = S>) -> Self {
+        Self {
+            only: Vec::new(),
+            except: kinds.into_iter().map(Into::into).collect(),
+        }
+    }
+}
+
 /// The text of one entry.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct EntryText {
@@ -400,13 +426,13 @@ impl SqliteSearchStore {
     /// from the name index (names holding each word), ranked on one scale,
     /// best first. Only files belong to a stream: `stream_id = Some(s)`
     /// keeps the files of `s` and every other entry, whatever stream it is
-    /// in; `None` keeps every stream's files too. `kinds`, when non-empty,
-    /// restricts to those resources (`oxplow/file`).
+    /// in; `None` keeps every stream's files too. `kinds` says which
+    /// resources it keeps ([`KindFilter`]).
     pub async fn search(
         &self,
         query: &str,
         stream_id: Option<&str>,
-        kinds: &[String],
+        kinds: &KindFilter,
         limit: usize,
     ) -> Result<Vec<SearchHit>, DomainError> {
         let match_query = sanitize_query(query);
@@ -416,7 +442,7 @@ impl SqliteSearchStore {
         let query = query.to_string();
         let words = search_rank::query_words(&query);
         let stream_id = stream_id.map(|s| s.to_string());
-        let kinds: Vec<String> = kinds.to_vec();
+        let kinds = kinds.clone();
         let found = self
             .db
             .call(move |conn| {
@@ -428,12 +454,15 @@ impl SqliteSearchStore {
                     stream_id.clone().map(Value::Text).unwrap_or(Value::Null),
                     stream_id.map(Value::Text).unwrap_or(Value::Null),
                 ];
-                if !kinds.is_empty() {
+                for (list, op) in [(kinds.only, "IN"), (kinds.except, "NOT IN")] {
+                    if list.is_empty() {
+                        continue;
+                    }
                     filter.push_str(&format!(
-                        " AND e.kind IN ({})",
-                        vec!["?"; kinds.len()].join(", ")
+                        " AND e.kind {op} ({})",
+                        vec!["?"; list.len()].join(", ")
                     ));
-                    filter_values.extend(kinds.into_iter().map(Value::Text));
+                    filter_values.extend(list.into_iter().map(Value::Text));
                 }
 
                 let mut by_rowid: HashMap<i64, Found> = HashMap::new();
@@ -592,7 +621,10 @@ mod tests {
         )
         .await
         .unwrap();
-        let hits = s.search("login", Some("s-a"), &[], 10).await.unwrap();
+        let hits = s
+            .search("login", Some("s-a"), &KindFilter::default(), 10)
+            .await
+            .unwrap();
         assert_eq!(hits.len(), 2, "both task and global knowledge page match");
         assert!(hits.iter().any(|h| h.uri == "1"));
         assert!(hits.iter().any(|h| h.uri == "auth"));
@@ -610,7 +642,10 @@ mod tests {
         )
         .await
         .unwrap();
-        let hits = s.search("auth", None, &[], 10).await.unwrap();
+        let hits = s
+            .search("auth", None, &KindFilter::default(), 10)
+            .await
+            .unwrap();
         assert_eq!(hits.len(), 1, "`auth` prefix-matches `authentication`");
     }
 
@@ -644,7 +679,10 @@ mod tests {
         )
         .await
         .unwrap();
-        let hits = s.search("widget", Some("s-a"), &[], 10).await.unwrap();
+        let hits = s
+            .search("widget", Some("s-a"), &KindFilter::default(), 10)
+            .await
+            .unwrap();
         let ids: Vec<&str> = hits.iter().map(|h| h.uri.as_str()).collect();
         assert!(ids.contains(&"src/a.rs"), "stream a's file is in scope");
         assert!(
@@ -679,11 +717,48 @@ mod tests {
         .await
         .unwrap();
         let hits = s
-            .search("widget", Some("s-a"), &["oxplow/file".to_string()], 10)
+            .search(
+                "widget",
+                Some("s-a"),
+                &KindFilter::only(["oxplow/file"]),
+                10,
+            )
             .await
             .unwrap();
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].resource, "oxplow/file");
+    }
+
+    /// `except` leaves those kinds out and keeps every other.
+    #[tokio::test]
+    async fn kind_filter_leaves_out_excepted_kinds() {
+        let s = store().await;
+        s.upsert("task", "tsk1", None, "widget task", "")
+            .await
+            .unwrap();
+        s.upsert("oxplow/page", "p1", None, "widget page", "")
+            .await
+            .unwrap();
+        s.upsert(
+            "oxplow/file",
+            "src/widget.rs",
+            Some("s-a"),
+            "src/widget.rs",
+            "",
+        )
+        .await
+        .unwrap();
+        let hits = s
+            .search(
+                "widget",
+                Some("s-a"),
+                &KindFilter::except(["oxplow/page", "oxplow/file"]),
+                10,
+            )
+            .await
+            .unwrap();
+        let kinds: Vec<&str> = hits.iter().map(|h| h.resource.as_str()).collect();
+        assert_eq!(kinds, vec!["task"]);
     }
 
     #[tokio::test]
@@ -696,11 +771,14 @@ mod tests {
             .await
             .unwrap();
         assert!(s
-            .search("widget", Some("s-a"), &[], 10)
+            .search("widget", Some("s-a"), &KindFilter::default(), 10)
             .await
             .unwrap()
             .is_empty());
-        let hits = s.search("gadget", Some("s-a"), &[], 10).await.unwrap();
+        let hits = s
+            .search("gadget", Some("s-a"), &KindFilter::default(), 10)
+            .await
+            .unwrap();
         assert_eq!(hits.len(), 1, "exactly one row, not a duplicate");
         assert_eq!(hits[0].title, "new title");
     }
@@ -719,7 +797,10 @@ mod tests {
             .await
             .unwrap();
         s.purge_stream_files("s-a").await.unwrap();
-        let hits = s.search("widget", None, &[], 10).await.unwrap();
+        let hits = s
+            .search("widget", None, &KindFilter::default(), 10)
+            .await
+            .unwrap();
         let mut got: Vec<(&str, Option<&str>)> = hits
             .iter()
             .map(|h| (h.resource.as_str(), h.stream_id.as_deref()))
@@ -821,14 +902,25 @@ mod tests {
             "the same entries"
         );
         assert_eq!(restate(entries("gadget")).await, r(0, 1, 0));
-        let hits = s.search("gadget", Some("str1"), &[], 10).await.unwrap();
+        let hits = s
+            .search("gadget", Some("str1"), &KindFilter::default(), 10)
+            .await
+            .unwrap();
         assert_eq!(
             (hits[0].resource.as_str(), hits[0].uri.as_str()),
             ("task", "tsk2")
         );
-        assert!(s.search("cog", None, &[], 10).await.unwrap().is_empty());
+        assert!(s
+            .search("cog", None, &KindFilter::default(), 10)
+            .await
+            .unwrap()
+            .is_empty());
         assert_eq!(restate(Default::default()).await, r(0, 0, 3));
-        assert!(s.search("gadget", None, &[], 10).await.unwrap().is_empty());
+        assert!(s
+            .search("gadget", None, &KindFilter::default(), 10)
+            .await
+            .unwrap()
+            .is_empty());
     }
 
     /// Multi-word semantics: tokens AND together (each as a quoted
@@ -847,21 +939,21 @@ mod tests {
         .await
         .unwrap();
         let hits = s
-            .search("workspace isolation", None, &[], 10)
+            .search("workspace isolation", None, &KindFilter::default(), 10)
             .await
             .unwrap();
         assert_eq!(hits.len(), 1, "both words present → match");
         assert_eq!(hits[0].uri, "architecture-overview");
         // Words may be non-adjacent too (AND, not phrase).
         assert_eq!(
-            s.search("workspace invariant", None, &[], 10)
+            s.search("workspace invariant", None, &KindFilter::default(), 10)
                 .await
                 .unwrap()
                 .len(),
             1
         );
         assert!(
-            s.search("workspace nonexistent", None, &[], 10)
+            s.search("workspace nonexistent", None, &KindFilter::default(), 10)
                 .await
                 .unwrap()
                 .is_empty(),
@@ -878,7 +970,7 @@ mod tests {
         // Punctuation-only / FTS5-operator input must not throw.
         for q in ["", "   ", ":::", "\"", "AND OR NOT", "a-b (c)"] {
             assert!(
-                s.search(q, None, &[], 10).await.is_ok(),
+                s.search(q, None, &KindFilter::default(), 10).await.is_ok(),
                 "query {q:?} errored"
             );
         }
@@ -926,7 +1018,10 @@ mod tests {
         s.upsert("task", "tsk1", None, "Dev tools need a home", "")
             .await
             .unwrap();
-        let hits = s.search("dev", Some("s-a"), &[], 10).await.unwrap();
+        let hits = s
+            .search("dev", Some("s-a"), &KindFilter::default(), 10)
+            .await
+            .unwrap();
         assert_eq!(uris(&hits), vec!["DEV.md", "tsk1", "docs/notes.md"]);
         assert_eq!(
             hits.iter().map(|h| h.tier).collect::<Vec<_>>(),
@@ -946,10 +1041,16 @@ mod tests {
             &[("src/MarkdownView.tsx", ""), ("src/Other.tsx", "")],
         )
         .await;
-        let hits = s.search("down", Some("s-a"), &[], 10).await.unwrap();
+        let hits = s
+            .search("down", Some("s-a"), &KindFilter::default(), 10)
+            .await
+            .unwrap();
         assert_eq!(uris(&hits), vec!["src/MarkdownView.tsx"]);
         assert_eq!(hits[0].tier, 3);
-        let hits = s.search("view", Some("s-a"), &[], 10).await.unwrap();
+        let hits = s
+            .search("view", Some("s-a"), &KindFilter::default(), 10)
+            .await
+            .unwrap();
         assert_eq!(uris(&hits), vec!["src/MarkdownView.tsx"]);
         assert_eq!(hits[0].tier, 2);
     }
@@ -959,7 +1060,10 @@ mod tests {
     async fn a_short_query_matches_word_starts() {
         let s = store().await;
         files(&s, "s-a", &[("DEV.md", ""), ("src/model.rs", "")]).await;
-        let hits = s.search("de", Some("s-a"), &[], 10).await.unwrap();
+        let hits = s
+            .search("de", Some("s-a"), &KindFilter::default(), 10)
+            .await
+            .unwrap();
         assert_eq!(uris(&hits), vec!["DEV.md"]);
     }
 
@@ -976,7 +1080,10 @@ mod tests {
         )
         .await
         .unwrap();
-        let hits = s.search("tsk12", None, &[], 10).await.unwrap();
+        let hits = s
+            .search("tsk12", None, &KindFilter::default(), 10)
+            .await
+            .unwrap();
         assert_eq!(hits[0].tier, 0);
     }
 
@@ -989,7 +1096,10 @@ mod tests {
         s.upsert("oxplow/task", "tsk1", Some("s-b"), "Widget task", "")
             .await
             .unwrap();
-        let hits = s.search("widget", Some("s-a"), &[], 10).await.unwrap();
+        let hits = s
+            .search("widget", Some("s-a"), &KindFilter::default(), 10)
+            .await
+            .unwrap();
         assert_eq!(uris(&hits), vec!["tsk1"]);
     }
 
@@ -1010,7 +1120,10 @@ mod tests {
             many.iter().map(|(p, b)| (p.as_str(), b.as_str())).collect();
         all.push(("DEV.md", ""));
         files(&s, "s-a", &all).await;
-        let hits = s.search("de", Some("s-a"), &[], 5).await.unwrap();
+        let hits = s
+            .search("de", Some("s-a"), &KindFilter::default(), 5)
+            .await
+            .unwrap();
         assert_eq!(hits[0].uri, "DEV.md");
     }
 
@@ -1021,7 +1134,10 @@ mod tests {
         files(&s, "s-a", &[("a.rs", "widget")]).await;
         files(&s, "s-b", &[("b.rs", "widget")]).await;
         files(&s, "s-a", &[("a2.rs", "widget")]).await;
-        let hits = s.search("widget", None, &[], 10).await.unwrap();
+        let hits = s
+            .search("widget", None, &KindFilter::default(), 10)
+            .await
+            .unwrap();
         let mut got = uris(&hits);
         got.sort();
         assert_eq!(got, vec!["a2.rs", "b.rs"]);

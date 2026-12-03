@@ -1,4 +1,4 @@
-//! `search.read/search { query, stream_id?, resources?, limit? }`: site-wide
+//! `search.read/search { query, stream_id?, resources?, exclude_resources?, limit? }`: site-wide
 //! search over every searchable resource (`v_resource.searchable`) and a
 //! stream's files, by name and by text, ranked on one scale
 //! (`oxplow_db::search_rank`), best first; each hit names the URI it found
@@ -6,6 +6,7 @@
 
 use std::sync::Arc;
 
+use oxplow_db::KindFilter;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -34,6 +35,10 @@ pub struct SiteSearchInput {
     /// extension's), or `oxplow/file`.
     #[serde(default)]
     pub resources: Option<Vec<String>>,
+    /// Leave these resources out (`oxplow/page`, `oxplow/command`); every
+    /// other is kept.
+    #[serde(default)]
+    pub exclude_resources: Option<Vec<String>>,
     /// Max hits to return (default 50).
     #[serde(default)]
     pub limit: Option<u32>,
@@ -58,7 +63,10 @@ pub fn ops(services: ServicesSlot) -> Vec<Op> {
                     .search(
                         &input.query,
                         input.stream_id.as_deref(),
-                        &input.resources.unwrap_or_default(),
+                        &KindFilter {
+                            only: input.resources.unwrap_or_default(),
+                            except: input.exclude_resources.unwrap_or_default(),
+                        },
                         input.limit.unwrap_or(50) as usize,
                     )
                     .await
@@ -107,6 +115,18 @@ mod tests {
             .await
             .unwrap();
         assert!(out.result.to_string().contains("quokka"), "{}", out.result);
+        let left_out = fx
+            .svc
+            .commands
+            .run(
+                &actor,
+                SEARCH_FIND,
+                json!({ "query": "quokk", "exclude_resources": ["task"] }),
+                false,
+            )
+            .await
+            .unwrap();
+        assert_eq!(left_out.result, json!([]), "an excluded kind is left out");
         assert!(out.command_run_id.is_none(), "a read leaves no record");
 
         let err = fx

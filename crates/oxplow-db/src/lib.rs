@@ -114,7 +114,7 @@ pub use panel_layout_store::{PanelPlacement, ScopedPanelLayout, SqlitePanelLayou
 pub use proposal_store::{NewProposal, Proposal, ProposalDecision, SqliteProposalStore};
 pub use provider_collector_store::{CollectorState, SqliteProviderCollectorStore};
 pub use request_analysis_store::{AnalysisSpan, Observation, SqliteRequestAnalysisStore};
-pub use search_store::{sanitize_query, SearchHit, SqliteSearchStore};
+pub use search_store::{sanitize_query, KindFilter, SearchHit, SqliteSearchStore};
 pub use semantic_layer::{
     DatasetFreshness, KeyedChange, KeyedRead, Reads, SemanticLayer, SqlCell, SqlParams, SqlQuery,
     SqlQueryResult, TempTable, TempView,

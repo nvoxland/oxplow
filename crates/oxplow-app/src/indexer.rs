@@ -356,7 +356,12 @@ mod tests {
 
     async fn search(svc: &Services, stream: &StreamId, q: &str) -> Vec<String> {
         svc.search_store
-            .search(q, Some(&stream.to_string()), &[], 10)
+            .search(
+                q,
+                Some(&stream.to_string()),
+                &oxplow_db::KindFilter::default(),
+                10,
+            )
             .await
             .unwrap()
             .into_iter()
@@ -374,7 +379,12 @@ mod tests {
         indexer.reconcile_stream_files(&stream.id, snap).await;
         let hits = svc
             .search_store
-            .search("frobnicate", Some(&stream.id.to_string()), &[], 10)
+            .search(
+                "frobnicate",
+                Some(&stream.id.to_string()),
+                &oxplow_db::KindFilter::default(),
+                10,
+            )
             .await
             .unwrap();
         assert_eq!(hits.len(), 1);

@@ -363,17 +363,18 @@ export async function listStreams(): Promise<Stream[]> {
   return unwrap(await commands.listStreams());
 }
 
-/// Site-wide BM25 search. `streamId` scopes file/stream-bound hits to one
-/// worktree (project-global hits like knowledge pages always included); `null` searches
-/// everything. `resources` optionally restricts to searchable resources
-/// (`v_resource.searchable`: `oxplow/knowledge`) or `oxplow/file`.
+/// Site-wide ranked search. `streamId` scopes file hits to one worktree
+/// (every other hit is found whatever stream it is in); `null` searches
+/// every stream's files. `resources` keeps only those resources
+/// (`oxplow/knowledge`, `oxplow/file`), `exclude` leaves those out.
 export async function searchSite(
   query: string,
   streamId: string | null,
-  resources: string[] | null = null,
-  limit = 50,
+  options: { resources?: string[]; exclude?: string[]; limit?: number } = {},
 ): Promise<SearchHit[]> {
-  return unwrap(await commands.search(query, streamId, resources, limit));
+  return unwrap(
+    await commands.search(query, streamId, options.resources ?? null, options.exclude ?? null, options.limit ?? 50),
+  );
 }
 
 /// Run one read-only `SELECT`/`WITH` over the semantic layer's `v_*`
