@@ -1271,9 +1271,9 @@ export function snippetParts(snippet: string): SnippetPart[] {
   return parts;
 }
 
-/** Where a `pager` viz is: the param it sets, the page shown (1 first,
- *  never past the last), how many pages and how many rows in all (the
- *  first row's `pager.total`). */
+/** Where a `pager` viz is: the param it sets, the page shown (1 first;
+ *  past the last when the result shrank, as the rows are), how many
+ *  pages and how many rows in all (the first row's `pager.total`). */
 export function pagerState(run: VizRun): { param: string; at: number; pages: number; total: number } | null {
   const pager = run.config.pager;
   if (!pager) return null;
@@ -1283,7 +1283,7 @@ export function pagerState(run: VizRun): { param: string; at: number; pages: num
   const size = run.config.params.find((p) => p.name === pager.param)?.size ?? DEFAULT_PAGE_SIZE;
   const pages = Math.ceil(total / Math.max(1, size));
   const held = Math.floor(Number(run.params[pager.param] ?? 1));
-  const at = Math.max(1, Math.min(Math.max(pages, 1), Number.isFinite(held) ? held : 1));
+  const at = Math.max(1, Number.isFinite(held) ? held : 1);
   return { param: pager.param, at, pages, total };
 }
 

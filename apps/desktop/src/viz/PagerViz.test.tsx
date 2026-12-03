@@ -33,3 +33,12 @@ test("Back is off on the first page and Next on the last; one page draws nothing
   rerender(<PagerViz state={{ param: "at", at: 1, pages: 1, total: 5 }} />);
   expect(queryByTestId("viz-pager")).toBeNull();
 });
+
+test("past the last page, Back goes to the last and every number to its page", () => {
+  const set: string[] = [];
+  const { getByTestId } = render(<PagerViz state={{ param: "at", at: 9, pages: 3, total: 50 }} onSetParam={(_n, v) => set.push(String(v))} />);
+  fireEvent.click(getByTestId("viz-pager-back"));
+  fireEvent.click(getByTestId("viz-pager-page-3"));
+  expect(set).toEqual(["3", "3"]);
+  expect((getByTestId("viz-pager-next") as HTMLButtonElement).disabled).toBe(true);
+});

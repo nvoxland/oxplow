@@ -218,9 +218,13 @@ A param (`PageParam`) takes `name`, `label`, `default`, `options`,
   `LIMIT :page_limit OFFSET :page_offset`; either counts as reading it. It
   is always `role: view` (`typed` fills it in, and its default 1): a
   `pager` viz sets it, never the rail. In the window a change of it is an
-  entry of its own (Back returns to the page before), and a change of any
-  other param drops it, so a new filter or resource starts at page 1
-  (`pageViewChange`).
+  entry of its own (Back returns to the page before), and a change of a
+  resource or filter param drops it, so a new filter or resource starts at
+  page 1; a pick or a view param keeps it (`pageViewChange`). A page past
+  the last (the result shrank) shows no rows, and the pager's Back goes to
+  the last page. A loader reading `_limit`/`_offset` (or a date_range's
+  `_from`/`_to`) reads the param too (`part_of` in `pages/schema.rs`), so a
+  run keys and re-runs it by the param.
 - **Load checks** (`param_problem`): `options` or `options_from` off a
   choice; both on one; a choice with neither; a choice with fixed options
   and no `default`; `presets` off a date_range; `size` off a page, or 0; a

@@ -129,7 +129,12 @@ describe("a view param a mark sets (a walkthrough's step)", () => {
 
 describe("a page param (a pager's)", () => {
   const page = fakePage(node.viz("items", "items"), {
-    params: [param("q", "resource"), param("kind", "filter", { default: "" }), param("at", "view", { type: "page", default: 1 })],
+    params: [
+      param("q", "resource"),
+      param("kind", "filter", { default: "" }),
+      param("row", "selection"),
+      param("at", "view", { type: "page", default: 1 }),
+    ],
   });
 
   test("another page is somewhere to come back from; the first page is the default, left out", () => {
@@ -137,7 +142,11 @@ describe("a page param (a pager's)", () => {
     expect(pageViewChange(page, { q: "x", at: "3" }, { at: 1 })).toEqual({ resource: { q: "x" }, view: {}, push: true });
   });
 
-  test("any other change starts at the first page", () => {
+  test("a pick on the page stays on it", () => {
+    expect(pageViewChange(page, { q: "x", at: "3" }, { row: "r7" })).toEqual({ resource: { q: "x" }, view: { at: "3", row: "r7" }, push: true });
+  });
+
+  test("another resource or filter starts at the first page", () => {
     expect(pageViewChange(page, { q: "x", at: "3" }, { kind: "task" })).toEqual({ resource: { q: "x" }, view: { kind: "task" }, push: false });
     expect(pageViewChange(page, { q: "x", at: "3" }, { q: "y" })).toEqual({ resource: { q: "y" }, view: {}, push: true });
   });

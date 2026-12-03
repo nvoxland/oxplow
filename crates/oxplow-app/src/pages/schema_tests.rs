@@ -713,6 +713,20 @@ fn a_sql_loader_binds_named_values_from_earlier_loaders() {
     assert!(e.contains("loader `a`") && e.contains("`b`"), "{e}");
 }
 
+/// A loader reading a page's `_limit`/`_offset` (a date_range's
+/// `_from`/`_to`) reads that param: its rows change with it, so a run
+/// keys and re-runs it by the param.
+#[test]
+fn a_loader_reading_a_params_parts_reads_the_param() {
+    let p = page(
+        "title: T\nparams:\n- { name: at, type: page }\n- { name: range, type: date_range, default: all }\nloaders:\n  rows: { sql: 'SELECT 1 AS a WHERE :range_from IS NULL LIMIT :at_limit OFFSET :at_offset' }\nview: { viz: table, from: rows }\n",
+    )
+    .unwrap();
+    let reads = &p.loaders[0].reads_params;
+    assert!(reads.contains(&"at".to_string()), "{reads:?}");
+    assert!(reads.contains(&"range".to_string()), "{reads:?}");
+}
+
 /// A panel's parts may be its extension's pages: the body, a badge page
 /// that declares a `badge`, a stream panel's pages taking `stream_id`.
 #[test]

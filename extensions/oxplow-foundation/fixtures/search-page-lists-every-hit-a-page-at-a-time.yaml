@@ -18,3 +18,8 @@ steps:
     expect:
       loaders:
         hits: { rows: 20 }
+  # With nothing to look for it searches for nothing, and fails at nothing.
+  - params: { q: "" }
+    expect:
+      loaders:
+        results: { rows: 0 }

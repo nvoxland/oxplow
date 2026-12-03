@@ -1515,6 +1515,22 @@ const STANDALONE_CONTENT: &str =
 
 /// `loaders` as declared, after the system's `content` loader when `content`
 /// is given (a resource page).
+/// The declared param whose bound part `name` is: a date_range's
+/// `<name>_from` / `<name>_to`, a page's `<name>_limit` / `<name>_offset`.
+fn part_of<'a>(params: &'a [PageParam], name: &str) -> Option<&'a str> {
+    params.iter().map(|p| (p, p.kind())).find_map(|(p, kind)| {
+        let parts: &[&str] = match kind {
+            crate::pages::spec::ParamType::DateRange => &["_from", "_to"],
+            crate::pages::spec::ParamType::Page => &["_limit", "_offset"],
+            _ => return None,
+        };
+        parts
+            .iter()
+            .any(|s| name.strip_suffix(s) == Some(p.name.as_str()))
+            .then_some(p.name.as_str())
+    })
+}
+
 fn parse_loaders(
     loaders: serde_yaml::Mapping,
     params: &[PageParam],
@@ -1624,7 +1640,17 @@ fn parse_loaders(
                 }
             }
             for p in sql_params(&sql).map_err(|e| format!("loader `{name}`: {e}"))? {
-                if !reads_params.contains(&p) && !file.params.contains_key(&p) {
+                if file.params.contains_key(&p) {
+                    continue;
+                }
+                // A date_range's `_from`/`_to`, a page's `_limit`/`_offset`
+                // follow from the param: reading one reads it.
+                if let Some(whole) = part_of(params, &p) {
+                    if !reads_params.iter().any(|r| r == whole) {
+                        reads_params.push(whole.to_string());
+                    }
+                }
+                if !reads_params.contains(&p) {
                     reads_params.push(p);
                 }
             }

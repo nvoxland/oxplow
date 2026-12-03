@@ -16,12 +16,16 @@ loaders:
   # the ones found.
   stream:
     sql: SELECT uri_param(uri, 'id') AS stream FROM v_stream WHERE id = :stream_id
+  # What to look for: none is an empty search, which finds nothing (the
+  # loader runs while no node shows it too).
+  text:
+    sql: SELECT coalesce(:q, '') AS q
   # Every hit the search ranks (at most its candidates, about 1500), best
   # first; the page slices them. The index changes on no dataset a page
-  # reads, so it runs when the page does.
+  # reads, so it runs when the page does (each page of the pager too).
   results:
     command: oxplow.search.find
-    args: { query: { param: q }, stream_id: { from: stream.stream }, limit: 1500 }
+    args: { query: { from: text.q }, stream_id: { from: stream.stream }, limit: 1500 }
     refresh: manual
   hits:
     sql: |

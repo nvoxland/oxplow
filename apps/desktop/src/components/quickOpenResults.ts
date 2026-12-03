@@ -34,13 +34,15 @@ export const GROUP_LIMITS: Record<SearchGroup, number> = { Pages: 5, Actions: 5,
 /// How many hits each group's search asks for: more than it shows, as
 /// some are left out here (a command that can't run now, most are; a
 /// file Files already shows, or one found only by its contents).
-export const GROUP_FETCH: Record<SearchGroup, number> = { Pages: 10, Actions: 100, Files: 10, Search: 14 };
+export const GROUP_FETCH: Record<SearchGroup, number> = { Pages: 10, Actions: 100, Files: 30, Search: 9 };
 
 /// The tier of a match in the body alone (`search_rank::BODY`): a file
 /// that matched only there is not a Files row.
 const BODY_TIER = 5;
 
-/// What each group's search found, best first.
+/// What each group's search found, best first: `files` is every file
+/// (by name, and by contents after them), `other` every kind but pages,
+/// commands and files.
 export interface GroupHits {
   pages: SearchHit[];
   commands: SearchHit[];
@@ -77,7 +79,7 @@ export function searchableCommands(entries: CommandEntry[]): CommandEntry[] {
 /// hit is the directory's page, its badge and ref), Actions (a command
 /// hit runs the offer it names, left out when nothing here offers it or it
 /// can't run now), Files (by name: a file found only by its contents is
-/// Search's), Search (every other kind, without the files Files shows).
+/// Search's), Search (every other kind, and files by their contents).
 export function buildQuickOpenResults(input: {
   query: string;
   /** The page directory; null while the extensions load — then nothing
@@ -112,13 +114,17 @@ export function buildQuickOpenResults(input: {
     }),
     "Actions",
   );
-  const fileHits = input.hits.files.filter((hit) => hit.tier < BODY_TIER).slice(0, GROUP_LIMITS.Files);
-  const fileRows = fileHits.map((hit) => asFile(hit, "Files"));
-  const shown = new Set(fileHits.map((hit) => hit.uri));
+  const fileRows = input.hits.files
+    .filter((hit) => hit.tier < BODY_TIER)
+    .slice(0, GROUP_LIMITS.Files)
+    .map((hit) => asFile(hit, "Files"));
+  // Every other kind, and the files found only by their contents, by
+  // tier (a stable sort keeps the backend's order inside one).
   const searchRows = take(
-    input.hits.other
-      .filter((hit) => !shown.has(hit.uri))
-      .map((hit) => (hit.resource === "oxplow/file" ? asFile(hit, "Search") : { kind: "hit" as const, hit, group: "Search" as const, tier: hit.tier })),
+    [
+      ...input.hits.other.map((hit): QuickOpenResult => ({ kind: "hit", hit, group: "Search", tier: hit.tier })),
+      ...input.hits.files.filter((hit) => hit.tier >= BODY_TIER).map((hit) => asFile(hit, "Search")),
+    ].sort((a, b) => ("tier" in a ? a.tier : 0) - ("tier" in b ? b.tier : 0)),
     "Search",
   );
   const rows = [...pageRows, ...actionRows, ...fileRows, ...searchRows];

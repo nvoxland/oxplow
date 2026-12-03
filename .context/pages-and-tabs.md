@@ -1640,10 +1640,12 @@ The launcher does everything in one box:
   stream's files whose *name* matched, `tier < 5`) and **Search** (up to 8
   of every other kind — tasks with their comments, knowledge pages,
   threads, agent sessions, turns, requests, commits, files by their
-  contents, every extension's searchable kind — without the files Files
-  shows), then a **More results…** row. Each group is its own
+  contents, every extension's searchable kind; by tier, the files found
+  only by their contents coming from the Files search, after its names),
+  then a **More results…** row. Each group is its own
   `searchSite` call (`resources` for the first three, `exclude_resources:
-  [oxplow/page, oxplow/command]` for Search; `GROUP_FETCH` asks for more
+  [oxplow/page, oxplow/command, oxplow/file]` for Search, so file names never
+  fill it; `GROUP_FETCH` asks for more
   than a group shows), so one kind never crowds the others out of the
   index's candidates; inside a group the backend's ranking holds
   (`ipc-and-stores.md` "Search index"). An empty group shows no header.
@@ -1659,8 +1661,10 @@ The launcher does everything in one box:
   every hit of every kind in the one ranking, 20 a page, each its icon,
   title, kind and where it matched (`format: snippet`), with a `pager`
   under them. `q` is a `resource` param, so a new search is a new entry.
-  It reads up to 1500 hits once (`oxplow.search.find`, `refresh: manual`)
-  and slices them in SQL; the total is capped by the index's candidates. A
+  Each run (each page of its pager too) asks `oxplow.search.find` for up
+  to 1500 hits (`refresh: manual`: the index changes on no dataset) and
+  slices them in SQL; the total is capped by the index's candidates. An
+  empty `q` is an empty search (its `text` loader), never a null one. A
   command hit there opens the command's page; it doesn't run it.
 
 Because the launcher lists every page (including Code Quality, Hook

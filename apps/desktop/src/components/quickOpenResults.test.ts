@@ -73,8 +73,8 @@ describe("buildQuickOpenResults", () => {
       pages,
       commands,
       hits: {
-        other: [hit("knowledge", "git-notes"), fileHit("docs/how.md", 5)],
-        files: [fileHit("src/git.rs", 2)],
+        other: [hit("knowledge", "git-notes")],
+        files: [fileHit("src/git.rs", 2), fileHit("docs/how.md", 5)],
         commands: [commandHit("git.commit")],
         pages: [pageHit("oxplow:oxplow/page?page=git")],
       },
@@ -85,7 +85,7 @@ describe("buildQuickOpenResults", () => {
     expect(out[5]).toMatchObject({ kind: "more", query: "git" });
   });
 
-  test("a group shows its first few; Files only names that match; Search leaves out what Files shows", () => {
+  test("a group shows its first few; Files only names that match", () => {
     const many = (n: number, f: (i: number) => SearchHit) => Array.from({ length: n }, (_, i) => f(i));
     const out = buildQuickOpenResults({
       query: "x",
@@ -95,13 +95,30 @@ describe("buildQuickOpenResults", () => {
         pages: many(7, (i) => pageHit(`oxplow:oxplow/page?page=p${i}`)),
         commands: [],
         files: [...many(6, (i) => fileHit(`f${i}.rs`, 2)), fileHit("body-only.rs", 5)],
-        other: [fileHit("f0.rs", 2), ...many(10, (i) => hit("task", `tsk${i}`))],
+        other: many(10, (i) => hit("task", `tsk${i}`)),
       },
     });
     const counts = (g: string) => out.filter((r) => "group" in r && r.group === g && r.kind !== "more").length;
     expect([counts("Pages"), counts("Files"), counts("Search")]).toEqual([5, 5, 8]);
     expect(out.some((r) => r.kind === "file" && r.path === "body-only.rs" && r.group === "Files")).toBe(false);
-    expect(out.filter((r) => r.kind === "file" && r.path === "f0.rs")).toHaveLength(1);
+  });
+
+  // Search is every other kind and the files found only by their
+  // contents, best first: a file found by name is Files', never Search's.
+  test("Search holds the other kinds and the files found by their contents, by tier", () => {
+    const out = buildQuickOpenResults({
+      query: "x",
+      pages,
+      commands,
+      hits: { ...none, files: [fileHit("x.rs", 1), fileHit("notes.md", 5)], other: [{ ...hit("task", "tsk1"), tier: 4 }, hit("knowledge", "k")] },
+    });
+    expect(out.map((r) => (r.kind === "file" ? r.path : r.kind === "hit" ? r.hit.uri : r.kind))).toEqual([
+      "x.rs",
+      keyedUri("oxplow/task", "tsk1"),
+      knowledgeUri("oxwiki", "k"),
+      "notes.md",
+      "more",
+    ]);
   });
 
   test("a command that can't run here is left out, and an empty group shows nothing", () => {

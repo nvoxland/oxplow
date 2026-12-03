@@ -92,8 +92,8 @@ export function switchParams(page: Page): Set<string> {
  *  `resource` params (the `?`) and its `view` (the `#`: filters and picks)
  *  — and whether the change is somewhere to come back from (another
  *  resource, a pick set, another section, another page of a long result:
- *  pushed) or not (a filter: replaced). A change of anything but a `page`
- *  param starts again at the first page. */
+ *  pushed) or not (a filter: replaced). Another resource or filter starts
+ *  again at the first page of a `page` param. */
 export function pageViewChange(
   page: Page,
   current: Record<string, SqlCell>,
@@ -103,8 +103,9 @@ export function pageViewChange(
   const role = (name: string) => param(name)?.role ?? "resource";
   const switches = switchParams(page);
   const isPager = (name: string) => param(name)?.type === "page";
-  // A change of anything but the page starts at the first page.
-  const repaged = Object.keys(patch).some((name) => !isPager(name));
+  // Another resource or filter starts at the first page; a pick on the
+  // page, or the page's view state, stays on it.
+  const repaged = Object.keys(patch).some((name) => !isPager(name) && (role(name) === "resource" || role(name) === "filter"));
   const resource: Record<string, SqlCell> = {};
   const view: Record<string, SqlCell> = {};
   for (const [name, value] of Object.entries({ ...current, ...patch })) {

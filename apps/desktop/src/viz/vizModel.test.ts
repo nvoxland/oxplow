@@ -917,7 +917,9 @@ describe("pager", () => {
 
   test("its page, of how many, from the total and the page's size", () => {
     expect(pagerState(run(45, "2"))).toEqual({ param: "at", at: 2, pages: 3, total: 45 });
-    expect(pagerState(run(45, 9, 10))).toEqual({ param: "at", at: 5, pages: 5, total: 45 });
+    // A page past the end (the result shrank) is shown as it is, so
+    // Back and the numbers still go somewhere.
+    expect(pagerState(run(45, 9, 10))).toEqual({ param: "at", at: 9, pages: 5, total: 45 });
     expect(pagerState(run(0, null))).toEqual({ param: "at", at: 1, pages: 0, total: 0 });
   });
 

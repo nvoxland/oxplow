@@ -167,7 +167,7 @@ export function QuickOpenOverlay({ open, initialQuery, stream, threadId, selecte
         searchSite(q, stream.id, { resources: ["oxplow/page"], limit: GROUP_FETCH.Pages }),
         searchSite(q, stream.id, { resources: ["oxplow/command"], limit: GROUP_FETCH.Actions }),
         searchSite(q, stream.id, { resources: ["oxplow/file"], limit: GROUP_FETCH.Files }),
-        searchSite(q, stream.id, { exclude: ["oxplow/page", "oxplow/command"], limit: GROUP_FETCH.Search }),
+        searchSite(q, stream.id, { exclude: ["oxplow/page", "oxplow/command", "oxplow/file"], limit: GROUP_FETCH.Search }),
       ])
         .then(([pages, commands, files, other]) => {
           if (cancelled) return;
@@ -275,7 +275,7 @@ export function QuickOpenOverlay({ open, initialQuery, stream, threadId, selecte
   // holds the word.
   useEffect(() => {
     if (!launcherMode && !stale) setSelectedIndex(firstPick(rows));
-  }, [answered]);
+  }, [groupHits]);
   // A fresh query each time it opens starts at the first row.
   useEffect(() => {
     if (open) setSelectedIndex(0);

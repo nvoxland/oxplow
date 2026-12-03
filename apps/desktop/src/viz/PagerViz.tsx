@@ -21,9 +21,11 @@ export function PagerViz({
   const go = (n: number) => {
     if (n !== at && n >= 1 && n <= pages) onSetParam?.(param, String(n));
   };
+  // Past the last page (the result shrank), Back goes to the last.
+  const back = Math.min(at - 1, pages);
   return (
     <nav data-testid="viz-pager" aria-label="Pages" className="ox-pager" style={navStyle}>
-      <button type="button" data-testid="viz-pager-back" disabled={at <= 1} onClick={() => go(at - 1)} style={stepStyle}>
+      <button type="button" data-testid="viz-pager-back" disabled={back < 1} onClick={() => go(back)} style={stepStyle}>
         ‹ Back
       </button>
       {pagerItems(at, pages).map((item, i) =>

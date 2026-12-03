@@ -61,7 +61,7 @@ loaders:
       SELECT uri, title, updated_at FROM v_oxplow_task
       WHERE state = 'blocked'
 view:
-  viz: table            # table | list | sections | tree | number | markdown | bar | line | treemap | flame | spans | graph | matrix | walkthrough | board | custom | ...
+  viz: table            # table | list | sections | tree | number | markdown | bar | line | treemap | flame | spans | graph | matrix | walkthrough | board | pager | custom | ...
   from: blocked
   columns:
     - { key: title, label: Item, link: { kind: page, from: uri } }
@@ -91,9 +91,12 @@ name), and its **view** (a tree of nodes: `stack`, `grid`, `switch`, `viz`,
 A param has a `type`, which picks its control: `text` (the default),
 `choice` (`options: [{ value, label }]`, or `options_from:` a query whose rows
 are the choices — or `'#<loader>'`, a loader of the page itself, for a list
-only this page uses), `bool`, `search` (applies as you type), `branch`, and
+only this page uses), `bool`, `search` (applies as you type), `branch`,
 `date_range` (a preset `1d 2d 3d 7d 30d 90d all`, or `<from>..<to>`; it
-gives the query `:range_from` and `:range_to`).
+gives the query `:range_from` and `:range_to`), and `page` (a page number
+of a long result, 20 rows a page unless `size:` says; it gives the query
+`:page_limit` and `:page_offset`, and a `pager` node under the rows sets
+it: `pager: { param: page, total: <column of a count> }`).
 
 ```yaml
 params:
