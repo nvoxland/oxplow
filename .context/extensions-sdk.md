@@ -361,7 +361,9 @@ check already reported is not repeated.
   its `contributes` equal to a real oxplow's over the same project.
 - **The CLI** is `apps/desktop/src-tauri/src/extension_cli.rs`, dispatched
   by `main.rs` before Tauri boots exactly like `oxplow hook`. It takes a
-  bare name (under `--root` or the cwd) or the extension folder's path
+  bare name (under `--root`, else the project above the cwd: the nearest
+  folder holding `.oxplow/`, never the bare cwd; none found refuses and
+  names `--root`) or the extension folder's path
   (the project is read off `…/.oxplow/extensions/<name>`). `check` never
   opens the project's database (`check_never_reads_the_project_database`);
   only `--impact`, a review of what a change does to the person's pages,

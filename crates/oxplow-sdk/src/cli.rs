@@ -272,7 +272,10 @@ fn run_inner(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> Resul
         }
         "new" if p.from.is_some() => {
             let example = p.from.as_deref().unwrap_or_default();
-            let root = p.root.clone().unwrap_or_else(cwd);
+            let root = match p.root.clone() {
+                Some(r) => r,
+                None => default_root()?,
+            };
             let made = crate::scaffold_example(&root, example, pos.next().map(String::as_str))?;
             let _ = writeln!(out, "created {}", made.dir);
             for f in &made.files {
@@ -308,7 +311,10 @@ fn run_inner(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> Resul
             let name = pos
                 .next()
                 .ok_or_else(|| Failure::Usage("new needs a name".into()))?;
-            let root = p.root.clone().unwrap_or_else(cwd);
+            let root = match p.root.clone() {
+                Some(r) => r,
+                None => default_root()?,
+            };
             if kind != Kind::Metric && (p.language.is_some() || p.glob.is_some()) {
                 return Err(Failure::Usage(
                     "--language and --glob are a metric's: `new metric <name> --language rust --glob '**/*.rs'`"
@@ -345,7 +351,10 @@ fn run_inner(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> Resul
                     crate::contribution::ADDABLE
                 ))
             })?;
-            let root = p.root.clone().unwrap_or_else(cwd);
+            let root = match p.root.clone() {
+                Some(r) => r,
+                None => default_root()?,
+            };
             let made = crate::add_contribution(&root, kind, id, pos.next().map(String::as_str))?;
             let _ = writeln!(out, "added to {}", made.dir);
             for f in &made.files {
@@ -362,7 +371,7 @@ fn run_inner(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> Resul
             let target = pos
                 .next()
                 .ok_or_else(|| Failure::Usage("check needs an extension name or path".into()))?;
-            let (root, name) = locate(p.root.as_deref(), target);
+            let (root, name) = locate(p.root.as_deref(), target)?;
             let catalog = ExtensionCatalog::new();
             // No running oxplow to ask which commands exist: the check
             // starts a throwaway one, and its impact review uses the same.
@@ -389,7 +398,7 @@ fn run_inner(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> Resul
             let target = pos
                 .next()
                 .ok_or_else(|| Failure::Usage("test needs an extension name or path".into()))?;
-            let (root, name) = locate(p.root.as_deref(), target);
+            let (root, name) = locate(p.root.as_deref(), target)?;
             // A throwaway oxplow over a copy of the project's extensions:
             // the project's database is never opened.
             let report = match &p.only {
@@ -449,7 +458,7 @@ fn run_inner(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> Resul
             let dir = if direct.join("extension.yaml").is_file() {
                 direct.to_path_buf()
             } else {
-                let (root, name) = locate(p.root.as_deref(), target);
+                let (root, name) = locate(p.root.as_deref(), target)?;
                 root.join(EXTENSIONS_DIR).join(name)
             };
             let jobs =
@@ -473,17 +482,39 @@ fn run_inner(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> Resul
     }
 }
 
-fn cwd() -> PathBuf {
-    std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."))
+/// The project root above `start`: the nearest folder that holds `.oxplow/`,
+/// skipping the `.oxplow` tree itself (so a run from inside
+/// `.oxplow/extensions/<name>/` finds the project, not a nested folder).
+fn find_project_root(start: &Path) -> Option<PathBuf> {
+    start
+        .ancestors()
+        .filter(|dir| {
+            !dir.components()
+                .any(|c| c.as_os_str() == std::ffi::OsStr::new(".oxplow"))
+        })
+        .find(|dir| dir.join(".oxplow").is_dir())
+        .map(Path::to_path_buf)
+}
+
+/// The project root for the current directory, or a refusal that names
+/// `--root`. Never the bare cwd: runtime files would land there.
+fn default_root() -> Result<PathBuf, Failure> {
+    let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    find_project_root(&cwd).ok_or_else(|| {
+        Failure::Message(format!(
+            "no project found: no `.oxplow/` folder in {} or above it. Run from inside the project, or pass `--root <project folder>`.",
+            cwd.display()
+        ))
+    })
 }
 
 /// `(project root, extension name)` for a bare name or a folder path. A
 /// path `…/.oxplow/extensions/<name>` names its own project; anything
-/// else is a name under `--root` (or the current directory).
-fn locate(root: Option<&Path>, target: &str) -> (PathBuf, String) {
+/// else is a name under `--root` (or the project above the current directory).
+fn locate(root: Option<&Path>, target: &str) -> Result<(PathBuf, String), Failure> {
     let name = crate::name_of(target).to_string();
     if let Some(root) = root {
-        return (root.to_path_buf(), name);
+        return Ok((root.to_path_buf(), name));
     }
     let path = Path::new(target.trim_end_matches('/'));
     let under_extensions = path
@@ -496,15 +527,12 @@ fn locate(root: Option<&Path>, target: &str) -> (PathBuf, String) {
             .and_then(|p| p.parent())
             .and_then(|p| p.parent())
         {
-            let root = if root.as_os_str().is_empty() {
-                cwd()
-            } else {
-                root.to_path_buf()
-            };
-            return (root, name);
+            if !root.as_os_str().is_empty() {
+                return Ok((root.to_path_buf(), name));
+            }
         }
     }
-    (cwd(), name)
+    Ok((default_root()?, name))
 }
 
 fn block_on<F: std::future::Future>(f: F) -> F::Output {
@@ -1157,13 +1185,28 @@ mod tests {
 
     #[test]
     fn locate_reads_the_project_off_an_extension_path() {
-        let (root, name) = locate(None, "/proj/.oxplow/extensions/demo/");
+        let (root, name) = locate(None, "/proj/.oxplow/extensions/demo/").ok().unwrap();
         assert_eq!(root, PathBuf::from("/proj"));
         assert_eq!(name, "demo");
-        let (root, name) = locate(Some(Path::new("/r")), "demo");
+        let (root, name) = locate(Some(Path::new("/r")), "demo").ok().unwrap();
         assert_eq!(root, PathBuf::from("/r"));
         assert_eq!(name, "demo");
-        assert_eq!(locate(None, "demo").1, "demo");
+    }
+
+    #[test]
+    fn the_project_root_is_the_folder_with_dot_oxplow_above_the_start() {
+        let tmp = tempfile::tempdir().unwrap();
+        let proj = tmp.path().join("proj");
+        let ext = proj.join(".oxplow/extensions/demo");
+        std::fs::create_dir_all(&ext).unwrap();
+        assert_eq!(find_project_root(&ext), Some(proj.clone()));
+        assert_eq!(find_project_root(&proj), Some(proj.clone()));
+        // A nested `.oxplow` inside the extension folder is not a root.
+        std::fs::create_dir_all(ext.join(".oxplow/runtime")).unwrap();
+        assert_eq!(find_project_root(&ext), Some(proj));
+        let bare = tmp.path().join("bare");
+        std::fs::create_dir_all(&bare).unwrap();
+        assert_eq!(find_project_root(&bare), None);
     }
 
     fn git(dir: &std::path::Path, args: &[&str]) {
