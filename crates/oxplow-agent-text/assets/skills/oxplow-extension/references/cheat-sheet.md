@@ -58,7 +58,7 @@ view:
 
 ## Loaders (`loaders.md`)
 
-One of `sql`, `command`, `page`, `rows`, `parse`, in order; a loader reads
+One of `sql`, `command`, `page`, `rows`, `parse`, `grep`, in order; a loader reads
 only the ones before it, as a table of its name.
 
 | Kind | Form |
@@ -68,6 +68,7 @@ only the ones before it, as a table of its name.
 | page | `{ page: ns/slug, loader: name, params? }` |
 | rows | `{ rows: [{ a: 1 }, { a: 2 }] }` |
 | parse | `{ parse: csv \| tsv \| json \| yaml, text: { from: content.text } }` |
+| grep | `{ grep: { files: "src/**/*.rs", match: 'fn (?<name>\w+)', max? } }`: rows `path`, `line`, `text` + each named group; needs `permissions: [files.read]` |
 
 Code facts are live datasets: `v_symbol` (definitions with `path`,
 `start_line`), `v_code_relation` (imports), `v_snapshot_file`. Read the

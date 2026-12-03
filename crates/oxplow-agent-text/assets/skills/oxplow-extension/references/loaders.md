@@ -12,7 +12,7 @@ one loader you never write: `content`, always first, the record its `uri`
 names. Read it like any earlier loader (`SELECT … FROM content`, `{ from:
 content.path }`); the name is reserved.
 
-A loader has exactly one of `sql`, `command`, `page`, `rows` or `parse`, plus
+A loader has exactly one of `sql`, `command`, `page`, `rows`, `parse` or `grep`, plus
 optional `columns` (keys, labels and formats its nodes default to) and
 `empty` (text when it has no rows).
 
@@ -129,6 +129,53 @@ arg (a resource page's `content.text`, a param, or the text itself).
   loader (`SELECT value FROM doc WHERE id = '/name'`).
 - A text that isn't the format is the loader's error, shown where the rows
   would be; an empty text is no rows.
+
+## `grep`
+
+Facts that live in source text (routes, config keys, error codes, TODOs):
+search the repo's files, live, instead of copying them into the page.
+
+```yaml page
+title: HTTP routes
+description: Each route the API defines, with the file and line it is in.
+loaders:
+  routes:
+    grep:
+      files: "src/**/api/*.clj"
+      match: '\(defendpoint\s+:(?<method>\w+)\s+"(?<route>[^"]+)"'
+  by_method: { sql: "SELECT method, count(*) AS n FROM routes GROUP BY method" }
+view:
+  stack:
+    - title: Routes
+      viz: table
+      from: routes
+      columns:
+        - { key: method }
+        - { key: route }
+        - { key: path, link: { kind: file, line: line } }
+    - { title: By method, viz: bar, from: by_method, chart: { x: method, y: n } }
+```
+
+- `files`: a glob from the project root (`*` stays in a folder, `**`
+  crosses them). `match`: a regular expression (Rust syntax), matched line
+  by line. `max`: at most this many rows, 1 to 1000 (default 1000).
+- Rows: `path`, `line`, `text` (the line, trimmed, cut at 300 characters),
+  then one column per **named group** (`(?<name>…)`), whole; NULL when the
+  group took no part. In path then line order. Past `max` the result says
+  `truncated`.
+- It reads the stream's latest snapshot, so it follows the code as the
+  work changes it, and runs again after each capture.
+- **The extension needs `permissions: [files.read]`** (the person approves
+  it at deploy); without it the extension doesn't load. An inline page
+  (`oxplow_show_page { spec }`, an `oxplow-page` block) needs nothing.
+- **Another extension can't read its rows**: a `{ page, loader }`,
+  `options_from` or form `choices` naming it (or a loader that reads it) is
+  refused. Embedding the page is fine.
+- One line at a time: a fact that spans lines (a union's members, a
+  function's docstring) is a later `sql` loader that joins the hits to
+  `v_symbol` on `path` and the line range (`start_line`, `end_line`).
+- In a fixture, give the files with `given: [{ observe: { snapshot: {
+  files: [{ path, body }] } } }]`.
 
 ## Anchors (`anchors: <column>`)
 

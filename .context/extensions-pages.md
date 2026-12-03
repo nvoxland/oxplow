@@ -302,7 +302,7 @@ A param (`PageParam`) takes `name`, `label`, `default`, `options`,
 
 Named loaders, run in order; a loader reads only the ones before it
 (naming a later one is an error). A loader has exactly one of `sql`,
-`command`, `page`, `rows` or `parse`, plus optional `columns` (keys, labels and
+`command`, `page`, `rows`, `parse` or `grep`, plus optional `columns` (keys, labels and
 formats its nodes default to), `empty` and `live: <column>` (the column holds
 URIs, and a row stays only while what its URI names still exists: a deleted
 file or folder in the stream's worktree, a page no enabled extension has, a
@@ -341,7 +341,8 @@ includes its `live:` and `anchors:`.
   deep (`MAX_DEPTH`). It may name another extension's page or query
   (`<ext>/<slug>`): a rule several pages share lives once, as a query, and
   each reads it — foundation's `thread-bookmarks` (the bookmarks a thread
-  sees) is read by its Go To page and by its Go To panel's two parts.
+  sees) is read by its Go To page and by its Go To panel's two parts. Not a
+  loader that read repo files (below).
 - `rows`: inline rows, the first row's keys the columns.
 - `parse`: one text as rows (`pages/parse.rs`): `{ parse: csv | tsv | json
   | yaml, text: <arg> }`, the text an arg (`{ from: content.text }` for the
@@ -356,6 +357,36 @@ includes its `live:` and `anchors:`.
   loader's error. It reads nothing but its text, so an `accepts.content`
   chain may run it. Foundation's file pages over a CSV, a JSON or a YAML
   file are its users.
+- `grep`: the lines of repo files a pattern matches (`pages/grep.rs`):
+  `{ grep: { files: <glob>, match: <regex>, max? } }`. `files` is a glob
+  from the project root (no `/` start, no `..`); `match` a Rust regex whose
+  named groups are columns; `max` 1 to 1000 (`GREP_MAX`, the default). It
+  reads the stream's latest snapshot, only the files the glob keeps
+  (`Trees::corpus`), and matches line by line (`oxplow_script::grep::grep_lines`,
+  which `grep_tree` runs too). Rows: `path`, `line`, `text` (trimmed, cut at
+  300 characters), then each capture whole, NULL when its group took no part;
+  path then line order; past `max` the result is `truncated`. A capture
+  named `path`, `line` or `text` is refused. No snapshot yet is no rows. Its
+  result reads `v_snapshot_file` whole, so an open page runs it again after
+  each capture. A fact that spans lines (a union's members, a docstring)
+  is a later `sql` loader joining the hits to `v_symbol` on path and line
+  range.
+
+  **Who may read the files** (decided 2026-12-03). An extension's page greps
+  under its extension's `files.read`: a page with a `grep` loader is a
+  contribution `needed_permissions` lists, so an extension without it doesn't
+  load (`manifest.missing_permission`), and the run checks the grant again
+  (`PageRunner::file_grant`; a draft's is its source's `permissions:`). An
+  inline or temp page (`Page::reads_as_viewer`) greps as its viewer, with no
+  grant: it only shows, and the viewer can read the repo. A loader that read
+  files (`LoaderDecl.reads_files`: a `grep`, or one reading such a loader of
+  its page; `LoaderRun.reads_files` carries it across `page` loaders as it
+  runs) can't be read by another extension: a `{ page, loader }` loader, an
+  `options_from`, a form's `choices` or a field's `from` naming one is
+  refused at load (`check_cross_refs`, `page.invalid_ref`) and as it runs
+  (`Page::file_rows_refusal`). Embedding the whole page stays allowed: the
+  viewer sees the owner's page, and the other extension's code never gets
+  the rows. An inline page may read one.
 - `content` (never declared): a resource page's first loader, the record its
   `uri` names; read as `FROM content` / `{ from: content.<col> }`. The name
   is reserved: no loader or param is called `content`, and a standalone page

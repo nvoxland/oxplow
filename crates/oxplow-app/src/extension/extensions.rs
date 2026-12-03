@@ -1386,7 +1386,7 @@ fn check_cross_refs(out: &mut [Extension]) {
                                 )
                             ),
                         )
-                        .at(at.clone(), None),
+                        .at(at, None),
                     );
                     keep = false;
                     continue;
