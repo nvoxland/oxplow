@@ -1693,7 +1693,8 @@ with their subagents beneath each.
 turns from `v_agent_turn` oldest first with the thread's notes where
 they fall, a subagent's hand-back marked (a turn whose source is `subagent`), each
 row a turn URI. A turn URI opens it at that turn (`v_agent_turn
-.transcript_page`, built with `uri('oxplow/page', …)`). Its action **Resume in a new session**
+.transcript_page`, built with `uri('oxplow/page', …)`). It shows 50 turns
+a page under a `pager` (its `page` is a `type: page` param). Its action **Resume in a new session**
 runs `oxplow.agent_session.open` with `resume`: a saved conversation of
 the harness, bound `chosen` in the same transaction, refused when it is
 open in another session. A person's: an agent may open a session but not

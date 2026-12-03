@@ -89,6 +89,11 @@ pub enum Viz {
     /// An ordered checklist: `steps.label`, with `steps.status` (`done`,
     /// `active`, `failed`, anything else pending).
     Steps,
+    /// Links to the pages of a long result: Back, the page numbers and
+    /// Next. `pager.param` is the page's `type: page` param it sets,
+    /// `pager.total` the column of the first row holding how many rows
+    /// there are in all. Nothing shows for one page.
+    Pager,
     /// Per row, the file `code.path` at revision `code.revision`,
     /// read-only, at full size: its `code.lines` marked and revealed, the
     /// editors side by side (scrolling together with `code.sync`).
@@ -535,6 +540,17 @@ pub struct VizWalkthrough {
     /// reload opens that step; none: the first step, kept in the view.
     #[serde(default)]
     pub step: Option<String>,
+}
+
+/// `pager` viz: the page param it sets and the column of its total.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct VizPager {
+    /// The page's `type: page` param.
+    pub param: String,
+    /// The column of the first row holding how many rows there are.
+    #[serde(default)]
+    pub total: Option<String>,
 }
 
 /// `steps` viz: each step's text and status.
@@ -1194,6 +1210,10 @@ pub enum ColumnFormat {
     Sparkline,
     /// A short value as a pill, in the column's `tone`.
     Badge,
+    /// A search hit's snippet (`oxplow.search.find`'s `snippet`): its
+    /// text, each match between « and » drawn marked, the marks never
+    /// shown. An agent reads the text without them.
+    Snippet,
     /// Inline markdown (a description's `first_sentence`), drawn on its
     /// line: emphasis, code and links (a wikilink opens its page, by its
     /// title); a block's marks unwrap. An agent reads it as written.
@@ -1300,6 +1320,9 @@ pub struct PageParam {
     /// default is `1d 7d 30d all`.
     #[serde(default)]
     pub presets: Vec<String>,
+    /// A `page`'s rows per page (20 unsaid).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size: Option<u32>,
 }
 
 /// What a viz param holds.
@@ -1325,7 +1348,15 @@ pub enum ParamType {
     /// Text to look for, trimmed, NULL when empty; a box that applies as
     /// you type.
     Search,
+    /// A page number of a long result, 1 first; its `size` rows a page.
+    /// The query also gets `:<name>_limit` (the size) and
+    /// `:<name>_offset` (the rows before the page). Always `role: view`:
+    /// a `pager` viz sets it, and each page is an entry to come back to.
+    Page,
 }
+
+/// A `page` param's rows per page when it doesn't say.
+pub const DEFAULT_PAGE_SIZE: u32 = 20;
 
 /// What a viz param is to its page.
 #[derive(
@@ -1427,6 +1458,16 @@ impl PageParam {
                 SqlCell::Text(t) if matches!(t.as_str(), "false" | "0") => Ok(SqlCell::Int(0)),
                 _ => Err(format!("is true or false, not {}", shown())),
             },
+            // A page before the first is the first.
+            ParamType::Page => match value {
+                SqlCell::Int(n) => Ok(SqlCell::Int((*n).max(1))),
+                SqlCell::Text(t) => t
+                    .trim()
+                    .parse::<i64>()
+                    .map(|n| SqlCell::Int(n.max(1)))
+                    .map_err(|_| format!("is a page number, not {}", shown())),
+                _ => Err(format!("is a page number, not {}", shown())),
+            },
             ParamType::Search | ParamType::Branch => match value {
                 SqlCell::Text(t) if t.trim().is_empty() => Ok(SqlCell::Null(())),
                 SqlCell::Text(t) => Ok(SqlCell::Text(t.trim().to_string())),
@@ -1517,6 +1558,12 @@ pub(crate) fn param_problem(params: &[PageParam]) -> Option<String> {
             Some("`options_from` is only for a choice".to_string())
         } else if kind != ParamType::DateRange && !p.presets.is_empty() {
             Some("`presets` are only for a date_range".to_string())
+        } else if kind != ParamType::Page && p.size.is_some() {
+            Some("`size` is only for a page".to_string())
+        } else if kind == ParamType::Page && p.size == Some(0) {
+            Some("a page's `size` is 1 or more".to_string())
+        } else if kind == ParamType::Page && p.role.is_some_and(|r| r != ParamRole::View) {
+            Some("a page is the page's view state: `role: view`, or leave it out".to_string())
         } else if let Some(bad) = p
             .presets
             .iter()
@@ -1544,19 +1591,27 @@ pub(crate) fn param_problem(params: &[PageParam]) -> Option<String> {
 /// comment by that name.)
 pub const RESERVED_VIEW_KEYS: &[&str] = &["section", "node", "expand"];
 
-/// `params` with each one's type written out, so a page never infers it.
+/// `params` with each one's type written out, so a page never infers it
+/// (and a `page` its role and first page).
 pub(crate) fn typed(params: Vec<PageParam>) -> Vec<PageParam> {
     params
         .into_iter()
-        .map(|p| PageParam {
-            kind: Some(p.kind()),
-            ..p
+        .map(|p| {
+            let kind = p.kind();
+            let page = kind == ParamType::Page;
+            PageParam {
+                kind: Some(kind),
+                role: p.role.or(page.then_some(ParamRole::View)),
+                default: p.default.or(page.then_some(SqlCell::Int(1))),
+                ..p
+            }
         })
         .collect()
 }
 
-/// What a query binds: the values of `declared` params, and each
-/// date_range's `<name>_from` / `<name>_to`.
+/// What a query binds: the values of `declared` params, each
+/// date_range's `<name>_from` / `<name>_to` and each page's
+/// `<name>_limit` / `<name>_offset`.
 pub(crate) fn bind_params(
     declared: &[PageParam],
     params: &BTreeMap<String, SqlCell>,
@@ -1572,6 +1627,15 @@ pub(crate) fn bind_params(
         };
         out.push((format!("{}_from", p.name), text(from)));
         out.push((format!("{}_to", p.name), text(to)));
+    }
+    for p in declared.iter().filter(|p| p.kind() == ParamType::Page) {
+        let size = i64::from(p.size.unwrap_or(DEFAULT_PAGE_SIZE));
+        let at = match params.get(&p.name).map(|v| p.take(v)) {
+            Some(Ok(SqlCell::Int(n))) => n,
+            _ => 1,
+        };
+        out.push((format!("{}_limit", p.name), SqlCell::Int(size)));
+        out.push((format!("{}_offset", p.name), SqlCell::Int((at - 1) * size)));
     }
     out
 }
@@ -2565,6 +2629,7 @@ pub struct VizConfig {
     pub spans: Option<VizSpans>,
     pub hierarchy: Option<VizHierarchy>,
     pub walkthrough: Option<VizWalkthrough>,
+    pub pager: Option<VizPager>,
     pub graph: Option<VizGraph>,
     pub matrix: Option<VizMatrix>,
     pub steps: Option<VizSteps>,
@@ -2741,6 +2806,9 @@ impl VizConfig {
                     .flatten()
                     .map(|k| ("walkthrough", k)),
             );
+        }
+        if let Some(p) = &self.pager {
+            out.extend(p.total.iter().map(|k| ("pager", k)));
         }
         if let Some(s) = &self.steps {
             out.extend(

@@ -110,6 +110,24 @@ the heading too (a commit: its subject heads, its body is the lead).
   file's folder's; an action with `edit: true` makes it an
   editor, its Save that action: bind one input to `{{row.<text column>}}`
   and fix the rest with `fixed: [slug]`).
+- `pager`: Back, the page numbers and Next under a long result:
+  `pager: { param, total }`, `param` a `type: page` param of the page,
+  `total` the column of the loader's first row holding how many rows there
+  are. The page slices its own rows with `:<param>_limit` and
+  `:<param>_offset`; give the pager a `count(*)` loader of its own. Nothing
+  shows for one page.
+
+  ```yaml
+  params:
+  - { name: page, type: page, size: 50 }
+  loaders:
+    rows: { sql: "SELECT … ORDER BY at LIMIT :page_limit OFFSET :page_offset" }
+    count: { sql: "SELECT count(*) AS n FROM …" }
+  view:
+    stack:
+    - { id: rows, from: rows, viz: table }
+    - { id: pages, from: count, viz: pager, pager: { param: page, total: n } }
+  ```
 - `bar`: `chart: { x, y }`. `line`: `chart: { x, y, series?, targets?, select_range? }`
   (`targets`: a target line from that column's last value).
 - `treemap` and `flame` (an icicle) draw a tree of sized nodes: `hierarchy: {
@@ -469,7 +487,9 @@ exists for actions and links).
   (milliseconds), `integer`, `percent` (a 0-1 fraction), `sparkline` (a
   JSON array of numbers), `badge` (a pill in the column's `tone`),
   `markdown` (inline markdown on its line: emphasis, code and links, a
-  wikilink by its title; a description's `first_sentence(body)`), `items`,
+  wikilink by its title; a description's `first_sentence(body)`),
+  `snippet` (a search hit's `snippet`: each match between « and » drawn
+  marked; an agent reads it without them), `items`,
   `marks`, `lanes` and `source` (below). It changes only what the person sees;
   agents read the raw values (but for `items`, `marks` and `source`).
 - `format: marks`: short marks drawn tight, each in its own colour, a JSON

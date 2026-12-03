@@ -136,7 +136,11 @@ no declaration the name is unbound.
   (trimmed text, NULL when empty), `branch` (a branch, NULL for all),
   `date_range` (a preset `1d 2d 3d 7d 30d 90d all` or `<from>..<to>`;
   `presets:` picks the quick ones). A `date_range` named `range` gives the
-  query `:range_from` and `:range_to` (RFC 3339, NULL for an open end).
+  query `:range_from` and `:range_to` (RFC 3339, NULL for an open end). A
+  `page` is a page number of a long result (1 first; `size:` its rows, 20
+  unsaid): a `page` named `page` gives the query `:page_limit` and
+  `:page_offset`, read as `LIMIT :page_limit OFFSET :page_offset`. Its role
+  is always `view`; a `pager` node sets it (below).
 - `role` says where it rides in the page's URI. `resource` (default) names
   what the page shows (`?sha=…`; a change opens another resource). `filter`
   narrows how it shows it (`#…`; a change replaces the view; a `switch`'s

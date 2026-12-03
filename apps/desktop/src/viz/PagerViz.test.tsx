@@ -1,0 +1,35 @@
+import { afterEach, expect, test } from "bun:test";
+import { cleanup, fireEvent, render } from "@testing-library/react";
+
+import { PagerViz } from "./PagerViz.js";
+
+// A pager's links: Back, the page numbers (the page shown marked, a gap
+// where numbers are left out) and Next; each sets the page param.
+
+afterEach(cleanup);
+
+test("Back, the numbers and Next set the page; the page shown is marked", () => {
+  const set: Array<[string, string]> = [];
+  const { getByTestId, queryByTestId, getAllByTestId } = render(
+    <PagerViz state={{ param: "at", at: 10, pages: 20, total: 400 }} onSetParam={(n, v) => set.push([n, String(v)])} />,
+  );
+  expect(getAllByTestId(/^viz-pager-page-/).map((b) => b.textContent)).toEqual(["1", "8", "9", "10", "11", "12", "20"]);
+  expect(getAllByTestId("viz-pager-gap")).toHaveLength(2);
+  expect(getByTestId("viz-pager-page-10").getAttribute("aria-current")).toBe("page");
+  fireEvent.click(getByTestId("viz-pager-back"));
+  fireEvent.click(getByTestId("viz-pager-page-12"));
+  fireEvent.click(getByTestId("viz-pager-next"));
+  fireEvent.click(getByTestId("viz-pager-page-10"));
+  expect(set).toEqual([["at", "9"], ["at", "12"], ["at", "11"]]);
+  expect(queryByTestId("viz-pager")).not.toBeNull();
+});
+
+test("Back is off on the first page and Next on the last; one page draws nothing", () => {
+  const { getByTestId, rerender, queryByTestId } = render(<PagerViz state={{ param: "at", at: 1, pages: 3, total: 50 }} />);
+  expect((getByTestId("viz-pager-back") as HTMLButtonElement).disabled).toBe(true);
+  expect((getByTestId("viz-pager-next") as HTMLButtonElement).disabled).toBe(false);
+  rerender(<PagerViz state={{ param: "at", at: 3, pages: 3, total: 50 }} />);
+  expect((getByTestId("viz-pager-next") as HTMLButtonElement).disabled).toBe(true);
+  rerender(<PagerViz state={{ param: "at", at: 1, pages: 1, total: 5 }} />);
+  expect(queryByTestId("viz-pager")).toBeNull();
+});

@@ -1314,6 +1314,12 @@ export type ColumnFormat =
 /**  A short value as a pill, in the column's `tone`. */
 "badge" |
 /**
+ *  A search hit's snippet (`oxplow.search.find`'s `snippet`): its
+ *  text, each match between « and » drawn marked, the marks never
+ *  shown. An agent reads the text without them.
+ */
+"snippet" |
+/**
  *  Inline markdown (a description's `first_sentence`), drawn on its
  *  line: emphasis, code and links (a wikilink opens its page, by its
  *  title); a block's marks unwrap. An agent reads it as written.
@@ -4353,6 +4359,8 @@ export type PageParam = {
 	 *  default is `1d 7d 30d all`.
 	 */
 	presets?: string[],
+	/**  A `page`'s rows per page (20 unsaid). */
+	size?: number | null,
 };
 
 /**
@@ -4529,7 +4537,14 @@ export type ParamType =
  *  Text to look for, trimmed, NULL when empty; a box that applies as
  *  you type.
  */
-"search";
+"search" |
+/**
+ *  A page number of a long result, 1 first; its `size` rows a page.
+ *  The query also gets `:<name>_limit` (the size) and
+ *  `:<name>_offset` (the rows before the page). Always `role: view`:
+ *  a `pager` viz sets it, and each page is an entry to come back to.
+ */
+"page";
 
 /**  What a `parse` loader reads its text as. */
 export type ParseFormat =
@@ -5686,6 +5701,13 @@ export type Viz =
  */
 "steps" |
 /**
+ *  Links to the pages of a long result: Back, the page numbers and
+ *  Next. `pager.param` is the page's `type: page` param it sets,
+ *  `pager.total` the column of the first row holding how many rows
+ *  there are in all. Nothing shows for one page.
+ */
+"pager" |
+/**
  *  Per row, the file `code.path` at revision `code.revision`,
  *  read-only, at full size: its `code.lines` marked and revealed, the
  *  editors side by side (scrolling together with `code.sync`).
@@ -5833,6 +5855,7 @@ export type VizConfig = {
 	spans: VizSpans | null,
 	hierarchy: VizHierarchy | null,
 	walkthrough: VizWalkthrough | null,
+	pager: VizPager | null,
 	graph: VizGraph | null,
 	matrix: VizMatrix | null,
 	steps: VizSteps | null,
@@ -6086,6 +6109,14 @@ export type VizMedia = {
 	 *  empty, its current content (the working tree locally).
 	 */
 	revision?: string | null,
+};
+
+/**  `pager` viz: the page param it sets and the column of its total. */
+export type VizPager = {
+	/**  The page's `type: page` param. */
+	param: string,
+	/**  The column of the first row holding how many rows there are. */
+	total?: string | null,
 };
 
 /**

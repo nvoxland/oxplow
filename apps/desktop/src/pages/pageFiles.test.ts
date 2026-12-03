@@ -127,6 +127,22 @@ describe("a view param a mark sets (a walkthrough's step)", () => {
   });
 });
 
+describe("a page param (a pager's)", () => {
+  const page = fakePage(node.viz("items", "items"), {
+    params: [param("q", "resource"), param("kind", "filter", { default: "" }), param("at", "view", { type: "page", default: 1 })],
+  });
+
+  test("another page is somewhere to come back from; the first page is the default, left out", () => {
+    expect(pageViewChange(page, { q: "x" }, { at: "3" })).toEqual({ resource: { q: "x" }, view: { at: "3" }, push: true });
+    expect(pageViewChange(page, { q: "x", at: "3" }, { at: 1 })).toEqual({ resource: { q: "x" }, view: {}, push: true });
+  });
+
+  test("any other change starts at the first page", () => {
+    expect(pageViewChange(page, { q: "x", at: "3" }, { kind: "task" })).toEqual({ resource: { q: "x" }, view: { kind: "task" }, push: false });
+    expect(pageViewChange(page, { q: "x", at: "3" }, { q: "y" })).toEqual({ resource: { q: "y" }, view: {}, push: true });
+  });
+});
+
 describe("what draws a tab", () => {
   const formPage = file("oxplow-foundation", "new-task", { view: node.viz("form", null, { viz: "form" }) });
   const commit = file("oxplow-foundation", "commit", { for: ["oxplow/commit"], default: true });

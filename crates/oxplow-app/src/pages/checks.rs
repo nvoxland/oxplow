@@ -229,6 +229,8 @@ pub fn layout_warnings(page: &Page) -> Vec<String> {
                 );
                 // A walkthrough reads its step param itself.
                 read.extend(cfg.walkthrough.iter().filter_map(|w| w.step.clone()));
+                // A pager sets its page param.
+                read.extend(cfg.pager.iter().map(|p| p.param.clone()));
                 // A graph's node pick sets its param.
                 read.extend(cfg.graph.iter().filter_map(|g| g.select.clone()));
                 if cfg.form.is_some() {
@@ -256,10 +258,14 @@ pub fn layout_warnings(page: &Page) -> Vec<String> {
         let renderer = !page.renders.is_empty();
         for p in &page.params {
             let range = p.kind == Some(ParamType::DateRange);
+            let page = p.kind == Some(ParamType::Page);
             let is_read = read.contains(&p.name)
                 || range
                     && (read.contains(&format!("{}_from", p.name))
                         || read.contains(&format!("{}_to", p.name)))
+                || page
+                    && (read.contains(&format!("{}_limit", p.name))
+                        || read.contains(&format!("{}_offset", p.name)))
                 // A renderer is run with the stream and thread it is shown in:
                 // the host's to give (its `uri` is read by `content`).
                 || renderer && ["stream_id", "thread_id"].contains(&p.name.as_str());

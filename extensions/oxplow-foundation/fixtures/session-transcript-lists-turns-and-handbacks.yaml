@@ -1,6 +1,6 @@
 # The transcript page lists a session's turns oldest first, marks a
 # subagent's hand-back, counts each turn's tool calls, starts at a turn, and
-# pages by 50.
+# pages by 50 under a pager that counts every turn.
 given:
   - { command: oxplow.agent_session.open, input: { thread: thr1, harness: claude }, bind: ses }
   - observe:
@@ -19,6 +19,9 @@ expect:
         - { kind: turn, prompt: first ask, answer: one, tool_calls: 2 }
         - { kind: hand-back, answer: report, tool_calls: 0 }
         - { kind: turn, prompt: third ask, answer: three, tool_calls: 0 }
+    turn_count:
+      rows:
+        - { turns: 3 }
 steps:
   # Starting at the hand-back's turn leaves it and what follows.
   - params: { session: $ses.id, turn: trn2, page: 1 }
@@ -28,6 +31,9 @@ steps:
           rows:
             - { kind: hand-back }
             - { kind: turn }
+        turn_count:
+          rows:
+            - { turns: 2 }
   # A second page of 50 is past them.
   - params: { session: $ses.id, turn: "", page: 2 }
     expect: { loaders: { session_transcript: { rows: 0 } } }

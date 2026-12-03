@@ -475,6 +475,7 @@ export function columnWrap(format: ColumnFormat | null, hasUnit: boolean, values
 /** `v` read by `format`; null when it isn't the kind of value the format
  *  reads (the cell then shows as it would without one). */
 function byFormat(v: string | number, format: ColumnFormat): string | null {
+  if (format === "snippet" && typeof v === "string") return snippetParts(v).map((p) => p.text).join("");
   if (format === "sparkline") {
     const values = sparklineValues(v);
     return values === null ? null : values.length === 0 ? "" : String(values[values.length - 1]);
@@ -1248,6 +1249,61 @@ export function actionOptionsOf(
         label: String(label >= 0 && r[label] !== null ? r[label] : r[value]),
         group: group >= 0 && r[group] !== null && r[group] !== undefined ? String(r[group]) : null,
       }));
+  }
+  return out;
+}
+
+/** A part of a content hit's snippet: matched text (`hit`) or not. */
+export interface SnippetPart {
+  text: string;
+  hit: boolean;
+}
+
+/** A content hit's snippet as parts: the index marks each match with «
+ *  and » (`search_store`'s `snippet()`), which are drawn as matches and
+ *  never shown, and a markdown heading's `#`s aren't text. */
+export function snippetParts(snippet: string): SnippetPart[] {
+  const text = snippet.replace(/(^|\s)#{1,6}\s+/g, "$1");
+  const parts: SnippetPart[] = [];
+  for (const [i, piece] of text.split(/[«»]/).entries()) {
+    if (piece) parts.push({ text: piece, hit: i % 2 === 1 });
+  }
+  return parts;
+}
+
+/** Where a `pager` viz is: the param it sets, the page shown (1 first,
+ *  never past the last), how many pages and how many rows in all (the
+ *  first row's `pager.total`). */
+export function pagerState(run: VizRun): { param: string; at: number; pages: number; total: number } | null {
+  const pager = run.config.pager;
+  if (!pager) return null;
+  const col = pager.total ? run.result.columns.indexOf(pager.total) : -1;
+  const raw = col >= 0 ? run.result.rows[0]?.[col] : null;
+  const total = Math.max(0, Math.floor(Number(raw ?? 0)) || 0);
+  const size = run.config.params.find((p) => p.name === pager.param)?.size ?? DEFAULT_PAGE_SIZE;
+  const pages = Math.ceil(total / Math.max(1, size));
+  const held = Math.floor(Number(run.params[pager.param] ?? 1));
+  const at = Math.max(1, Math.min(Math.max(pages, 1), Number.isFinite(held) ? held : 1));
+  return { param: pager.param, at, pages, total };
+}
+
+/** A `page` param's rows per page when it doesn't say (the daemon's
+ *  `DEFAULT_PAGE_SIZE`). */
+export const DEFAULT_PAGE_SIZE = 20;
+
+/** The page numbers a pager shows: every one when there are few (9 or
+ *  less), else the first, the last and two either side of `at`, a `gap`
+ *  where numbers are left out. */
+export function pagerItems(at: number, pages: number): Array<number | "gap"> {
+  if (pages <= 9) return Array.from({ length: pages }, (_, i) => i + 1);
+  const shown = new Set([1, pages]);
+  for (let n = at - 2; n <= at + 2; n++) if (n >= 1 && n <= pages) shown.add(n);
+  const out: Array<number | "gap"> = [];
+  let last = 0;
+  for (const n of [...shown].sort((a, b) => a - b)) {
+    if (n > last + 1) out.push("gap");
+    out.push(n);
+    last = n;
   }
   return out;
 }

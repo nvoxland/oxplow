@@ -315,6 +315,7 @@ pub fn render(run: &VizRun, resolved: &Resolved) -> String {
         Viz::Line => line(run),
         Viz::Treemap | Viz::Flame => hierarchy(run),
         Viz::Walkthrough => walkthrough(run),
+        Viz::Pager => pager(run),
         Viz::Graph => graph(run),
         Viz::Matrix => matrix(run),
         Viz::Tree => tree(run),
@@ -475,6 +476,7 @@ fn value(run: &VizRun, r: &[SqlCell], i: usize) -> String {
         Some(ColumnFormat::Items) => items(c),
         Some(ColumnFormat::Marks) => marks(c),
         Some(ColumnFormat::Source) => source(c),
+        Some(ColumnFormat::Snippet) => cell(c).replace(['«', '»'], ""),
         _ => cell(c),
     }
 }
@@ -1698,6 +1700,42 @@ type MatrixCells =
 /// The most rows, and the most columns, a matrix draws.
 const MATRIX_LIMIT: usize = 40;
 
+/// A pager: which page this is of how many, and how many rows in all
+/// (`Page 2 of 9 (172 rows)`); nothing for one page.
+fn pager(run: &VizRun) -> String {
+    let Some(p) = run.config.pager.as_ref() else {
+        return String::new();
+    };
+    let total = column(run, p.total.as_ref())
+        .and_then(|i| run.result.rows.first().and_then(|r| r.get(i)))
+        .and_then(|c| cell(c).parse::<i64>().ok())
+        .unwrap_or(0);
+    let param = run.config.params.iter().find(|q| q.name == p.param);
+    let size = i64::from(
+        param
+            .and_then(|q| q.size)
+            .unwrap_or(crate::pages::spec::DEFAULT_PAGE_SIZE),
+    );
+    let pages = (total + size - 1) / size;
+    if pages <= 1 {
+        return String::new();
+    }
+    let at = run
+        .params
+        .get(&p.param)
+        .and_then(|v| param.and_then(|q| q.take(v).ok()))
+        .and_then(|v| match v {
+            SqlCell::Int(n) => Some(n),
+            _ => None,
+        })
+        .unwrap_or(1)
+        .min(pages);
+    format!(
+        "Page {at} of {pages} ({total} rows); `{}` sets the page.",
+        p.param
+    )
+}
+
 /// A walkthrough: each step in order, its title, where its anchor is now
 /// and whether that changed since the step was written, then its text.
 fn walkthrough(run: &VizRun) -> String {
@@ -2144,6 +2182,7 @@ mod tests {
                 spans: None,
                 hierarchy: None,
                 walkthrough: None,
+                pager: None,
                 graph: None,
                 matrix: None,
                 steps: None,
@@ -2500,6 +2539,28 @@ mod tests {
             render(&r, &Resolved::default()),
             "1. **Enter the bus** — src/bus.rs:10-20\n   It starts here.\n2. **Validate** — src/bus.rs:30-42 (changed since it was written)\n   Then it checks.\n3. **Gone** — (its code isn't in this stream)\n4. **Plain**\n   No anchor."
         );
+    }
+
+    /// A pager reads as which page of how many; one page reads as nothing.
+    #[test]
+    fn a_pager_reads_as_its_page_of_how_many() {
+        let mut r = run(Viz::Pager, None, &["n"], vec![vec![SqlCell::Int(45)]]);
+        r.config.pager = Some(crate::pages::spec::VizPager {
+            param: "at".into(),
+            total: Some("n".into()),
+        });
+        r.config.params = vec![crate::pages::spec::PageParam {
+            name: "at".into(),
+            kind: Some(crate::pages::spec::ParamType::Page),
+            ..Default::default()
+        }];
+        r.params.insert("at".into(), t("2"));
+        assert_eq!(
+            render(&r, &Resolved::default()),
+            "Page 2 of 3 (45 rows); `at` sets the page."
+        );
+        r.result.rows = vec![vec![SqlCell::Int(7)]];
+        assert_eq!(render(&r, &Resolved::default()), "");
     }
 
     /// Over the line budget every top-level node still shows: the budget
@@ -3022,6 +3083,31 @@ mod tests {
         assert_eq!(
             render(&r, &Resolved::default()),
             "**perms**: plain · sql.read (may run its own SQL) · to\n**other**: [1]"
+        );
+    }
+
+    /// A `snippet` column reads as its text, the « » that mark its matches
+    /// left out.
+    #[test]
+    fn a_snippet_column_reads_without_its_marks() {
+        let r = with(
+            run(
+                Viz::Detail,
+                None,
+                &["s"],
+                vec![vec![t("…the «widget» is «built»")]],
+            ),
+            |l| {
+                l.columns = vec![crate::pages::spec::PageColumn {
+                    key: "s".into(),
+                    format: Some(crate::pages::spec::ColumnFormat::Snippet),
+                    ..serde_json::from_value(serde_json::json!({ "key": "s" })).unwrap()
+                }];
+            },
+        );
+        assert_eq!(
+            render(&r, &Resolved::default()),
+            "**s**: …the widget is built"
         );
     }
 

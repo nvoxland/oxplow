@@ -3820,6 +3820,18 @@ pub(crate) fn shape_problem(cfg: &VizConfig, components: &[String]) -> Option<St
                     })
             })
         }
+        Viz::Pager => match &cfg.pager {
+            None => Some("viz `pager` needs `pager: { param: <page param>, total: <column> }`".to_string()),
+            Some(p) => need("pager", &[("total", &p.total)]).or_else(|| {
+                (!cfg
+                    .params
+                    .iter()
+                    .any(|q| q.name == p.param && q.kind() == crate::pages::spec::ParamType::Page))
+                .then(|| {
+                    format!("`pager.param: {}` names no `type: page` param of the page", p.param)
+                })
+            }),
+        },
         Viz::Steps => {
             let s = cfg.steps.clone().unwrap_or_default();
             need("steps", &[("label", &s.label)])
@@ -4552,6 +4564,7 @@ fn check_components(
                 ("spans", l.spans.is_some()),
                 ("hierarchy", l.hierarchy.is_some()),
                 ("walkthrough", l.walkthrough.is_some()),
+                ("pager", l.pager.is_some()),
                 ("graph", l.graph.is_some()),
                 ("matrix", l.matrix.is_some()),
                 ("steps", l.steps.is_some()),
@@ -8804,6 +8817,7 @@ commands:
             kind: None,
             role: None,
             presets: Vec::new(),
+            size: None,
         };
         assert_eq!(p.kind(), ParamType::Choice);
         assert_eq!(
@@ -9665,6 +9679,115 @@ commands:
         assert!(layout_of(&page("OR :range_from IS NULL")).0.is_empty());
         assert!(layout_of(&page("OR :range_to IS NULL")).0.is_empty());
         assert!(layout_of(&page("OR :range = 'all'")).0.is_empty());
+    }
+
+    /// A `page` param is read through its `_limit` or `_offset` too.
+    #[test]
+    fn a_page_param_is_read_through_its_limit_or_offset() {
+        let page = |read: &str| {
+            viz_page(
+                "params: [{ name: at, type: page, size: 10 }]\n",
+                &format!("SELECT 1 AS a {read}"),
+                "",
+            )
+        };
+        assert!(layout_of(&page("LIMIT :at_limit")).0.is_empty());
+        assert!(layout_of(&page("LIMIT 5 OFFSET :at_offset")).0.is_empty());
+    }
+
+    /// A `page` param is a page number: it binds as one (1 at least) and
+    /// adds `<name>_limit` (its `size`, 20 unsaid) and `<name>_offset`.
+    /// It is the page's view state; `size` is for it alone.
+    #[test]
+    fn a_page_param_binds_its_number_limit_and_offset() {
+        use crate::pages::spec::{
+            bind_params, param_problem, typed, PageParam, ParamRole, ParamType,
+        };
+        let p = PageParam {
+            name: "at".into(),
+            kind: Some(ParamType::Page),
+            size: Some(10),
+            ..PageParam::default()
+        };
+        assert_eq!(p.take(&SqlCell::Text("3".into())), Ok(SqlCell::Int(3)));
+        assert_eq!(p.take(&SqlCell::Int(0)), Ok(SqlCell::Int(1)));
+        assert!(p.take(&SqlCell::Text("x".into())).is_err());
+        let bound: BTreeMap<String, SqlCell> = bind_params(
+            std::slice::from_ref(&p),
+            &BTreeMap::from([("at".to_string(), SqlCell::Int(3))]),
+            time::OffsetDateTime::now_utc(),
+        )
+        .into_iter()
+        .collect();
+        assert_eq!(bound["at_limit"], SqlCell::Int(10));
+        assert_eq!(bound["at_offset"], SqlCell::Int(20));
+        // No value: the first page, of the default size.
+        let first = PageParam {
+            size: None,
+            ..p.clone()
+        };
+        let bound: BTreeMap<String, SqlCell> =
+            bind_params(&[first], &BTreeMap::new(), time::OffsetDateTime::now_utc())
+                .into_iter()
+                .collect();
+        assert_eq!(bound["at_limit"], SqlCell::Int(20));
+        assert_eq!(bound["at_offset"], SqlCell::Int(0));
+        // Its role is view, said or not; any other is refused.
+        let t = typed(vec![p.clone()]);
+        assert_eq!(t[0].role, Some(ParamRole::View));
+        assert_eq!(t[0].default, Some(SqlCell::Int(1)));
+        let filter = PageParam {
+            role: Some(ParamRole::Filter),
+            ..p.clone()
+        };
+        assert!(param_problem(&[filter]).is_some_and(|w| w.contains("role: view")));
+        let sized = PageParam {
+            name: "n".into(),
+            size: Some(5),
+            ..PageParam::default()
+        };
+        assert!(param_problem(&typed(vec![sized]))
+            .is_some_and(|w| w.contains("`size` is only for a page")));
+    }
+
+    /// A `pager` names a `page` param of the page and its `total` column.
+    #[test]
+    fn a_pager_needs_a_total_and_a_page_param() {
+        let params = "params: [{ name: at, type: page }, { name: t }]\n";
+        let sql = "SELECT 42 AS n WHERE :at > 0 AND :t IS NULL";
+        let (_d, ext) = load_x(
+            &[
+                (
+                    "ok",
+                    &viz_page(params, sql, "viz: pager\npager: { param: at, total: n }\n"),
+                ),
+                (
+                    "nototal",
+                    &viz_page(params, sql, "viz: pager\npager: { param: at }\n"),
+                ),
+                (
+                    "notpage",
+                    &viz_page(params, sql, "viz: pager\npager: { param: t, total: n }\n"),
+                ),
+            ],
+            "",
+        );
+        node(&ext, "ok").unwrap_or_else(|| panic!("ok didn't load: {:?}", ext.errors));
+        let errs = shown_errors(&ext);
+        for (slug, says) in [
+            ("nototal", "viz `pager` needs `pager: { total: <column> }`"),
+            (
+                "notpage",
+                "`pager.param: t` names no `type: page` param of the page",
+            ),
+        ] {
+            assert!(page_of(&ext, slug).is_none(), "{slug} loaded");
+            assert!(
+                errs.lines()
+                    .any(|e| e.contains(&format!("{slug}.yaml")) && e.contains(says)),
+                "{slug}: {errs}"
+            );
+        }
     }
 
     /// A param a node's or the page's action input names is read.

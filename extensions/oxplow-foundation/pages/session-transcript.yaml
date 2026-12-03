@@ -8,9 +8,8 @@ params:
   label: Start at turn (`trn7`)
   default: ''
 - name: page
-  role: filter
-  label: Page
-  default: 1
+  type: page
+  size: 50
 answers:
 - {"question":"What happened in this agent session, turn by turn?","params":{"session":"ses1"},"skill":"oxplow-runtime"}
 loaders:
@@ -43,35 +42,51 @@ loaders:
       FROM items i, s
       WHERE :turn = '' OR i.at >= coalesce((SELECT started_at FROM v_agent_turn WHERE uri = uri('oxplow/turn', 'id', :turn)), '')
       ORDER BY i.at, i.uri
-      LIMIT 50 OFFSET (max(CAST(:page AS INTEGER), 1) - 1) * 50
+      LIMIT :page_limit OFFSET :page_offset
+  # Every turn from where it starts, for the pager.
+  turn_count:
+    sql: |
+      SELECT count(*) AS turns
+      FROM v_agent_turn t
+      WHERE t.agent_session_id = (SELECT id FROM v_agent_session WHERE uri = uri('oxplow/agent_session', 'id', :session))
+        AND (:turn = '' OR t.started_at >= coalesce((SELECT started_at FROM v_agent_turn WHERE uri = uri('oxplow/turn', 'id', :turn)), ''))
 view:
-  from: session_transcript
-  viz: table
-  columns:
-  - key: at
-    label: Started
-  - key: kind
-    label: What
-  - key: ended_at
-    label: Ended
-  - key: prompt
-    label: Prompt
-  - key: answer
-    label: Answer
-  - key: tool_calls
-    label: Tool calls
-  - key: time
-    label: Time
-  empty: No turns are recorded for this session.
-  actions:
-  - id: resume
-    label: Resume in a new session
-    command: oxplow.agent_session.open
-    row: true
-    input:
-      thread: '{{row.thread_id_bare}}'
-      harness: '{{row.harness}}'
-      resume: '{{row.conversation}}'
+  stack:
+  - id: turns
+    title: Turns
+    from: session_transcript
+    viz: table
+    columns:
+    - key: at
+      label: Started
+    - key: kind
+      label: What
+    - key: ended_at
+      label: Ended
+    - key: prompt
+      label: Prompt
+    - key: answer
+      label: Answer
+    - key: tool_calls
+      label: Tool calls
+    - key: time
+      label: Time
+    empty: No turns are recorded for this session.
+    actions:
+    - id: resume
+      label: Resume in a new session
+      command: oxplow.agent_session.open
+      row: true
+      input:
+        thread: '{{row.thread_id_bare}}'
+        harness: '{{row.harness}}'
+        resume: '{{row.conversation}}'
+  - id: pages
+    title: Pages
+    hide_title: true
+    from: turn_count
+    viz: pager
+    pager: { param: page, total: turns }
 actions:
 - id: reopen
   label: Reopen

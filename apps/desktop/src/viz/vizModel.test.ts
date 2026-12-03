@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Extension, VizConfig, VizRun, SqlCell } from "../tauri-bridge/generated/bindings.js";
-import { rowMention, rowRef, rowContext, markParts, treeNodes, lazyTreeNodes, lazyTreeProblem, drawnTreeRows, wantedBranches, timelineEntries, stepItems, sectionRows, sectionParts, itemList, hunkRows, codeRows, diffRow, editorRow, embedRow, parseLines, mergeDirectory, barRows, lineSeries, sparklineValues, numericRowId, cellLinkRef, rowOpenInRef, changedParams, foldedAway, displayColumns, formatCell, parseParamInput, limitRows, slugify, isTimestamp, rowGroups, rowEmphasized, rowDepth, columnWrap, nestRows, actionOptionsOf } from "./vizModel.js";
+import { rowMention, rowRef, rowContext, markParts, treeNodes, lazyTreeNodes, lazyTreeProblem, drawnTreeRows, wantedBranches, timelineEntries, stepItems, sectionRows, sectionParts, itemList, hunkRows, codeRows, diffRow, editorRow, embedRow, parseLines, mergeDirectory, barRows, lineSeries, sparklineValues, numericRowId, cellLinkRef, rowOpenInRef, changedParams, foldedAway, displayColumns, formatCell, snippetParts, pagerState, pagerItems, parseParamInput, limitRows, slugify, isTimestamp, rowGroups, rowEmphasized, rowDepth, columnWrap, nestRows, actionOptionsOf } from "./vizModel.js";
 import { formatMetricValue, formatShortDateTime } from "../components/format.js";
 import { diffSpecOf, duplicateBlockOf, isPage, lineOf, pagePayload } from "../tabs/pageRefs.js";
 import type { TabRef } from "../tabs/tabState.js";
@@ -874,5 +874,58 @@ describe("rowOpenInRef", () => {
     const v = viz({ columns: [col("path", { kind: "diff-at", base: "base", head: "head" })] });
     expect(rowOpenInRef(v, ["path", "base", "head"], ["src/a.ts", "git:HEAD", "working"])).toBe("oxplow:oxplow/file?path=src/a.ts");
     expect(rowOpenInRef(v, ["path", "base", "head"], ["src/a.ts", "git:abc", "git:def"])).toBeNull();
+  });
+});
+
+// A content hit's snippet marks its matches with « and » (the index's
+// `snippet()`): they are drawn as matches, never shown, and a markdown
+// heading's `#` isn't text.
+test("a snippet's marks are its matches and its markdown heading marks are dropped", () => {
+  expect(snippetParts("# «QA» «note» Body text plain")).toEqual([
+    { text: "QA", hit: true },
+    { text: " ", hit: false },
+    { text: "note", hit: true },
+    { text: " Body text plain", hit: false },
+  ]);
+  expect(snippetParts("…before ## Heading «word» after")).toEqual([
+    { text: "…before Heading ", hit: false },
+    { text: "word", hit: true },
+    { text: " after", hit: false },
+  ]);
+  expect(snippetParts("plain")).toEqual([{ text: "plain", hit: false }]);
+  expect(snippetParts("issue #42 is «open»")).toEqual([
+    { text: "issue #42 is ", hit: false },
+    { text: "open", hit: true },
+  ]);
+});
+
+test("a snippet column's text is its snippet without the marks", () => {
+  expect(formatCell("the «widget» is «built»", undefined, "snippet")).toBe("the widget is built");
+});
+
+describe("pager", () => {
+  const run = (total: number, at: SqlCell, size?: number): VizRun =>
+    ({
+      config: {
+        viz: "pager",
+        pager: { param: "at", total: "n" },
+        params: [{ name: "at", type: "page", role: "view", size: size ?? null }],
+      },
+      params: { at },
+      result: { columns: ["n"], rows: [[total]] },
+    }) as unknown as VizRun;
+
+  test("its page, of how many, from the total and the page's size", () => {
+    expect(pagerState(run(45, "2"))).toEqual({ param: "at", at: 2, pages: 3, total: 45 });
+    expect(pagerState(run(45, 9, 10))).toEqual({ param: "at", at: 5, pages: 5, total: 45 });
+    expect(pagerState(run(0, null))).toEqual({ param: "at", at: 1, pages: 0, total: 0 });
+  });
+
+  test("every page when there are few, else the ends and those near the page", () => {
+    expect(pagerItems(2, 5)).toEqual([1, 2, 3, 4, 5]);
+    expect(pagerItems(1, 20)).toEqual([1, 2, 3, "gap", 20]);
+    expect(pagerItems(10, 20)).toEqual([1, "gap", 8, 9, 10, 11, 12, "gap", 20]);
+    expect(pagerItems(20, 20)).toEqual([1, "gap", 18, 19, 20]);
+    expect(pagerItems(4, 20)).toEqual([1, 2, 3, 4, 5, 6, "gap", 20]);
   });
 });

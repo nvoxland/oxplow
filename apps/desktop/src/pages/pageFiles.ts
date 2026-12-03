@@ -87,12 +87,13 @@ export function switchParams(page: Page): Set<string> {
   return out;
 }
 
-/** A page after `patch` (its rail, a row's pick, a switch): the values
- *  that differ from the defaults, apart as its URI holds them — its
+/** A page after `patch` (its rail, a row's pick, a switch, a pager): the
+ *  values that differ from the defaults, apart as its URI holds them — its
  *  `resource` params (the `?`) and its `view` (the `#`: filters and picks)
  *  — and whether the change is somewhere to come back from (another
- *  resource, a pick set, another section: pushed) or not (a filter:
- *  replaced). The same rule as a page's (`pageViewChange`). */
+ *  resource, a pick set, another section, another page of a long result:
+ *  pushed) or not (a filter: replaced). A change of anything but a `page`
+ *  param starts again at the first page. */
 export function pageViewChange(
   page: Page,
   current: Record<string, SqlCell>,
@@ -101,15 +102,20 @@ export function pageViewChange(
   const param = (name: string) => page.params.find((p) => p.name === name);
   const role = (name: string) => param(name)?.role ?? "resource";
   const switches = switchParams(page);
+  const isPager = (name: string) => param(name)?.type === "page";
+  // A change of anything but the page starts at the first page.
+  const repaged = Object.keys(patch).some((name) => !isPager(name));
   const resource: Record<string, SqlCell> = {};
   const view: Record<string, SqlCell> = {};
   for (const [name, value] of Object.entries({ ...current, ...patch })) {
     const p = param(name);
     if (p && isDefaultValue(p, value ?? null)) continue;
+    if (repaged && isPager(name) && !(name in patch)) continue;
     (ridesView(role(name)) ? view : resource)[name] = value ?? null;
   }
   const push = Object.entries(patch).some(
-    ([name, value]) => role(name) === "resource" || (value !== null && role(name) === "selection") || switches.has(name),
+    ([name, value]) =>
+      role(name) === "resource" || (value !== null && role(name) === "selection") || switches.has(name) || isPager(name),
   );
   return { resource, view, push };
 }

@@ -21,6 +21,7 @@ import { TrendChart } from "../components/charts/TrendChart.js";
 import { SpansViz } from "./SpansViz.js";
 import { HierarchyViz, type LeafAct } from "./HierarchyViz.js";
 import { WalkthroughViz } from "./WalkthroughViz.js";
+import { PagerViz } from "./PagerViz.js";
 import { GraphViz } from "./GraphViz.js";
 import { MatrixViz } from "./MatrixViz.js";
 import type { ChartMarks } from "../components/charts/chartMarks.js";
@@ -87,6 +88,8 @@ import {
   type StepStatus,
   type TreeNode,
   sourceValue,
+  snippetParts,
+  pagerState,
 } from "./vizModel.js";
 import { addToContext } from "../contextBasket.js";
 import { useContextMenu, type MenuItems } from "../components/useRowContextMenu.js";
@@ -686,6 +689,18 @@ function RowsBody({
       <SourceChip source={source} />
     ) : c.format === "markdown" && typeof raw === "string" && raw !== "" ? (
       <Markdown value={raw} inline testId="viz-markdown" />
+    ) : c.format === "snippet" && typeof raw === "string" ? (
+      <span data-testid="viz-snippet">
+        {snippetParts(raw).map((part, i) =>
+          part.hit ? (
+            <mark key={i} className="ox-mark">
+              {part.text}
+            </mark>
+          ) : (
+            part.text
+          ),
+        )}
+      </span>
     ) : marksList ? (
       <MarksCell marks={marksList} />
     ) : itemsList ? (
@@ -1442,6 +1457,10 @@ function Viz({
       return <MatrixViz run={{ ...run, result }} leaf={leafAct(run, onSetParam, onOpenPage, nav)} />;
     case "graph":
       return <GraphViz run={{ ...run, result }} onSetParam={onSetParam} />;
+    case "pager": {
+      const state = pagerState({ ...run, result });
+      return state ? <PagerViz state={state} onSetParam={onSetParam} /> : null;
+    }
     case "walkthrough":
       return <WalkthroughViz run={{ ...run, result }} streamId={streamId} onSetParam={onSetParam} onOpenPage={onOpenPage} isPage={isPage} />;
     case "code":

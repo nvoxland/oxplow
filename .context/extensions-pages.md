@@ -201,9 +201,9 @@ A param (`PageParam`) takes `name`, `label`, `default`, `options`,
   default with no `options`), `choice` (one of `options`, or any text when
   `options_from` names a page that lists them; the default with either),
   `bool` (`true`/`false`/`1`/`0`, bound 1 or 0), `search` and `branch`
-  (text, trimmed, NULL when empty; `branch` NULL means every branch), and
-  `date_range`. A loaded page always says its type, so the desktop never
-  infers it.
+  (text, trimmed, NULL when empty; `branch` NULL means every branch),
+  `date_range` and `page`. A loaded page always says its type, so the
+  desktop never infers it.
 - **A `date_range`'s value** is one text: a preset (`1d 2d 3d 7d 30d 90d
   all`; `presets:` picks the quick picks, default `1d 7d 30d all`) or
   `<from>..<to>` of dates or RFC 3339 times, an end empty for open. Tab
@@ -211,9 +211,20 @@ A param (`PageParam`) takes `name`, `label`, `default`, `options`,
   `:<name>_from` / `:<name>_to` (RFC 3339, NULL for an open end; a date's
   `to` is the next day, so the day counts) just before a query runs, never
   as params.
+- **A `page`** is a page number of a long result, 1 first (a number
+  below 1 is 1; text that isn't a number is refused). `size:` is its rows
+  a page (`DEFAULT_PAGE_SIZE`, 20). The runner binds `:<name>_limit` (the
+  size) and `:<name>_offset` (the rows before the page), so a loader reads
+  `LIMIT :page_limit OFFSET :page_offset`; either counts as reading it. It
+  is always `role: view` (`typed` fills it in, and its default 1): a
+  `pager` viz sets it, never the rail. In the window a change of it is an
+  entry of its own (Back returns to the page before), and a change of any
+  other param drops it, so a new filter or resource starts at page 1
+  (`pageViewChange`).
 - **Load checks** (`param_problem`): `options` or `options_from` off a
   choice; both on one; a choice with neither; a choice with fixed options
-  and no `default`; `presets` off a date_range; an unknown preset; a
+  and no `default`; `presets` off a date_range; `size` off a page, or 0; a
+  page with a role other than `view`; an unknown preset; a
   default its type does not take; `role: selection` written; a param named
   like a view key (`RESERVED_VIEW_KEYS`: `section`). A run that supplies
   an unknown param, or a value its param does not take, is refused
@@ -599,7 +610,14 @@ rows and 40 columns with the largest totals (`viz_text.rs` `matrix` does the
 same, and both say what they left out); `viz/colorScale.ts` is the colour
 scale it shares with the hierarchy; `viz/MatrixViz.tsx` draws it, a cell
 picking its row like a leaf does; cells are as wide as the widest value
-text, labels stay in view while the cells scroll sideways), `walkthrough` (`title`; optional `body` and `step`, a param the
+text, labels stay in view while the cells scroll sideways), `pager`
+(`param`, a `type: page` param of the page, and `total`, the column of the
+first row holding how many rows there are in all: `VizPager`;
+`viz/PagerViz.tsx` draws Back, the page numbers — every one up to 9, else
+the first, the last and two either side, `…` between — and Next, nothing for
+one page; each sets the param; an agent reads `Page 2 of 9 (172 rows)`.
+The node's loader is usually a `count(*)` beside the loader the page slices:
+`session-transcript` is the example), `walkthrough` (`title`; optional `body` and `step`, a param the
 check counts as read: `VizWalkthrough`; `viz/WalkthroughViz.tsx` draws the
 step list, the step's text and its code through `CodeViz` at the loader's
 `anchor_*` columns — the working tree of the reader's stream — with a note
@@ -775,6 +793,9 @@ whose loader does not return one (`viz_column_problems`). An agent reads
   value), `items` (a JSON array of
   strings or `{text, hint?, uri?}`, drawn inline separated by " · ", the
   hint on hover, the uri a link; an agent reads `text (hint) · text`),
+  `snippet` (a search hit's `snippet`: its text with each match between «
+  and » drawn marked, `snippetParts`, a markdown heading's `#`s dropped; an
+  agent reads it without the « »),
   `lanes` (a table only: the row's part of the lanes of the graph the rows
   form, like `git log --graph`; see below), `source` (who caused the row, a JSON object `{kind, label, uri?}` with
   `kind` one of `agent`, `you`, `extension`, `page`: the `SourceChip`
