@@ -179,12 +179,7 @@ impl PreparedExtensionDatabase {
             .extensions()
             .iter()
             .filter(|extension| extension.enabled && !extension.datasets.is_empty())
-            .map(|extension| ExtensionDatasets {
-                extension: extension.name.clone(),
-                namespace: extension.namespace.clone(),
-                sources: extension.datasets.clone(),
-                config: None,
-            })
+            .map(|extension| extension.compiled_datasets(None))
             .collect();
         let contributions = snapshot
             .extensions()

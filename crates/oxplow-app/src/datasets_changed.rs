@@ -773,6 +773,8 @@ mod tests {
                     ),
                 ],
                 config: None,
+                file_entities: Default::default(),
+                shares: Default::default(),
             }])
             .await
             .unwrap();
@@ -926,6 +928,8 @@ mod tests {
                         namespace: "acme".into(),
                         sources,
                         config: None,
+                        file_entities: Default::default(),
+                        shares: Default::default(),
                     }])
                     .await
                     .unwrap();
@@ -1009,6 +1013,8 @@ mod tests {
                         namespace: "acme".into(),
                         sources: vec![source],
                         config: None,
+                        file_entities: Default::default(),
+                        shares: Default::default(),
                     }])
                     .await
                     .unwrap();

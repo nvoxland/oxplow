@@ -1949,6 +1949,21 @@ pub struct ExtensionDatasets {
     /// personal`) that its datasets' `config('/pointer')` reads are compiled
     /// against; `None` when it declares none.
     pub config: Option<serde_json::Value>,
+    /// The views of its entities a collector that reads repo files writes:
+    /// they, and every dataset over them, are file-derived.
+    pub file_entities: BTreeSet<String>,
+    /// The views it exports: another extension may read one that is
+    /// file-derived.
+    pub shares: BTreeSet<String>,
+}
+
+/// Why another extension can't read `view`: its rows came from repo files
+/// read under `owner`'s grant, and `owner` doesn't export it.
+pub fn file_derived_refusal(view: &str, owner: &str) -> String {
+    format!(
+        "`{view}` holds rows from repo files read under extension `{owner}`'s `files.read`; \
+         another extension can't read it unless `{owner}` exports it"
+    )
 }
 
 /// Source-located candidate diagnostics, grouped by owning extension.
@@ -2131,6 +2146,8 @@ fn pass(
             namespace: e.namespace.clone(),
             sources,
             config: e.config.clone(),
+            file_entities: e.file_entities.clone(),
+            shares: e.shares.clone(),
         });
     }
     let extensions = &ready;
@@ -2291,6 +2308,18 @@ fn pass(
         .collect();
     let mut done: BTreeSet<String> = BTreeSet::new();
     let mut published: Vec<(String, &DatasetSource)> = Vec::new();
+    // The file-derived views, each with its owner: the file entities, then
+    // each dataset that reads one (what it unions from a contributor
+    // aside: adding to another's open dataset is publishing).
+    let mut file_derived: HashMap<String, String> = extensions
+        .iter()
+        .flat_map(|e| {
+            e.file_entities
+                .iter()
+                .map(|v| (v.clone(), e.extension.clone()))
+        })
+        .collect();
+    let shared: BTreeSet<&String> = extensions.iter().flat_map(|e| &e.shares).collect();
     let mut pending = resolved;
     while !pending.is_empty() {
         let mut progressed = false;
@@ -2310,6 +2339,17 @@ fn pass(
             } else if m.refs.iter().all(|r| {
                 !in_pass.contains(r) || done.contains(r) || (joined(r) && failed.contains(r))
             }) {
+                // Its inputs are settled: whether one is another's file rows.
+                let problem = m.refs.iter().filter(|r| !joined(r)).find_map(|r| {
+                    let owner = file_derived.get(r)?;
+                    (owner != &ext && !shared.contains(r)).then(|| file_derived_refusal(r, owner))
+                });
+                if let Some(problem) = problem {
+                    push(&mut errors, &ext, format!("{}: {problem}", m.source.file));
+                    failed.insert(m.view.clone());
+                    progressed = true;
+                    continue;
+                }
                 if let Some(joins) = joins {
                     union_contributors(&mut m, joins, &done, &fields_of);
                 }
@@ -2326,6 +2366,12 @@ fn pass(
                             });
                         }
                         done.insert(m.view.clone());
+                        if m.refs
+                            .iter()
+                            .any(|r| !joined(r) && file_derived.contains_key(r))
+                        {
+                            file_derived.insert(m.view.clone(), ext.clone());
+                        }
                         published.push((ext.clone(), m.source));
                     }
                     Err(err) => {
@@ -3099,6 +3145,64 @@ mod tests {
         assert_eq!(t.len(), 1, "{t:?}");
     }
 
+    /// Rows from repo files stay their extension's: another extension's
+    /// dataset can't ref an entity a file-reading collector wrote, or a
+    /// dataset over one, unless the owner shares it. What the owner shares
+    /// covers what it reads: the entity under it stays unshared.
+    #[test]
+    fn a_file_derived_dataset_is_refused_to_another_extension_unless_shared() {
+        use crate::collector_store::StoredType;
+        let conn = fresh();
+        let stubs = [EntityStub {
+            owner: "y".into(),
+            namespace: "y".into(),
+            name: "hits".into(),
+            view: "v_y_hits".into(),
+            columns: vec![("name".into(), StoredType::Text)],
+        }];
+        let text = &["name TEXT"];
+        let mut y = ext(
+            "y",
+            vec![
+                source(
+                    "names",
+                    "SELECT CAST(name AS TEXT) AS name FROM ref('hits')",
+                    text,
+                ),
+                source("plain", "SELECT CAST('a' AS TEXT) AS name", text),
+                source("pub", "SELECT name FROM ref('names')", text),
+            ],
+        );
+        y.file_entities = ["v_y_hits".to_string()].into();
+        y.shares = ["v_y_pub".to_string()].into();
+        let x = ext(
+            "x",
+            vec![
+                source("borrow", "SELECT name FROM ref('y/names')", text),
+                source("entity", "SELECT name FROM ref('y/hits')", text),
+                source("ok", "SELECT name FROM ref('y/plain')", text),
+                source("via", "SELECT name FROM ref('y/pub')", text),
+                source("onward", "SELECT name FROM ref('borrow')", text),
+            ],
+        );
+        let tx = conn.unchecked_transaction().unwrap();
+        let errors = check_extensions(&tx, &[y, x], &stubs).unwrap().errors;
+        tx.rollback().unwrap();
+        assert!(errors["y"].is_empty(), "its own: {:?}", errors["y"]);
+        let x_errs = errors["x"].join("\n");
+        assert!(
+            x_errs.contains("borrow.sql: `v_y_names` holds rows from repo files")
+                && x_errs.contains("`y`'s `files.read`"),
+            "{x_errs}"
+        );
+        assert!(x_errs.contains("entity.sql: `v_y_hits`"), "{x_errs}");
+        assert!(
+            !x_errs.contains("ok.sql") && !x_errs.contains("via.sql"),
+            "{x_errs}"
+        );
+        assert_eq!(errors["x"].len(), 3, "{x_errs}");
+    }
+
     /// One dataset's failure is its own: the others publish, and the first
     /// error names the dataset that failed, not one reading it.
     #[test]
@@ -3797,6 +3901,8 @@ datasets:
                 })
                 .collect(),
             config: None,
+            file_entities: Default::default(),
+            shares: Default::default(),
         }
     }
 

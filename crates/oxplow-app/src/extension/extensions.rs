@@ -545,6 +545,51 @@ pub fn listed(root: &str, diagnostics: &[Diagnostic]) -> serde_json::Value {
 }
 
 impl Extension {
+    /// The views of its entities a collector that reads repo files writes
+    /// ([`collector_reads_files`]): file-derived.
+    pub fn file_entity_views(&self) -> BTreeSet<String> {
+        self.collectors
+            .iter()
+            .filter(|c| collector_reads_files(c))
+            .flat_map(|c| &c.entities)
+            .map(|e| oxplow_config::collectors::entity_view_name(&self.namespace, &e.name))
+            .collect()
+    }
+
+    /// The dataset views it exports (an `exports:` entry not `private`):
+    /// another extension may read one that is file-derived.
+    pub fn shared_views(&self) -> BTreeSet<String> {
+        self.public_contracts
+            .exports
+            .iter()
+            .filter(|e| {
+                e.visibility != public_contracts::Visibility::Private
+                    && e.contribution.kind == oxplow_domain::contribution::ContributionKind::Dataset
+            })
+            .map(|e| {
+                oxplow_config::collectors::entity_view_name(
+                    &e.contribution.namespace,
+                    &e.contribution.local,
+                )
+            })
+            .collect()
+    }
+
+    /// Its datasets as the compiler takes them, with `config`.
+    pub fn compiled_datasets(
+        &self,
+        config: Option<serde_json::Value>,
+    ) -> oxplow_db::datasets::ExtensionDatasets {
+        oxplow_db::datasets::ExtensionDatasets {
+            extension: self.name.clone(),
+            namespace: self.namespace.clone(),
+            sources: self.datasets.clone(),
+            config,
+            file_entities: self.file_entity_views(),
+            shares: self.shared_views(),
+        }
+    }
+
     /// The folder a person edits, that its diagnostics are shown under:
     /// the source when it was read from a deployed copy, else where it was
     /// read from.
@@ -3026,6 +3071,14 @@ fn load_one(files: &dyn ExtensionFiles, name: &str, rel: &str, origin: &str) -> 
 /// What a contribution's declared `needs` ask beyond the baseline: a
 /// model (`ai.compute`, `ai.discover`), its own SQL (`sql.read`), the
 /// project's files (`tree.read`).
+/// Whether collector `c` reads repo files: what it needs (`tree.read`,
+/// `files.read`, and a fact collector's implied `tree.read`), or a report it
+/// parses with its own script. What it writes is file-derived.
+pub fn collector_reads_files(c: &oxplow_config::collectors::CollectorSpec) -> bool {
+    needs_permissions(&c.service_needs()).files.is_some()
+        || (c.records.is_some() && c.bundled_parser().is_none())
+}
+
 fn needs_permissions(needs: &[String]) -> Permissions {
     let mut p = Permissions::default();
     for need in needs {
@@ -3070,7 +3123,7 @@ fn needed_permissions(
         // A report collector that parses with its own script reads a project
         // file and can keep its text: it reads files. A parser oxplow ships
         // only turns the file into report rows.
-        if c.records.is_some() && c.bundled_parser().is_none() {
+        if collector_reads_files(c) {
             needed.files = needed
                 .files
                 .max(Some(oxplow_domain::permissions::FilesAccess::Read));
@@ -4763,12 +4816,7 @@ async fn dataset_overlay(
         .extensions
         .iter()
         .filter(|ext| ext.enabled && !ext.datasets.is_empty())
-        .map(|ext| oxplow_db::datasets::ExtensionDatasets {
-            extension: ext.name.clone(),
-            namespace: ext.namespace.clone(),
-            sources: ext.datasets.clone(),
-            config: ext.default_configuration(),
-        })
+        .map(|ext| ext.compiled_datasets(ext.default_configuration()))
         .collect();
     let stubs = candidate
         .extensions
