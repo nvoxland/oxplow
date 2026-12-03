@@ -1131,11 +1131,26 @@ fn track_session_tx(
         ev.append(conn, &env)?;
     }
     if let Some(id) = row.session.filter(|_| row.resume_session_id != session) {
+        let Some(slot) = oxplow_db::agent_session_store::get_tx(conn, id)? else {
+            return Ok(());
+        };
+        // One conversation runs in one open slot: a hook naming one that
+        // another open slot holds is still recorded, but this slot keeps
+        // its own binding.
+        if oxplow_db::agent_session_store::bound_elsewhere_tx(
+            conn,
+            session,
+            slot.host.as_deref(),
+            id,
+        )?
+        .is_some()
+        {
+            return Ok(());
+        }
         // How the slot came to this conversation: its first (or the first
         // since it had none), the copy a fork launch made, or one the
         // harness moved it to.
-        let fork_next =
-            oxplow_db::agent_session_store::get_tx(conn, id)?.is_some_and(|s| s.fork_next);
+        let fork_next = slot.fork_next;
         let origin = if row.resume_session_id.is_empty() {
             BindingOrigin::Started
         } else if fork_next {
@@ -2023,14 +2038,7 @@ mod tests {
                     &NewAgentSession::terminal(tid, "claude"),
                     now,
                 )?;
-                oxplow_db::agent_session_store::bind_tx(
-                    tx,
-                    s.id,
-                    "c1",
-                    BindingOrigin::Chosen,
-                    now,
-                )?;
-                oxplow_db::agent_session_store::set_fork_next_tx(tx, s.id, true, now)?;
+                oxplow_db::agent_session_store::bind_fork_tx(tx, s.id, "c1", now)?;
                 Ok(s.id)
             })
             .await
@@ -2343,7 +2351,7 @@ mod tests {
         .unwrap();
         // No header: "ha" is A's, though B is newer.
         svc.ingest(prompt(Some("ha"))).await.unwrap();
-        // The header wins over the harness id (and B now resumes "ha").
+        // The header wins over the harness id (B stays off "ha": A holds it).
         svc.ingest(HookEnvelope {
             agent_session_id: Some(b),
             ..prompt(Some("ha"))

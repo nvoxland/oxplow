@@ -291,12 +291,43 @@ pub fn bind_tx(
     origin: BindingOrigin,
     now: Timestamp,
 ) -> Result<(), DomainError> {
-    let at = ts_to_string(now);
     let session = get_tx(conn, id)?.ok_or(DomainError::NotFound)?;
     if session.resume_session_id == native_id {
         return Ok(());
     }
     check_binding_tx(conn, &session, native_id)?;
+    write_binding_tx(conn, id, native_id, origin, false, now)
+}
+
+/// Bind a new slot to the conversation it will fork (`chosen`, with
+/// `fork_next` set), its first launch continuing a copy. The source slot
+/// stays on that conversation: a fork doesn't take it, so another open
+/// slot on it is no reason to refuse, though a closed slot is. The launch
+/// binds the copy with [`bind_tx`].
+pub fn bind_fork_tx(
+    conn: &Connection,
+    id: AgentSessionId,
+    native_id: &str,
+    now: Timestamp,
+) -> Result<(), DomainError> {
+    let session = get_tx(conn, id)?.ok_or(DomainError::NotFound)?;
+    if !session.is_open() {
+        return Err(DomainError::Invalid(
+            "This Oxplow session is closed.".into(),
+        ));
+    }
+    write_binding_tx(conn, id, native_id, BindingOrigin::Chosen, true, now)
+}
+
+fn write_binding_tx(
+    conn: &Connection,
+    id: AgentSessionId,
+    native_id: &str,
+    origin: BindingOrigin,
+    fork_next: bool,
+    now: Timestamp,
+) -> Result<(), DomainError> {
+    let at = ts_to_string(now);
     conn.execute(
         "UPDATE agent_session_binding SET unbound_at = ?2
           WHERE agent_session_id = ?1 AND unbound_at IS NULL",
@@ -310,10 +341,10 @@ pub fn bind_tx(
     )
     .map_err(map_sql_err)?;
     conn.execute(
-        "UPDATE agent_session SET resume_session_id = ?2, native_title = '', fork_next = 0,
+        "UPDATE agent_session SET resume_session_id = ?2, native_title = '', fork_next = ?4,
                 updated_at = ?3
           WHERE id = ?1",
-        params![id.value(), native_id, at],
+        params![id.value(), native_id, at, i64::from(fork_next)],
     )
     .map_err(map_sql_err)?;
     Ok(())
@@ -775,6 +806,42 @@ mod tests {
         close_tx(&conn, a.id, SessionCloseReason::Closed, at(2)).unwrap();
         assert_eq!(bound_elsewhere_tx(&conn, "c1", None, b.id).unwrap(), None);
         bind_tx(&conn, b.id, "c1", BindingOrigin::Switched, at(3)).unwrap();
+    }
+
+    /// A pending fork shares the conversation it forks with the open slot
+    /// on it (the fork doesn't take it), `chosen` with `fork_next` set; a
+    /// closed slot can't take one.
+    #[test]
+    fn a_pending_fork_binds_beside_the_open_slot_on_its_conversation() {
+        let conn = fixture();
+        let new = |t| {
+            insert_tx(
+                &conn,
+                &NewAgentSession::terminal(ThreadId::new(t), "claude"),
+                at(0),
+            )
+            .unwrap()
+        };
+        let (source, fork, closed) = (new(1), new(1), new(1));
+        bind_tx(&conn, source.id, "c1", BindingOrigin::Started, at(1)).unwrap();
+        bind_fork_tx(&conn, fork.id, "c1", at(2)).unwrap();
+        let (s, f) = (
+            get_tx(&conn, source.id).unwrap().unwrap(),
+            get_tx(&conn, fork.id).unwrap().unwrap(),
+        );
+        assert_eq!((s.resume_session_id.as_str(), s.fork_next), ("c1", false));
+        assert_eq!((f.resume_session_id.as_str(), f.fork_next), ("c1", true));
+        let origin: String = conn
+            .query_row(
+                "SELECT origin FROM agent_session_binding
+                  WHERE agent_session_id = ?1 AND unbound_at IS NULL",
+                [fork.id.value()],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(origin, "chosen");
+        close_tx(&conn, closed.id, SessionCloseReason::Closed, at(3)).unwrap();
+        assert!(bind_fork_tx(&conn, closed.id, "c1", at(4)).is_err());
     }
 
     #[test]

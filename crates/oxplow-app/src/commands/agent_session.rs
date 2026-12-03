@@ -18,7 +18,7 @@ use std::sync::Arc;
 
 use oxplow_config::OxplowConfig;
 use oxplow_db::agent_session_store::{
-    bind_tx, get_tx, insert_tx, reopen_tx, set_fork_next_tx, set_title_tx, unbind_tx,
+    bind_fork_tx, bind_tx, get_tx, insert_tx, reopen_tx, set_title_tx, unbind_tx,
 };
 use oxplow_domain::agent::registry::HarnessRegistry;
 use oxplow_domain::agent_session::BindingOrigin;
@@ -516,8 +516,7 @@ pub fn fork_conversation_op(capabilities: Arc<crate::capabilities::CapabilityReg
                 },
                 now,
             )?;
-            bind_tx(ctx.conn, new.id, &conversation, BindingOrigin::Chosen, now)?;
-            set_fork_next_tx(ctx.conn, new.id, true, now)?;
+            bind_fork_tx(ctx.conn, new.id, &conversation, now)?;
             let new = get_tx(ctx.conn, new.id)?
                 .ok_or_else(|| invalid("/session", "the session vanished"))?;
             let mut out = HandlerOutput {
