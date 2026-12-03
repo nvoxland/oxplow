@@ -4023,9 +4023,9 @@ fn row_style_problem(cfg: &VizConfig) -> Option<String> {
             "`emphasis` is only for `list`, `table` and `tree`, not `{viz}`"
         ));
     }
-    if cfg.reveal.is_some() && !rows {
+    if cfg.reveal.is_some() && !rows && cfg.viz != Viz::Tree {
         return Some(format!(
-            "`reveal` is only for `list` and `table`, not `{viz}`"
+            "`reveal` is only for `list`, `table` and `tree`, not `{viz}`"
         ));
     }
     if cfg.single_line && cfg.viz != Viz::Table {

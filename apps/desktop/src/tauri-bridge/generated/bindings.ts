@@ -5880,8 +5880,11 @@ export type VizConfig = {
 	 */
 	emphasis: string | null,
 	/**
-	 *  For `list` / `table`: a column whose truthy value marks the row, as
-	 *  `emphasis` does, and brings it into view when it is drawn.
+	 *  For `list` / `table` / `tree`: a column whose truthy value marks the
+	 *  row, as `emphasis` does, and brings it into view when it is drawn. In
+	 *  a `tree` it is truthy on the row to show and on each branch above it:
+	 *  those branches open (a lazy one once, of itself) and the deepest
+	 *  revealed row is the one marked.
 	 */
 	reveal: string | null,
 	/**

@@ -176,9 +176,10 @@ fn a_lanes_column_names_its_parents_on_a_table_in_order() {
 }
 
 /// `reveal: <column>` marks the row whose column is truthy and brings it
-/// into view; it is for a `list` or `table`.
+/// into view; it is for a `list`, `table` or `tree` (where the revealed
+/// branches open too).
 #[test]
-fn reveal_names_a_column_on_a_list_or_table() {
+fn reveal_names_a_column_on_a_list_table_or_tree() {
     let head = "title: T\nloaders:\n  q: { rows: [{ id: a, shown: 1 }] }\n";
     let ok = page(&format!(
         "{head}view: {{ viz: table, from: q, reveal: shown }}\n"
@@ -188,9 +189,15 @@ fn reveal_names_a_column_on_a_list_or_table() {
         panic!("a viz");
     };
     assert_eq!(config.reveal.as_deref(), Some("shown"));
-    let why = refused(&format!("{head}view: {{ viz: tree, from: q, reveal: shown, tree: {{ id: id, parent: id, label: id }} }}\n"));
+    page(&format!(
+        "{head}view: {{ viz: tree, from: q, reveal: shown, tree: {{ id: id, parent: id, label: id }} }}\n"
+    ))
+    .expect("a tree reveals");
+    let why = refused(&format!(
+        "{head}view: {{ viz: board, from: q, reveal: shown }}\n"
+    ));
     assert!(
-        why.contains("`reveal` is only for `list` and `table`, not `tree`"),
+        why.contains("`reveal` is only for `list`, `table` and `tree`, not `board`"),
         "{why}"
     );
 }

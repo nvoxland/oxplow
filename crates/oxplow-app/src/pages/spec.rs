@@ -2651,8 +2651,11 @@ pub struct VizConfig {
     /// For `list` / `table` / `tree`: a column whose truthy value
     /// highlights the row.
     pub emphasis: Option<String>,
-    /// For `list` / `table`: a column whose truthy value marks the row, as
-    /// `emphasis` does, and brings it into view when it is drawn.
+    /// For `list` / `table` / `tree`: a column whose truthy value marks the
+    /// row, as `emphasis` does, and brings it into view when it is drawn. In
+    /// a `tree` it is truthy on the row to show and on each branch above it:
+    /// those branches open (a lazy one once, of itself) and the deepest
+    /// revealed row is the one marked.
     pub reveal: Option<String>,
     /// For `table`: each row on one line, a cell too long for its column
     /// cut with "…" (its whole text a hover away), so rows line up as a

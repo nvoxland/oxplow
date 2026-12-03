@@ -127,3 +127,30 @@ test("an extension's Git commands join its Git ▸, its Open In ones Open In ▸
   ]);
   expect(got.map((i) => (i.separator ? "—" : i.label))).toEqual(["Copy path", "Open In", "Git", "—", "Acme"]);
 });
+
+// Open in Files: a working-copy file or folder's menu opens the Files page
+// at it (its folders opened, it marked), after Open In ▸. None for a file
+// at a revision or on another filesystem, and none on the Files tree's
+// own rows (`inFiles`).
+test("a working-copy file's menu has Open in Files after Open In, opening the Files page at it", async () => {
+  const opened: string[] = [];
+  setOpenInHost({ worktree: "/w", openInApp: () => {}, openTerminalAt: () => {}, openRef: (r) => opened.push(r) });
+  try {
+    const own: MenuItem = { id: "open-in", label: "Open In", enabled: true, submenu: [] };
+    const copy: MenuItem = { id: "copy-link", label: "Copy link", enabled: true };
+    const got = await withLinkOffers([own, copy], "oxplow:oxplow/file?path=src/sub/a.ts", async () => []);
+    expect(got.map((i) => i.id)).toEqual(["open-in", "open-in-files", "copy-link"]);
+    expect(got[1]!.label).toBe("Open in Files");
+    got[1]!.run!();
+    expect(opened).toEqual(["oxplow:oxplow/page?page=files&reveal=src/sub/a.ts"]);
+    const dir = await withLinkOffers([own], "oxplow:oxplow/dir?path=src/sub", async () => []);
+    expect(dir.map((i) => i.id)).toEqual(["open-in", "open-in-files"]);
+    for (const ref of ["oxplow:oxplow/file?path=a.ts&rev=git%3AHEAD", "oxplow:oxplow/file?path=a.ts&filesystem=scratch", "https://x.io", "oxplow:oxplow/task?id=tsk1"]) {
+      expect((await withLinkOffers([own], ref, async () => [])).map((i) => i.id)).toEqual(["open-in"]);
+    }
+    const inFiles = await withLinkOffers([own], "oxplow:oxplow/file?path=a.ts", async () => [], { inFiles: true });
+    expect(inFiles.map((i) => i.id)).toEqual(["open-in"]);
+  } finally {
+    setOpenInHost(null);
+  }
+});

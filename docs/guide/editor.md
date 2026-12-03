@@ -46,6 +46,10 @@ everything you can do with it:
   with `ui.about: oxplow/file` shows here (narrowed by
   `accepts.path` globs, such as `**/*.ipynb`).
 
+Anywhere else, a file or folder's right-click menu (a link, a row, the
+editor, the page's ☰) has **Open in Files**: the Files page opens with
+the folders above it open and its row highlighted, scrolled into view.
+
 Git decorations show file state with colored badges: **A**
 added, **M** modified, **D** deleted, **R** renamed, **C**
 conflicted.

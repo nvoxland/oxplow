@@ -837,8 +837,14 @@ group not named shows every row, and a list that caps its groups isn't cut
 at the panel's row cap. A page and an agent's read show every row
 (`capGroups`, `VizView.rows.test.tsx`); `emphasis` (`list` / `table` /
 `tree`) highlights rows with a truthy value; `reveal: <column>` (`list` /
-`table`) marks the row whose column is truthy as `emphasis` does and
-scrolls it into view (nearest) when first drawn (`rowRevealed`);
+`table` / `tree`) marks the row whose column is truthy as `emphasis` does and
+scrolls it into view (nearest) when first drawn (`rowRevealed`). In a
+`tree` the column is truthy on the row to show and on each branch above
+it: those branches open (a lazy one is added to the open set once, so a
+person can close it again), and only the deepest revealed row is marked
+(`ox-selected`, `data-reveal`) and scrolled to the middle
+(`revealedTreeNodes`; the Directory page's `reveal` param, which Open in
+Files sets);
 `single_line: true` (`table` only) keeps each row on one line: every cell
 is cut to its column with "…", its whole text on hover, and a cell's
 `badges` stay whole at its right end (`ox-cell-text` in

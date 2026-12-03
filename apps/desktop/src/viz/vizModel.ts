@@ -881,6 +881,16 @@ export function lazyTreeProblem(viz: VizConfig, result: SqlQueryResult): string 
   return `the tree's \`branch\` column \`${branch}\` isn't in the result`;
 }
 
+/** A tree's revealed nodes (`reveal`), in nesting order with their index
+ *  paths: the folders above the row to show, then that row (the last).
+ *  A made folder is no row, so never revealed. */
+export function revealedTreeNodes(nodes: readonly TreeNode[], revealed: (row: SqlCell[]) => boolean, prefix = ""): { node: TreeNode; path: string }[] {
+  return nodes.flatMap((n, i) => {
+    const path = prefix === "" ? String(i) : `${prefix}.${i}`;
+    return [...(!n.made && revealed(n.row) ? [{ node: n, path }] : []), ...revealedTreeNodes(n.children, revealed, path)];
+  });
+}
+
 /** The rows a tree draws, in its order: a spliced branch's rows under it. */
 export function drawnTreeRows(nodes: readonly TreeNode[]): SqlCell[][] {
   // A made folder is no row of the result.

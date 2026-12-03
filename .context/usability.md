@@ -687,6 +687,17 @@ surface calls it and adds nothing of its own.
   other commands keep their own groups): [extensions-slots.md](./extensions-slots.md)
   "Links: `url` and `path`".
 
+## Open in Files for files and folders
+
+A working-copy file or folder of the window's stream (not the root, not
+at a revision or on another filesystem) has **Open in Files** after its
+Open In ▸, in the same menus (`filesItemFor`, `openIn.ts`: added by
+`withLinkOffers`, the page ☰ and the editor). It opens the Files page with
+`reveal` set to the path: the folders above it open, its row is marked and
+scrolled into view. The Files tree's own rows (the Directory page,
+`FILES_TREE_PAGE`) leave it out: they are where it leads. The file
+actions themselves (New File, Rename, Delete) stay the Files page's.
+
 ## Git ▸ for files and folders
 
 Beside Open In ▸, the same menus of a working-copy file or folder

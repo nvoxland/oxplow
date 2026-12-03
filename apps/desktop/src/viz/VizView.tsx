@@ -76,6 +76,7 @@ import {
   timelineEntries,
   treeNodes,
   lazyTreeNodes,
+  revealedTreeNodes,
   markList,
   lazyTreeProblem,
   drawnTreeRows,
@@ -95,7 +96,7 @@ import { addToContext } from "../contextBasket.js";
 import { useContextMenu, type MenuItems } from "../components/useRowContextMenu.js";
 import type { MenuItem } from "../menu.js";
 import { refCommandMenuItems, useRefOffers } from "../components/refCommands.js";
-import { openInForRef, withLinkOffers } from "../openIn.js";
+import { FILES_TREE_PAGE, openInForRef, withLinkOffers } from "../openIn.js";
 import { safeColor } from "../components/decorators.js";
 import { useDecorations } from "../components/useDecorations.js";
 import { RefBadge } from "../components/RefBadge.js";
@@ -822,7 +823,9 @@ function RowsBody({
     const ref = rowRef(viz, result.columns, row);
     if (named) {
       const own = ref && typeOf(ref) !== typeOf(named) ? refOffersFor(ref) : Promise.resolve([]);
-      return Promise.all([withLinkOffers(base, named, refOffersFor), own]).then(([items, entries]) => [...items, ...refCommandMenuItems(entries)]);
+      // The Files tree's own rows don't offer to open the Files tree.
+      const inFiles = viz.id.startsWith(`${FILES_TREE_PAGE}#`);
+      return Promise.all([withLinkOffers(base, named, refOffersFor, { inFiles }), own]).then(([items, entries]) => [...items, ...refCommandMenuItems(entries)]);
     }
     if (!ref) return base;
     return refOffersFor(ref).then((entries) => [...base, ...refCommandMenuItems(entries)]);
@@ -1413,6 +1416,7 @@ function Viz({
           cell={cell}
           rowMenu={rowMenu}
           rowLook={rowsView.rowLook}
+          revealed={viz.reveal ? (row: SqlCell[]) => rowRevealed(viz, result.columns, row) : undefined}
         />
       );
     case "spans":
@@ -1912,6 +1916,8 @@ interface TreeVizProps {
   cell: CellRenderer;
   rowMenu: RowMenu;
   rowLook: RowLook;
+  /** The rows `reveal` names: the row to show and the folders above it. */
+  revealed?: ((row: SqlCell[]) => boolean) | undefined;
 }
 
 /** `tree`: nested rows, each branch collapsible. A branch the result
@@ -1930,6 +1936,25 @@ function TreeViz({
 }: TreeVizProps & { nodes: TreeNode[]; lazyOpen: CollapsedSet | null; problem: string | null; cap?: number | null; onMore?: (() => void) | undefined }) {
   const closed = useCollapsedSet("viz-tree.closed");
   const isOpen = (n: TreeNode, path: string) => treeNodeOpen(n, path, closed, lazyOpen);
+  // `reveal`: each revealed lazy folder opens once, of itself (a folder the
+  // person then closes stays closed), so the tree reaches the row to show
+  // a level at a time; the deepest revealed row is marked and brought into
+  // view when first drawn.
+  const revealedNodes = rest.revealed ? revealedTreeNodes(nodes, rest.revealed) : [];
+  const target = revealedNodes.at(-1) ?? null;
+  const opened = useRef<Set<string>>(new Set());
+  const toOpen = lazyOpen ? revealedNodes.filter((r) => r.node.lazy && r.node.id !== null && !opened.current.has(r.node.id)).map((r) => r.node.id!) : [];
+  useEffect(() => {
+    if (!lazyOpen || toOpen.length === 0) return;
+    for (const id of toOpen) opened.current.add(id);
+    lazyOpen.set([...new Set([...lazyOpen.ids, ...toOpen])]);
+  }, [toOpen.join("\n")]); // eslint-disable-line react-hooks/exhaustive-deps
+  const listRef = useRef<HTMLUListElement | null>(null);
+  const targetKey = target ? (target.node.id ?? target.path) : null;
+  useEffect(() => {
+    if (targetKey === null) return;
+    listRef.current?.querySelector<HTMLElement>('[data-reveal="true"]')?.scrollIntoView?.({ block: "center" });
+  }, [targetKey]);
   // The visible rows' paths, in order, each with how many of the result's
   // rows it stands for: its own (a made folder has none) and, folded, all
   // under it. "+N more" counts those past the cap, so it counts files, not
@@ -1953,9 +1978,9 @@ function TreeViz({
           {problem}
         </div>
       ) : null}
-      <ul data-testid="viz-tree" style={treeListStyle}>
+      <ul ref={listRef} data-testid="viz-tree" style={treeListStyle}>
         {nodes.map((n, i) => (
-          <TreeItem key={n.id ?? i} node={n} path={String(i)} closed={closed} lazyOpen={lazyOpen} shown={shown} {...rest} />
+          <TreeItem key={n.id ?? i} node={n} path={String(i)} closed={closed} lazyOpen={lazyOpen} shown={shown} revealAt={target?.path ?? null} {...rest} />
         ))}
       </ul>
       {past > 0 ? <MoreRow count={past} onMore={onMore} /> : null}
@@ -1991,7 +2016,15 @@ function MoreRow({ count, onMore, testId = "viz-more" }: { count: number; onMore
  *  looks plain and offers nothing. */
 const NO_LOOK: RowLookOut = { props: {}, emphasized: false, indent: 0, edge: null, fold: null, picks: false, selected: false };
 
-function TreeItem({ node, path, closed, lazyOpen, shown, ...rest }: TreeVizProps & { node: TreeNode; path: string; closed: CollapsedSet; lazyOpen: CollapsedSet | null; shown: ReadonlySet<string> | null }) {
+function TreeItem({
+  node,
+  path,
+  closed,
+  lazyOpen,
+  shown,
+  revealAt,
+  ...rest
+}: TreeVizProps & { node: TreeNode; path: string; closed: CollapsedSet; lazyOpen: CollapsedSet | null; shown: ReadonlySet<string> | null; revealAt: string | null }) {
   const { label, cell, rowMenu, rowLook } = rest;
   if (shown && !shown.has(path)) return null;
   const lazy = node.lazy && lazyOpen !== null && node.id !== null;
@@ -2028,10 +2061,11 @@ function TreeItem({ node, path, closed, lazyOpen, shown, ...rest }: TreeVizProps
     <li data-testid="viz-tree-node">
       <div
         data-testid="viz-tree-row"
-        className={[look.picks || lazy || node.made ? "ox-clickable" : "", look.selected ? "ox-selected" : ""].filter(Boolean).join(" ") || undefined}
+        className={[look.picks || lazy || node.made ? "ox-clickable" : "", look.selected || path === revealAt ? "ox-selected" : ""].filter(Boolean).join(" ") || undefined}
         style={{ display: "flex", alignItems: "center", gap: 4, padding: "2px 0", ...(look.emphasized || look.selected ? emphasisStyle : {}) }}
         {...props}
         {...look.props}
+        {...(path === revealAt ? { "data-reveal": "true" } : {})}
       >
         {node.branch ? (
           <button
@@ -2072,7 +2106,7 @@ function TreeItem({ node, path, closed, lazyOpen, shown, ...rest }: TreeVizProps
       {children.length > 0 && open ? (
         <ul style={{ ...treeListStyle, paddingLeft: 16 }}>
           {node.children.map((c, i) => (
-            <TreeItem key={c.id ?? i} node={c} path={`${path}.${i}`} closed={closed} lazyOpen={lazyOpen} shown={shown} {...rest} />
+            <TreeItem key={c.id ?? i} node={c} path={`${path}.${i}`} closed={closed} lazyOpen={lazyOpen} shown={shown} revealAt={revealAt} {...rest} />
           ))}
         </ul>
       ) : null}

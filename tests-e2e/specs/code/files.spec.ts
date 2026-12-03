@@ -34,3 +34,21 @@ test("a folder on the Files page opens in place and lists its children", async (
   await expect(shown(page).getByTestId("page-file").getByRole("button", { name: "inner.txt" }).filter({ visible: true })).toBeVisible();
   await expect(shown(page).getByTestId("page-file").getByRole("button", { name: "..", exact: true })).toHaveCount(0);
 });
+
+// Open in Files from another page: the Files page opens with the file's
+// folders open, its row marked and in view.
+test("Open in Files from a file's page opens the tree at the file, marked", async ({ page, daemon }) => {
+  mkdirSync(join(daemon.project, "deep", "er"), { recursive: true });
+  writeFileSync(join(daemon.project, "deep", "er", "leaf.txt"), "leaf\n");
+  writeFileSync(join(daemon.project, "deep", "other.txt"), "other\n");
+  await open(page, daemon, "oxplow:oxplow/file?path=deep/er/leaf.txt");
+  await shown(page).getByTestId("page-nav-menu").click();
+  await page.getByTestId("menu-item-open-in-files").click();
+  const marked = page.locator('[data-testid="viz-tree-row"][data-reveal="true"]:visible');
+  await expect(marked).toHaveCount(1);
+  await expect(marked).toContainText("leaf.txt");
+  await expect(marked).toHaveClass(/ox-selected/);
+  await expect(marked).toBeInViewport();
+  // Its folders opened; a sibling of a folder above it shows, unmarked.
+  await expect(page.locator('[data-testid="viz-tree-row"]:visible').filter({ hasText: "other.txt" })).toHaveCount(1);
+});

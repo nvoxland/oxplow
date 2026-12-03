@@ -17,6 +17,10 @@ params:
   label: Compare with
   options_from: oxplow/files-refs
   default: none
+# A worktree path to show, its folders opened (Open in Files).
+- name: reveal
+  role: view
+  default: ''
 # The embed alone, not a section of a stack: the page is the one tree, with
 # no Contents.
 view:
@@ -27,3 +31,4 @@ view:
       path: ''
       filesystem: oxplow:local
       rev: ''
+      reveal: { param: reveal }

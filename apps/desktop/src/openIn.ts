@@ -7,7 +7,8 @@
 /// `.context/usability.md` "Open In".
 import { filesAreLocal, openInSystemBrowser, openPath, revealPath } from "./api.js";
 import { offersForRef, refCommandMenuItems } from "./components/refCommands.js";
-import { gitItemFor } from "./gitMenu.js";
+import { gitItemFor, gitTargetOf } from "./gitMenu.js";
+import { pageTabRef } from "./tabs/pageRefs.js";
 import type { CommandEntry } from "./components/quickOpenResults.js";
 import { classifyExternalUrl } from "./external-url-allowlist.js";
 import type { MenuItem } from "./menu.js";
@@ -175,19 +176,35 @@ const GROUP_SUBMENUS = [
   { group: GIT_GROUP, id: "git", label: "Git" },
 ] as const;
 
-/** `items`, a link's menu, as it opens: with oxplow's Git ▸ for a file
- *  or folder (after Open In ▸, `gitItemFor`), and the extensions' commands
- *  about `ref` — those in the Open In and Git groups at the end of those
- *  submenus (one is added when `items` has none), the rest a submenu per
- *  group at the end (`refCommandMenuItems`). `offers` is the daemon's say
- *  on which apply (`offersForRef`). */
+/** The page that draws the Files tree (the Files page embeds it): its rows
+ *  have no Open in Files, being where it leads. */
+export const FILES_TREE_PAGE = "oxplow/directory";
+
+/** Open in Files: the Files page at a working-copy file or folder of this
+ *  window's stream (not the root), its folders opened and it marked (the
+ *  page's `reveal`). Null for anything else, or outside a window. */
+export function filesItemFor(ref: string | null): MenuItem | null {
+  const target = ref ? gitTargetOf(ref) : null;
+  const open = host?.openRef;
+  if (!target || !open) return null;
+  return { id: "open-in-files", label: "Open in Files", enabled: true, run: () => open(pageTabRef("files", { reveal: target.path }).id) };
+}
+
+/** `items` with what is asked about `ref` as the menu opens: Open in Files
+ *  and Git ▸ after Open In ▸, and the extensions' commands about it, their
+ *  Open In and Git groups joining those submenus. `inFiles`: the menu is
+ *  the Files tree's own (a row of the Directory page), which has no Open in
+ *  Files. */
 export async function withLinkOffers(
   items: MenuItem[],
   ref: string | null,
   offers: (ref: string) => Promise<CommandEntry[]> = offersForRef,
+  opts: { inFiles?: boolean } = {},
 ): Promise<MenuItem[]> {
   const [entries, git] = await Promise.all([ref ? offers(ref) : Promise.resolve([]), gitItemFor(ref)]);
-  const withGit = git ? insertAfter(items, "open-in", git) : items;
+  const files = opts.inFiles ? null : filesItemFor(ref);
+  const withFiles = files ? insertAfter(items, "open-in", files) : items;
+  const withGit = git ? insertAfter(withFiles, files ? "open-in-files" : "open-in", git) : withFiles;
   if (entries.length === 0) return withGit;
   const { items: merged, rest } = mergeGroupOffers(withGit, entries);
   return [...merged, ...refCommandMenuItems(rest)];

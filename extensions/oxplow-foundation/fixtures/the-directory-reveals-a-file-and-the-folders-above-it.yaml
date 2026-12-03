@@ -1,0 +1,31 @@
+# Open in Files: the Directory page's `reveal` names a file; its row and
+# each folder above it are `revealed`, so the tree opens those folders and
+# marks the file. A folder whose name only starts the same (`src/su`) is
+# not above it.
+given:
+  - observe: { turn: { prompt: c, write: { path: src/sub/c.rs, body: "c\n" } } }
+  - observe: { turn: { prompt: d, write: { path: src/su_x/d.rs, body: "d\n" } } }
+  - observe: { turn: { prompt: a, write: { path: src/a.rs, body: "a\n" } } }
+steps:
+  - when: { page: oxplow/directory, params: { stream_id: 1, path: '', reveal: src/sub/c.rs } }
+    expect:
+      loaders:
+        tree:
+          rows:
+            contains:
+              - { name: src, revealed: 1 }
+              - { name: .oxplow, revealed: 0 }
+  - when: { page: oxplow/directory, params: { stream_id: 1, path: src, reveal: src/sub/c.rs } }
+    expect:
+      loaders:
+        tree:
+          rows:
+            - { name: su_x, revealed: 0 }
+            - { name: sub, revealed: 1 }
+            - { name: a.rs, revealed: 0 }
+  - when: { page: oxplow/directory, params: { stream_id: 1, path: src/sub, reveal: src/sub/c.rs } }
+    expect:
+      loaders:
+        tree:
+          rows:
+            - { name: c.rs, revealed: 1 }

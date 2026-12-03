@@ -34,6 +34,11 @@ params:
 - name: folder
   role: view
   default: ''
+# A worktree path to show (Open in Files): its row and the folders above
+# it are `revealed`, so the tree opens them and marks it.
+- name: reveal
+  role: view
+  default: ''
 answers:
 - {"question":"What is in the src folder of this stream's worktree, and which of its files changed?","params":{"stream_id":1,"path":"src"},"skill":"oxplow-codebase"}
 loaders:
@@ -100,6 +105,9 @@ loaders:
              CASE WHEN f.is_dir THEN f.path || '/' ELSE rtrim(f.path, replace(f.path, '/', '')) END || 'new-file.txt' AS new_file_path,
              CASE WHEN f.is_dir THEN f.path || '/' ELSE rtrim(f.path, replace(f.path, '/', '')) END || 'new-folder' AS new_folder_path,
              f.build_output_glob,
+             -- The path to show or a folder above it; a prefix test that
+             -- takes `_` and `%` in a path as themselves.
+             (:reveal <> '' AND (f.path = :reveal OR substr(:reveal, 1, length(f.path) + 1) = f.path || '/')) AS revealed,
              (:is_local AND NOT EXISTS (SELECT 1 FROM v_file_kind_rule k
                      WHERE k.extension = 'project-settings' AND k.kind = 'build-output' AND k.glob = f.build_output_glob)) AS can_mark
       FROM (SELECT f.*,
@@ -142,6 +150,7 @@ view:
     hide_title: true
     from: tree
     viz: tree
+    reveal: revealed
     tree:
       path: path
       status: status

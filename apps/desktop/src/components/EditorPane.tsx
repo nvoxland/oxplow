@@ -18,7 +18,7 @@ import { BLAME_WIDTH, useBlame } from "./useBlame.js";
 import { useMonacoViewState } from "./useMonacoViewState.js";
 import type { MenuItem } from "../menu.js";
 import { gitItemFor } from "../gitMenu.js";
-import { openInForPath } from "../openIn.js";
+import { filesItemFor, openInForPath } from "../openIn.js";
 import { fileUri } from "../uri/uri.js";
 import { ContextMenu } from "./ContextMenu.js";
 import { gitRevision } from "../revision.js";
@@ -539,6 +539,8 @@ export function EditorPane({
     ...[filePath ? openInForPath("file", `${stream.worktree_path.replace(/\/+$/, "")}/${filePath}`) : null].filter(
       (item): item is MenuItem => item !== null,
     ),
+    // Open in Files: the Files tree at this file.
+    ...[filePath ? filesItemFor(fileUri(filePath)) : null].filter((item): item is MenuItem => item !== null),
     // Git ▸: blame, history, diff, compare, rollback for this file.
     ...(gitHere ? [gitHere] : []),
     {

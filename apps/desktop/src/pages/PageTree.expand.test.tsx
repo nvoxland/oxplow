@@ -148,3 +148,64 @@ test("a lazy branch runs the node's page with the lazy param set to its id; its 
   await waitFor(() => expect(calls.length).toBe(2));
   expect(calls[1]!.slice(0, 2)).toEqual(["run-0", "tree"]);
 });
+
+// `reveal` on a lazy tree: the column is truthy on the row to show and on
+// each folder above it. Each revealed folder opens of itself, one level
+// at a time, and the deepest revealed row is marked and brought into view.
+// A folder the tree opened stays closed once the person closes it.
+function revealPage(folder: string, rows: (string | number)[][]): PageRun {
+  const page = fakePage(
+    node.viz("tree", "tree", {
+      viz: "tree",
+      tree: { id: "id", parent: "parent", label: "name", lazy: "folder", branch: "opens" } as never,
+      reveal: "revealed",
+      columns: [{ key: "name" }],
+    }),
+    {
+      id: "acme/files",
+      params: [{ name: "folder", role: "resource", default: "", type: null, options: [] } as never],
+      loaders: [decl("tree")],
+    },
+  );
+  return fakeRun(page, { params: { folder }, loaders: { tree: loader(["id", "parent", "name", "opens", "revealed"], rows) } });
+}
+
+test("a lazy tree opens its revealed folders and marks the deepest revealed row", async () => {
+  const root = revealPage("", [
+    ["src", "", "src", 1, 1],
+    ["docs", "", "docs", 1, 0],
+    ["a.rs", "", "a.rs", 0, 0],
+  ]);
+  const levels: Record<string, (string | number)[][]> = {
+    src: [["src/sub", "src", "sub", 1, 1], ["src/b.rs", "src", "b.rs", 0, 0]],
+    "src/sub": [["src/sub/x.rs", "src/sub", "x.rs", 0, 1]],
+  };
+  const { runs, opened } = fakePageRunsBy((key) => revealPage(String(key.params.folder), levels[String(key.params.folder)] ?? []));
+  const scrolled: string[] = [];
+  const scroll = HTMLElement.prototype.scrollIntoView;
+  HTMLElement.prototype.scrollIntoView = function (this: HTMLElement) {
+    scrolled.push(this.textContent ?? "");
+  };
+  try {
+    const view = render(
+      <PageRunsContext.Provider value={runs}>
+        <PageTree run={root} runId="run-0" streamId="str1" />
+      </PageRunsContext.Provider>,
+    );
+    await view.findByText("x.rs");
+    expect(opened.map((o) => o.key.params.folder)).toEqual(["src", "src/sub"]);
+    const rows = view.getAllByTestId("viz-tree-row");
+    const marked = rows.filter((r) => r.getAttribute("data-reveal") === "true");
+    expect(marked.map((r) => r.textContent)).toEqual(["x.rs"]);
+    expect(marked[0]!.className).toContain("ox-selected");
+    expect(scrolled.some((t) => t.includes("x.rs"))).toBe(true);
+    // Closed by the person, a revealed folder stays closed.
+    const src = rows.find((r) => r.textContent?.startsWith("src"))!;
+    fireEvent.click(within(src).getByLabelText("Collapse"));
+    await waitFor(() => expect(view.queryByText("x.rs")).toBeNull());
+    await new Promise((r) => setTimeout(r, 20));
+    expect(view.queryByText("x.rs")).toBeNull();
+  } finally {
+    HTMLElement.prototype.scrollIntoView = scroll;
+  }
+});
