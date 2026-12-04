@@ -272,8 +272,8 @@ it. The compiler, per owner, in one transaction:
 - drops the owner's previous views and creates the new ones;
 - marks **file-derived** datasets: one that refs an entity a file-reading
   collector writes, or a dataset that does, gets `dataset.file_origin`
-  (its owner), and `dataset.shared` when its owner exports it; a `ref()` to
-  another extension's unshared one fails
+  (its owner), and `dataset.shared` when its owner exports it (both shown
+  in `v_dataset`); a `ref()` to another extension's unshared one fails
   ([extensions-permissions.md](./extensions-permissions.md) "Rows from repo
   files");
 - checks **lineage**: everything the authorizer reports the view reading

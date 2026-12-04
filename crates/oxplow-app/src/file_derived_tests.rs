@@ -138,6 +138,19 @@ async fn another_extension_reads_file_rows_only_through_what_the_owner_exports()
         names(&run(svc, RunTarget::Spec(Arc::new(inline))).await),
         Ok(vec!["alpha".into()])
     );
+    // `v_dataset` says which datasets hold rows from repo files, and whose.
+    let marks = crate::pages::schema::parse_inline_page(&page(
+        "SELECT view || ':' || coalesce(file_origin, '-') || ':' || shared FROM v_dataset WHERE view IN ('v_y_hits', 'v_y_names', 'v_y_shown') ORDER BY view",
+    ))
+    .unwrap();
+    assert_eq!(
+        names(&run(svc, RunTarget::Spec(Arc::new(marks))).await),
+        Ok(vec![
+            "v_y_hits:y:0".into(),
+            "v_y_names:y:0".into(),
+            "v_y_shown:y:1".into(),
+        ])
+    );
     // A collector's `input:` reads as its extension.
     let err = run_collector(&collectors, &as_person, "x", "copy", RunTrigger::Manual)
         .await

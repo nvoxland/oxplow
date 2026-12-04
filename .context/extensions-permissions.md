@@ -414,7 +414,8 @@ extension may reach (its `permissions:`, approved when it was deployed —
   (`extensions::collector_reads_files`, the rule `needed_permissions` gives
   `files` by; `EntityTable.from_files`) and every dataset that refs one are
   file-derived: `dataset.file_origin` names the extension whose grant read
-  them. Another extension reads one only when its owner exports it
+  them (`v_dataset.file_origin` and `.shared` show it, so an agent can see
+  why a read is refused). Another extension reads one only when its owner exports it
   (`exports:` not private → `dataset.shared`, `Extension::shared_views`):
   - at compile, a `ref()` to another's unshared file-derived dataset fails
     (`datasets::file_derived_refusal`, `pass`);

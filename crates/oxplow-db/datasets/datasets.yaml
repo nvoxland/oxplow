@@ -2130,7 +2130,7 @@ datasets:
   tests:
     - { not_null: source }
 - name: dataset
-  version: 3
+  version: 4
   description: "Datasets: every published view, as compiled at this open — core ones and each extension's. Read a dataset's fields in `v_field`, when a materialized one was last recomputed in `v_asset`, what it reads in `v_dataset_lineage` and its declared tests' results in `v_dataset_test`."
   fields:
     - { name: view, type: TEXT, doc: "The view to query (`v_oxplow_task`)." }
@@ -2144,6 +2144,8 @@ datasets:
     - { name: materialize, type: TEXT, doc: "NULL when it's computed on read (a view); `on_change` when it's stored and recomputed when an input changes; `every <d>` (`every 1h`) when it's stored and recomputed on that clock; `incremental <column>` when it's stored and kept by appending rows past that watermark." }
     - { name: ai_context, type: TEXT, doc: "Guidance for an agent reading the dataset, as JSON `{\"instructions\", \"synonyms\", \"examples\"}`; NULL when none. Not part of the contract." }
     - { name: relationships, type: TEXT, doc: "How its fields point into other datasets, as a JSON array of `{\"from\", \"to\", \"to_view\", \"to_field\"}` (`from` its field, `to` as declared, `<dataset>.<field>`, resolved to that dataset's view and field); NULL when it declares none. Not part of the contract." }
+    - { name: file_origin, type: TEXT, doc: "The extension whose `files.read` produced its rows (an entity a file-reading collector writes, or a dataset over one); NULL when it holds none. Only that extension, the person and the extensions it's shared with may read it." }
+    - { name: shared, type: INTEGER, doc: "1 when its owner exports it, so another extension may read it; else 0." }
   tests:
     - { not_null: view }
     - { unique: view }
