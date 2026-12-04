@@ -178,8 +178,37 @@ view:
 - One line at a time: a fact that spans lines (a union's members, a
   function's docstring) is a later `sql` loader that joins the hits to
   `v_symbol` on `path` and the line range (`start_line`, `end_line`).
+- Two greps are joined by line proximity in a later `sql` loader: each
+  `perm` hit within three lines below a `route` hit in the same file.
+
+  ```yaml
+  loaders:
+    routes: { grep: { files: "src/**/*.ts", match: 'route\("(?<route>[^"]+)"' } }
+    perms:  { grep: { files: "src/**/*.ts", match: 'requires\("(?<perm>[^"]+)"' } }
+    joined:
+      sql: |
+        SELECT r.path, r.route, p.perm
+        FROM routes r JOIN perms p
+          ON p.path = r.path AND p.line BETWEEN r.line AND r.line + 3
+  ```
+
+  The enclosing symbol is a join to `v_symbol` on `path` with `h.line BETWEEN
+  s.start_line AND s.end_line`; take the narrowest (`ORDER BY s.end_line -
+  s.start_line`, first per hit). `v_symbol` covers TypeScript's functions and arrow
+  bindings, class members, interfaces, types, enums and namespaces, not
+  object-literal properties or array elements: a hit inside one belongs to
+  the declaration around it.
+- `anchors:` does not apply to grep rows: a grep row has no pinned revision.
+  Use `anchors:` for notes pinned to a symbol or a file range.
 - In a fixture, give the files with `given: [{ observe: { snapshot: {
-  files: [{ path, body }] } } }]`.
+  files: [{ path, body }] } } }]`:
+
+  ```yaml
+  given:
+    - observe: { snapshot: { files: [{ path: src/api.clj, body: "(defendpoint :get \"/a\" [])" }] } }
+  when: { page: acme/routes }
+  expect: { loaders: { routes: { rows: [{ method: get, route: /a, line: 1 }] } } }
+  ```
 
 ## Anchors (`anchors: <column>`)
 
