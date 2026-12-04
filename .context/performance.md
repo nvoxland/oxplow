@@ -741,6 +741,21 @@ remaining hold is the row inserts, the hash of the tree and the event.
 hash equals the hash of the tree as stored for the overlaid and the stale
 case, with a change, an addition and a deletion.
 
+### The first take of a big project (2026-12-04)
+
+A project's first snapshot is one take of every file (168k rows for
+metabase's checkout), which held the write slot for minutes: every other
+writer waited out its 5 s busy timeout three times, then failed with
+"database is locked" (28 failures in a first open). A take over
+`TAKE_BATCH_ROWS` rows now stores in batches and the tree is read outside the
+slot (`a_big_take_is_stored_whole`, `a_write_gets_the_slot_between_a_big_takes_batches`).
+The same first open ran five sweeps, two at once, each from `prior_rows=0`
+and each reading and hashing all 840 MB: a sweep takes the sweep lock, waits
+for a take that is storing rows, and starts from the stored rows overlaid with
+the staged rows of earlier sweeps. Linked worktrees of the project's own
+repository (156k of the 168k files) are left out by the filter
+(git-integration.md).
+
 ### Boot write holders: the per-asset start-up writes (2026-11-01)
 
 The 32 `assets.rs:207` writes were `track`: one write transaction per asset

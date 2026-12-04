@@ -1414,11 +1414,82 @@ fn overlay(mut tree: SnapshotTree, rows: &[FileSnapshot]) -> SnapshotTree {
     tree
 }
 
+/// A take's snapshot and rows, stored before its last transaction.
+struct StoredRows {
+    snapshot_id: i64,
+    /// The tree at the snapshot, read outside the write lock: what its last
+    /// transaction would otherwise read under it.
+    tree: Option<SnapshotTree>,
+}
+
+/// The take's rows under snapshot `sid`.
+fn rows_of(take: &TakeRecord, sid: i64) -> Vec<FileSnapshot> {
+    take.rows
+        .iter()
+        .cloned()
+        .map(|mut r| {
+            r.snapshot_id = Some(sid);
+            r
+        })
+        .collect()
+}
+
+fn insert_snapshot_tx(tx: &rusqlite::Connection, take: &TakeRecord) -> rusqlite::Result<i64> {
+    tx.execute(
+        "INSERT INTO snapshot (stream_id, created_at, branch, revision)
+         VALUES (?1, ?2, ?3, ?4)",
+        params![
+            take.stream_id.value(),
+            ts_to_string(Timestamp::now()),
+            take.branch,
+            take.revision.as_ref().map(Revision::to_string),
+        ],
+    )?;
+    Ok(tx.last_insert_rowid())
+}
+
+/// Insert `rows` (already under their snapshot) with their change times and
+/// git object ids.
+fn store_rows_tx(
+    tx: &rusqlite::Connection,
+    take: &TakeRecord,
+    rows: &[FileSnapshot],
+) -> rusqlite::Result<()> {
+    // By row id: a lookup by (snapshot, path) walks every row of the snapshot,
+    // which for a first take of a big project is every file.
+    let ids = insert_rows_tx(tx, rows)?;
+    for (row, id) in rows.iter().zip(ids) {
+        if let Some((first, last)) = take.changed_at.get(&row.path) {
+            tx.execute(
+                "UPDATE file_snapshot SET first_changed_at = ?2, last_changed_at = ?3
+                  WHERE rowid = ?1",
+                params![id, ts_to_string(*first), ts_to_string(*last)],
+            )?;
+        }
+        let oid = match row.storage {
+            SnapshotStorage::Git => row.blob_hash.as_ref(),
+            _ => take.git_oids.get(&row.path),
+        };
+        if let Some(oid) = oid {
+            tx.execute(
+                "UPDATE file_snapshot SET git_oid = ?2 WHERE rowid = ?1",
+                params![id, oid],
+            )?;
+        }
+    }
+    Ok(())
+}
+
+/// Rows one transaction stores, past which a take stores in batches: the
+/// write slot is free between them for whoever else is waiting.
+const TAKE_BATCH_ROWS: usize = 2_000;
+
 fn record_take_tx(
     tx: &rusqlite::Connection,
     vocabulary: &Vocabulary,
     take: &TakeRecord,
     read_before: ParentTree,
+    stored: Option<StoredRows>,
 ) -> Result<Option<TakeOutcome>, DomainError> {
     use crate::database::map_sql_err;
     let parent = current_snapshot_tx(tx, take.stream_id).map_err(map_sql_err)?;
@@ -1445,51 +1516,18 @@ fn record_take_tx(
             Some(p) => (p, true, 0u32),
         }
     } else {
-        tx.execute(
-            "INSERT INTO snapshot (stream_id, created_at, branch, revision)
-             VALUES (?1, ?2, ?3, ?4)",
-            params![
-                take.stream_id.value(),
-                ts_to_string(Timestamp::now()),
-                take.branch,
-                take.revision.as_ref().map(Revision::to_string),
-            ],
-        )
-        .map_err(map_sql_err)?;
-        let sid = tx.last_insert_rowid();
-        let rows: Vec<FileSnapshot> = take
-            .rows
-            .iter()
-            .cloned()
-            .map(|mut r| {
-                r.snapshot_id = Some(sid);
-                r
-            })
-            .collect();
-        insert_rows_tx(tx, &rows).map_err(map_sql_err)?;
-        for row in &rows {
-            if let Some((first, last)) = take.changed_at.get(&row.path) {
-                tx.execute(
-                    "UPDATE file_snapshot SET first_changed_at = ?3, last_changed_at = ?4
-                      WHERE snapshot_id = ?1 AND path = ?2",
-                    params![sid, row.path, ts_to_string(*first), ts_to_string(*last)],
-                )
-                .map_err(map_sql_err)?;
+        // A take too big for one transaction stored its snapshot and rows
+        // already (`record_take`); this one finishes it.
+        let sid = match &stored {
+            Some(stored) => stored.snapshot_id,
+            None => {
+                let sid = insert_snapshot_tx(tx, take).map_err(map_sql_err)?;
+                let rows = rows_of(take, sid);
+                store_rows_tx(tx, take, &rows).map_err(map_sql_err)?;
+                sid
             }
-        }
-        for row in &rows {
-            let oid = match row.storage {
-                SnapshotStorage::Git => row.blob_hash.as_ref(),
-                _ => take.git_oids.get(&row.path),
-            };
-            if let Some(oid) = oid {
-                tx.execute(
-                    "UPDATE file_snapshot SET git_oid = ?3 WHERE snapshot_id = ?1 AND path = ?2",
-                    params![sid, row.path, oid],
-                )
-                .map_err(map_sql_err)?;
-            }
-        }
+        };
+        let rows = rows_of(take, sid);
         // The tree read before the lock holds when no take landed since and
         // HEAD didn't move after it; otherwise it is read here.
         let tree = match read_before {
@@ -1499,7 +1537,11 @@ fn record_take_tx(
             {
                 overlay(tree, &rows)
             }
-            _ => tree_at_conn(tx, sid).map_err(map_sql_err)?,
+            _ => match stored.and_then(|s| s.tree).filter(|_| !head_moved) {
+                // Read by the caller, outside the write lock.
+                Some(tree) => tree,
+                None => tree_at_conn(tx, sid).map_err(map_sql_err)?,
+            },
         };
         let hash = manifest_hash(&tree);
         let parent_hash: Option<String> = match parent {
@@ -1824,11 +1866,76 @@ impl SqliteSnapshotStore {
                 })
                 .await?
         };
-        self.db
-            .transaction(move |tx| {
-                record_take_tx(tx, &vocabulary.current(), &take, read_before.clone())
-            })
-            .await
+        if take.rows.len() <= TAKE_BATCH_ROWS {
+            return self
+                .db
+                .transaction(move |tx| {
+                    record_take_tx(tx, &vocabulary.current(), &take, read_before.clone(), None)
+                })
+                .await;
+        }
+        // A big take (the first one of a big project): the snapshot, then
+        // its rows in batches, then the rest. Nothing reads the snapshot
+        // before its op is written, which only the last transaction does.
+        let take = std::sync::Arc::new(take);
+        let sid = {
+            let take = take.clone();
+            self.db
+                .transaction(move |tx| {
+                    insert_snapshot_tx(tx, &take).map_err(crate::database::map_sql_err)
+                })
+                .await?
+        };
+        let stored = async {
+            let rows = std::sync::Arc::new(rows_of(&take, sid));
+            for start in (0..rows.len()).step_by(TAKE_BATCH_ROWS) {
+                let (take, rows) = (take.clone(), rows.clone());
+                let end = (start + TAKE_BATCH_ROWS).min(rows.len());
+                self.db
+                    .transaction(move |tx| {
+                        store_rows_tx(tx, &take, &rows[start..end])
+                            .map_err(crate::database::map_sql_err)
+                    })
+                    .await?;
+            }
+            let tree = self
+                .db
+                .read(move |conn| tree_at_conn(conn, sid).map_err(crate::database::map_sql_err))
+                .await?;
+            let take = take.clone();
+            self.db
+                .transaction(move |tx| {
+                    record_take_tx(
+                        tx,
+                        &vocabulary.current(),
+                        &take,
+                        read_before.clone(),
+                        Some(StoredRows {
+                            snapshot_id: sid,
+                            tree: Some(tree.clone()),
+                        }),
+                    )
+                })
+                .await
+        }
+        .await;
+        if stored.is_err() {
+            // Rows with no op would stand as stored history.
+            let _ = self
+                .db
+                .transaction(move |tx| {
+                    tx.execute(
+                        "DELETE FROM file_snapshot WHERE snapshot_id = ?1",
+                        params![sid],
+                    )
+                    .map_err(crate::database::map_sql_err)?;
+                    tx.execute("DELETE FROM snapshot WHERE id = ?1", params![sid])
+                        .map_err(crate::database::map_sql_err)?;
+                    Ok(())
+                })
+                .await;
+        }
+        stored
     }
 
     /// HEAD moved while the worktree was clean: re-stamp `snapshot_id` —
@@ -4111,11 +4218,110 @@ mod tests {
         let vocabulary = VocabularyHandle::core();
         let third = take(1, vec![("d.txt", "d1")], SnapshotTrigger::Manual);
         let out = db
-            .transaction(move |tx| record_take_tx(tx, &vocabulary.current(), &third, stale.clone()))
+            .transaction(move |tx| {
+                record_take_tx(tx, &vocabulary.current(), &third, stale.clone(), None)
+            })
             .await
             .unwrap()
             .unwrap();
         check(&db, out.snapshot_id);
+    }
+
+    fn big_take(n: usize, trigger: SnapshotTrigger) -> TakeRecord {
+        let files: Vec<(String, String)> = (0..n)
+            .map(|i| (format!("dir{}/f{i}.txt", i % 50), format!("h{i}")))
+            .collect();
+        take(
+            1,
+            files
+                .iter()
+                .map(|(p, h)| (p.as_str(), h.as_str()))
+                .collect(),
+            trigger,
+        )
+    }
+
+    /// A take of many rows is stored in batches, and is the same take: its
+    /// tree, its hash, its op and its event.
+    #[tokio::test]
+    async fn a_big_take_is_stored_whole() {
+        let db = Database::in_memory();
+        seed_stream(&db, 1);
+        let store = SqliteSnapshotStore::new(db.clone());
+        let n = TAKE_BATCH_ROWS * 2 + 7;
+        let out = store
+            .record_take(big_take(n, SnapshotTrigger::Startup))
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(!out.unchanged);
+        assert_eq!(out.file_count as usize, n);
+        {
+            let conn = db.conn().unwrap();
+            assert_eq!(tree_at_conn(&conn, out.snapshot_id).unwrap().len(), n);
+            let stored: String = conn
+                .query_row(
+                    "SELECT tree_hash FROM snapshot WHERE id = ?1",
+                    [out.snapshot_id],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(
+                stored,
+                manifest_hash(&tree_at_conn(&conn, out.snapshot_id).unwrap())
+            );
+        }
+        assert_eq!(count(&db, "SELECT COUNT(*) FROM snapshot"), 1);
+        assert_eq!(count(&db, "SELECT COUNT(*) FROM snapshot_op"), 1);
+        assert_eq!(events(&db, "snapshot.taken").len(), 1);
+        // The same files again: no new snapshot, and no rows left over.
+        let again = store
+            .record_take(big_take(n, SnapshotTrigger::Manual))
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(again.unchanged);
+        assert_eq!(again.snapshot_id, out.snapshot_id);
+        assert_eq!(count(&db, "SELECT COUNT(*) FROM snapshot"), 1);
+        assert_eq!(count(&db, "SELECT COUNT(*) FROM file_snapshot") as usize, n);
+    }
+
+    /// While a big take stores its rows, another write gets the slot between
+    /// two batches instead of waiting for the whole take.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_write_gets_the_slot_between_a_big_takes_batches() {
+        let db = Database::in_memory();
+        seed_stream(&db, 1);
+        let store = SqliteSnapshotStore::new(db.clone());
+        let started = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let take_done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let big = {
+            let (started, done) = (started.clone(), take_done.clone());
+            tokio::spawn(async move {
+                started.store(true, std::sync::atomic::Ordering::SeqCst);
+                let out = store
+                    .record_take(big_take(TAKE_BATCH_ROWS * 40, SnapshotTrigger::Startup))
+                    .await;
+                done.store(true, std::sync::atomic::Ordering::SeqCst);
+                out
+            })
+        };
+        while !started.load(std::sync::atomic::Ordering::SeqCst) {
+            tokio::task::yield_now().await;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        db.transaction(|tx| {
+            tx.execute("CREATE TABLE IF NOT EXISTS scratch_w (x INTEGER)", [])
+                .map_err(crate::database::map_sql_err)?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+        assert!(
+            !take_done.load(std::sync::atomic::Ordering::SeqCst),
+            "the write waited for the whole take"
+        );
+        big.await.unwrap().unwrap().unwrap();
     }
 
     /// A worktree's tree holds HEAD's files, so its hash does: a take after
