@@ -52,7 +52,6 @@ pub const SHELL_ONLY_COMMANDS: &[&str] = &[
     "install_cli",
     "list_recent_projects",
     "listen_for_oauth_redirect",
-    "open_external_url",
     "open_path",
     "open_project",
     "open_remote_project",
@@ -237,7 +236,6 @@ pub fn specta_builder() -> Builder<tauri::Wry> {
             commands::generated::fail_background_task,
             commands::generated::update_background_task,
             // webview
-            commands::webview::open_external_url,
             commands::webview::clipboard_read_text,
             commands::os_open::reveal_path,
             commands::os_open::open_path,

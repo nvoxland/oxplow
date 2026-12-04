@@ -129,7 +129,7 @@ update it in the same commit when behavior changes. The
 | Visual views and explainers — `spans`, `treemap`/`flame`, `graph`, `walkthrough`, chart picks, anchors, code relations, where an explainer lives | `.context/visualization.md` |
 | Dashboards — pages in `category: Dashboards` (grid of embeds), the Dashboards index, `new_dashboard`, Pin to Dashboard | `.context/dashboards.md` |
 | Tab store, page chrome, rail HUD, renderers (which page draws a URI) + tab id format | `.context/pages-and-tabs.md` |
-| External URL tabs, sandboxed webview, allowlist, partition policy | `.context/external-url-tabs.md` |
+| Web links — where an `http(s)` URL opens (the system browser), the allowlist, why there is no in-app browser | `.context/web-links.md` |
 | Remote daemon mode (oxplow-rpc dispatch, oxplow-daemon, transport switch, the window's one read path, reconnect banner) | `.context/remote-daemon.md` |
 | The host (`oxplow-host`: one per `OXPLOW_HOME`, project registry, holds, a daemon per held project, `/host/…` API) | `.context/host.md` |
 | Blog posts, user docs, release notes, README copy — anything reader-facing | `.context/writing-tone.md` |

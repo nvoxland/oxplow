@@ -4,21 +4,18 @@ import { setOpenInHost } from "../../openIn.js";
 import { linkMenu } from "./links.js";
 
 // A link's right-click menu: open it here, Open In ▸ somewhere else (the
-// browser, oxplow's web tab, a terminal), copy what it names.
+// browser, a terminal), copy what it names.
 
 afterEach(() => setOpenInHost(null));
 
 const host = (did: string[]) =>
-  setOpenInHost({ worktree: "/w", openInApp: (u) => did.push(`app:${u}`), openTerminalAt: (d) => did.push(`terminal:${d}`) });
+  setOpenInHost({ worktree: "/w", openTerminalAt: (d) => did.push(`terminal:${d}`) });
 
-test("a web link: Open In ▸ Browser and Oxplow, then Copy link", () => {
-  const did: string[] = [];
-  host(did);
+test("a web link: Open In ▸ Browser only, then Copy link", () => {
+  host([]);
   const items = linkMenu("https://example.com/a", () => {});
   expect(items.map((i) => i.label)).toEqual(["Add to Context", "Open In", "Copy link"]);
-  expect(items[1]!.submenu!.map((i) => i.label)).toEqual(["Browser", "Oxplow"]);
-  items[1]!.submenu![1]!.run!();
-  expect(did).toEqual(["app:https://example.com/a"]);
+  expect(items[1]!.submenu!.map((i) => i.label)).toEqual(["Browser"]);
 });
 
 test("a file link: Open, Open in new tab, Open In ▸ a terminal in its folder, Copy path", () => {

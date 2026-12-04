@@ -292,7 +292,7 @@ test("a right-click on a link in a two-link row opens that link's menu; elsewher
     },
   };
   const { setOpenInHost } = await import("../openIn.js");
-  setOpenInHost({ worktree: "/w", openInApp: () => {}, openTerminalAt: () => {} });
+  setOpenInHost({ worktree: "/w", openTerminalAt: () => {} });
   const view = render(<VizView run={two} onOpenPage={() => {}} />);
   await new Promise((r) => setTimeout(r, 20));
   const link = view.getAllByRole("button").find((b) => b.textContent?.includes("a.ts"))!;

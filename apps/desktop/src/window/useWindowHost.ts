@@ -249,6 +249,11 @@ export function useWindowHost({
             current: async () => (await getCurrentStream()).id,
             threads: async (id) => getThreadState(id),
           });
+          // A web URL opens in the person's browser; the window stays as it is.
+          if ("browse" in plan) {
+            await openInSystemBrowser(plan.browse);
+            return { opened: null, browser: plan.browse };
+          }
           const { replace, new_tab: newTab } = (input ?? {}) as { replace?: unknown; new_tab?: unknown };
           if (plan.page) {
             if (!plan.threadId) throw new Error(`stream \`${plan.streamId}\` has no thread`);

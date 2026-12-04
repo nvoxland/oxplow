@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Extension, VizConfig, VizRun, SqlCell } from "../tauri-bridge/generated/bindings.js";
-import { rowMention, rowRef, rowContext, markParts, treeNodes, lazyTreeNodes, lazyTreeProblem, drawnTreeRows, wantedBranches, timelineEntries, stepItems, sectionRows, sectionParts, itemList, hunkRows, codeRows, diffRow, editorRow, embedRow, parseLines, mergeDirectory, barRows, lineSeries, sparklineValues, numericRowId, cellLinkRef, rowOpenInRef, changedParams, foldedAway, displayColumns, formatCell, snippetParts, pagerState, pagerItems, parseParamInput, limitRows, slugify, isTimestamp, rowGroups, rowEmphasized, rowDepth, columnWrap, nestRows, actionOptionsOf } from "./vizModel.js";
+import { rowMention, rowRef, rowContext, markParts, treeNodes, lazyTreeNodes, lazyTreeProblem, drawnTreeRows, wantedBranches, timelineEntries, stepItems, sectionRows, sectionParts, itemList, hunkRows, codeRows, diffRow, editorRow, parseLines, mergeDirectory, barRows, lineSeries, sparklineValues, numericRowId, cellLinkRef, rowOpenInRef, changedParams, foldedAway, displayColumns, formatCell, snippetParts, pagerState, pagerItems, parseParamInput, limitRows, slugify, isTimestamp, rowGroups, rowEmphasized, rowDepth, columnWrap, nestRows, actionOptionsOf } from "./vizModel.js";
 import { formatMetricValue, formatShortDateTime } from "../components/format.js";
 import { diffSpecOf, duplicateBlockOf, isPage, lineOf, pagePayload } from "../tabs/pageRefs.js";
 import type { TabRef } from "../tabs/tabState.js";
@@ -634,14 +634,6 @@ describe("structure components (P6.A2)", () => {
       { path: "y.rs", filesystem: "oxplow:temp", revision: null, lines: null, row: ["y.rs", "oxplow:temp", null, null] },
       { path: "z.rs", filesystem: null, revision: null, lines: { start: 1, end: 1 }, row: ["z.rs", "", "", "1"] },
     ]);
-  });
-
-  test("embedRow is the first row's URL", () => {
-    const l = viz({ viz: "embed", embed: { url: "u" } } as never);
-    const r = (rows: unknown[][]) => ({ columns: ["u"], rows, truncated: false }) as never;
-    expect(embedRow(l, r([["https://a.test/x"]]))).toEqual({ url: "https://a.test/x" });
-    expect(embedRow(l, r([[null]]))).toBeNull();
-    expect(embedRow(l, r([]))).toBeNull();
   });
 
   test("editorRow is the first row's file and the line it lands on", () => {

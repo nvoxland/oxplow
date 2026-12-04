@@ -470,10 +470,6 @@ pub const MANIFEST: &[Capability] = &[
     ),
     // ---- webview ----
     ui(
-        "open_external_url",
-        "a sandboxed native window: the shell's, never an agent's",
-    ),
-    ui(
         "clipboard_read_text",
         "the OS clipboard, for the person's paste",
     ),

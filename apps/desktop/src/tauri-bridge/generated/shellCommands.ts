@@ -17,7 +17,6 @@ export const SHELL_COMMANDS = [
   "install_cli",
   "list_recent_projects",
   "listen_for_oauth_redirect",
-  "open_external_url",
   "open_path",
   "open_project",
   "open_remote_project",

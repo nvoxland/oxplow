@@ -571,7 +571,7 @@ test("the panel keeps the strip's tab, gap and bar, and repeats them after the t
 
 test("a stream's menu has Open In ▸ Terminal for this window's stream", () => {
   const opened: string[] = [];
-  setOpenInHost({ worktree: "/w", openInApp: () => {}, openTerminalAt: (d) => opened.push(d) });
+  setOpenInHost({ worktree: "/w", openTerminalAt: (d) => opened.push(d) });
   try {
     const { getByTestId } = renderNavigator({ streams: [{ ...STREAM, worktree_path: "/w" } as Stream] });
     fireEvent.contextMenu(getByTestId("navigator-strip-stream-str1"));

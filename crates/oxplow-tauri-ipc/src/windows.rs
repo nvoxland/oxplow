@@ -8,11 +8,9 @@
 //!
 //! **The label is load-bearing.** It scopes capabilities
 //! (`capabilities/oxplow-windows.json` matches `project-*`, `launcher`
-//! and `setup`; `capabilities/external-url.json` matches `ext-url-*`),
-//! it keys the per-window menu registry, and it tells the window-event
-//! handler whether a closing window is a project or a sandboxed
-//! external-URL webview. Change the format here and the capability
-//! globs move with it.
+//! and `setup`), it keys the per-window menu registry, and it tells the
+//! window-event handler whether a closing window is a project. Change the
+//! format here and the capability globs move with it.
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -739,8 +737,7 @@ impl ShellWindows {
 
     /// A project window closed: forget it, release its hold, and update
     /// the restore set. Returns whether it was a project window at all
-    /// (the launcher, setup and external-URL webviews are not; a project's
-    /// opening window is).
+    /// (the launcher and setup are not; a project's opening window is).
     ///
     /// **The project's agents stop** when no other device holds it: closing
     /// the window is the person saying they're done with the project here.
@@ -754,7 +751,7 @@ impl ShellWindows {
             return true;
         }
         let Some(closed) = self.registry.remove(label) else {
-            return false; // not a project window (launcher, setup, ext-url)
+            return false; // not a project window (launcher, setup)
         };
         match &closed.remote {
             // On another machine's host: closing the window is letting go
@@ -1204,10 +1201,6 @@ mod tests {
     fn is_project_label_rejects_the_other_window_kinds() {
         assert!(!is_project_label(LAUNCHER_LABEL));
         assert!(!is_project_label(SETUP_LABEL));
-        // Sandboxed external-URL webviews close all the time; treating
-        // one as a project window would drop the project from the
-        // session restore set.
-        assert!(!is_project_label("ext-url-9f2c"));
     }
 
     #[test]

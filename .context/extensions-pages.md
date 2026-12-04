@@ -534,9 +534,7 @@ targets), `terminal` (a terminal per row, `terminal: { of, title?,
 stopped?, conversation? }`; `.context/terminal.md` "The terminal viz and
 its host"), `editor` (the working tree's file, edited: `editor: { path,
 lines? }`; saved through `oxplow.file.save`; `useTabEditing`;
-`.context/editor-and-monaco.md` "The editor viz"), `embed` (a web page:
-`embed: { url }`, the first row's `http(s)` URL, in oxplow's sandboxed
-window; `.context/external-url-tabs.md`), `code` and `diff` (read-only:
+`.context/editor-and-monaco.md` "The editor viz"), `code` and `diff` (read-only:
 a file at a revision, or one file's diff) and `media` (each row's file as
 an image or a PDF, from its bytes: `media: { path, filesystem?, revision?
 }`; `.context/editor-and-monaco.md` "Read-only code, diff and media

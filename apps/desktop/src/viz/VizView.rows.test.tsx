@@ -326,7 +326,7 @@ test("a row that links somewhere isn't draggable, and offers Add to Context in i
 
 test("a row that names a file offers Open In ▸ for it", async () => {
   const opened: string[] = [];
-  setOpenInHost({ worktree: "/w", openInApp: () => {}, openTerminalAt: (d) => opened.push(d) });
+  setOpenInHost({ worktree: "/w", openTerminalAt: (d) => opened.push(d) });
   try {
     const run = {
       config: { ...base, viz: "list", columns: [{ key: "path", label: null, link: link("file"), unit: null, icon: null, tone: null }] },
@@ -371,7 +371,7 @@ test("a file row offers Open in Files, except on the Files tree itself", async (
 
 test("a file row's Open In ▸ has an extension's Open In command for the file", async () => {
   const ran: string[] = [];
-  setOpenInHost({ worktree: "/w", openInApp: () => {}, openTerminalAt: () => {} });
+  setOpenInHost({ worktree: "/w", openTerminalAt: () => {} });
   setRefOfferHost({
     ctx: { streamId: "str1", threadId: "thr1" },
     deps: {

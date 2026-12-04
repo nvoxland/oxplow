@@ -46,11 +46,7 @@ fn catalog() -> Vec<Page> {
         page("oxplow-foundation", "file-viewer", "for: oxplow/file"),
         page("acme", "blame", "for: oxplow/file"),
         page("acme", "pr", "for: acme/pr\naccepts: { id: '^[0-9]+$' }"),
-        page(
-            "oxplow-foundation",
-            "external-url",
-            "for: [https, http]\ndefault: true",
-        ),
+        page("acme", "web", "for: [https, http]\ndefault: true"),
         // A route: renders nothing.
         parse_page(
             "oxplow-foundation",
@@ -103,10 +99,7 @@ fn the_pages_for_a_uris_resource_whose_accepts_hold_for_its_params() {
     );
     assert_eq!(ids(candidates(&pages, "oxplow:acme/pr?id=12")), ["acme/pr"]);
     assert!(candidates(&pages, "oxplow:acme/pr?id=x").is_empty());
-    assert_eq!(
-        ids(candidates(&pages, "https://example.com")),
-        ["oxplow/external-url"]
-    );
+    assert_eq!(ids(candidates(&pages, "https://example.com")), ["acme/web"]);
     assert!(candidates(&pages, "oxplow:oxplow/commit?sha=abc").is_empty());
     assert!(candidates(&pages, "ftp://example.com").is_empty());
 }

@@ -330,7 +330,6 @@ pub fn render(run: &VizRun, resolved: &Resolved) -> String {
         Viz::Code => code(run, &resolved.files),
         Viz::Editor => editor(run, &resolved.files),
         Viz::Terminal => terminals(run),
-        Viz::Embed => embed(run),
         Viz::Media => media(run),
         Viz::Diff => one_diff(run, &resolved.diffs),
         Viz::Approvals => {
@@ -1290,17 +1289,6 @@ fn editor(run: &VizRun, files: &[String]) -> String {
     )
 }
 
-/// A web page: the first row's URL, as a link line (the page itself is
-/// opened on the person's machine, never read here).
-fn embed(run: &VizRun) -> String {
-    let e = run.config.embed.clone().unwrap_or_default();
-    let (Some(u), Some(row)) = (column(run, e.url.as_ref()), run.result.rows.first()) else {
-        return table(run);
-    };
-    let url = row.get(u).map(cell).unwrap_or_default();
-    format!("[{url}]({url}) — a web page, opened in its own window")
-}
-
 /// Media is a line per file saying where it is and what it is: text can't
 /// show an image or a PDF, so the agent learns the file to read instead.
 fn media(run: &VizRun) -> String {
@@ -2230,7 +2218,6 @@ mod tests {
                 media: None,
                 diff: None,
                 editor: None,
-                embed: None,
                 terminal: None,
                 markdown: None,
                 settings: None,
@@ -3646,31 +3633,6 @@ mod tests {
         assert_eq!(
             render(&r, &Resolved::default()),
             "- Terminal Build (oxplow:oxplow/terminal?id=trm1)\n- Agent session Claude (oxplow:oxplow/agent_session?id=ses2): its output isn't readable here; read its transcript."
-        );
-    }
-
-    /// An embed viz reads as a link to its page.
-    #[tokio::test]
-    async fn an_embed_reads_as_a_link() {
-        let fx = crate::test_fixtures::services_with_thread().await;
-        let root = fx.svc.layout.project_dir.clone();
-        let embed = with(
-            run(
-                Viz::Embed,
-                None,
-                &["url"],
-                vec![vec![t("https://example.com/a")]],
-            ),
-            |l| {
-                l.embed = Some(crate::pages::spec::VizEmbed {
-                    url: Some("url".into()),
-                })
-            },
-        );
-        let text = text_of(&fx.svc, &root, &embed).await.unwrap();
-        assert!(
-            text.contains("[https://example.com/a](https://example.com/a)"),
-            "{text}"
         );
     }
 
