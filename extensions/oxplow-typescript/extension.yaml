@@ -15,6 +15,9 @@ intent:
     - name: ts-tool-output-is-build-output
       input: { sql: v_file_kind_rule }
       expect: what its tools write is build output, so not tracked
+    - name: ts-babel-cache-is-build-output
+      input: { sql: v_file_kind_rule }
+      expect: what the tools cache is build output, so not tracked
     - name: ts-lockfiles-are-lockfiles
       input: { sql: v_file_kind_rule }
       expect: the kind the pack gives that path
@@ -137,6 +140,7 @@ file_kinds:
   - { id: ts-lint-config, kind: lint-config, label: Lint config, globs: ['**/tsconfig*.json', '**/.eslintrc*', '**/eslint.config.*', '**/.prettierrc*', '**/biome.json'] }
   - { id: ts-test-harness, kind: test-harness, label: Test harness, globs: ['**/jest.config.*', '**/vitest.config.*', '**/playwright.config.*', '**/__snapshots__/**', '**/*.snap'] }
   - { id: ts-installed-packages, kind: build-output, label: Installed packages, globs: ['**/node_modules/**'] }
+  - { id: ts-tool-caches, kind: build-output, label: Tool caches, globs: ['**/.babel_cache/**'] }
 # What its collectors read: the project's files. The skill is text for the agent.
 permissions: [files.read, agent.write]
 skills:

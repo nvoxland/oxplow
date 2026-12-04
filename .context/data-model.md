@@ -1249,7 +1249,8 @@ HEAD under their rows.
 A tree holds the real files: every file `WorkspaceFilter` tracks, not git's
 view, so it works without git and includes what git ignores, watched folders such
 as oxwiki and extension sources. Left out: `.git`, oxplow's own `.oxplow/`
-state (a file directly in it only when `.oxplow/.gitignore` un-ignores it) and
+state (a file directly in it only when `.oxplow/.gitignore` un-ignores it),
+linked worktrees of the project's own repository (git-integration.md) and
 files of the `build-output` file kind (foundation's, an enabled extension's
 `file_kinds:`, the project's `oxplow.files.kinds`). `.gitignore` is not asked.
 The HEAD part follows the same filter, also when it changes. Every change of

@@ -115,6 +115,21 @@ impl Router {
             let dir = path.parent().map(Path::to_path_buf).unwrap_or_default();
             self.events.rescan(&dir);
             route.tell(FollowMsg::Refilter(dir));
+        } else if let Some(dir) = rel
+            .filter(|rel| rel.file_name().is_some_and(|n| n == ".git"))
+            .and_then(Path::parent)
+            .filter(|dir| !dir.as_os_str().is_empty())
+        {
+            // A folder's `.git` appeared or went away: it may now be another
+            // checkout of this repository (left out whole), or no longer one
+            // (its files are the project's). Judge it again and check the
+            // disk under it.
+            route.filter.note_git_entry(dir);
+            self.events.change(path, kind, false);
+            let dir = path.parent().map(Path::to_path_buf).unwrap_or_default();
+            self.events.rescan(&dir);
+            route.tell(FollowMsg::Refilter(dir));
+            return;
         } else if rel.is_some_and(|rel| route.filter.ignore_change(rel, || path.is_dir())) {
             // A build writing thousands of files under an ignored folder
             // (inside a kept directory, where the OS watch still sees it) must
