@@ -770,8 +770,11 @@ reads the thread's notifications. Probed on the 0.163 daemon:
 **The client.** `oxplow_harnesses::codex_app_server` is JSON-RPC over a
 websocket on the daemon's control socket,
 `$CODEX_HOME/app-server-control/app-server-control.sock` (`$CODEX_HOME`
-defaulting to `~/.codex`); when nothing answers it runs `codex app-server
-daemon start` once. Each user opens its own connection: a session's
+defaulting to `~/.codex`); when nothing answers, a session's connection
+runs `codex app-server daemon start` once. The `thread/list` for the
+conversation picker never starts it: a start can take 30 s (a stale
+control-socket link makes it fail after 30 s), and the New Session page
+waits on the list; with no daemon Codex lists as unavailable at once. Each user opens its own connection: a session's
 observer (`oxplow_app::chat::codex`), one `thread/list` for the
 conversation picker. The handshake is `initialize { clientInfo: oxplow,
 capabilities: { experimentalApi } }` then `initialized`; the client reads

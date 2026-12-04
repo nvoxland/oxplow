@@ -67,8 +67,8 @@ only the ones before it, as a table of its name.
 | command | `{ command: <read command>, args, reads: [v_x] }` (or `refresh:`) |
 | page | `{ page: ns/slug, loader: name, params? }` |
 | rows | `{ rows: [{ a: 1 }, { a: 2 }] }` |
-| parse | `{ parse: csv \| tsv \| json \| yaml, text: { from: content.text } }` |
-| grep | `{ grep: { files: "src/**/*.rs", match: 'fn (?<name>\w+)', max? } }`: rows `path`, `line`, `text` + each named group; needs `permissions: [files.read]` |
+| parse | `{ parse: csv \| tsv \| json \| yaml, text: { from: content.text } }`, or `file: <path>` for a project file (latest snapshot; needs `permissions: [files.read]` like grep) |
+| grep | `{ grep: { files: "src/**/*.rs", match: 'fn (?<name>\w+)', max?, multiline? } }`: rows `path`, `line`, `end_line`, `text` (the lines matched, trimmed, cut at 300 characters), `symbol`, `symbol_name` (the definition it is in) + each named group (whole, never cut); `multiline: true` matches across lines; needs `permissions: [files.read]`. Test it with `given: [{ observe: { snapshot: { files: [{ path, body }] } } }]` (`loaders.md`) |
 
 Code facts are live datasets: `v_symbol` (definitions with `path`,
 `start_line`), `v_code_relation` (imports), `v_snapshot_file`. Read the
@@ -77,7 +77,8 @@ columns before writing SQL: a bad column's error lists the real ones.
 **Notes that know when they go stale:** `anchors: <uri column>` on a loader
 adds `anchor_state` (`current`, `changed`, `missing`, …) to each row; a
 `walkthrough` reads it, any table can show it. Pin with `&rev=git:<sha>`.
-`oxplow_ref_drift` checks a link by hand (`explainers.md`).
+`oxplow_ref_drift` checks a link by hand (`explainers.md`). `anchors:` is for
+pinned notes; a `grep` row has no pin, so it does not apply to one.
 
 ## Viz nodes (`view-nodes.md`)
 

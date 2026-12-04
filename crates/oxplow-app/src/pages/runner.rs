@@ -14,7 +14,7 @@ use oxplow_db::{SqlCell, SqlQueryResult, TempTable};
 use oxplow_domain::{Actor, DomainError};
 use serde::{Deserialize, Serialize};
 
-use super::schema::{ArgSource, Loader, LoaderDecl, Node, NodeKind, Page, Width};
+use super::schema::{ArgSource, Loader, LoaderDecl, Node, NodeKind, Page, ParseText, Width};
 
 #[path = "result_budget.rs"]
 mod result_budget;
@@ -760,14 +760,36 @@ impl<'a> PageRunner<'a> {
                 files,
                 pattern,
                 max,
+                multiline,
                 captures,
             } => match self.file_grant(page) {
                 Err(why) => Err(why),
                 Ok(()) => {
-                    super::grep::grep_rows(self.svc, stream, files, pattern, *max, captures).await
+                    super::grep::grep_rows(
+                        self.svc,
+                        stream,
+                        super::grep::GrepSpec {
+                            glob: files,
+                            pattern,
+                            max: *max,
+                            multiline: *multiline,
+                            captures,
+                        },
+                    )
+                    .await
                 }
             },
-            Loader::Parse { format, text } => {
+            Loader::Parse {
+                format,
+                text: ParseText::File { path },
+            } => match self.file_grant(page) {
+                Err(why) => Err(why),
+                Ok(()) => super::parse::parse_file(self.svc, stream, *format, path).await,
+            },
+            Loader::Parse {
+                format,
+                text: ParseText::Arg { arg: text },
+            } => {
                 let text = bind_args(
                     &BTreeMap::from([("text".to_string(), text.clone())]),
                     params,
@@ -865,8 +887,8 @@ impl<'a> PageRunner<'a> {
         };
         allowed.map_err(|_| {
             format!(
-                "`grep` reads repo files, and extension `{}` has no `files.read` in its \
-                 `permissions:` (add it: the person approves it at deploy)",
+                "`grep` and `parse` with `file` read repo files, and extension `{}` has no \
+                 `files.read` in its `permissions:` (add it: the person approves it at deploy)",
                 page.extension
             )
         })

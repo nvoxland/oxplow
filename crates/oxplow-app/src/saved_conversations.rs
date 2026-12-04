@@ -9,7 +9,8 @@
 //! them as turns land. A list is asked again when a conversation was bound
 //! since (oxplow started, resumed or forked one: the `generation` the reader
 //! passes, the newest binding) or after [`KEEP_FOR`] (one begun outside
-//! oxplow).
+//! oxplow). A harness that couldn't list is kept the same way: saying so can
+//! take a timeout's length, and no page should wait for it on each read.
 
 use std::collections::HashMap;
 use std::sync::RwLock;
@@ -24,11 +25,11 @@ type Given = Result<Vec<NativeConversation>, String>;
 /// How long a machine's list is kept while no conversation is bound.
 const KEEP_FOR: Duration = Duration::from_secs(30);
 
-/// A harness's list for a stream, as last read.
+/// A harness's list for a stream, or why it couldn't list, as last read.
 struct Kept {
     at: Instant,
     generation: i64,
-    found: Vec<NativeConversation>,
+    found: Result<Vec<NativeConversation>, HarnessError>,
 }
 
 pub struct SavedConversations {
@@ -104,8 +105,8 @@ impl SavedConversations {
         }
     }
 
-    /// The machine's list: kept, or asked of the harness and kept. A failure
-    /// isn't kept, so the next read asks again.
+    /// The machine's list: kept, or asked of the harness and kept, a
+    /// failure too.
     async fn machines(
         &self,
         harness: &dyn AgentHarness,
@@ -118,11 +119,11 @@ impl SavedConversations {
             let kept = self.kept.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(k) = kept.get(&key) {
                 if k.generation == generation && k.at.elapsed() < keep_for {
-                    return Ok(k.found.clone());
+                    return k.found.clone();
                 }
             }
         }
-        let found = crate::live_datasets::harness_conversations(harness, stream).await?;
+        let found = crate::live_datasets::harness_conversations(harness, stream).await;
         self.kept.lock().unwrap_or_else(|e| e.into_inner()).insert(
             key,
             Kept {
@@ -131,7 +132,7 @@ impl SavedConversations {
                 found: found.clone(),
             },
         );
-        Ok(found)
+        found
     }
 }
 
@@ -201,6 +202,57 @@ mod tests {
             updated_at: at,
             archived_at: None,
         }
+    }
+
+    /// A harness that can't list.
+    struct Failing(AtomicUsize);
+
+    #[async_trait::async_trait]
+    impl AgentHarness for Failing {
+        fn id(&self) -> &str {
+            "failing"
+        }
+        fn title(&self) -> &str {
+            "Failing"
+        }
+        async fn launch(&self, _: &LaunchInput) -> Result<Launch, HarnessError> {
+            Err(HarnessError::Config("a fake".into()))
+        }
+        async fn tool_use(
+            &self,
+            _: &serde_json::Value,
+        ) -> Option<oxplow_domain::agent::tool::ToolUse> {
+            None
+        }
+        async fn render(&self, _: &oxplow_domain::agent::observe::HookAnswer) -> serde_json::Value {
+            serde_json::Value::Null
+        }
+        async fn conversations(
+            &self,
+            _: &ConversationQuery,
+        ) -> Result<Vec<NativeConversation>, HarnessError> {
+            let n = self.0.fetch_add(1, Ordering::SeqCst);
+            Err(HarnessError::Unavailable(format!("down {n}")))
+        }
+    }
+
+    /// A harness that can't list now may take its time saying so (a
+    /// timeout): its answer is kept as a list is, so each page that reads
+    /// the conversations doesn't wait for it again.
+    #[tokio::test]
+    async fn a_failure_is_kept_as_a_list_is() {
+        let saved = SavedConversations::default();
+        let harness = Failing(AtomicUsize::new(0));
+        let s = stream();
+        let down = HarnessError::Unavailable("down 0".into());
+        assert_eq!(saved.list(&harness, &s, 7).await, Err(down.clone()));
+        assert_eq!(saved.list(&harness, &s, 7).await, Err(down), "kept");
+        saved.keep_for(std::time::Duration::ZERO);
+        assert_eq!(
+            saved.list(&harness, &s, 7).await,
+            Err(HarnessError::Unavailable("down 1".into())),
+            "aged"
+        );
     }
 
     /// Listing can start a program (opencode) and every page that shows the

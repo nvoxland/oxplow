@@ -162,11 +162,10 @@ test("a file's or a web page's Open In ▸ is with oxplow's own, after See also"
   expect(ids(items).slice(0, 4)).toEqual(["page-add-to-context", "action-refresh", "page-see-also", "open-in"]);
 });
 
-test("a file's Open in Files sits between its Open In ▸ and its Git ▸", () => {
+test("a file's Git ▸ follows its Open In ▸", () => {
   const openIn: MenuItem = { id: "open-in", label: "Open In", enabled: true, submenu: [] };
-  const files: MenuItem = { id: "open-in-files", label: "Open in Files", enabled: true };
   const git: MenuItem = { id: "git", label: "Git", enabled: true, submenu: [] };
-  const items = pageMenuItems({ context: { add: noop }, openIn, files, git, openPanel: noop });
+  const items = pageMenuItems({ context: { add: noop }, openIn, git, openPanel: noop });
   const got = ids(items);
-  expect(got.slice(got.indexOf("open-in"), got.indexOf("open-in") + 3)).toEqual(["open-in", "open-in-files", "git"]);
+  expect(got.slice(got.indexOf("open-in"), got.indexOf("open-in") + 2)).toEqual(["open-in", "git"]);
 });

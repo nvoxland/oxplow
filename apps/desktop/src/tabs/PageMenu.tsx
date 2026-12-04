@@ -21,7 +21,7 @@ import { identityOf, isUriOfType } from "../uri/uri.js";
 import { pageMenuItems, type OpenWithProps, type PagePanel } from "./pageMenuItems.js";
 import type { TabRef } from "./tabState.js";
 import { gitItemFor } from "../gitMenu.js";
-import { filesItemFor, mergeGroupOffers, openInForRef } from "../openIn.js";
+import { filesItemFor, mergeGroupOffers, openInForRef, withFilesItem } from "../openIn.js";
 
 export interface PageMenuProps {
   actions?: readonly PageAction[];
@@ -59,7 +59,7 @@ export function PageMenu({ actions, ask, label, openWith, seeAlso, backlinks, ou
   // (`openIn.ts`, `gitMenu.ts`).
   const own = ask ? openInForRef(ask.ref) : null;
   const opened = ask
-    ? mergeGroupOffers([own, git].filter((i): i is MenuItem => i !== null), offers)
+    ? mergeGroupOffers(withFilesItem([own, git].filter((i): i is MenuItem => i !== null), filesItemFor(ask.ref)), offers)
     : { items: [], rest: offers };
   const items = pageMenuItems({
     actions: terminalUri && terminalLive
@@ -76,7 +76,6 @@ export function PageMenu({ actions, ask, label, openWith, seeAlso, backlinks, ou
     openWith,
     seeAlso,
     openIn: opened.items.find((i) => i.id === "open-in") ?? null,
-    files: ask ? filesItemFor(ask.ref) : null,
     git: opened.items.find((i) => i.id === "git") ?? null,
     backlinks: backlinks?.count,
     outbound: outbound?.count,

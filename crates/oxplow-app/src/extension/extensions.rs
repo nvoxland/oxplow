@@ -3237,15 +3237,11 @@ fn needed_permissions(
         out.push((line("context", i), format!("context `{}`", c.id), needed));
     }
     for page in &ext.page_files {
-        if let Some(decl) = page
-            .loaders
-            .iter()
-            .find(|d| matches!(d.loader, crate::pages::schema::Loader::Grep { .. }))
-        {
+        if let Some(decl) = page.loaders.iter().find(|d| d.loader.reads_repo_files()) {
             out.push((
                 None,
                 format!(
-                    "page `{}` ({}), whose loader `{}` greps repo files,",
+                    "page `{}` ({}), whose loader `{}` reads repo files,",
                     page.id,
                     page.file(),
                     decl.name
@@ -8279,6 +8275,22 @@ commands:
                     && e.message.contains("x/todos")
                     && e.message.contains("files.read")),
             "{errs}"
+        );
+    }
+
+    /// A page whose `parse` loader takes a `file` reads repo files too.
+    #[test]
+    fn a_page_that_parses_a_file_needs_files_read() {
+        let parse = "title: T\nloaders:\n  doc: { parse: json, file: config/app.json }\nview: { viz: table, from: doc }\n";
+        let (_d, ext) = load_tree(&[("pages/cfg.yaml", parse)]);
+        assert!(
+            ext.errors
+                .iter()
+                .any(|e| e.code == "manifest.missing_permission"
+                    && e.message.contains("x/cfg")
+                    && e.message.contains("files.read")),
+            "{}",
+            shown_errors(&ext)
         );
     }
 

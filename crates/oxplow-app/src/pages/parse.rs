@@ -31,6 +31,46 @@ pub fn parse_text(format: ParseFormat, text: &str) -> Result<SqlQueryResult, Str
     }
 }
 
+/// `path` of `stream`'s latest snapshot as rows, read as `format`: no rows
+/// before the first capture, an error when the capture lacks the file or it
+/// isn't text. Reads the file's path, so a capture that changes it runs the
+/// loader again.
+pub(crate) async fn parse_file(
+    svc: &crate::Services,
+    stream: Option<i64>,
+    format: ParseFormat,
+    path: &str,
+) -> Result<SqlQueryResult, String> {
+    use oxplow_domain::vcs::Revision;
+    let reads = |mut out: SqlQueryResult| {
+        out.reads.datasets = vec![super::grep::GREP_READS.to_string()];
+        out.reads.keyed = vec![oxplow_db::KeyedRead {
+            dataset: super::grep::GREP_READS.to_string(),
+            column: "path".to_string(),
+            keys: vec![path.to_string()],
+            globs: Vec::new(),
+        }];
+        out
+    };
+    let Some((root, _, snapshot)) = super::grep::latest_snapshot(svc, stream).await? else {
+        return parse_text(format, "").map(reads);
+    };
+    let bytes = svc
+        .trees
+        .read_at(&root, &Revision::Snapshot(snapshot), path)
+        .await
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| format!("`{path}` isn't in the stream's latest snapshot"))?;
+    if bytes.len() as u64 > super::grep::MAX_FILE_BYTES {
+        return Err(format!(
+            "`{path}` is over {} MiB: not read",
+            super::grep::MAX_FILE_BYTES / (1024 * 1024)
+        ));
+    }
+    let text = String::from_utf8(bytes).map_err(|_| format!("`{path}` isn't text"))?;
+    parse_text(format, &text).map(reads)
+}
+
 fn table(columns: Vec<String>, rows: Vec<Vec<SqlCell>>) -> SqlQueryResult {
     SqlQueryResult {
         columns,

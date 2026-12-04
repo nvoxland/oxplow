@@ -354,36 +354,47 @@ includes its `live:` and `anchors:`.
   index), `kind` (`object`, `array`, `string`, `number`, `boolean`,
   `null`), `value` (a scalar's text), `count` (a container's children); a
   scalar document is one row at `/`. A text that isn't the format is the
-  loader's error. It reads nothing but its text, so an `accepts.content`
+  loader's error. `{ parse: json, file: <path> }` takes the text from a file
+  instead (`text` or `file`, not both): a path from the project root, one
+  file (no glob, no `..`), read from the stream's latest snapshot as a
+  `grep` reads it (`parse_file`; no rows before the first capture, an error
+  when the capture lacks the file, is over 2 MiB or isn't text). Its result
+  reads `v_snapshot_file` keyed by the path, so a capture that changed the
+  file runs an open page again. It is a loader that reads repo files, with
+  a grep's rules below: `files.read`, no reading by another extension. A
+  `parse` of `text` reads nothing but its text, so an `accepts.content`
   chain may run it. Foundation's file pages over a CSV, a JSON or a YAML
   file are its users.
 - `grep`: the lines of repo files a pattern matches (`pages/grep.rs`):
-  `{ grep: { files: <glob>, match: <regex>, max? } }`. `files` is a glob
+  `{ grep: { files: <glob>, match: <regex>, max?, multiline? } }`. `files` is a glob
   from the project root (no `/` start, no `..`); `match` a Rust regex whose
   named groups are columns; `max` 1 to 1000 (`GREP_MAX`, the default). It
   reads the stream's latest snapshot, only the files the glob keeps, one at
   a time in path order (`Trees::walk_text`), and matches line by line
   (`oxplow_script::grep::Searcher`, which `grep_lines` and so `grep_tree`
-  run too). The tree listing is narrowed to the glob's literal prefix (`src/` of `src/**/*.rs`): a snapshot reads only the rows under it. No file after the one holding the first hit past `max` is read,
-  and a file over 2 MiB (`MAX_FILE_BYTES`) is not searched: the result's `notes` name it (up to five files, then a count), the viz draws them above the rows, the page text puts them under the rows in parentheses, and `oxplow_run_page` returns them as `notes`. Rows: `path`, `line`, `text` (trimmed, cut at
-  300 characters), then each capture whole, NULL when its group took no part;
-  path then line order; past `max` the result is `truncated`. A capture
-  named `path`, `line` or `text` is refused. No snapshot yet is no rows. Its
-  result reads `v_snapshot_file` keyed by the glob (`KeyedRead.globs`): an
-  open page runs again only after a capture that changed a path the glob
-  keeps (a new one too); a capture that changed others, or changed too
-  many paths to name, leaves it alone or runs it, respectively. A fact that spans lines (a union's members, a docstring)
-  is a later `sql` loader joining the hits to `v_symbol` on path and line
-  range.
+  run too), or with `multiline: true` over each whole file
+  (`Searcher::multiline`; the regex is built with `multi_line`, so `^`/`$`
+  match at line ends). The tree listing is narrowed to the glob's literal prefix (`src/` of `src/**/*.rs`): a snapshot reads only the rows under it. No file after the one holding the first hit past `max` is read,
+  and a file over 2 MiB (`MAX_FILE_BYTES`) is not searched: the result's `notes` name it (up to five files, then a count), the viz draws them above the rows, the page text puts them under the rows in parentheses, and `oxplow_run_page` returns them as `notes`. Rows: `GREP_COLUMNS` — `path`, `line`, `end_line`
+  (the match's first and last line), `text` (the spanned lines, trimmed,
+  white space collapsed, cut at 300 characters), `symbol`, `symbol_name`
+  (the narrowest `v_symbol` definition holding `line`, in the reader's
+  stream, one query over the hit paths) — then each capture whole, NULL
+  when its group took no part; path then line order; past `max` the result
+  is `truncated`. A capture named like a fixed column is refused. No snapshot yet is no rows. Its
+  result reads `v_snapshot_file` and `v_symbol`, each keyed by the glob
+  (`KeyedRead.globs`): an open page runs again only after a capture or
+  parse that changed a path the glob keeps (a new one too); a capture that changed others, or changed too
+  many paths to name, leaves it alone or runs it, respectively.
 
   **Who may read the files** (decided 2026-12-03). An extension's page greps
-  under its extension's `files.read`: a page with a `grep` loader is a
+  under its extension's `files.read`: a page with a `grep` loader (or a `parse` loader with `file`) is a
   contribution `needed_permissions` lists, so an extension without it doesn't
   load (`manifest.missing_permission`), and the run checks the grant again
   (`PageRunner::file_grant`; a draft's is its source's `permissions:`). An
   inline or temp page (`Page::reads_as_viewer`) greps as its viewer, with no
   grant: it only shows, and the viewer can read the repo. A loader that read
-  files (a `grep`, a `page` loader taking such a loader, or one reading
+  files (a `grep`, a `parse` of a `file`, a `page` loader taking such a loader, or one reading
   either on its page) can't be read by another extension: a `{ page, loader
   }` loader, an `options_from`, a form's `choices` or a field's `from`
   naming one is refused at load (`check_cross_refs` follows the chain across

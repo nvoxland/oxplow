@@ -26,6 +26,7 @@ import type { MenuItem } from "../menu.js";
 import { followRuleLink, linkRefOf, openInBrowser, openInForPath, openInForRef, withLinkOffers } from "../openIn.js";
 import { typingElsewhere } from "../typingElsewhere.js";
 import { isMacPlatform } from "../keybindings.js";
+import { optionKeySequence } from "./optionKeys.js";
 import { copyText, readText } from "../clipboard.js";
 
 /** The terminal's font size, px: its cells are measured in it. */
@@ -353,6 +354,13 @@ export function TerminalSurface({
       if (event.key === "Enter" && event.shiftKey && !event.metaKey && !event.ctrlKey && !event.altKey) {
         event.preventDefault();
         props.current.onData("\x1b\r", true);
+        return false;
+      }
+      // Option+Left/Right/Delete: the word keys a macOS terminal sends.
+      const wordKey = optionKeySequence(event, isMacPlatform());
+      if (wordKey) {
+        event.preventDefault();
+        props.current.onData(wordKey, true);
         return false;
       }
       if (shouldHandleTerminalPageKey(event)) {

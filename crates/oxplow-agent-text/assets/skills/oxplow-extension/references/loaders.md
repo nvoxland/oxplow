@@ -117,6 +117,15 @@ loaders:
 One text as rows: `parse` is `csv`, `tsv`, `json` or `yaml`; `text` is an
 arg (a resource page's `content.text`, a param, or the text itself).
 
+To read a project file by path, give `file: <path>` in place of `text`
+(`doc: { parse: json, file: .oxlintrc.json }`): a path from the project root,
+one file (no glob, no `..`). It reads the stream's latest snapshot as `grep`
+does, runs again after a capture that changed the file, and has `grep`'s
+rules (below): the extension needs `permissions: [files.read]`, an inline
+page needs nothing, and another extension can't read its rows. No capture
+yet is no rows; a capture without the file, a file over 2 MiB, or one that
+isn't text is the loader's error.
+
 - A CSV or TSV is a table: the first record names the columns (a blank
   header is `column_<n>`, a repeat `<name>_<k>`), every cell is text, a
   short record is padded with nulls. Show it with `viz: table`.
@@ -159,9 +168,17 @@ view:
 - `files`: a glob from the project root (`*` stays in a folder, `**`
   crosses them). `match`: a regular expression (Rust syntax), matched line
   by line. `max`: at most this many rows, 1 to 1000 (default 1000).
-- Rows: `path`, `line`, `text` (the line, trimmed, cut at 300 characters),
-  then one column per **named group** (`(?<name>…)`), whole; NULL when the
-  group took no part. In path then line order. Past `max` the result says
+- `multiline: true`: the pattern sees each whole file, so a match may span
+  lines (a route object, a union's members): a row per match. `^` and `$`
+  match at each line's ends; `.` stops at a line break unless the pattern
+  says `(?s)`, so cross lines with `\s*` or `[\s\S]*?`.
+- Rows: `path`, `line` (where the match starts), `end_line` (where it ends:
+  `line` unless `multiline`), `text` (the lines it spans, trimmed, each run
+  of white space one space, cut at 300 characters), `symbol` and
+  `symbol_name` (the narrowest `v_symbol` definition `line` is in: its uri
+  and name, NULL outside any), then one column per **named group**
+  (`(?<name>…)`), whole, never cut; NULL when the group took no part. In
+  path then line order. Past `max` the result says
   `truncated`, and the files after that hit are not read. A file over 2 MiB
   is not searched; the page says which, in a note under the rows
   (`notes` in `oxplow_run_page`'s json).
@@ -175,11 +192,35 @@ view:
   `options_from` or form `choices` naming it, or any loader whose rows came
   from it (on its page or through another of its extension's pages), is
   refused. Embedding the page is fine.
-- One line at a time: a fact that spans lines (a union's members, a
-  function's docstring) is a later `sql` loader that joins the hits to
-  `v_symbol` on `path` and the line range (`start_line`, `end_line`).
+- Two greps are joined by line proximity in a later `sql` loader: each
+  `perm` hit within three lines below a `route` hit in the same file.
+
+  ```yaml
+  loaders:
+    routes: { grep: { files: "src/**/*.ts", match: 'route\("(?<route>[^"]+)"' } }
+    perms:  { grep: { files: "src/**/*.ts", match: 'requires\("(?<perm>[^"]+)"' } }
+    joined:
+      sql: |
+        SELECT r.path, r.route, p.perm
+        FROM routes r JOIN perms p
+          ON p.path = r.path AND p.line BETWEEN r.line AND r.line + 3
+  ```
+
+  `symbol` is the narrowest definition, and `v_symbol` holds TypeScript's
+  functions and arrow bindings, class members, interfaces, types, enums,
+  namespaces and top-level `const`/`let`, not object-literal properties or
+  array elements: a hit inside one names the declaration around it.
+- `anchors:` does not apply to grep rows: a grep row has no pinned revision.
+  Use `anchors:` for notes pinned to a symbol or a file range.
 - In a fixture, give the files with `given: [{ observe: { snapshot: {
-  files: [{ path, body }] } } }]`.
+  files: [{ path, body }] } } }]`:
+
+  ```yaml
+  given:
+    - observe: { snapshot: { files: [{ path: src/api.clj, body: "(defendpoint :get \"/a\" [])" }] } }
+  when: { page: acme/routes }
+  expect: { loaders: { routes: { rows: [{ method: get, route: /a, line: 1 }] } } }
+  ```
 
 ## Anchors (`anchors: <column>`)
 
