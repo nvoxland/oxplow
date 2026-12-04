@@ -202,7 +202,7 @@ test("a lazy tree opens its revealed folders and marks the deepest revealed row"
     // Closed by the person, a revealed folder stays closed.
     const src = rows.find((r) => r.textContent?.startsWith("src"))!;
     fireEvent.click(within(src).getByLabelText("Collapse"));
-    await waitFor(() => expect(view.queryByText("x.rs")).toBeNull());
+    await waitFor(() => expect(view.queryByText("x.rs") === null).toBe(true));
     await new Promise((r) => setTimeout(r, 20));
     expect(view.queryByText("x.rs")).toBeNull();
   } finally {
