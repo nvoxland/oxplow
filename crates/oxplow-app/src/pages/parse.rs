@@ -52,7 +52,7 @@ pub(crate) async fn parse_file(
         }];
         out
     };
-    let Some((root, snapshot)) = super::grep::latest_snapshot(svc, stream).await? else {
+    let Some((root, _, snapshot)) = super::grep::latest_snapshot(svc, stream).await? else {
         return parse_text(format, "").map(reads);
     };
     let bytes = svc

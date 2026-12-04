@@ -64,12 +64,12 @@ fn skipped_notes(skipped: &[String]) -> Vec<String> {
 }
 
 /// The checkout root and id of `stream`'s latest snapshot (the primary
-/// stream's when none); `None` before the first capture. What a loader
+/// stream's when none) and the stream's id; `None` before the first capture. What a loader
 /// that reads repo files reads from.
 pub(crate) async fn latest_snapshot(
     svc: &Services,
     stream: Option<i64>,
-) -> Result<Option<(std::path::PathBuf, i64)>, String> {
+) -> Result<Option<(std::path::PathBuf, StreamId, i64)>, String> {
     let (root, stream_id) = match stream {
         Some(s) => (
             crate::change_analysis::stream_root(&svc.worktrees, s).await,
@@ -92,7 +92,7 @@ pub(crate) async fn latest_snapshot(
         .latest_snapshot_id_for_stream(stream_id)
         .await
         .map_err(|e| e.to_string())?;
-    Ok(snapshot.map(|s| (root, s)))
+    Ok(snapshot.map(|s| (root, stream_id, s)))
 }
 
 /// The rows of `spec`'s pattern over the files its glob keeps in `stream`'s
@@ -139,7 +139,7 @@ pub(crate) async fn grep_rows(
         .collect();
     let keep = super::schema::grep_matcher(glob)?;
     let re = grep_regex(pattern, multiline).map_err(|e| e.to_string())?;
-    let Some((root, snapshot)) = latest_snapshot(svc, stream).await? else {
+    let Some((root, stream_id, snapshot)) = latest_snapshot(svc, stream).await? else {
         // Nothing captured yet: no lines, and the first capture runs it again.
         return Ok(out);
     };

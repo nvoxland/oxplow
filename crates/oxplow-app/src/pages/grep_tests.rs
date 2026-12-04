@@ -563,14 +563,10 @@ async fn a_parse_loader_reads_a_file_of_the_latest_snapshot() {
     assert!(why.contains("config/app.json"), "{why}");
     snapshot(&svc, &[FILES, CONFIG].concat()).await;
     let r = run(&runner, RunTarget::Page("codex/cfg".into())).await;
-    assert_eq!(texts(&r, "name", 0), ["oxplow"]);
+    assert_eq!(texts(&r, "name", "value"), ["oxplow"]);
     let doc = &r.loaders["doc"];
     assert!(doc.reads_files);
-    assert_eq!(
-        doc.result.rows.len(),
-        5,
-        "root, name, rules and its two items"
-    );
+    assert_eq!(doc.result.rows.len(), 4, "name, rules and its two items");
     assert_eq!(
         doc.result.reads.keyed[0].keys,
         ["config/app.json"],
@@ -628,7 +624,7 @@ async fn a_parse_file_loader_has_a_greps_refusals() {
     )
     .unwrap();
     let r = run(&runner, RunTarget::Spec(Arc::new(inline))).await;
-    assert_eq!(r.loaders["doc"].result.rows.len(), 5);
+    assert_eq!(r.loaders["doc"].result.rows.len(), 4);
 }
 
 /// A `parse` loader has one text source, and `file` is a path inside the project.
