@@ -1736,6 +1736,13 @@ commands:
     scope: tabs.write
     op: close
     example: {"uri": "oxplow:oxplow/file?path=src/main.rs"}
+  # terminal_process.write — the window's; a person's only.
+  - name: terminal.restart
+    summary: "Stop a terminal's process and start it again in place, at the same size. A shell starts as a new login shell; an agent session keeps its session and saved conversation and launches the installed harness executable. Refused when nothing runs in it (its pane's Start Again opens it). A person's only."
+    scope: terminal_process.write
+    op: restart
+    ui: { label: "Restart Terminal", group: Tasks, keywords: [agent, session, shell, relaunch], when: 'pageKind == "oxplow/agent_session" && agentTerminalLive' }
+    example: {uri: "oxplow:oxplow/terminal?id=trm3"}
   # terminals.write
   - name: terminal.open
     summary: "Open a terminal: a shell (`$SHELL -l`) in a stream's worktree, at the end of its terminals. `title` defaults to the next \"Terminal N\". `dir` starts the shell in a directory of the worktree (a relative path; a person may give any directory). Answers `{ id, uri, title }`; the shell starts when a page attaches to the URI."
@@ -1927,12 +1934,6 @@ commands:
     scope: vcs.write
     op: stage
     example: {"stream": "str1", "paths": ["src/auth.rs"]}
-  - name: agent_terminal.restart
-    summary: "Stop the current agent terminal and launch it again with the installed harness executable. Keeps the session and its saved conversation. Refused when nothing runs in it (its pane's Start Again opens it). A person's only."
-    scope: agent_terminal.write
-    op: restart
-    ui: { label: "Restart Terminal", group: Tasks, keywords: [agent, session, relaunch], when: 'pageKind == "oxplow/agent_session" && agentTerminalLive' }
-    example: {uri: "oxplow:oxplow/agent_session?id=ses3"}
   # window.show — the window's.
   - name: window.find
     summary: "Show the find bar in the file the window shows."

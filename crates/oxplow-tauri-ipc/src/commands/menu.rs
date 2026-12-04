@@ -408,13 +408,13 @@ mod registry_tests {
         );
     }
 
-    /// External-URL webviews have no menu of their own. Focusing one
-    /// must leave the menu bar as-is rather than clearing it.
+    /// A window that stored no menu (the launcher) has none of its own.
+    /// Focusing one must leave the menu bar as-is rather than clearing it.
     #[test]
     fn focusing_a_menuless_window_leaves_the_menu_alone() {
         let reg = MenuRegistry::default();
         reg.store("project-1", groups("File"));
-        assert!(reg.focus("ext-url-abc").is_none());
+        assert!(reg.focus("launcher").is_none());
     }
 
     #[test]

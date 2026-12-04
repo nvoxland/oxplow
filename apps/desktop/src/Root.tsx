@@ -1,5 +1,6 @@
 import { App } from "./App.js";
 import { Launcher } from "./launcher/Launcher.js";
+import { OpeningProject } from "./launcher/OpeningProject.js";
 import { ProjectSetup } from "./launcher/ProjectSetup.js";
 import { HostHome } from "./host/HostHome.js";
 import { PairScreen } from "./host/PairScreen.js";
@@ -24,6 +25,7 @@ export function Root() {
   const kind = windowKind();
   if (kind === "launcher") return <Launcher />;
   if (kind === "setup") return <ProjectSetup dir={windowProjectDir() ?? ""} />;
+  if (kind === "opening") return <OpeningProject dir={windowProjectDir() ?? ""} />;
   if (kind === "hostHome") return <HostHome />;
   if (needsPairing()) return <PairScreen />;
   return <App />;

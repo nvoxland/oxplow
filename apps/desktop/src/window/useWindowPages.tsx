@@ -10,7 +10,6 @@ import type { useWindowTabs } from "./useWindowTabs.js";
 import { sessionLabel } from "../agentKinds.js";
 import { type AgentStatusEntry, type SqlCell } from "../api.js";
 import { type DiffSpec } from "../components/Diff/DiffPane.js";
-import { isAllowedExternalUrl } from "../external-url-allowlist.js";
 import { recordOpError } from "../opErrors.js";
 import { MissingPage } from "../pages/MissingPage.js";
 import { PageFileView } from "../pages/PageFileView.js";
@@ -258,7 +257,7 @@ export function useWindowPages({
         },
         title: registeredTitle,
         setEditing: isCurrent ? editingSetterFor(tabId) : undefined,
-        ask: parseUri(ref.id) || isAllowedExternalUrl(ref.id) ? { ref: ref.id } : undefined,
+        ask: parseUri(ref.id) ? { ref: ref.id } : undefined,
         bookmark: {
           visibilityScope: bookmarkScope,
           other: elsewhere ? { visibilityScope: elsewhere.visibilityScope } : null,

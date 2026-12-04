@@ -1134,12 +1134,6 @@ export function editorRow(
   };
 }
 
-/** `embed` viz: the web page the first row names; null when it names none. */
-export function embedRow(viz: VizConfig, result: SqlQueryResult): { url: string } | null {
-  const url = columnValues(result, viz.embed?.url)?.[0];
-  return typeof url === "string" && url ? { url } : null;
-}
-
 const TIME_AXIS_VALUE = /^\d{4}-\d{2}(-\d{2})?([T ]|$)/;
 
 /** `bar` viz rows: `chart.x` labels and `chart.y` values (NULL → 0), and

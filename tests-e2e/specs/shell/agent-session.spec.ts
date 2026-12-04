@@ -22,7 +22,7 @@ test("a live agent terminal offers restart in its page menu and keeps its height
   await hasSpace();
   const tab = tabsWith(page, "oxplow:oxplow/agent_session?").first();
   const menu = page.getByTestId("page-nav-menu");
-  const restart = page.getByTestId("menu-item-action-agent_terminal.restart");
+  const restart = page.getByTestId("menu-item-action-terminal.restart");
   await expect(async () => {
     await menu.click();
     await expect(page.getByTestId("menu-item-action-page-action-rename")).toBeVisible();
@@ -38,7 +38,7 @@ test("a live agent terminal offers restart in its page menu and keeps its height
   await menu.click();
   const restarted = page.waitForResponse((response) =>
     response.url().endsWith("/ipc/run_command") &&
-    response.request().postDataJSON()?.id === "oxplow.agent_terminal.restart",
+    response.request().postDataJSON()?.id === "oxplow.terminal.restart",
   );
   await restart.click();
   expect((await restarted).ok()).toBe(true);

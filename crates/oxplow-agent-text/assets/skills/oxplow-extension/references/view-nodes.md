@@ -426,8 +426,7 @@ the heading too (a commit: its subject heads, its body is the lead).
   working tree). `media`: each row's file shown as what it is, an image or
   a PDF, from its bytes: `media: { path, filesystem?, revision? }` (a file
   that is neither says so).
-- `embed`: the first row's web page (`http`/`https`) in a sandboxed window:
-  `embed: { url: <column> }`. `terminal`: a terminal.
+- `terminal`: a terminal.
 - `form`: one command's input (`commands-and-forms.md`).
 - `settings`: the Settings editor over rows of `v_config_value` (its
   columns; select `*`): each setting's title, control from its schema,

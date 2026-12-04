@@ -271,9 +271,9 @@ impl ClientHost {
         input: Value,
     ) -> Result<Value, CommandError> {
         let actor = run.actor();
-        if scope == "agent_terminal.write" && !matches!(actor, Actor::Human) {
+        if scope == "terminal_process.write" && !matches!(actor, Actor::Human) {
             return Err(CommandError::Denied {
-                reason: "only a person can restart an agent terminal".into(),
+                reason: "only a person can restart a terminal".into(),
             });
         }
         let refused = |message: String| CommandError::Unavailable {
@@ -681,8 +681,9 @@ pub struct OpenProjectInput {
 pub struct NavigateInput {
     /// What to show: a page's URI (`oxplow:oxplow/file?path=src/a.rs#lines=12`,
     /// `oxplow:oxplow/task?id=tsk3&provider=oxtask`,
-    /// `oxplow:oxplow/knowledge?id=…&store=…`, `oxplow:oxplow/page?page=<route>`), or a stream's or a
-    /// thread's URI to select it. Its `#` is the page's view (a line, a
+    /// `oxplow:oxplow/knowledge?id=…&store=…`, `oxplow:oxplow/page?page=<route>`), a stream's or a
+    /// thread's URI to select it, or a web URL (`https://…`), which opens in
+    /// the person's browser. Its `#` is the page's view (a line, a
     /// filter): the same page in another view keeps its tab.
     pub uri: String,
     /// The stream to switch to first (`str1`).
@@ -721,7 +722,8 @@ pub struct QuickOpenInput {
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct RestartTerminalInput {
-    /// The agent session URI, or the session the window shows.
+    /// The terminal's or agent session's URI; none: the agent session the
+    /// window shows.
     pub uri: Option<String>,
 }
 
@@ -753,7 +755,7 @@ pub fn ops(host: &Arc<ClientHost>, services: ServicesSlot) -> Vec<Op> {
     ));
     ops.push(ClientHost::op(
         host,
-        "agent_terminal.write",
+        "terminal_process.write",
         "restart",
         schema::<RestartTerminalInput>(),
     ));

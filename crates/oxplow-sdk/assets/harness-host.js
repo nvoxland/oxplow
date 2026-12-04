@@ -11312,9 +11312,6 @@
   // src/components/Markdown/inlineMarkdown.ts
   var INLINE_ELEMENTS = ["a", "strong", "em", "del", "code", "br"];
 
-  // src/external-url-allowlist.ts
-  var ALLOWED_SCHEMES = new Set(["http:", "https:"]);
-
   // src/tabs/pageRefs.ts
   function fileRef(path, version = WORKING, filesystem = null) {
     return { id: fileUri(path, revisionSlot(version), filesystem) };

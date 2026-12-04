@@ -30,6 +30,8 @@ export interface StripTerminal {
  * - Per-row actions live on the right-click menu (Menu key / Shift+F10
  *   for keyboard): Rename… opens an inline input in the panel row (Enter
  *   commits, Escape cancels, blur commits unless Escape was pressed);
+ *   Restart Terminal ends the shell and starts a new one in its place
+ *   (offered while it runs; an ended one has Start Again in its pane);
  *   Close terminal ends the shell (the last may close; the page then offers New).
  * - "+ New" appends a terminal.
  *
@@ -43,6 +45,8 @@ export function TerminalTabStrip({
   onNew,
   onClose,
   onRename,
+  onRestart,
+  running,
 }: {
   tabs: Pick<StripTerminal, "id" | "title">[];
   activeId: string;
@@ -50,6 +54,9 @@ export function TerminalTabStrip({
   onNew(): void;
   onClose(id: string): void;
   onRename(id: string, title: string): void;
+  onRestart(id: string): void;
+  /** The terminals whose shell runs now: the ones Restart is offered for. */
+  running: ReadonlySet<string>;
 }) {
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const cm = useContextMenu();
@@ -131,6 +138,12 @@ export function TerminalTabStrip({
                     setRenamingId(tab.id);
                     strip.openPanel();
                   },
+                },
+                {
+                  id: "terminal.restart",
+                  label: "Restart Terminal",
+                  enabled: running.has(tab.id),
+                  run: () => onRestart(tab.id),
                 },
                 {
                   id: "terminal.close",

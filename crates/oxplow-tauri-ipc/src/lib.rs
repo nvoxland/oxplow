@@ -41,21 +41,21 @@ pub const OXPLOW_EVENT_CHANNEL: &str = oxplow_app::event_channels::OXPLOW;
 /// - it is what survives in this crate once the in-process backend is
 ///   retired.
 pub const SHELL_ONLY_COMMANDS: &[&str] = &[
-    "abort_setup",
     "answer_oauth_redirect",
     "ask_host",
     "await_oauth_redirect",
     "clipboard_read_text",
+    "close_window",
     "collect_host",
     "create_project",
     "forget_remote_host",
     "install_cli",
     "list_recent_projects",
     "listen_for_oauth_redirect",
-    "open_external_url",
     "open_path",
     "open_project",
     "open_remote_project",
+    "opening_failure",
     "remote_hosts",
     "remove_recent_project",
     "reveal_path",
@@ -236,7 +236,6 @@ pub fn specta_builder() -> Builder<tauri::Wry> {
             commands::generated::fail_background_task,
             commands::generated::update_background_task,
             // webview
-            commands::webview::open_external_url,
             commands::webview::clipboard_read_text,
             commands::os_open::reveal_path,
             commands::os_open::open_path,
@@ -248,7 +247,7 @@ pub fn specta_builder() -> Builder<tauri::Wry> {
             commands::generated::respond_lsp_apply_edit,
             // terminal
             commands::generated::open_terminal_session,
-            commands::generated::restart_agent_terminal,
+            commands::generated::restart_terminal,
             // terminal sessions
             commands::generated::close_terminal_session,
             commands::generated::terminal_session_cwd,
@@ -262,7 +261,8 @@ pub fn specta_builder() -> Builder<tauri::Wry> {
             commands::launch::open_project,
             commands::launch::create_project,
             commands::launch::setup_project,
-            commands::launch::abort_setup,
+            commands::launch::close_window,
+            commands::launch::opening_failure,
             // "Install `oxplow` command line…"
             commands::install_cli::install_cli,
             // the Devices window

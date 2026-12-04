@@ -533,15 +533,6 @@ export const commands = {
 	 */
 	updateBackgroundTask: (id: string, label: string | null, detail: string | null, progress: number | null, options?: InvokeOptions) => typedError<null, IpcError>(__TAURI_INVOKE("update_background_task", { id, label, detail, progress }, options)),
 	/**
-	 *  Open an external URL in a sandboxed `WebviewWindow`.
-	 *
-	 *  The new window inherits
-	 *  the `external-url` capability defined in
-	 *  `apps/desktop/src-tauri/capabilities/external-url.json`, which
-	 *  grants zero oxplow commands and zero Tauri plugin permissions.
-	 */
-	openExternalUrl: (url: string, options?: InvokeOptions) => typedError<string, IpcError>(__TAURI_INVOKE("open_external_url", { url }, options)),
-	/**
 	 *  Read clipboard text via the OS. Routed through Rust so we don't
 	 *  have to grant the renderer the broader Tauri clipboard plugin permission.
 	 */
@@ -586,7 +577,7 @@ export const commands = {
 	 *  implementation and its docs live on the core. A request
 	 *  over Tauri IPC names no caller.
 	 */
-	restartAgentTerminal: (uri: string, options?: InvokeOptions) => typedError<null, IpcError>(__TAURI_INVOKE("restart_agent_terminal", { uri }, options)),
+	restartTerminal: (uri: string, options?: InvokeOptions) => typedError<null, IpcError>(__TAURI_INVOKE("restart_terminal", { uri }, options)),
 	/**
 	 *  Generated from the command table in `oxplow-rpc`; the
 	 *  implementation and its docs live on the core.
@@ -648,8 +639,17 @@ export const commands = {
 	 *  replacing this setup window.
 	 */
 	setupProject: (path: string, options?: InvokeOptions) => typedError<null, IpcError>(__TAURI_INVOKE("setup_project", { path }, options)),
-	/**  Decline first-run setup: close this window. */
-	abortSetup: (options?: InvokeOptions) => typedError<null, IpcError>(__TAURI_INVOKE("abort_setup", undefined, options)),
+	/**
+	 *  Close the window that asks: the setup screen's Cancel, an opening
+	 *  window's Cancel or Close.
+	 */
+	closeWindow: (options?: InvokeOptions) => typedError<null, IpcError>(__TAURI_INVOKE("close_window", undefined, options)),
+	/**
+	 *  Why this opening window's project didn't start; `None` while it is
+	 *  starting. The opening window asks until its project's window takes its
+	 *  place or this says why.
+	 */
+	openingFailure: (options?: InvokeOptions) => typedError<string | null, IpcError>(__TAURI_INVOKE("opening_failure", undefined, options)),
 	/**
 	 *  Make `oxplow` run this app: a symlink in `/usr/local/bin`, else in
 	 *  `~/.local/bin`.
@@ -5790,13 +5790,6 @@ export type Viz =
  */
 "terminal" |
 /**
- *  A web page (`embed.url`, the first row's), opened in oxplow's
- *  sandboxed window: the page is a status panel with Open again, Open in
- *  Browser and Copy URL — core's component for what an `http(s)` link
- *  opens.
- */
-"embed" |
-/**
  *  Per row, the file `media.path` on `media.filesystem` at
  *  `media.revision`, shown as what it is — an image in the page, a PDF
  *  in a frame — at full size, from the file's bytes.
@@ -5898,7 +5891,6 @@ export type VizConfig = {
 	media: VizMedia | null,
 	diff: VizDiff | null,
 	editor: VizEditor | null,
-	embed: VizEmbed | null,
 	terminal: VizTerminal | null,
 	markdown: VizMarkdown | null,
 	settings: VizSettings | null,
@@ -6002,12 +5994,6 @@ export type VizEditor = {
 	 *  (Git ▸ Annotate with Git Blame from outside the editor).
 	 */
 	blame?: string | null,
-};
-
-/**  `embed` viz: the web page the first row names. */
-export type VizEmbed = {
-	/**  The column holding the page's URL (`http` or `https`). */
-	url: string | null,
 };
 
 /**  `graph` viz: which columns make each row an edge. */

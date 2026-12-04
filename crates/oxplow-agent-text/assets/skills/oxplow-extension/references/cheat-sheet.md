@@ -68,7 +68,7 @@ only the ones before it, as a table of its name.
 | page | `{ page: ns/slug, loader: name, params? }` |
 | rows | `{ rows: [{ a: 1 }, { a: 2 }] }` |
 | parse | `{ parse: csv \| tsv \| json \| yaml, text: { from: content.text } }`, or `file: <path>` for a project file (latest snapshot; needs `permissions: [files.read]` like grep) |
-| grep | `{ grep: { files: "src/**/*.rs", match: 'fn (?<name>\w+)', max? } }`: rows `path`, `line`, `text` (the line, trimmed, cut at 300 characters) + each named group (whole, never cut); needs `permissions: [files.read]`. Test it with `given: [{ observe: { snapshot: { files: [{ path, body }] } } }]` (`loaders.md`) |
+| grep | `{ grep: { files: "src/**/*.rs", match: 'fn (?<name>\w+)', max?, multiline? } }`: rows `path`, `line`, `end_line`, `text` (the lines matched, trimmed, cut at 300 characters), `symbol`, `symbol_name` (the definition it is in) + each named group (whole, never cut); `multiline: true` matches across lines; needs `permissions: [files.read]`. Test it with `given: [{ observe: { snapshot: { files: [{ path, body }] } } }]` (`loaders.md`) |
 
 Code facts are live datasets: `v_symbol` (definitions with `path`,
 `start_line`), `v_code_relation` (imports), `v_snapshot_file`. Read the

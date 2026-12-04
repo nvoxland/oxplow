@@ -22,7 +22,6 @@
 
 import type { TabRef } from "./tabState.js";
 import { LOCAL_FS } from "../filesystem.js";
-import { classifyExternalUrl } from "../external-url-allowlist.js";
 import {
   WORKING,
   type Revision,
@@ -125,12 +124,11 @@ export function isPage(ref: TabRef | null | undefined, page: string, namespace: 
 }
 
 /** What a tab shows, as visits and bookmarks record it: a route's page
- *  (`tasks`, `acme/pr`), else the resource its URI names (`oxplow/file`), a
- *  web page's scheme. */
+ *  (`tasks`, `acme/pr`), else the resource its URI names (`oxplow/file`). */
 export function recordedPageKind(ref: TabRef): string {
   const p = pagePayload(ref);
   if (p) return p.namespace ? `${p.namespace}/${p.page}` : p.page;
-  return typeOf(ref.id) ?? /^(https?):\/\//i.exec(ref.id)?.[1]?.toLowerCase() ?? "link";
+  return typeOf(ref.id) ?? "link";
 }
 
 
@@ -524,20 +522,6 @@ export interface ExternalUrlPayload {
   url: string;
 }
 
-/**
- * Tab ref for an external (http/https) URL, shown by the Web Page tab (the
- * `embed` viz opens it in a sandboxed window). The URL keys the id so
- * reopening the same link reuses the existing tab rather than stacking
- * duplicates.
- *
- * Callers MUST validate the URL through `classifyExternalUrl` from
- * `external-url-allowlist.ts` before constructing this ref — the
- * renderer trusts that the payload has already been gated.
- */
-export function externalUrlRef(url: string): TabRef {
-  return { id: url };
-}
-
 // ---------------------------------------------------------------------------
 // Inverse: id → ref
 // ---------------------------------------------------------------------------
@@ -545,12 +529,11 @@ export function externalUrlRef(url: string): TabRef {
 /**
  * The tab a URI is: every oxplow URI (what renders it is its renderer's
  * business, `pages/renderers.ts`; one nothing renders opens on the
- * fallback) and every web page the allowlist lets in. Null for anything
- * else — text that isn't a URI, a scheme oxplow doesn't open. An agent
- * session's tab is pinned.
+ * fallback). Null for anything else — text that isn't a URI, and a web
+ * URL, which opens in the browser (`refOpener.ts`). An agent session's tab
+ * is pinned.
  */
 export function refFromTabId(id: string): TabRef | null {
-  if (parseUri(id)) return typeOf(id) === "oxplow/agent_session" ? { id, pinned: true } : { id };
-  const web = classifyExternalUrl(id);
-  return web.ok ? { id: web.url } : null;
+  if (!parseUri(id)) return null;
+  return typeOf(id) === "oxplow/agent_session" ? { id, pinned: true } : { id };
 }

@@ -4,8 +4,8 @@ import type { MenuItem } from "./menu.js";
 import { linkRefOf, localTarget, openInMenu, setOpenInHost, withLinkOffers, type OpenInEnv } from "./openIn.js";
 
 // Open In ▸ is one submenu for any path or URL the window recognizes:
-// the OS file manager, the default app, a terminal there, the browser,
-// oxplow's web tab — those that apply to the target and to this window.
+// the OS file manager, the default app, a terminal there, the browser —
+// those that apply to the target and to this window.
 
 function env(over: Partial<OpenInEnv> = {}): { env: OpenInEnv; did: string[] } {
   const did: string[] = [];
@@ -17,8 +17,6 @@ function env(over: Partial<OpenInEnv> = {}): { env: OpenInEnv; did: string[] } {
       reveal: async (p) => void did.push(`reveal:${p}`),
       openPath: async (p) => void did.push(`open:${p}`),
       openBrowser: async (u) => void did.push(`browser:${u}`),
-      openInApp: (u) => did.push(`app:${u}`),
-      inAppAllowed: () => true,
       openTerminalAt: (d) => did.push(`terminal:${d}`),
       ...over,
     },
@@ -53,13 +51,13 @@ test("files on another machine get only the terminal; with no terminal, no menu"
   expect(openInMenu({ kind: "file", path: "/w/a.ts" }, env({ filesLocal: false, openTerminalAt: null }).env)).toBeNull();
 });
 
-test("a web link: the browser, and oxplow's web tab when the allowlist takes it", () => {
+test("a web link: the browser", async () => {
   const { env: e, did } = env();
   const menu = openInMenu({ kind: "url", url: "https://example.com/x" }, e);
-  expect(labels(menu)).toEqual(["Browser", "Oxplow"]);
-  pick(menu, "Oxplow").run!();
-  expect(did).toEqual(["app:https://example.com/x"]);
-  expect(labels(openInMenu({ kind: "url", url: "https://example.com" }, env({ inAppAllowed: () => false }).env))).toEqual(["Browser"]);
+  expect(labels(menu)).toEqual(["Browser"]);
+  pick(menu, "Browser").run!();
+  await Promise.resolve();
+  expect(did).toEqual(["browser:https://example.com/x"]);
 });
 
 test("an extension's items join after oxplow's", () => {
@@ -96,7 +94,7 @@ test("a link's Open In group joins the submenu; other groups stay their own", as
     entry("Copy as Markdown", "GitHub"),
   ]);
   expect(got.map((i) => (i.separator ? "—" : i.label))).toEqual(["Open In", "Copy link", "—", "GitHub"]);
-  expect(labels(got[0]!)).toEqual(["Browser", "Oxplow", "Review Tool"]);
+  expect(labels(got[0]!)).toEqual(["Browser", "Review Tool"]);
 });
 
 test("with no Open In of its own, an extension's Open In command makes one", async () => {
@@ -107,7 +105,7 @@ test("with no Open In of its own, an extension's Open In command makes one", asy
 });
 
 test("a path inside the worktree is asked about as its file or directory URI; one outside is not", () => {
-  setOpenInHost({ worktree: "/w", openInApp: () => {}, openTerminalAt: () => {} });
+  setOpenInHost({ worktree: "/w", openTerminalAt: () => {} });
   try {
     expect(linkRefOf({ kind: "file", path: "/w/src/a.ts" })).toBe("oxplow:oxplow/file?path=src/a.ts");
     expect(linkRefOf({ kind: "dir", path: "/w" })).toBe("oxplow:oxplow/dir?path=");

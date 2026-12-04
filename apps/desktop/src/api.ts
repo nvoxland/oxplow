@@ -85,8 +85,8 @@ function unwrap<T>(result: { status: "ok"; data: T } | { status: "error"; error:
 
 /// Desktop bridge facade: a small object that exposes the few
 /// runtime IPC methods consumers reach for via
-/// `desktopBridge().X(...)` (menu / lsp / terminal / external-url
-/// / logUi / oxplow event subscription). The pre-migration
+/// `desktopBridge().X(...)` (menu / lsp / terminal / logUi /
+/// oxplow event subscription). The pre-migration
 /// adapter exposed every Tauri command this way; today every
 /// other call site is a top-level wrapper that hits the
 /// `commands.X` surface directly, so this object is intentionally
@@ -164,8 +164,8 @@ function buildBridge() {
     /// starting one: `null` when none runs.
     lookupTerminalSession: async (uri: string): Promise<string | null> =>
       unwrap(await commands.lookupTerminalSession(uri)),
-    restartAgentTerminal: async (uri: string): Promise<void> => {
-      unwrap(await commands.restartAgentTerminal(uri));
+    restartTerminal: async (uri: string): Promise<void> => {
+      unwrap(await commands.restartTerminal(uri));
     },
     closeTerminalSession: async (sessionId: string): Promise<void> => {
       try {
@@ -214,16 +214,6 @@ function buildBridge() {
         stopped = true;
         void unlistenPromise.then((u) => u());
       };
-    },
-    openExternalUrl: async (
-      url: string,
-    ): Promise<{ ok: boolean; reason?: string }> => {
-      try {
-        unwrap(await commands.openExternalUrl(url));
-        return { ok: true };
-      } catch (e) {
-        return { ok: false, reason: e instanceof Error ? e.message : String(e) };
-      }
     },
     /// `clipboardReadText` is read by `TerminalSurface`'s Cmd+V paste: the
     /// shell's clipboard, since a webview's own read may be refused.
@@ -809,9 +799,15 @@ export async function setupProject(path: string): Promise<void> {
   unwrap(await commands.setupProject(path));
 }
 
-/// Decline first-run setup — closes the setup window (exits the process).
-export async function abortSetup(): Promise<void> {
-  unwrap(await commands.abortSetup());
+/// Close this window: the setup screen's Cancel, an opening window's
+/// Cancel or Close.
+export async function closeWindow(): Promise<void> {
+  unwrap(await commands.closeWindow());
+}
+
+/// Why this opening window's project didn't start; null while it starts.
+export async function openingFailure(): Promise<string | null> {
+  return unwrap(await commands.openingFailure());
 }
 
 /** Switch the stream's workspace to `branch` (`create` makes it at the
@@ -1498,8 +1494,7 @@ export async function readEventContent(
 
 /**
  * Bridge facade exposing the runtime IPC methods that need
- * lifecycle wrapping (menu / lsp / terminal / external-url /
- * logUi). Lazily built on first access; every caller shares
+ * lifecycle wrapping (menu / lsp / terminal / logUi). Lazily built on first access; every caller shares
  * the same instance. Read-only RPC stays on the top-level
  * wrapper functions in this file.
  */
@@ -1577,15 +1572,6 @@ export async function revealPath(path: string): Promise<void> {
 /// App). The shell refuses a program.
 export async function openPath(path: string): Promise<void> {
   unwrap(await commands.openPath(path));
-}
-
-export async function openExternalUrl(url: string): Promise<{ ok: boolean; reason?: string }> {
-  try {
-    unwrap(await commands.openExternalUrl(url));
-    return { ok: true };
-  } catch (e) {
-    return { ok: false, reason: e instanceof Error ? e.message : String(e) };
-  }
 }
 
 // ----------------------------------------------------------------------

@@ -11,7 +11,6 @@ import {
   duplicateBlockRef,
   endpointDiffRef,
   extPageRef,
-  externalUrlRef,
   fileRef,
   gitCommitRef,
   uncommittedChangesRef,
@@ -108,8 +107,6 @@ describe("pageRefs", () => {
   test("route params stay readable: only the ref-reserved and query-syntax characters are escaped", () => {
     // `/` and `:` are legal raw in a ref id and in a query value; `#`, `=`,
     // `&` and `%` are not (a url's own `&` is escaped inside the one `url` value).
-    // Intent moved: a web page's tab id is its URL, not a route.
-    expect(externalUrlRef("https://x.test/p?a=1&b=2#frag").id).toBe("https://x.test/p?a=1&b=2#frag");
     // Every route id is a valid canonical ref of kind `page`.
     expect(typeOf(diffRef({ path: "a@b/c%d.ts", leftVersion: "working", rightVersion: "working", baseLabel: "" }).id)).toBe("oxplow/page");
   });
@@ -197,7 +194,8 @@ describe("refFromTabId", () => {
     expect(refFromTabId("oxplow:oxplow/metric?metric=oxplow.todos")).toEqual(metricRef("oxplow.todos"));
     // Single snapshot is a diff-view ref now (kind "snapshot" is gone).
     expect(refFromTabId(snapshotRef(112).id)).toEqual(snapshotRef(112));
-    expect(refFromTabId("https://x.test/p")).toEqual(externalUrlRef("https://x.test/p"));
+    // A web page is no tab: it opens in the browser (`refOpener`).
+    expect(refFromTabId("https://x.test/p")).toBeNull();
   });
 
   test("a page id rebuilds its page and params", () => {
@@ -254,7 +252,6 @@ describe("refFromTabId", () => {
       goToRef(),
       dashboardsRef(),
       directoryRef("src/components"),
-      externalUrlRef("https://x.test/p"),
       fileRef("src/a.ts"),
       gitCommitRef("abc123"),
       hookEventsRef(),
@@ -275,7 +272,6 @@ describe("refFromTabId", () => {
       knowledgeFreshnessRef(knowledgeUri("oxwiki", "data-model")),
       uncommittedChangesRef(),
       fileRef("src/a.ts", "git:HEAD"),
-      externalUrlRef("https://x.test/p?a=1#frag"),
       duplicateBlockRef({
         leftPath: "a.rs", leftStart: 1, leftEnd: 5, leftVersion: "working",
         rightPath: "b.rs", rightStart: 9, rightEnd: 13, rightVersion: "git:abc",

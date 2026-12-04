@@ -108,13 +108,6 @@ pub const SCOPES: &[Scope] = &[
         summary: "Open, rename and close a thread's agent sessions. Opening one only adds the slot (the UI starts its process, and nothing types into it); closing one stops its process.",
     },
     Scope {
-        id: "agent_terminal.write",
-        access: Access::Write,
-        host: Host::Window,
-        spends: false,
-        summary: "Restart an agent session's terminal process and resume its saved conversation.",
-    },
-    Scope {
         id: "agent_text.read",
         access: Access::Read,
         host: Host::Daemon,
@@ -481,6 +474,13 @@ pub const SCOPES: &[Scope] = &[
         host: Host::Window,
         spends: false,
         summary: "Open, close and focus tabs in a thread's set of tabs — an agent's only in its own thread's.",
+    },
+    Scope {
+        id: "terminal_process.write",
+        access: Access::Write,
+        host: Host::Window,
+        spends: false,
+        summary: "Restart a terminal's process — a person's only: a shell starts again; an agent session's resumes its saved conversation.",
     },
     Scope {
         id: "terminals.write",

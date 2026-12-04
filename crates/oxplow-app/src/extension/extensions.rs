@@ -49,8 +49,8 @@ use crate::pages::spec::{
 #[cfg(test)]
 use crate::pages::spec::{
     parse_actions, resolve_params, view_context, ActionThen, ColumnFormat, ColumnLink, FieldValue,
-    FieldValues, LauncherCategory, LinkKind, ParamType, VizCode, VizEditor, VizEmbed, VizGroup,
-    VizMedia, VizTerminal,
+    FieldValues, LauncherCategory, LinkKind, ParamType, VizCode, VizEditor, VizGroup, VizMedia,
+    VizTerminal,
 };
 use manifest_v2::{at, entry_line, item_lines, key_line, line_under, ManifestV2};
 pub use manifest_v2::{Intent, IntentExample};
@@ -4034,10 +4034,6 @@ pub(crate) fn shape_problem(cfg: &VizConfig, components: &[String]) -> Option<St
             let t = cfg.terminal.clone().unwrap_or_default();
             need("terminal", &[("of", &t.of)])
         }
-        Viz::Embed => {
-            let e = cfg.embed.clone().unwrap_or_default();
-            need("embed", &[("url", &e.url)])
-        }
         Viz::Diff => {
             let d = cfg.diff.clone().unwrap_or_default();
             need(
@@ -4751,7 +4747,6 @@ fn check_components(
                 ("code", l.code.is_some()),
                 ("diff", l.diff.is_some()),
                 ("editor", l.editor.is_some()),
-                ("embed", l.embed.is_some()),
                 ("terminal", l.terminal.is_some()),
             ]
             .into_iter()
@@ -8837,35 +8832,24 @@ commands:
         );
     }
 
-    /// `embed` opens the web page its first row names, filling the page;
-    /// it needs the URL's column.
+    /// A web page is no viz: oxplow has no browser of its own, and an
+    /// `http(s)` link opens in the person's browser.
     #[test]
-    fn an_embed_node_names_its_url_and_fills() {
+    fn a_web_page_is_no_viz() {
         let (_d, ext) = load_x(
-            &[
-                (
-                    "e",
-                    &viz_page(
-                        "",
-                        "SELECT 'https://a.test/x' AS u",
-                        "viz: embed\nembed: { url: u }\n",
-                    ),
+            &[(
+                "e",
+                &viz_page(
+                    "",
+                    "SELECT 'https://a.test/x' AS u",
+                    "viz: embed\nembed: { url: u }\n",
                 ),
-                ("noembed", &viz_page("", "SELECT 1", "viz: embed\n")),
-            ],
+            )],
             "",
         );
-        let e = node(&ext, "e").expect("e loads");
-        assert_eq!(
-            e.embed,
-            Some(VizEmbed {
-                url: Some("u".into())
-            })
-        );
-        assert!(e.fills);
-        assert!(node(&ext, "noembed").is_none());
+        assert!(node(&ext, "e").is_none());
         let errs = shown_errors(&ext);
-        assert!(errs.contains("`embed: { url: <column> }`"), "{errs}");
+        assert!(errs.contains("embed"), "{errs}");
     }
 
     /// `media` shows each row's file as what it is — an image or a PDF —

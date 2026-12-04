@@ -64,9 +64,9 @@ export function PageMenu({ actions, ask, label, openWith, seeAlso, backlinks, ou
   const items = pageMenuItems({
     actions: terminalUri && terminalLive
       ? [...(actions ?? []), {
-          id: "agent_terminal.restart",
+          id: "terminal.restart",
           label: "Restart Terminal",
-          run: () => void personCommands.run("Restart Terminal", "oxplow.agent_terminal.restart", { uri: terminalUri }),
+          run: () => void personCommands.run("Restart Terminal", "oxplow.terminal.restart", { uri: terminalUri }),
         }]
       : actions,
     context: ask

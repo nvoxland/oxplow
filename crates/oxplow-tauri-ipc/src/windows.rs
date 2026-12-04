@@ -8,11 +8,9 @@
 //!
 //! **The label is load-bearing.** It scopes capabilities
 //! (`capabilities/oxplow-windows.json` matches `project-*`, `launcher`
-//! and `setup`; `capabilities/external-url.json` matches `ext-url-*`),
-//! it keys the per-window menu registry, and it tells the window-event
-//! handler whether a closing window is a project or a sandboxed
-//! external-URL webview. Change the format here and the capability
-//! globs move with it.
+//! and `setup`), it keys the per-window menu registry, and it tells the
+//! window-event handler whether a closing window is a project. Change the
+//! format here and the capability globs move with it.
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -28,6 +26,19 @@ pub const SETUP_LABEL: &str = "setup";
 const PROJECT_LABEL_PREFIX: &str = "project-";
 
 static NEXT_PROJECT: AtomicUsize = AtomicUsize::new(1);
+
+/// A project's opening window, shown while its daemon starts, is
+/// `opening-<n>`; the capability glob matches this prefix too.
+const OPENING_LABEL_PREFIX: &str = "opening-";
+
+static NEXT_OPENING: AtomicUsize = AtomicUsize::new(1);
+
+/// Whether `label` names an opening window (`opening-<digits>`).
+pub fn is_opening_label(label: &str) -> bool {
+    label
+        .strip_prefix(OPENING_LABEL_PREFIX)
+        .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+}
 
 /// Allocate the next project-window label. Unique per process; the
 /// number carries no meaning beyond that.
@@ -58,6 +69,70 @@ pub fn project_window_title(project_dir: &Path) -> String {
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_else(|| project_dir.to_string_lossy().into_owned())
+}
+
+/// The opening windows: one per project whose daemon is starting, with
+/// why its start failed once it has. The window asks
+/// ([`OpeningWindows::failure`]) rather than waiting for an event, so a
+/// failure before it listened is never lost.
+#[derive(Default)]
+pub struct OpeningWindows {
+    lock: Mutex<Vec<Opening>>,
+}
+
+struct Opening {
+    label: String,
+    dir: PathBuf,
+    failure: Option<String>,
+}
+
+impl OpeningWindows {
+    /// Start opening `dir`: a new opening window's label, or `Err` with the
+    /// label of the one already showing it.
+    pub fn begin(&self, dir: &Path) -> Result<String, String> {
+        let dir = canonical(dir);
+        let mut all = self.lock();
+        if let Some(o) = all.iter().find(|o| o.dir == dir) {
+            return Err(o.label.clone());
+        }
+        let label = format!(
+            "{OPENING_LABEL_PREFIX}{}",
+            NEXT_OPENING.fetch_add(1, Ordering::Relaxed)
+        );
+        all.push(Opening {
+            label: label.clone(),
+            dir,
+            failure: None,
+        });
+        Ok(label)
+    }
+
+    /// Its start failed: the window shows `why`.
+    pub fn fail(&self, label: &str, why: &str) {
+        if let Some(o) = self.lock().iter_mut().find(|o| o.label == label) {
+            o.failure = Some(why.to_string());
+        }
+    }
+
+    /// Why its start failed; `None` while it is starting (or unknown).
+    pub fn failure(&self, label: &str) -> Option<String> {
+        self.lock()
+            .iter()
+            .find(|o| o.label == label)
+            .and_then(|o| o.failure.clone())
+    }
+
+    /// Forget it (its window closed). Whether it was one.
+    pub fn remove(&self, label: &str) -> bool {
+        let mut all = self.lock();
+        let before = all.len();
+        all.retain(|o| o.label != label);
+        all.len() != before
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, Vec<Opening>> {
+        self.lock.lock().unwrap_or_else(|e| e.into_inner())
+    }
 }
 
 /// Which project each open project window is showing.
@@ -187,6 +262,9 @@ fn canonical(dir: &Path) -> PathBuf {
 pub const KIND_PROJECT: &str = "project";
 pub const KIND_LAUNCHER: &str = "launcher";
 pub const KIND_SETUP: &str = "setup";
+/// A project's window while its daemon starts: its name and "Starting…",
+/// or why the start failed. It has no daemon.
+pub const KIND_OPENING: &str = "opening";
 
 /// What the shell tells a window about itself. Injected before any page
 /// script runs, so the renderer knows which screen it is and which
@@ -234,11 +312,48 @@ pub fn build_shell_window(
     title: &str,
     ctx: &WindowContext<'_>,
 ) -> tauri::Result<tauri::WebviewWindow> {
+    build_shell_window_at(app, label, title, ctx, None)
+}
+
+/// Where a window is on screen, in logical points: a project's window
+/// takes its opening window's place.
+#[derive(Clone, Copy, Debug)]
+pub struct Frame {
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+}
+
+impl Frame {
+    /// `win`'s frame now; `None` when the window manager can't say.
+    pub fn of(win: &tauri::WebviewWindow) -> Option<Frame> {
+        let scale = win.scale_factor().ok()?;
+        let at = win.outer_position().ok()?.to_logical::<f64>(scale);
+        let size = win.inner_size().ok()?.to_logical::<f64>(scale);
+        Some(Frame {
+            x: at.x,
+            y: at.y,
+            width: size.width,
+            height: size.height,
+        })
+    }
+}
+
+/// [`build_shell_window`], placed at `frame` when given.
+pub fn build_shell_window_at(
+    app: &tauri::AppHandle,
+    label: &str,
+    title: &str,
+    ctx: &WindowContext<'_>,
+    frame: Option<Frame>,
+) -> tauri::Result<tauri::WebviewWindow> {
+    let (width, height) = frame.map_or((1400.0, 900.0), |f| (f.width, f.height));
     #[allow(unused_mut)]
     let mut builder = tauri::WebviewWindowBuilder::new(app, label, tauri::WebviewUrl::default())
         .initialization_script(initialization_script(ctx))
         .title(title)
-        .inner_size(1400.0, 900.0)
+        .inner_size(width, height)
         .min_inner_size(800.0, 500.0)
         .resizable(true)
         .decorations(true)
@@ -253,6 +368,9 @@ pub fn build_shell_window(
         builder = builder
             .title_bar_style(tauri::TitleBarStyle::Overlay)
             .hidden_title(true);
+    }
+    if let Some(f) = frame {
+        builder = builder.position(f.x, f.y);
     }
 
     builder.build()
@@ -272,6 +390,8 @@ pub fn build_shell_window(
 /// the whole of oxplow to the person.
 pub struct ShellWindows {
     pub registry: WindowRegistry,
+    /// The projects whose daemon is starting, each in its opening window.
+    pub opening: OpeningWindows,
     /// The app's host once started; started again at the next open if it
     /// has ended (crashed).
     host: Mutex<Option<oxplow_host::client::OwnHost>>,
@@ -316,6 +436,7 @@ impl Default for ShellWindows {
     fn default() -> Self {
         Self {
             registry: WindowRegistry::default(),
+            opening: OpeningWindows::default(),
             host: Mutex::new(None),
             session: oxplow_config::global_config_dir()
                 .map(|d| oxplow_config::SessionProjects::new(d.join("session.json"))),
@@ -334,17 +455,21 @@ impl Default for ShellWindows {
 
 impl ShellWindows {
     /// Open `project_dir` in a window, or focus the window that already
-    /// has it. Returns the window label.
+    /// has it (or its opening window). Returns the label of the window
+    /// that shows it now.
     ///
-    /// **Blocking**: the host may have to start, and the project's daemon
-    /// boots (recovery, watchers, indexers) before it runs, and the base is
-    /// injected at window creation. Call it off the main thread for
-    /// anything but the first window.
+    /// Never waits for the daemon: the project's **opening window** shows
+    /// at once ([`KIND_OPENING`]), the host opens the project on a thread
+    /// of its own (it may have to start, and the daemon boots — recovery,
+    /// watchers, indexers — before it runs), and then the project's window
+    /// takes the opening window's place. The daemon's base is injected at
+    /// a window's creation, so the project's window is a new one. A start
+    /// that fails is told in the opening window; closing that window before
+    /// the daemon is ready lets the project go.
     pub fn open_project(
         &self,
         app: &tauri::AppHandle,
         project_dir: &Path,
-        recents: &oxplow_config::RecentProjects,
     ) -> Result<String, String> {
         use tauri::Manager;
 
@@ -362,20 +487,71 @@ impl ShellWindows {
                 self.release(lost.project);
             }
         }
-
         let device = self
             .device
-            .as_ref()
+            .clone()
             .ok_or("this install has no device (its config folder can't be written)")?;
-        let (host, opened) = tauri::async_runtime::block_on(self.open_on_host(&dir, device))?;
-
-        let label = next_project_label();
-        let title = project_window_title(&dir);
+        let opening = match self.opening.begin(&dir) {
+            Ok(label) => label,
+            Err(showing) => {
+                if let Some(win) = app.get_webview_window(&showing) {
+                    let _ = win.unminimize();
+                    let _ = win.set_focus();
+                }
+                return Ok(showing);
+            }
+        };
         let dir_str = dir.to_string_lossy().into_owned();
-        let built = build_shell_window(
+        if let Err(e) = build_shell_window(
+            app,
+            &opening,
+            &project_window_title(&dir),
+            &WindowContext {
+                base: None,
+                token: None,
+                kind: KIND_OPENING,
+                project_dir: Some(&dir_str),
+                device: None,
+            },
+        ) {
+            self.opening.remove(&opening);
+            return Err(format!("could not create the window: {e}"));
+        }
+        let app = app.clone();
+        let label = opening.clone();
+        std::thread::spawn(move || {
+            let shell = app.state::<ShellWindows>();
+            if let Err(e) = shell.finish_open(&app, &dir, &label, &device) {
+                tracing::warn!(project = %dir.display(), error = %e, "could not open project");
+                shell.opening.fail(&label, &e);
+            }
+        });
+        Ok(opening)
+    }
+
+    /// Open `dir` on the host and put its window where its opening window
+    /// is. **Blocking.**
+    fn finish_open(
+        &self,
+        app: &tauri::AppHandle,
+        dir: &Path,
+        opening: &str,
+        device: &oxplow_config::ThisDevice,
+    ) -> Result<(), String> {
+        use tauri::Manager;
+
+        let (host, opened) = tauri::async_runtime::block_on(self.open_on_host(dir, device))?;
+        // The person closed the opening window meanwhile: they let it go.
+        let Some(placeholder) = app.get_webview_window(opening) else {
+            self.release(opened.id);
+            return Ok(());
+        };
+        let label = next_project_label();
+        let dir_str = dir.to_string_lossy().into_owned();
+        let built = build_shell_window_at(
             app,
             &label,
-            &title,
+            &project_window_title(dir),
             &WindowContext {
                 base: Some(&opened.base),
                 token: Some(host.token()),
@@ -383,18 +559,20 @@ impl ShellWindows {
                 project_dir: Some(&dir_str),
                 device: Some(device),
             },
+            Frame::of(&placeholder),
         );
         if let Err(e) = built {
             // No window means nothing will ever let go of this hold.
             self.release(opened.id);
             return Err(format!("could not create the window: {e}"));
         }
-
-        self.registry.insert(&label, &dir, &opened.id);
-        recents.record(&dir);
+        self.registry.insert(&label, dir, &opened.id);
+        app.state::<crate::state::RecentProjectsState>().record(dir);
         self.write_session();
+        // Registered first: its closing is not the last project window's.
+        let _ = placeholder.close();
         tracing::info!(project = %dir.display(), label, base = %opened.base, "opened project window");
-        Ok(label)
+        Ok(())
     }
 
     /// Hold `dir` on the app's host and wait for its daemon.
@@ -559,15 +737,21 @@ impl ShellWindows {
 
     /// A project window closed: forget it, release its hold, and update
     /// the restore set. Returns whether it was a project window at all
-    /// (the launcher, setup and external-URL webviews are not).
+    /// (the launcher and setup are not; a project's opening window is).
     ///
     /// **The project's agents stop** when no other device holds it: closing
     /// the window is the person saying they're done with the project here.
     /// A tablet that holds it keeps it running. During a quit nothing is
     /// released: the host ends with the app.
     pub fn on_window_closed(&self, label: &str) -> bool {
+        // An opening window counts as its project's: closing the last one
+        // (its start failed) brings the launcher back. Closed by its
+        // project's window, that window is open already.
+        if self.opening.remove(label) {
+            return true;
+        }
         let Some(closed) = self.registry.remove(label) else {
-            return false; // not a project window (launcher, setup, ext-url)
+            return false; // not a project window (launcher, setup)
         };
         match &closed.remote {
             // On another machine's host: closing the window is letting go
@@ -958,6 +1142,52 @@ mod registry_tests {
 mod tests {
     use super::*;
 
+    /// A project shows its opening window at once; a second open of it
+    /// while its daemon starts finds that window instead of starting
+    /// another. Once it is gone, an open starts again.
+    #[test]
+    fn a_project_has_one_opening_window_while_it_starts() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let opening = OpeningWindows::default();
+        let first = opening
+            .begin(tmp.path())
+            .expect("the first open shows a window");
+        assert!(is_opening_label(&first), "{first}");
+        assert!(
+            !is_project_label(&first),
+            "an opening window is not the project's"
+        );
+        assert_eq!(opening.begin(tmp.path()), Err(first.clone()));
+        assert!(opening.remove(&first));
+        assert!(!opening.remove(&first), "already gone");
+        let again = opening.begin(tmp.path()).expect("gone: a new open starts");
+        assert_ne!(again, first);
+    }
+
+    /// A start that failed stays told: the window asks when it is ready,
+    /// so a failure before it listened is never lost.
+    #[test]
+    fn an_opening_window_reads_why_its_start_failed() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let opening = OpeningWindows::default();
+        let label = opening.begin(tmp.path()).unwrap();
+        assert_eq!(opening.failure(&label), None);
+        opening.fail(&label, "the host did not start");
+        assert_eq!(
+            opening.failure(&label).as_deref(),
+            Some("the host did not start")
+        );
+        assert_eq!(opening.failure("opening-999999"), None);
+    }
+
+    #[test]
+    fn opening_labels_are_strict() {
+        assert!(!is_opening_label("opening-"));
+        assert!(!is_opening_label("opening-x"));
+        assert!(!is_opening_label(LAUNCHER_LABEL));
+        assert!(!is_opening_label("project-3"));
+    }
+
     #[test]
     fn project_labels_are_unique_and_recognized() {
         let first = next_project_label();
@@ -971,10 +1201,6 @@ mod tests {
     fn is_project_label_rejects_the_other_window_kinds() {
         assert!(!is_project_label(LAUNCHER_LABEL));
         assert!(!is_project_label(SETUP_LABEL));
-        // Sandboxed external-URL webviews close all the time; treating
-        // one as a project window would drop the project from the
-        // session restore set.
-        assert!(!is_project_label("ext-url-9f2c"));
     }
 
     #[test]

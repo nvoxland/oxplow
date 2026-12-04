@@ -4,13 +4,10 @@
  * right-click offers Open, Open in new tab, Add to Context, Open In ▸ (the browser, the
  * file manager, a terminal: `openIn.ts`) and a Copy of what it names.
  * A page link opens through the page's navigation (`openRef`); a web
- * link opens in the app's web page when the allowlist takes it, else in
- * the system browser.
+ * link opens in the system browser.
  */
-import { classifyExternalUrl } from "../../external-url-allowlist.js";
 import type { MenuItem } from "../../menu.js";
 import type { NavigateOptions } from "../../tabs/PageNavigationContext.js";
-import { externalUrlRef } from "../../tabs/pageRefs.js";
 import { openInBrowser, openInForRef, openInForWorktreePath, withLinkOffers } from "../../openIn.js";
 import { WORKING } from "../../revision.js";
 import { fileUri, parseUri } from "../../uri/uri.js";
@@ -23,16 +20,6 @@ import { copyText } from "../../clipboard.js";
  *  (outside a page nothing opens in a tab). */
 export type OpenRef = ((ref: string, how?: NavigateOptions) => void) | null;
 
-/** Open the web link `href`: in the app when it may be, else the browser. */
-export function openExternal(href: string, open: OpenRef, newTab = true): void {
-  const verdict = classifyExternalUrl(href);
-  if (verdict.ok && open) {
-    open(externalUrlRef(verdict.url).id, { newTab });
-    return;
-  }
-  openInBrowser(href);
-}
-
 /** Follow `href` as a click does. False when it isn't a link to follow
  *  (an in-page anchor, nothing): the caller lets the click through. `base`
  *  is the URI of the file the markdown came from, which a relative link
@@ -42,7 +29,7 @@ export function followLink(href: string, open: OpenRef, newTab: boolean, base: s
   if (parsed.kind === "anchor" || parsed.kind === "empty") return false;
   if (parsed.kind === "broken") return true;
   if (parsed.kind === "external") {
-    openExternal(href, open, newTab);
+    openInBrowser(href);
     return true;
   }
   const target = linkRef(parsed);

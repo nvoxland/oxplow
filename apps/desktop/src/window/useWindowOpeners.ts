@@ -5,7 +5,6 @@ import { listStreams, recordUsage, resolveSymbol } from "../api.js";
 import { type DiffSpec } from "../components/Diff/DiffPane.js";
 import { showToast } from "../components/toastStore.js";
 import { buffers } from "../editor/openFiles.js";
-import { classifyExternalUrl } from "../external-url-allowlist.js";
 import { logUi } from "../logger.js";
 import { type EditorNavigationTarget } from "../lsp.js";
 import { recordOpError } from "../opErrors.js";
@@ -13,7 +12,7 @@ import { openInBrowser } from "../openIn.js";
 import { drawnByRenderer, renderersCache } from "../pages/useRenderers.js";
 import { openHandlerFor, type OpenHandlers } from "../tabs/openHandlers.js";
 import { openRef as openRefAt, setWindowRefOpener } from "../tabs/openRef.js";
-import { diffRef, directoryRef, diskFilePath, externalUrlRef, fileOf, fileRef, fileRefAt, gitCommitRef, knowledgePageRef } from "../tabs/pageRefs.js";
+import { diffRef, directoryRef, diskFilePath, fileOf, fileRef, fileRefAt, gitCommitRef, knowledgePageRef } from "../tabs/pageRefs.js";
 import { navigate as sessionNavigate, slotShowing, type Origin } from "../tabs/session.js";
 import { type TabRef } from "../tabs/tabState.js";
 import { streamOfThread } from "../tabs/threadTabOps.js";
@@ -165,20 +164,6 @@ export function useWindowOpeners({ stream, selectedThread, selectedThreadSession
     }
   }, [stream?.id, selectedThread?.id, openTab]);
 
-  /**
-   * Open an http(s) URL as an in-app sandboxed external-url tab.
-   * Validates through the scheme allowlist; a URL it refuses opens in
-   * the system browser, so the person still gets to follow the link.
-   */
-  const handleOpenExternalUrl = useCallback((rawUrl: string) => {
-    const verdict = classifyExternalUrl(rawUrl);
-    if (!verdict.ok) {
-      openInBrowser(rawUrl);
-      return;
-    }
-    handleOpenPageRef.current?.(externalUrlRef(verdict.url));
-  }, []);
-
   /** Open the commit page for a wikilink-resolved commit SHA. */
   const handleOpenCommit = useCallback((sha: string) => {
     if (!sha) return;
@@ -279,6 +264,7 @@ export function useWindowOpeners({ stream, selectedThread, selectedThreadSession
         if (stream?.id !== id) await handleSwitch(id);
         return true;
       },
+      browse: openInBrowser,
       failed: (message) => recordOpError({ label: "Open a reference", message }),
     });
   };
@@ -352,7 +338,6 @@ export function useWindowOpeners({ stream, selectedThread, selectedThreadSession
     handleNavigateToLocation,
     handleOpenCommit,
     handleOpenDiffInTab,
-    handleOpenExternalUrl,
     handleOpenFile,
     handleOpenKnowledge,
     handleOpenPage,

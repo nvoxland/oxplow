@@ -760,11 +760,23 @@ impl<'a> PageRunner<'a> {
                 files,
                 pattern,
                 max,
+                multiline,
                 captures,
             } => match self.file_grant(page) {
                 Err(why) => Err(why),
                 Ok(()) => {
-                    super::grep::grep_rows(self.svc, stream, files, pattern, *max, captures).await
+                    super::grep::grep_rows(
+                        self.svc,
+                        stream,
+                        super::grep::GrepSpec {
+                            glob: files,
+                            pattern,
+                            max: *max,
+                            multiline: *multiline,
+                            captures,
+                        },
+                    )
+                    .await
                 }
             },
             Loader::Parse {

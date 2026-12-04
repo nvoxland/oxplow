@@ -241,7 +241,7 @@ macro_rules! oxplow_command_table {
             req {
                 // terminal — the agent-spawn path needs plugin_runtime
                 open_terminal_session => $crate::commands::terminal::open_terminal_session { uri: String, cols: u16, rows: u16 } -> ::oxplow_app::terminal_sessions::AttachResult,
-                restart_agent_terminal => $crate::commands::terminal::restart_agent_terminal { uri: String } -> (),
+                restart_terminal => $crate::commands::terminal::restart_terminal { uri: String } -> (),
                 // the window as a command host: its calls are its page load's
                 register_client_host => $crate::commands::bus::register_client_host { scopes: Vec<String> } -> (),
                 unregister_client_host => $crate::commands::bus::unregister_client_host {} -> (),

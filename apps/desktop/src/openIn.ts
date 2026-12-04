@@ -1,8 +1,8 @@
 /// Open In ▸: the one submenu a path or URL the window recognizes gets on
 /// right-click — in the terminal, a markdown link, a page row, a tab, the
 /// editor. Oxplow's own items are the OS file manager, the default app, a
-/// terminal there (a file's: its folder), the system browser and oxplow's
-/// web tab, those that apply to the target and to this window; an
+/// terminal there (a file's: its folder) and the system browser, those
+/// that apply to the target and to this window; an
 /// extension's items for the link join after them (`extra`).
 /// `.context/usability.md` "Open In".
 import { filesAreLocal, openInSystemBrowser, openPath, revealPath } from "./api.js";
@@ -10,7 +10,6 @@ import { offersForRef, refCommandMenuItems } from "./components/refCommands.js";
 import { gitItemFor, gitTargetOf } from "./gitMenu.js";
 import { pageTabRef } from "./tabs/pageRefs.js";
 import type { CommandEntry } from "./components/quickOpenResults.js";
-import { classifyExternalUrl } from "./external-url-allowlist.js";
 import type { MenuItem } from "./menu.js";
 import { recordOpError } from "./opErrors.js";
 import { currentPlatform, revealLabel, type Platform } from "./platform.js";
@@ -28,9 +27,6 @@ export interface OpenInEnv {
   reveal(path: string): Promise<void>;
   openPath(path: string): Promise<void>;
   openBrowser(url: string): Promise<void>;
-  /** Open `url` in oxplow's web tab; null outside a page. */
-  openInApp: ((url: string) => void) | null;
-  inAppAllowed(url: string): boolean;
   /** Open an oxplow terminal at directory `dir`; null where none can. */
   openTerminalAt: ((dir: string) => void) | null;
 }
@@ -51,8 +47,6 @@ function builtinItems(target: OpenTarget, env: OpenInEnv): MenuItem[] {
   if (target.kind === "url") {
     const { url } = target;
     items.push({ id: "open-in.browser", label: "Browser", enabled: true, run: () => void env.openBrowser(url).catch(report("Open in browser")) });
-    const inApp = env.openInApp;
-    if (inApp && env.inAppAllowed(url)) items.push({ id: "open-in.oxplow", label: "Oxplow", enabled: true, run: () => inApp(url) });
     return items;
   }
   const { path } = target;
@@ -93,19 +87,15 @@ export function localTarget(ref: string, worktree: string | null): OpenTarget | 
   return { kind: type === "oxplow/file" ? "file" : "dir", path: rel ? `${root}/${rel}` : root };
 }
 
-/** Whether oxplow's web tab may show `url` (the allowlist). */
-export const inAppAllowed = (url: string): boolean => classifyExternalUrl(url).ok;
-
 /** Open `url` in the system browser; a failure is reported, not thrown. */
 export function openInBrowser(url: string): void {
   void openInSystemBrowser(url).catch(report("Open in browser"));
 }
 
-/** What only the window knows: its stream's worktree, how it opens a web
- *  tab and a terminal. `App` sets it (`setOpenInHost`). */
+/** What only the window knows: its stream's worktree and how it opens a
+ *  terminal. `App` sets it (`setOpenInHost`). */
 export interface OpenInHost {
   worktree: string | null;
-  openInApp(url: string): void;
   openTerminalAt(dir: string): void;
   /** Open an oxplow URI's page (a link an extension's `links:` made). */
   openRef?(ref: string): void;
@@ -126,8 +116,6 @@ export function openInEnv(): OpenInEnv {
     reveal: revealPath,
     openPath,
     openBrowser: openInSystemBrowser,
-    openInApp: host ? host.openInApp : null,
-    inAppAllowed,
     openTerminalAt: host ? host.openTerminalAt : null,
   };
 }

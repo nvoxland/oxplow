@@ -3,7 +3,8 @@
  * takes (`.context/pages-and-tabs.md` "Linking between tabs"). `refOpener`
  * says where it opens (its kind's page template in the registry); this
  * does it through the window's `RefHost`: a tab in the current page or a
- * new one, a selected thread, a shown stream, or an error naming why not.
+ * new one, a selected thread, a shown stream, the system browser, or an
+ * error naming why not.
  * How (in this tab, a new one) is the click's (`RouteLink`).
  */
 import { refTarget, type RefTarget } from "./refOpener.js";
@@ -29,6 +30,8 @@ export interface RefHost {
   showThread(thread: string): boolean | Promise<boolean>;
   /** Show stream `stream`; false when there is none. */
   showStream(stream: string): boolean | Promise<boolean>;
+  /** Open web URL `url` in the person's browser. */
+  browse(url: string): void;
   /** A ref that didn't open, and why. */
   failed(message: string): void;
   /** Leave the page the open came from: a `replace` that showed a stream or
@@ -56,6 +59,8 @@ export async function openRef(
     if (await host.showThread(target.thread)) {
       if (how.replace) host.closePage?.();
     } else host.failed(`no thread \`${target.thread}\``);
+  } else if ("browser" in target) {
+    host.browse(target.browser);
   } else if ("stream" in target) {
     if (await host.showStream(target.stream)) {
       if (how.replace) host.closePage?.();

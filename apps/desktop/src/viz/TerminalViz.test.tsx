@@ -10,10 +10,29 @@ import type { VizRun, SqlCell, Stream } from "../api.js";
 
 const realApi = { ...(await import("../api.js")) };
 const realView = { ...(await import("../terminal/TerminalView.js")) };
+const realPerson = { ...(await import("../personCommands.js")) };
 afterAll(() => {
   mock.module("../api.js", () => realApi);
   mock.module("../terminal/TerminalView.js", () => realView);
+  mock.module("../personCommands.js", () => realPerson);
 });
+const realSession = { ...(await import("../terminal/useTerminalSession.js")) };
+afterAll(() => mock.module("../terminal/useTerminalSession.js", () => realSession));
+// The panes that would mark their shells running are stubbed: every shell runs.
+mock.module("../terminal/useTerminalSession.js", () => ({
+  ...realSession,
+  useLiveTerminals: () => new Set(["oxplow:oxplow/terminal?id=trm1", "oxplow:oxplow/terminal?id=trm2"]),
+}));
+const personRuns: [string, string, unknown][] = [];
+mock.module("../personCommands.js", () => ({
+  ...realPerson,
+  personCommands: {
+    ...realPerson.personCommands,
+    run: async (label: string, id: string, input: unknown) => {
+      personRuns.push([label, id, input]);
+    },
+  },
+}));
 const commands: [string, unknown][] = [];
 const actions: [string, unknown, unknown][] = [];
 mock.module("../api.js", () => ({
@@ -44,6 +63,7 @@ afterEach(() => {
   cleanup();
   commands.length = 0;
   actions.length = 0;
+  personRuns.length = 0;
 });
 
 const stream = { id: "str1", worktree_path: "/w" } as Stream;
@@ -91,9 +111,18 @@ test("the picked row is the one shown", () => {
   expect(v.getByTestId(`view-${B}`).parentElement!.style.display).toBe("flex");
 });
 
-test("one row draws no strip", () => {
+// A lone shell still has its strip: rename, close, restart and + live there.
+test("one shell draws the strip, so it can be renamed, closed and restarted", () => {
   const v = view(runOf([[A, "One", "trm1"]]));
-  expect(v.queryByTestId("terminal-tab-strip")).toBeNull();
+  expect(v.getByTestId("terminal-tab-strip")).toBeTruthy();
+});
+
+test("the strip's Restart Terminal restarts that row's shell", async () => {
+  const v = view(runOf([[A, "One", "trm1"], [B, "Two", "trm2"]]));
+  fireEvent.click(v.getByTestId("terminal-tab-expand"));
+  fireEvent.contextMenu(v.getByTestId(`terminal-tab-row-${B}`));
+  fireEvent.click(v.getByTestId("menu-item-terminal.restart"));
+  await waitFor(() => expect(personRuns).toEqual([["Restart Terminal", "oxplow.terminal.restart", { uri: B }]]));
 });
 
 test("a stream with none opens one, once", async () => {
@@ -149,6 +178,8 @@ test("an agent session's row is its agent: what it's bound to comes from the row
   const pane = v.getByTestId(`view-${S}`);
   expect(pane.dataset.agent).toBe("yes");
   expect(pane.dataset.conversation).toBe("abc:0");
+  // An agent's page is its one terminal: no strip.
+  expect(v.queryByTestId("terminal-tab-strip")).toBeNull();
   // A viz of an agent's terminal never opens a shell.
   expect(commands.some(([name]) => name === "oxplow.terminal.open")).toBe(false);
 });
