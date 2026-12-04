@@ -529,9 +529,7 @@ fn open_startup_windows(app: &tauri::AppHandle, startup: Startup) {
 
 /// Open (or focus) a project window, starting its daemon first.
 fn open_project_window(app: &tauri::AppHandle, dir: &Path) -> Result<String, String> {
-    let shell = app.state::<windows::ShellWindows>();
-    let recents = app.state::<oxplow_tauri_ipc::RecentProjectsState>();
-    shell.open_project(app, dir, recents.inner())
+    app.state::<windows::ShellWindows>().open_project(app, dir)
 }
 
 fn show_launcher(app: &tauri::AppHandle) {

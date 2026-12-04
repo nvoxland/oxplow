@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 
-import { abortSetup, setupProject } from "../api.js";
+import { closeWindow, setupProject } from "../api.js";
 import { logUi } from "../logger.js";
 
 /// First-run confirmation shown when a directory without an `.oxplow/`
@@ -31,7 +31,7 @@ export function ProjectSetup({ dir }: { dir: string }) {
   }, [dir]);
 
   const handleCancel = useCallback(() => {
-    void abortSetup();
+    void closeWindow();
   }, []);
 
   useEffect(() => {

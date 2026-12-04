@@ -648,8 +648,17 @@ export const commands = {
 	 *  replacing this setup window.
 	 */
 	setupProject: (path: string, options?: InvokeOptions) => typedError<null, IpcError>(__TAURI_INVOKE("setup_project", { path }, options)),
-	/**  Decline first-run setup: close this window. */
-	abortSetup: (options?: InvokeOptions) => typedError<null, IpcError>(__TAURI_INVOKE("abort_setup", undefined, options)),
+	/**
+	 *  Close the window that asks: the setup screen's Cancel, an opening
+	 *  window's Cancel or Close.
+	 */
+	closeWindow: (options?: InvokeOptions) => typedError<null, IpcError>(__TAURI_INVOKE("close_window", undefined, options)),
+	/**
+	 *  Why this opening window's project didn't start; `None` while it is
+	 *  starting. The opening window asks until its project's window takes its
+	 *  place or this says why.
+	 */
+	openingFailure: (options?: InvokeOptions) => typedError<string | null, IpcError>(__TAURI_INVOKE("opening_failure", undefined, options)),
 	/**
 	 *  Make `oxplow` run this app: a symlink in `/usr/local/bin`, else in
 	 *  `~/.local/bin`.

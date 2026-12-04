@@ -6,11 +6,11 @@
 // truth: `SHELL_ONLY_COMMANDS` in crates/oxplow-tauri-ipc/src/lib.rs.
 
 export const SHELL_COMMANDS = [
-  "abort_setup",
   "answer_oauth_redirect",
   "ask_host",
   "await_oauth_redirect",
   "clipboard_read_text",
+  "close_window",
   "collect_host",
   "create_project",
   "forget_remote_host",
@@ -21,6 +21,7 @@ export const SHELL_COMMANDS = [
   "open_path",
   "open_project",
   "open_remote_project",
+  "opening_failure",
   "remote_hosts",
   "remove_recent_project",
   "reveal_path",

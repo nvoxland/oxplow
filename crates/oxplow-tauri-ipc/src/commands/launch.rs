@@ -156,36 +156,43 @@ pub async fn setup_project(window: tauri::Window, path: String) -> Result<(), Ip
     open_and_maybe_replace(window, PathBuf::from(&path), false).await
 }
 
-/// Decline first-run setup: close this window.
+/// Why this opening window's project didn't start; `None` while it is
+/// starting. The opening window asks until its project's window takes its
+/// place or this says why.
 #[tauri::command]
 #[specta::specta]
-pub async fn abort_setup(window: tauri::Window) -> Result<(), IpcError> {
+pub async fn opening_failure(window: tauri::Window) -> Result<Option<String>, IpcError> {
+    Ok(window
+        .app_handle()
+        .state::<ShellWindows>()
+        .opening
+        .failure(window.label()))
+}
+
+/// Close the window that asks: the setup screen's Cancel, an opening
+/// window's Cancel or Close.
+#[tauri::command]
+#[specta::specta]
+pub async fn close_window(window: tauri::Window) -> Result<(), IpcError> {
     window
         .close()
         .map_err(|e| IpcError::internal(format!("close window: {e}")))
 }
 
-/// Start `dir`'s daemon, open a window on it, and — unless the caller
-/// asked for a new window — close the window the command came from.
-///
-/// The daemon runs a full boot (recovery, watchers, indexers) before it
-/// reports an endpoint, and the endpoint has to be known before the
-/// window is created, so the work happens on a blocking thread rather
-/// than tying up an async worker for seconds.
+/// Open a window on `dir` — its opening window at once, the project's
+/// when its daemon is ready (`ShellWindows::open_project`) — and, unless
+/// the caller asked for a new window, close the window the command came
+/// from.
 async fn open_and_maybe_replace(
     window: tauri::Window,
     dir: PathBuf,
     new_window: bool,
 ) -> Result<(), IpcError> {
     let app = window.app_handle().clone();
-    let opened = tauri::async_runtime::spawn_blocking(move || {
-        let shell = app.state::<ShellWindows>();
-        let recents = app.state::<RecentProjectsState>();
-        shell.open_project(&app, &dir, recents.inner())
-    })
-    .await
-    .map_err(|e| IpcError::internal(format!("open project: {e}")))?
-    .map_err(IpcError::invalid)?;
+    let opened = app
+        .state::<ShellWindows>()
+        .open_project(&app, &dir)
+        .map_err(IpcError::invalid)?;
 
     if !new_window && opened != window.label() {
         // Replace the caller: the new window exists, so closing this one

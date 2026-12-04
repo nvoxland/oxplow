@@ -240,7 +240,7 @@ Boot flow (`apps/desktop/src-tauri/src/main.rs` — one path, no modes):
 - `Some(dir)` **without** `.oxplow/` → the setup window
   (`Startup::Setup`): a "Create an Oxplow project here?" confirmation
   (`<ProjectSetup>`). Confirm → `setup_project` creates `.oxplow/` and
-  opens it, replacing the setup window; decline → `abort_setup` closes
+  opens it, replacing the setup window; decline → `close_window` closes
   the window. Nothing is recorded into recents until setup is confirmed.
   `--init` skips the question and creates the project.
 - `None` → **session restore** (`Startup::Restore`): reopen every
@@ -275,15 +275,24 @@ gone: a test's throwaway oxplow (`Host`, dropped after its example, runs
 (`a_dropped_fork_frees_its_database`).
 
 **Opening a project** (`ShellWindows::open_project`) is: focus the
-window that already has it, else start the app's host if it isn't
-running (the app's child, `.context/host.md` "The Mac app"), register
-and hold the project there, wait for its daemon to run, then create a
-window carrying `<host>/p/<id>` and the host token. The order is forced —
-the base URL is injected at window creation — which is why the call
-blocks. At startup
-that happens on the main thread (nothing is on screen yet anyway);
-`open_project` / `create_project` from the UI run it on a blocking
-thread so open windows stay responsive.
+window that already has it (or its opening window), else show the
+project's **opening window** at once (`opening-<n>`, kind `opening`: its
+name and "Starting…"; `OpeningWindows` keeps one per project) and, on a
+thread of its own, start the app's host if it isn't running (the app's
+child, `.context/host.md` "The Mac app"), register and hold the project
+there, wait for its daemon to run, then create the project's window
+carrying `<host>/p/<id>` and the host token in the opening window's place
+(its frame) and close the opening window. The base URL is injected at
+window creation and the transport reads it once, so the project's window
+is a new one rather than the opening window connected later. Nothing
+blocks: startup, a restore of several projects and the UI's
+`open_project` / `create_project` each show their windows at once. A
+start that fails is told in the opening window (it asks
+`opening_failure`, so an answer that came before it asked is not lost),
+with Close; closing the opening window before the daemon is ready lets
+the project go (no window is built, the hold is released), and closing
+the last one brings the launcher back (`on_window_closed` counts it as
+its project's).
 
 **Creating and opening are separate doors**. `open_project`
 refuses a dir with no `.oxplow/` — it never initializes one — and the

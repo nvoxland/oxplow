@@ -541,7 +541,8 @@ pub const MANIFEST: &[Capability] = &[
     ui("create_project", "the launcher creates a project window"),
     ui("setup_project", "a person confirms a project's first-run setup"),
     ui("install_cli", "a person puts the oxplow command on their PATH"),
-    ui("abort_setup", "a person declines a project's first-run setup"),
+    ui("close_window", "a person closes the setup screen or a project's opening window"),
+    ui("opening_failure", "a project's opening window asks why its daemon didn't start"),
     // ---- hosts on other computers (the launcher) ----
     ui("ask_host", "the launcher asks a host on another computer to pair this Mac"),
     ui("collect_host", "the launcher waits for that host's person to type the code"),
