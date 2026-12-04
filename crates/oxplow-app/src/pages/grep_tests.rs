@@ -102,9 +102,15 @@ async fn run(runner: &PageRunner<'_>, target: RunTarget) -> PageRun {
         .unwrap()
 }
 
-fn texts(run: &PageRun, loader: &str, column: usize) -> Vec<String> {
+fn texts(run: &PageRun, loader: &str, column: &str) -> Vec<String> {
     let l = &run.loaders[loader];
     assert_eq!(l.error, None, "{loader}");
+    let column = l
+        .result
+        .columns
+        .iter()
+        .position(|c| c == column)
+        .unwrap_or_else(|| panic!("{loader} has no column {column}: {:?}", l.result.columns));
     l.result
         .rows
         .iter()
@@ -130,21 +136,33 @@ async fn a_grep_loader_reads_the_files_its_glob_keeps_in_the_latest_snapshot() {
     let empty = run(&runner, RunTarget::Page("codex/fns".into())).await;
     assert_eq!(
         empty.loaders["fns"].result.columns,
-        ["path", "line", "text", "name", "arg"]
+        [
+            "path",
+            "line",
+            "end_line",
+            "text",
+            "symbol",
+            "symbol_name",
+            "name",
+            "arg"
+        ]
     );
     assert!(empty.loaders["fns"].result.rows.is_empty());
     snapshot(&svc, FILES).await;
     let r = run(&runner, RunTarget::Page("codex/fns".into())).await;
     let fns = &r.loaders["fns"];
     assert_eq!(
-        texts(&r, "fns", 0),
+        texts(&r, "fns", "path"),
         ["src/a.rs", "src/b.rs"],
         "max 2, path order"
     );
     assert_eq!(fns.result.rows[0][1], SqlCell::Int(2));
-    assert_eq!(texts(&r, "fns", 2), ["pub fn alpha() {}", "fn beta() {}"]);
-    assert_eq!(texts(&r, "fns", 3), ["alpha", "beta"]);
-    assert_eq!(texts(&r, "fns", 4), ["-", "-"]);
+    assert_eq!(
+        texts(&r, "fns", "text"),
+        ["pub fn alpha() {}", "fn beta() {}"]
+    );
+    assert_eq!(texts(&r, "fns", "name"), ["alpha", "beta"]);
+    assert_eq!(texts(&r, "fns", "arg"), ["-", "-"]);
     assert!(fns.result.truncated, "a third line matched");
     assert!(fns.reads_files);
     assert!(fns
@@ -153,7 +171,7 @@ async fn a_grep_loader_reads_the_files_its_glob_keeps_in_the_latest_snapshot() {
         .datasets
         .contains(&"v_snapshot_file".to_string()));
     // A loader that reads it reads files too.
-    assert_eq!(texts(&r, "names", 0), ["alpha", "beta"]);
+    assert_eq!(texts(&r, "names", "name"), ["alpha", "beta"]);
     assert!(r.loaders["names"].reads_files);
 }
 
@@ -170,7 +188,7 @@ async fn a_grep_leaves_out_a_file_over_the_size_cap() {
     .await;
     let runner = PageRunner::of(&svc);
     let r = run(&runner, RunTarget::Page("codex/fns".into())).await;
-    assert_eq!(texts(&r, "fns", 3), ["alpha"]);
+    assert_eq!(texts(&r, "fns", "name"), ["alpha"]);
     assert!(!r.loaders["fns"].result.truncated);
     // The result says which file was left out, not only the log.
     assert_eq!(
@@ -191,7 +209,7 @@ async fn another_extension_cant_read_grep_rows_but_may_embed_the_page() {
     snapshot(&svc, FILES).await;
     let runner = PageRunner::of(&svc);
     let mine = run(&runner, RunTarget::Page("codex/mine".into())).await;
-    assert_eq!(texts(&mine, "got", 0), ["alpha", "beta"]);
+    assert_eq!(texts(&mine, "got", "name"), ["alpha", "beta"]);
     assert!(mine.loaders["got"].reads_files);
 
     let mut drafting = PageRunner::of(&svc);
@@ -220,15 +238,15 @@ async fn another_extension_cant_read_grep_rows_but_may_embed_the_page() {
 
     let shows = run(&runner, RunTarget::Page("other/shows".into())).await;
     let embed = shows.tree.embed.as_ref().expect("the embed ran");
-    assert_eq!(texts(embed, "fns", 3), ["alpha", "beta"]);
+    assert_eq!(texts(embed, "fns", "name"), ["alpha", "beta"]);
 
     let inline = parse_inline_page(
         "title: T\nloaders:\n  got: { page: codex/fns, loader: names }\n  own: { grep: { files: \"docs/*.rs\", match: 'fn (?<n>\\w+)' } }\nview:\n  stack:\n    - { title: Got, viz: table, from: got }\n    - { title: Own, viz: table, from: own }\n",
     )
     .unwrap();
     let r = run(&runner, RunTarget::Spec(Arc::new(inline))).await;
-    assert_eq!(texts(&r, "got", 0), ["alpha", "beta"]);
-    assert_eq!(texts(&r, "own", 3), ["delta"]);
+    assert_eq!(texts(&r, "got", "name"), ["alpha", "beta"]);
+    assert_eq!(texts(&r, "own", "n"), ["delta"]);
 }
 
 /// A draft runs under its source's `permissions:`: one without
@@ -296,7 +314,7 @@ async fn file_rows_stay_file_rows_through_page_loaders_and_the_memo() {
         broken: Vec::new(),
     });
     let mine = run(&runner, RunTarget::Page("codex/mine".into())).await;
-    assert_eq!(texts(&mine, "again", 0), ["alpha", "beta"]);
+    assert_eq!(texts(&mine, "again", "name"), ["alpha", "beta"]);
     assert!(
         mine.loaders["again"].reads_files,
         "reads `got`, a borrowed grep"
@@ -317,7 +335,7 @@ async fn file_rows_stay_file_rows_through_page_loaders_and_the_memo() {
     )
     .unwrap();
     let r = run(&runner, RunTarget::Spec(Arc::new(host))).await;
-    assert_eq!(texts(&r, "got", 0), ["alpha", "beta"]);
+    assert_eq!(texts(&r, "got", "name"), ["alpha", "beta"]);
     let theirs = r.tree.children[1].embed.as_ref().expect("the embed ran");
     assert!(
         theirs.loaders["got"].error.is_some(),
@@ -375,9 +393,12 @@ async fn a_star_stays_in_its_folder() {
     };
     let runner = PageRunner::of(&svc);
     let flat = run(&runner, RunTarget::Spec(Arc::new(page("src/*.rs")))).await;
-    assert_eq!(texts(&flat, "hits", 3), ["alpha", "beta", "gamma"]);
+    assert_eq!(texts(&flat, "hits", "n"), ["alpha", "beta", "gamma"]);
     let deep = run(&runner, RunTarget::Spec(Arc::new(page("src/**/*.rs")))).await;
-    assert_eq!(texts(&deep, "hits", 3), ["alpha", "beta", "gamma", "deep"]);
+    assert_eq!(
+        texts(&deep, "hits", "n"),
+        ["alpha", "beta", "gamma", "deep"]
+    );
 }
 
 #[test]
@@ -402,8 +423,116 @@ async fn a_grep_reads_the_captured_files_at_its_glob() {
     let runner = PageRunner::of(&svc);
     let r = run(&runner, RunTarget::Page("codex/fns".into())).await;
     let reads = &r.loaders["fns"].result.reads;
-    assert_eq!(reads.datasets, ["v_snapshot_file"]);
-    assert_eq!(reads.keyed.len(), 1);
-    assert_eq!(reads.keyed[0].column, "path");
-    assert_eq!(reads.keyed[0].globs, ["src/**/*.rs"]);
+    assert_eq!(reads.datasets, ["v_snapshot_file", "v_symbol"]);
+    let keyed: Vec<(&str, &str, &[String])> = reads
+        .keyed
+        .iter()
+        .map(|k| (k.dataset.as_str(), k.column.as_str(), k.globs.as_slice()))
+        .collect();
+    let glob = ["src/**/*.rs".to_string()];
+    assert_eq!(
+        keyed,
+        [
+            ("v_snapshot_file", "path", &glob[..]),
+            ("v_symbol", "path", &glob[..])
+        ]
+    );
+}
+
+fn ints(run: &PageRun, loader: &str, column: &str) -> Vec<i64> {
+    let l = &run.loaders[loader];
+    let i = l.result.columns.iter().position(|c| c == column).unwrap();
+    l.result
+        .rows
+        .iter()
+        .map(|r| match &r[i] {
+            SqlCell::Int(n) => *n,
+            other => panic!("{other:?}"),
+        })
+        .collect()
+}
+
+const ROUTES_TS: &str = "export const routes = [\n  {\n    kind: \"get\",\n    path: \"/a\",\n  },\n  { kind: \"post\", path: \"/b\" },\n];\n";
+
+/// `multiline: true` matches the pattern over the whole file: a row per
+/// match, from the line it starts on to the line it ends on, its text the
+/// lines it spans with each run of white space as one space.
+#[tokio::test]
+async fn a_multiline_grep_matches_a_block_across_lines() {
+    let (_dir, svc) = project().await;
+    snapshot(&svc, &[("src/routes.ts", ROUTES_TS)]).await;
+    let runner = PageRunner::of(&svc);
+    let page = parse_inline_page(
+        "title: T\nloaders:\n  routes: { grep: { files: \"src/*.ts\", multiline: true, match: '\\{\\s*kind: \"(?<kind>\\w+)\",\\s*path: \"(?<route>[^\"]+)\",?\\s*\\}' } }\nview: { viz: table, from: routes }\n",
+    )
+    .unwrap();
+    let r = run(&runner, RunTarget::Spec(Arc::new(page))).await;
+    assert_eq!(texts(&r, "routes", "kind"), ["get", "post"]);
+    assert_eq!(texts(&r, "routes", "route"), ["/a", "/b"]);
+    assert_eq!(ints(&r, "routes", "line"), [2, 6]);
+    assert_eq!(ints(&r, "routes", "end_line"), [5, 6]);
+    assert_eq!(
+        texts(&r, "routes", "text"),
+        [
+            "{ kind: \"get\", path: \"/a\", },",
+            "{ kind: \"post\", path: \"/b\" },"
+        ]
+    );
+}
+
+/// Without `multiline`, a pattern still sees one line: a block across lines
+/// doesn't match, and each row's `end_line` is its `line`.
+#[tokio::test]
+async fn a_line_grep_ends_on_its_line() {
+    let (_dir, svc) = project().await;
+    snapshot(&svc, &[("src/routes.ts", ROUTES_TS)]).await;
+    let runner = PageRunner::of(&svc);
+    let page = parse_inline_page(
+        "title: T\nloaders:\n  routes: { grep: { files: \"src/*.ts\", match: 'kind: \"(?<kind>\\w+)\",\\s*path' } }\nview: { viz: table, from: routes }\n",
+    )
+    .unwrap();
+    let r = run(&runner, RunTarget::Spec(Arc::new(page))).await;
+    assert_eq!(texts(&r, "routes", "kind"), ["post"]);
+    assert_eq!(ints(&r, "routes", "line"), [6]);
+    assert_eq!(ints(&r, "routes", "end_line"), [6]);
+}
+
+/// Each row names the narrowest definition its first line is in
+/// (`v_symbol`, in the reader's stream), NULL outside any, and the page runs
+/// again when the symbols change.
+#[tokio::test]
+async fn a_grep_row_names_the_symbol_it_is_in() {
+    let dir = tempfile::tempdir().unwrap();
+    crate::test_fixtures::init_git_repo(dir.path());
+    crate::test_fixtures::enable_language_packs(dir.path());
+    let svc = crate::Services::in_memory(dir.path()).await.unwrap();
+    crate::test_fixtures::activate(&svc).await;
+    snapshot(
+        &svc,
+        &[(
+            "src/a.ts",
+            "// TODO top\nexport function outer() {\n  const f = () => {\n    return 1; // TODO inner\n  };\n  // TODO middle\n}\n",
+        )],
+    )
+    .await;
+    crate::symbol_collector::backfill(&svc).await.unwrap();
+    let runner = PageRunner::of(&svc);
+    let page = parse_inline_page(
+        "title: T\nloaders:\n  todos: { grep: { files: \"src/*.ts\", match: 'TODO (?<what>\\w+)' } }\nview: { viz: table, from: todos }\n",
+    )
+    .unwrap();
+    let r = run(&runner, RunTarget::Spec(Arc::new(page))).await;
+    assert_eq!(texts(&r, "todos", "what"), ["top", "inner", "middle"]);
+    assert_eq!(texts(&r, "todos", "symbol_name"), ["-", "f", "outer"]);
+    let symbols = texts(&r, "todos", "symbol");
+    assert_eq!(symbols[0], "-");
+    assert!(
+        symbols[1].starts_with("oxplow:oxplow/symbol?path=src/a.ts&symbol=outer::f"),
+        "{symbols:?}"
+    );
+    assert!(r.loaders["todos"]
+        .result
+        .reads
+        .datasets
+        .contains(&"v_symbol".to_string()));
 }

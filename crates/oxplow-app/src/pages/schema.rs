@@ -506,13 +506,15 @@ pub enum Loader {
     },
     /// The lines of the files `files` keeps (a glob from the project root)
     /// that `pattern` matches, in the stream's latest snapshot
-    /// (`pages/grep.rs`): rows `path`, `line`, `text` and one column per
-    /// named capture, at most `max`. An extension page reads only under its
-    /// extension's `files.read`.
+    /// (`pages/grep.rs`): rows of [`super::grep::GREP_COLUMNS`] and one
+    /// column per named capture, at most `max`. An extension page reads only
+    /// under its extension's `files.read`.
     Grep {
         files: String,
         pattern: String,
         max: u32,
+        /// The pattern sees the whole file, and a match may span lines.
+        multiline: bool,
         /// The pattern's named groups, in order: its columns after `text`.
         captures: Vec<String>,
     },
@@ -876,6 +878,8 @@ struct GrepFile {
     pattern: String,
     #[serde(default)]
     max: Option<u32>,
+    #[serde(default)]
+    multiline: bool,
 }
 
 /// The most rows a `grep` loader returns, and its default.
@@ -1791,16 +1795,15 @@ fn parse_loaders(
             if let Some(why) = grep_glob_problem(&grep.files) {
                 return Err(format!("loader `{name}`: `files` {why}"));
             }
-            let re = regex::Regex::new(&grep.pattern)
+            let re = super::grep::grep_regex(&grep.pattern, grep.multiline)
                 .map_err(|e| format!("loader `{name}`: `match` isn't a regular expression: {e}"))?;
             let captures: Vec<String> = re.capture_names().flatten().map(String::from).collect();
-            if let Some(taken) = captures
-                .iter()
-                .find(|c| matches!(c.as_str(), "path" | "line" | "text"))
-            {
+            let fixed = super::grep::GREP_COLUMNS;
+            if let Some(taken) = captures.iter().find(|c| fixed.contains(&c.as_str())) {
                 return Err(format!(
                     "loader `{name}`: the capture `{taken}` is one of the columns every hit has \
-                     (`path`, `line`, `text`): name it something else"
+                     (`{}`): name it something else",
+                    fixed.join("`, `")
                 ));
             }
             let max = grep.max.unwrap_or(GREP_MAX);
@@ -1813,6 +1816,7 @@ fn parse_loaders(
                 files: grep.files,
                 pattern: grep.pattern,
                 max,
+                multiline: grep.multiline,
                 captures,
             }
         } else {

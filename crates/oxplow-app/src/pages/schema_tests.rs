@@ -1816,6 +1816,7 @@ fn a_grep_loader_takes_a_glob_and_a_pattern_and_marks_what_reads_it() {
             files: "src/**/*.clj".into(),
             pattern: r#"\(defendpoint\s+:(?<method>\w+)\s+"(?<route>[^"]+)""#.into(),
             max: 500,
+            multiline: false,
             captures: vec!["method".into(), "route".into()],
         }
     );
@@ -1827,6 +1828,19 @@ fn a_grep_loader_takes_a_glob_and_a_pattern_and_marks_what_reads_it() {
         plain.loader("hits").unwrap().loader,
         Loader::Grep { max: 1000, .. }
     ));
+    let spans = page("title: T\nloaders:\n  hits: { grep: { files: \"*.md\", match: TODO, multiline: true } }\nview: { viz: table, from: hits }\n").unwrap();
+    assert!(matches!(
+        spans.loader("hits").unwrap().loader,
+        Loader::Grep {
+            multiline: true,
+            ..
+        }
+    ));
+    let taken = page("title: T\nloaders:\n  hits: { grep: { files: \"*.md\", match: '(?<end_line>x)' } }\nview: { viz: table, from: hits }\n").unwrap_err();
+    assert!(
+        taken.contains("`end_line` is one of the columns"),
+        "{taken}"
+    );
 }
 
 #[test]

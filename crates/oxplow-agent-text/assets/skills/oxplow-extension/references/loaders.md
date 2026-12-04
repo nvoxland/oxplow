@@ -159,9 +159,17 @@ view:
 - `files`: a glob from the project root (`*` stays in a folder, `**`
   crosses them). `match`: a regular expression (Rust syntax), matched line
   by line. `max`: at most this many rows, 1 to 1000 (default 1000).
-- Rows: `path`, `line`, `text` (the line, trimmed, cut at 300 characters),
-  then one column per **named group** (`(?<name>…)`), whole; NULL when the
-  group took no part. In path then line order. Past `max` the result says
+- `multiline: true`: the pattern sees each whole file, so a match may span
+  lines (a route object, a union's members): a row per match. `^` and `$`
+  match at each line's ends; `.` stops at a line break unless the pattern
+  says `(?s)`, so cross lines with `\s*` or `[\s\S]*?`.
+- Rows: `path`, `line` (where the match starts), `end_line` (where it ends:
+  `line` unless `multiline`), `text` (the lines it spans, trimmed, each run
+  of white space one space, cut at 300 characters), `symbol` and
+  `symbol_name` (the narrowest `v_symbol` definition `line` is in: its uri
+  and name, NULL outside any), then one column per **named group**
+  (`(?<name>…)`), whole, never cut; NULL when the group took no part. In
+  path then line order. Past `max` the result says
   `truncated`, and the files after that hit are not read. A file over 2 MiB
   is not searched; the page says which, in a note under the rows
   (`notes` in `oxplow_run_page`'s json).
@@ -175,9 +183,6 @@ view:
   `options_from` or form `choices` naming it, or any loader whose rows came
   from it (on its page or through another of its extension's pages), is
   refused. Embedding the page is fine.
-- One line at a time: a fact that spans lines (a union's members, a
-  function's docstring) is a later `sql` loader that joins the hits to
-  `v_symbol` on `path` and the line range (`start_line`, `end_line`).
 - Two greps are joined by line proximity in a later `sql` loader: each
   `perm` hit within three lines below a `route` hit in the same file.
 
@@ -192,12 +197,10 @@ view:
           ON p.path = r.path AND p.line BETWEEN r.line AND r.line + 3
   ```
 
-  The enclosing symbol is a join to `v_symbol` on `path` with `h.line BETWEEN
-  s.start_line AND s.end_line`; take the narrowest (`ORDER BY s.end_line -
-  s.start_line`, first per hit). `v_symbol` covers TypeScript's functions and arrow
-  bindings, class members, interfaces, types, enums and namespaces, not
-  object-literal properties or array elements: a hit inside one belongs to
-  the declaration around it.
+  `symbol` is the narrowest definition, and `v_symbol` holds TypeScript's
+  functions and arrow bindings, class members, interfaces, types, enums,
+  namespaces and top-level `const`/`let`, not object-literal properties or
+  array elements: a hit inside one names the declaration around it.
 - `anchors:` does not apply to grep rows: a grep row has no pinned revision.
   Use `anchors:` for notes pinned to a symbol or a file range.
 - In a fixture, give the files with `given: [{ observe: { snapshot: {
