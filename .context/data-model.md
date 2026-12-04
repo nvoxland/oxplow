@@ -1157,6 +1157,12 @@ nothing, so no snapshot the provider never marked lands in its chain.
 The watcher keeps the dirty set, and the first take after resuming
 records what changed meanwhile. `request_take` (a built-in's mark) is not
 gated: only the active implementation marks.
+**One sweep at a time.** A tree sweep (`enqueue_tree_diff`: the startup
+sweep, a rescan, `snapshot_now`) takes the service's sweep lock, waits for a
+take that is storing rows, and reads as its prior what the store holds
+overlaid with the staged rows of earlier sweeps that no take has stored yet.
+A second sweep before the first take therefore finds only what changed since,
+instead of reading and hashing the whole tree again.
 Only `oxplow`-class rows hold blob-store hashes; `git` rows reference
 the git odb, which this GC never touches. The blob store is shared
 across all streams, so GC runs at the project level and dedupes
@@ -1243,7 +1249,8 @@ HEAD under their rows.
 A tree holds the real files: every file `WorkspaceFilter` tracks, not git's
 view, so it works without git and includes what git ignores, watched folders such
 as oxwiki and extension sources. Left out: `.git`, oxplow's own `.oxplow/`
-state (a file directly in it only when `.oxplow/.gitignore` un-ignores it) and
+state (a file directly in it only when `.oxplow/.gitignore` un-ignores it),
+linked worktrees of the project's own repository (git-integration.md) and
 files of the `build-output` file kind (foundation's, an enabled extension's
 `file_kinds:`, the project's `oxplow.files.kinds`). `.gitignore` is not asked.
 The HEAD part follows the same filter, also when it changes. Every change of

@@ -324,6 +324,10 @@ struct Inner {
     /// waited behind another drains whatever landed meanwhile, usually
     /// nothing, and records an unchanged op on the same snapshot.
     take_lock: tokio::sync::Mutex<()>,
+    /// One tree sweep at a time: a sweep that asks while another runs
+    /// waits, then reads what the first found as its prior, so no
+    /// file is read and hashed twice.
+    sweep_lock: tokio::sync::Mutex<()>,
     /// Signalled by [`SnapshotCaptureService::shutdown`] to tear down
     /// the `spawn_watcher` task. `run_watcher` selects on this
     /// alongside `rx.recv()`, so a registry `unregister` ends the
@@ -385,6 +389,7 @@ impl SnapshotCaptureService {
                 settle_duration: DEFAULT_SETTLE_DURATION,
                 predrain_delay: DEFAULT_PREDRAIN_DELAY,
                 take_lock: tokio::sync::Mutex::new(()),
+                sweep_lock: tokio::sync::Mutex::new(()),
                 quiet_period: DEFAULT_QUIET_PERIOD,
                 last_activity: Mutex::new(None),
                 activity: tokio::sync::Notify::new(),
@@ -1207,6 +1212,10 @@ impl SnapshotCaptureService {
         // A sweep compares with the HEAD part: bring it to HEAD, read through
         // the filter as it is now (a rescan follows every change of it: the
         // build-output kinds, declared folders, `.oxplow/.gitignore`).
+        let _one_sweep = self.inner.sweep_lock.lock().await;
+        // A take that has drained its rows but not stored them yet would
+        // leave this pass reading a prior without them.
+        drop(self.inner.take_lock.lock().await);
         self.sync_head(true).await;
         let sweep_started = Instant::now();
         let db_started = Instant::now();
@@ -1217,6 +1226,37 @@ impl SnapshotCaptureService {
             .store
             .latest_stat_under(self.inner.stream_id, &under.to_string_lossy())
             .await?;
+        // What an earlier sweep found and no take has stored yet is the
+        // newer prior: without it, every sweep before the first take starts
+        // from nothing.
+        {
+            let set = self.inner.dirty.lock().unwrap_or_else(|e| e.into_inner());
+            for (path, entry) in set.iter() {
+                let Some(staging) = &entry.staging else {
+                    continue;
+                };
+                let Ok(rel) = path.strip_prefix(&self.inner.project_dir) else {
+                    continue;
+                };
+                if !rel.starts_with(under) {
+                    continue;
+                }
+                latest.insert(
+                    rel.to_string_lossy().into_owned(),
+                    oxplow_db::analytics_stores::LatestStat {
+                        blob_hash: staging.blob_hash.clone(),
+                        size_bytes: staging.size_bytes,
+                        mtime_ms: staging.mtime_ms,
+                        storage: staging.storage,
+                        content_hash: staging.content_hash.clone().or_else(|| {
+                            (staging.storage == SnapshotStorage::Oxplow)
+                                .then(|| staging.blob_hash.clone())
+                                .flatten()
+                        }),
+                    },
+                );
+            }
+        }
         let prior_rows = latest.len();
         let db_load_ms = db_started.elapsed().as_millis() as u64;
         info!(
@@ -3740,6 +3780,45 @@ mod tests {
         std::fs::write(&file, "v3-much-longer").unwrap();
         let queued = svc.enqueue_startup_diff().await.unwrap();
         assert_eq!(queued, 1);
+    }
+
+    #[tokio::test]
+    async fn two_sweeps_at_once_read_each_file_once() {
+        let project = tempdir().unwrap();
+        for i in 0..20 {
+            std::fs::write(project.path().join(format!("f{i}.txt")), format!("v{i}")).unwrap();
+        }
+        let (svc, _store) = svc_for(project.path()).await;
+        let (a, b) = tokio::join!(svc.enqueue_startup_diff(), svc.enqueue_startup_diff());
+        let (a, b) = (a.unwrap(), b.unwrap());
+        assert_eq!(
+            a + b,
+            20,
+            "each file is found once ({a} and {b}): the second sweep sees what the first queued"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_sweep_after_one_whose_rows_are_not_stored_yet_does_not_start_over() {
+        let project = tempdir().unwrap();
+        std::fs::write(project.path().join("a.txt"), "one").unwrap();
+        std::fs::write(project.path().join("b.txt"), "two").unwrap();
+        let (svc, store) = svc_for(project.path()).await;
+        assert_eq!(svc.enqueue_startup_diff().await.unwrap(), 2);
+        // Queued, not stored: the store has nothing.
+        assert!(store.list_for_path("a.txt").await.unwrap().is_empty());
+        assert_eq!(svc.enqueue_startup_diff().await.unwrap(), 0);
+        // A change and a deletion since the first sweep are still found.
+        std::fs::write(project.path().join("a.txt"), "one!!").unwrap();
+        std::fs::remove_file(project.path().join("b.txt")).unwrap();
+        assert_eq!(svc.enqueue_startup_diff().await.unwrap(), 2);
+        svc.request_snapshot(SnapshotTrigger::Startup)
+            .await
+            .unwrap();
+        assert_eq!(store.list_for_path("a.txt").await.unwrap().len(), 1);
+        // `b` was never stored, so its newest row is its deletion.
+        let b = store.list_for_path("b.txt").await.unwrap();
+        assert!(b.iter().all(|r| r.blob_hash.is_none()), "{b:?}");
     }
 
     #[tokio::test]

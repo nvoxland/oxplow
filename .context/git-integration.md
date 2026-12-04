@@ -114,6 +114,17 @@ it has one rule: every file of the project is tracked except
   (extension sources, personal or shared) and the folders extensions declare
   watched (oxwiki's); a file directly in `.oxplow/` is out unless
   `.oxplow/.gitignore` un-ignores it with `!` (`project.yaml`);
+- a folder that is another checkout of this repository, with everything
+  under it: a linked worktree, whose `.git` is a file with `gitdir:` into this
+  repository's own `.git/worktrees/` (a project's `.claude/worktrees/<name>`).
+  Judged once per folder (`is_linked_worktree`, remembered beside `dirs`); the
+  watch tells the filter when a `.git` appears or goes away in a folder
+  (`note_git_entry`), which then rescans it. A submodule (`gitdir:` into
+  `.git/modules/`), an independent nested repository (a `.git` folder, or a
+  `gitdir:` elsewhere) and another repository's worktree stay tracked: a
+  person excludes one with a `build-output` kind. A checkout that is itself a
+  linked worktree leaves out its siblings the same way (its repository is read
+  from its own `.git` file);
 - files of the `build-output` file kind (below).
 
 **`.gitignore` does not count.** Not the root one, nested ones,
@@ -135,6 +146,10 @@ handle (`Services::build_output`), which every filter it builds holds, so a
 change reaches them all (another throwaway oxplow in the same process has its
 own).
 
+Editor state (`.idea`, `.vscode`) is not build output: teams commit parts of it
+(run configurations, code styles), so it stays tracked; a person leaves it out
+with a `build-output` kind of their own.
+
 A rule may carry **`beside: <file name>`** (`file_kinds:` and
 `oxplow.files.kinds`; `build-output` kinds only, one name, no `/`): it
 names a folder (or file) only where the folder above it holds that file.
@@ -144,7 +159,8 @@ tracked. The filter (`BuildOutputRule`, `BuildOutputGlobs::names`) looks at
 the disk for the file, once per folder it judges (a folder already judged is
 remembered until the rules change, so a `Cargo.toml` added after its `target`
 was seen is noticed at the next rescan or rule change). `v_file_kind_rule`
-has the `beside` column; `glob_match` does not check it. A corpus matches
+has the `beside` column (Clojure's `target` is `beside: deps.edn` or
+`project.clj`; one `beside` per rule); `glob_match` does not check it. A corpus matches
 paths by glob alone, so `refresh_file_kinds` gives it only the rules with no
 `beside`: a folder such a rule names is not tracked, so no corpus holds it.
 

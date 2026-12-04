@@ -29,7 +29,11 @@ pub fn is_ignore_file(rel: &Path) -> bool {
 ///    (`extensions/`) and the folders extensions declare watched (oxwiki's);
 ///    its files, but those `.oxplow/.gitignore` un-ignores with a `!`
 ///    (`project.yaml`);
-/// 3. what a `build-output` file kind names ([`BuildOutputGlobs`]: the
+/// 3. a folder that is another checkout of this very repository (a linked
+///    worktree: its `.git` is a file whose `gitdir:` is in this repository's
+///    own `.git/worktrees/`), with everything under it; submodules and
+///    independent nested repositories stay tracked;
+/// 4. what a `build-output` file kind names ([`BuildOutputGlobs`]: the
 ///    enabled extensions' and the project's own `oxplow.files.kinds`), a
 ///    folder with what is in it, in an extension source too.
 ///
@@ -53,6 +57,13 @@ struct Shared {
     /// Whether each directory judged by [`WorkspaceFilter::ignore_change`]
     /// is out, so a burst under a build-output folder costs a lookup each.
     dirs: RwLock<HashMap<PathBuf, bool>>,
+    /// Whether each folder (from the root) is a linked worktree of this
+    /// repository, judged once: a `.git` file appearing or going away in it
+    /// ([`WorkspaceFilter::note_git_entry`]) clears its entry.
+    linked: RwLock<HashMap<PathBuf, bool>>,
+    /// This repository's own `.git` (canonical); `None` when the root is no
+    /// checkout. Read when first needed.
+    common_dir: std::sync::OnceLock<Option<PathBuf>>,
     /// The project's `build-output` globs.
     build_output: BuildOutputGlobs,
     /// The rules generation (`build-output`, declared folders) `dirs` was judged
@@ -282,6 +293,48 @@ impl WorkspaceFilter {
     /// Changes were lost: the policy file may be among them.
     pub fn forget_rules(&self) {
         self.note_ignore_file();
+        write(&self.shared.linked).clear();
+    }
+
+    /// A `.git` appeared or went away in the folder `dir` (from the root):
+    /// it is judged again when next asked about.
+    pub fn note_git_entry(&self, dir: &Path) {
+        write(&self.shared.linked).remove(dir);
+        write(&self.shared.dirs).clear();
+    }
+
+    /// Whether the folder `rel` (from the root) is a linked worktree of this
+    /// repository.
+    fn is_linked_worktree(&self, rel: &Path) -> bool {
+        if rel.as_os_str().is_empty() || self.shared.root.as_os_str().is_empty() {
+            return false;
+        }
+        if let Some(&known) = read(&self.shared.linked).get(rel) {
+            return known;
+        }
+        let linked = self.judge_linked_worktree(rel);
+        let mut cache = write(&self.shared.linked);
+        if cache.len() >= MAX_REMEMBERED_DIRS {
+            cache.clear();
+        }
+        cache.insert(rel.to_path_buf(), linked);
+        linked
+    }
+
+    fn judge_linked_worktree(&self, rel: &Path) -> bool {
+        let Some(own) = self
+            .shared
+            .common_dir
+            .get_or_init(|| common_git_dir(&self.shared.root.join(".git"), true))
+        else {
+            return false;
+        };
+        let dot_git = self.shared.root.join(rel).join(".git");
+        // A `.git` folder is an independent repository.
+        if !dot_git.is_file() {
+            return false;
+        }
+        common_git_dir(&dot_git, false).is_some_and(|theirs| theirs == *own)
     }
 
     /// Whether `.oxplow/.gitignore` un-ignores the file `rel` with a `!`.
@@ -402,11 +455,33 @@ impl WorkspaceFilter {
             }
         }
         !rel.as_os_str().is_empty()
-            && self
-                .shared
-                .build_output
-                .names(&self.shared.root, rel, is_dir)
+            && ((is_dir && self.is_linked_worktree(rel))
+                || self
+                    .shared
+                    .build_output
+                    .names(&self.shared.root, rel, is_dir))
     }
+}
+
+/// The repository (its `.git` folder, canonical) a checkout belongs to,
+/// from the checkout's `.git`: a folder is the repository itself; a file
+/// `gitdir: <dir>` names the checkout's own folder, which is
+/// `<repository>/.git/worktrees/<name>` for a linked worktree. With
+/// `any_checkout` false, only a linked worktree answers: a submodule's
+/// (`.git/modules/…`) or any other file's `gitdir:` does not.
+fn common_git_dir(dot_git: &Path, any_checkout: bool) -> Option<PathBuf> {
+    if dot_git.is_dir() {
+        return any_checkout.then(|| dot_git.canonicalize().ok()).flatten();
+    }
+    let text = std::fs::read_to_string(dot_git).ok()?;
+    let target = text.lines().next()?.strip_prefix("gitdir:")?.trim();
+    let base = dot_git.parent()?;
+    let own = base.join(target).canonicalize().ok()?;
+    let repository = own.parent()?;
+    if repository.file_name()? != "worktrees" {
+        return None;
+    }
+    repository.parent()?.canonicalize().ok()
 }
 
 /// Default-only shorthand for callers that don't have a project's filter:
@@ -671,5 +746,89 @@ mod tests {
         assert!(!is_ignore_file(Path::new(".gitignore")));
         filter.note_ignore_file();
         assert!(!clone.ignore(notes, false));
+    }
+
+    /// A folder that is another checkout of this repository (a linked
+    /// worktree) is out with everything under it; a submodule, an
+    /// independent repository and another repository's worktree are not.
+    #[test]
+    fn a_linked_worktree_of_this_repository_is_out_and_nothing_else_is() {
+        let dir = tempdir().unwrap();
+        let root = dir.path().join("proj");
+        std::fs::create_dir_all(root.join(".git/worktrees/wt")).unwrap();
+        std::fs::create_dir_all(root.join(".git/modules/sub")).unwrap();
+        let own = root.join(".git");
+        let checkout = |at: &str, gitdir: &Path| {
+            std::fs::create_dir_all(root.join(at)).unwrap();
+            std::fs::write(
+                root.join(at).join(".git"),
+                format!("gitdir: {}\n", gitdir.display()),
+            )
+            .unwrap();
+            std::fs::write(root.join(at).join("a.txt"), "a").unwrap();
+        };
+        checkout(".claude/worktrees/wt", &own.join("worktrees/wt"));
+        checkout("sub", &own.join("modules/sub"));
+        let other = dir.path().join("other/.git/worktrees/x");
+        std::fs::create_dir_all(&other).unwrap();
+        checkout("elsewhere", &other);
+        std::fs::create_dir_all(root.join("nested/.git")).unwrap();
+        std::fs::create_dir_all(root.join("plain")).unwrap();
+        let f = WorkspaceFilter::for_project(&root, &BuildOutputGlobs::default());
+        assert!(f.ignore(Path::new(".claude/worktrees/wt"), true));
+        assert!(f.ignore_change(Path::new(".claude/worktrees/wt/a.txt"), || false));
+        assert!(!f.ignore(Path::new(".claude/worktrees"), true));
+        assert!(!f.ignore(Path::new(".claude"), true));
+        for kept in ["sub", "elsewhere", "nested", "plain"] {
+            assert!(!f.ignore(Path::new(kept), true), "{kept} stays tracked");
+        }
+        assert!(!f.ignore_change(Path::new("sub/a.txt"), || false));
+    }
+
+    /// The judgement is remembered per folder; a `.git` appearing or going
+    /// away is told to the filter, and the folder is judged again.
+    #[test]
+    fn a_git_file_appearing_or_going_away_changes_the_folders_judgement() {
+        let dir = tempdir().unwrap();
+        let root = dir.path();
+        std::fs::create_dir_all(root.join(".git/worktrees/wt")).unwrap();
+        std::fs::create_dir_all(root.join("w")).unwrap();
+        let f = WorkspaceFilter::for_project(root, &BuildOutputGlobs::default());
+        assert!(!f.ignore(Path::new("w"), true));
+        std::fs::write(
+            root.join("w/.git"),
+            format!("gitdir: {}\n", root.join(".git/worktrees/wt").display()),
+        )
+        .unwrap();
+        assert!(!f.ignore(Path::new("w"), true), "judged once");
+        f.note_git_entry(Path::new("w"));
+        assert!(f.ignore(Path::new("w"), true));
+        std::fs::remove_file(root.join("w/.git")).unwrap();
+        f.note_git_entry(Path::new("w"));
+        assert!(!f.ignore(Path::new("w"), true));
+    }
+
+    /// A checkout that is itself a linked worktree leaves out its siblings.
+    #[test]
+    fn a_linked_worktree_leaves_out_its_siblings_nested_in_it() {
+        let dir = tempdir().unwrap();
+        let main = dir.path().join("main");
+        std::fs::create_dir_all(main.join(".git/worktrees/me")).unwrap();
+        std::fs::create_dir_all(main.join(".git/worktrees/you")).unwrap();
+        std::fs::write(main.join(".git/worktrees/me/commondir"), "../..\n").unwrap();
+        let me = dir.path().join("me");
+        std::fs::create_dir_all(me.join("inner")).unwrap();
+        std::fs::write(
+            me.join(".git"),
+            format!("gitdir: {}\n", main.join(".git/worktrees/me").display()),
+        )
+        .unwrap();
+        std::fs::write(
+            me.join("inner/.git"),
+            format!("gitdir: {}\n", main.join(".git/worktrees/you").display()),
+        )
+        .unwrap();
+        let f = WorkspaceFilter::for_project(&me, &BuildOutputGlobs::default());
+        assert!(f.ignore(Path::new("inner"), true));
     }
 }

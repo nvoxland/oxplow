@@ -15,6 +15,9 @@ intent:
     - name: clojure-tool-output-is-build-output
       input: { sql: v_file_kind_rule }
       expect: what its tools write is build output, so not tracked
+    - name: clojure-target-is-build-output-beside-its-project-file
+      input: { sql: v_file_kind_rule }
+      expect: a target folder beside deps.edn or project.clj is build output
     - name: clojure-deps-edn-is-a-dependency-manifest
       input: { sql: v_file_kind_rule }
       expect: the kind the pack gives that path
@@ -69,6 +72,9 @@ file_kinds:
   - { id: clojure-dependency-manifest, kind: dependency-manifest, label: Dependency manifest, globs: ['**/deps.edn', '**/project.clj', '**/shadow-cljs.edn', '**/bb.edn'] }
   - { id: clojure-test-harness, kind: test-harness, label: Test harness, globs: ['**/tests.edn'] }
   - { id: clojure-caches, kind: build-output, label: Caches, globs: ['**/.cpcache/**', '**/.shadow-cljs/**', '**/.clj-kondo/.cache/**'] }
+  # `target` is a Clojure build's only where its project file sits beside it.
+  - { id: clojure-target-deps, kind: build-output, label: Build output, globs: ['**/target/**'], beside: deps.edn }
+  - { id: clojure-target-lein, kind: build-output, label: Build output, globs: ['**/target/**'], beside: project.clj }
 # What its collectors read: the project's files. The skill is text for the agent.
 permissions: [files.read, agent.write]
 skills:

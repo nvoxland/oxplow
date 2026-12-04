@@ -479,7 +479,12 @@ schema.
 SQLite-indexed table (`file_snapshot`) plus an on-disk content-
 addressed blob store at `.oxplow/snapshots/objects/xx/yyyy…`. A take
 is one transaction (`record_take`: the snapshot row, its file rows, a
-`snapshot_op` row and `snapshot.taken@3`); a snapshot's identity is its
+`snapshot_op` row and `snapshot.taken@3`), except a take of more than
+`TAKE_BATCH_ROWS` (2,000) rows: that stores the snapshot, then its rows in
+batches of that size (one transaction each, so other writers get the slot
+between them), then the tree hash, the op and the event in the last one.
+Nothing reads the snapshot before its op exists, and a failed take deletes
+what it stored; a snapshot's identity is its
 `tree_hash`, and the operation log records each take's parent, so there
 is an ancestry chain (see data-model.md "Takes and the operation log").
 Rows returned by `listSnapshotsForStream` carry their creating op's

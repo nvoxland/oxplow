@@ -1,0 +1,9 @@
+# A `target` folder is a Clojure build's only where `deps.edn` or
+# `project.clj` sits beside it, at any depth: another tool's `target` folder
+# stays tracked.
+when:
+  sql: "SELECT glob, beside FROM v_file_kind_rule WHERE extension = 'oxplow-clojure' AND kind = 'build-output' AND glob = '**/target/**' ORDER BY beside"
+expect:
+  rows:
+    - { glob: "**/target/**", beside: deps.edn }
+    - { glob: "**/target/**", beside: project.clj }

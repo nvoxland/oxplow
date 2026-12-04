@@ -1224,9 +1224,12 @@ impl std::fmt::Display for CommandError {
             CommandError::Unavailable { message, .. } => {
                 write!(f, "command failed: {message}")
             }
-            CommandError::Busy { message } => {
-                write!(f, "database busy, nothing written: {message}")
-            }
+            // What the person reads: not the database's own words (those are
+            // in `message`, for the log).
+            CommandError::Busy { .. } => write!(
+                f,
+                "oxplow is busy saving its own data in the background, so this was not done and nothing was changed. Try again in a moment."
+            ),
         }
     }
 }
@@ -1430,6 +1433,20 @@ fn accepted_values(root: &Value, node: &Value) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+    /// A command that finds the database busy says so in plain words, with no
+    /// SQL in them.
+    #[test]
+    fn a_busy_command_says_what_is_busy_in_plain_words() {
+        let said = CommandError::Busy {
+            message: "sql: database is locked".into(),
+        }
+        .to_string();
+        assert!(said.contains("busy"), "{said}");
+        assert!(said.contains("nothing was changed"), "{said}");
+        assert!(!said.contains("sql"), "{said}");
+        assert!(!said.contains("locked"), "{said}");
+    }
+
     /// The window's own forms only shrink: a new form is a page's form, not
     /// code in the window. A name missing from the golden is a new window
     /// form; a golden name missing from the list is one that left — take it

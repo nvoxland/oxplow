@@ -1,0 +1,6 @@
+# What TypeScript's tools cache is build output: not tracked.
+when:
+  sql: "SELECT DISTINCT kind FROM v_file_kind_rule WHERE extension = 'oxplow-typescript' AND kind = 'build-output' AND glob_match(glob, '.babel_cache/abc123.json')"
+expect:
+  rows:
+    - { kind: build-output }

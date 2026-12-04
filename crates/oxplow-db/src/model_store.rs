@@ -2676,6 +2676,42 @@ mod tests {
     use crate::Database;
     use serde_json::json;
 
+    /// A rule is its kind, glob and `beside` file: one glob beside two files
+    /// is two rules, and restating the same rules keeps them as they are.
+    #[test]
+    fn one_glob_beside_two_files_is_two_rules() {
+        let db = Database::in_memory();
+        let conn = db.conn().unwrap();
+        let rule = |beside: Option<&str>| -> FileKindRuleRow {
+            (
+                "build-output".into(),
+                "**/target/**".into(),
+                beside.map(str::to_string),
+                None,
+                "ext".into(),
+            )
+        };
+        let rows = vec![
+            rule(Some("deps.edn")),
+            rule(Some("project.clj")),
+            rule(None),
+        ];
+        replace_file_kind_rules_tx(&conn, false, &rows).unwrap();
+        replace_file_kind_rules_tx(&conn, false, &rows).unwrap();
+        let mut stored: Vec<Option<String>> = conn
+            .prepare("SELECT beside FROM file_kind_rule_decl ORDER BY beside")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        stored.sort();
+        assert_eq!(
+            stored,
+            vec![None, Some("deps.edn".into()), Some("project.clj".into())]
+        );
+    }
+
     /// A file is under a directory when its path starts with it and a `/`;
     /// the directory itself, or a sibling that shares its prefix, is not.
     #[test]
