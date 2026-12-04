@@ -271,9 +271,9 @@ impl ClientHost {
         input: Value,
     ) -> Result<Value, CommandError> {
         let actor = run.actor();
-        if scope == "agent_terminal.write" && !matches!(actor, Actor::Human) {
+        if scope == "terminal_process.write" && !matches!(actor, Actor::Human) {
             return Err(CommandError::Denied {
-                reason: "only a person can restart an agent terminal".into(),
+                reason: "only a person can restart a terminal".into(),
             });
         }
         let refused = |message: String| CommandError::Unavailable {
@@ -721,7 +721,8 @@ pub struct QuickOpenInput {
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct RestartTerminalInput {
-    /// The agent session URI, or the session the window shows.
+    /// The terminal's or agent session's URI; none: the agent session the
+    /// window shows.
     pub uri: Option<String>,
 }
 
@@ -753,7 +754,7 @@ pub fn ops(host: &Arc<ClientHost>, services: ServicesSlot) -> Vec<Op> {
     ));
     ops.push(ClientHost::op(
         host,
-        "agent_terminal.write",
+        "terminal_process.write",
         "restart",
         schema::<RestartTerminalInput>(),
     ));

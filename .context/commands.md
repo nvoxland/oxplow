@@ -377,7 +377,7 @@ Open Project; the window reaches the shell, so the window hosts its
 handlers too). A shell command isn't recorded: there's no app-scope bus
 or log yet — one comes when something there is worth recording or an
 agent needs it. Window commands normally have `View` access. Restart
-Terminal uses the person's `agent_terminal.write` scope because its
+Terminal uses the person's `terminal_process.write` scope because its
 handler calls the PTY restart RPC. Window commands carry their operation
 in `CommandSpec::op`.
 

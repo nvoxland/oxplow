@@ -267,13 +267,15 @@ export function useWindowHost({
           return { opened: plan.page?.id ?? null, stream: plan.streamId };
         },
       },
-      "agent_terminal.write": {
+      "terminal_process.write": {
         restart: async (input, ctx) => {
-          if (ctx.actor !== "human") throw new Error("Only a person can restart an agent terminal.");
+          if (ctx.actor !== "human") throw new Error("Only a person can restart a terminal.");
+          // A terminal or an agent session; none: the agent session shown.
           const requested = (input as { uri?: string } | null)?.uri;
           const uri = requested ?? effectiveCenterActive;
-          if (typeOf(uri) !== "oxplow/agent_session") throw new Error("No agent terminal is selected.");
-          await desktopBridge().restartAgentTerminal(uri);
+          const kind = typeOf(uri);
+          if (kind !== "oxplow/agent_session" && kind !== "oxplow/terminal") throw new Error("No terminal is selected.");
+          await desktopBridge().restartTerminal(uri);
           return null;
         },
       },

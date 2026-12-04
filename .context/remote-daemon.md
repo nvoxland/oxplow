@@ -339,7 +339,7 @@ by every request (it derefs to `Services`). The `rpc_dispatch!` registry has
 these sections: `svc { … }` and `gen { … }` cores receive `&Services` (nearly
 every command), and `req { … }` cores receive `&RpcRequest { ctx, caller }`,
 for commands that need who asks or the agent spawn's `plugin_runtime`
-(`open_terminal_session`, `restart_agent_terminal`). `req` rows carry their
+(`open_terminal_session`, `restart_terminal`). `req` rows carry their
 return type, as `gen` rows do; the Tauri side generates their adapters too
 (`oxplow-tauri-ipc/src/commands/generated.rs`), with no caller.
 Both hosts populate `plugin_runtime` from their own control plane: the Tauri

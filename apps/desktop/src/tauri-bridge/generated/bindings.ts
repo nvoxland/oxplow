@@ -586,7 +586,7 @@ export const commands = {
 	 *  implementation and its docs live on the core. A request
 	 *  over Tauri IPC names no caller.
 	 */
-	restartAgentTerminal: (uri: string, options?: InvokeOptions) => typedError<null, IpcError>(__TAURI_INVOKE("restart_agent_terminal", { uri }, options)),
+	restartTerminal: (uri: string, options?: InvokeOptions) => typedError<null, IpcError>(__TAURI_INVOKE("restart_terminal", { uri }, options)),
 	/**
 	 *  Generated from the command table in `oxplow-rpc`; the
 	 *  implementation and its docs live on the core.

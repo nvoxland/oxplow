@@ -160,7 +160,7 @@ test("the agent session page offers Restart Terminal only while its process runs
   try {
     const view = render(<PageMenu ask={{ ref: `${AGENT}#mode=terminal` }} buttonStyle={{}} />);
     const menu = () => fireEvent.click(view.getByTestId("page-nav-menu"));
-    const restart = "menu-item-action-agent_terminal.restart";
+    const restart = "menu-item-action-terminal.restart";
     menu();
     await view.findByTestId("menu-item-page-add-to-context");
     expect(view.queryByTestId(restart)).toBeNull();
@@ -168,7 +168,7 @@ test("the agent session page offers Restart Terminal only while its process runs
     const { result } = renderHook(() => useTerminalSession(AGENT, { shown: true, startOnActivate: true }));
     act(() => void result.current.attach(fakeTerm().term));
     fireEvent.click(await view.findByTestId(restart));
-    expect(run).toHaveBeenCalledWith("Restart Terminal", "oxplow.agent_terminal.restart", { uri: AGENT });
+    expect(run).toHaveBeenCalledWith("Restart Terminal", "oxplow.terminal.restart", { uri: AGENT });
     await waitFor(() => expect(view.getByTestId("page-nav-menu").getAttribute("aria-expanded")).toBe("false"));
 
     menu();

@@ -150,37 +150,8 @@ pub async fn open_terminal_session(
         // terminal's stream's worktree, with no agent command, plugin or
         // system prompt. No plugin runtime needed on this path.
         Target::Terminal(id) => {
-            let row = ctx
-                .terminal_store
-                .get(id)
-                .await?
-                .ok_or_else(|| IpcError::invalid(format!("no terminal {id}")))?;
-            let stream = ctx
-                .stream_store
-                .get(&row.stream_id)
-                .await?
-                .filter(|s| s.archived_at.is_none())
-                .ok_or_else(|| IpcError::invalid(format!("terminal {id}'s stream is gone")))?;
-            let cwd = terminal_cwd(&stream.worktree_path, row.dir.as_deref());
-            let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/sh".to_string());
-            return Ok(ctx
-                .terminal_sessions
-                .attach_or_create(
-                    terminal_key(id),
-                    ctx.caller.map(|c| &c.connection),
-                    cols.max(20),
-                    rows.max(5),
-                    |c, r| SpawnRequest {
-                        command: shell,
-                        args: vec!["-l".into()],
-                        cwd,
-                        env: oxplow_app::agent_path::base_pty_env(),
-                        env_remove: oxplow_app::agent_path::not_inherited(&ctx.harnesses),
-                        cols: c,
-                        rows: r,
-                    },
-                )
-                .await?);
+            return open_shell_terminal(ctx, id, ctx.caller.map(|c| &c.connection), cols, rows)
+                .await;
         }
         // An agent session's pane. The session names its thread, the thread
         // its stream — what the person has selected doesn't matter.
@@ -197,30 +168,78 @@ pub async fn open_terminal_session(
     .await
 }
 
-/// Replace a terminal process without closing the agent session or
-/// changing its conversation binding. The ordinary launch resolves the
-/// harness executable again and, for Codex, attaches to the same thread.
-pub async fn restart_agent_terminal(ctx: &RpcRequest<'_>, uri: String) -> Result<(), IpcError> {
-    let Target::AgentSession(id) = target_of(&uri)? else {
-        return Err(IpcError::invalid(
-            "restart requires an agent session terminal",
-        ));
-    };
+/// A terminal's shell: the user's `$SHELL -l` (fallback `/bin/sh`) in its
+/// `dir` or its stream's worktree, with no agent command, plugin or system
+/// prompt. The registry keeps it under the terminal's key, so opening it
+/// again resumes the one shell.
+async fn open_shell_terminal(
+    ctx: &RpcContext,
+    id: oxplow_domain::TerminalId,
+    connection: Option<&oxplow_domain::ConnectionId>,
+    cols: u16,
+    rows: u16,
+) -> Result<AttachResult, IpcError> {
+    let row = ctx
+        .terminal_store
+        .get(id)
+        .await?
+        .ok_or_else(|| IpcError::invalid(format!("no terminal {id}")))?;
+    let stream = ctx
+        .stream_store
+        .get(&row.stream_id)
+        .await?
+        .filter(|s| s.archived_at.is_none())
+        .ok_or_else(|| IpcError::invalid(format!("terminal {id}'s stream is gone")))?;
+    let cwd = terminal_cwd(&stream.worktree_path, row.dir.as_deref());
+    let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/sh".to_string());
+    Ok(ctx
+        .terminal_sessions
+        .attach_or_create(
+            terminal_key(id),
+            connection,
+            cols.max(20),
+            rows.max(5),
+            |c, r| SpawnRequest {
+                command: shell,
+                args: vec!["-l".into()],
+                cwd,
+                env: oxplow_app::agent_path::base_pty_env(),
+                env_remove: oxplow_app::agent_path::not_inherited(&ctx.harnesses),
+                cols: c,
+                rows: r,
+            },
+        )
+        .await?)
+}
+
+/// Replace a terminal's process in place: a shell starts again as a new
+/// login shell; an agent session keeps its session and conversation
+/// binding, and its launch resolves the harness executable again (Codex
+/// attaches to the same thread). The replacement keeps the old one's size
+/// and who owns it, and the panes on the old one hear `restart`.
+pub async fn restart_terminal(ctx: &RpcRequest<'_>, uri: String) -> Result<(), IpcError> {
+    let target = target_of(&uri)?;
     let terminals = &ctx.terminal_sessions;
-    let key = agent_pane_key(id);
+    let key = match &target {
+        Target::Terminal(id) => terminal_key(*id),
+        Target::AgentSession(id) => agent_pane_key(*id),
+    };
     let requested = terminals.session_id_for_key(&key).await;
-    let _launch = terminals.lock_agent_launch(id).await;
+    let _launch = match &target {
+        Target::AgentSession(id) => Some(terminals.lock_agent_launch(*id).await),
+        Target::Terminal(_) => None,
+    };
     let current = terminals.session_id_for_key(&key).await;
     if current.is_some() && current != requested {
         // A concurrent open or restart has already started a replacement.
         return Ok(());
     }
     // Nothing runs: no pane follows a replacement (an ended one shows
-    // Session ended and takes no keys), so a restart here would start an
-    // agent nobody sees. The pane's own Start Again opens it at its size.
+    // Session ended and takes no keys), so a restart here would start a
+    // process nobody sees. The pane's own Start Again opens it at its size.
     let Some(pty) = current else {
         return Err(IpcError::invalid(
-            "nothing runs in this agent terminal to restart: use Start Again in its pane",
+            "nothing runs in this terminal to restart: use Start Again in its pane",
         ));
     };
     let (cols, rows) = terminals.size(&pty).await.unwrap_or((80, 24));
@@ -230,7 +249,10 @@ pub async fn restart_agent_terminal(ctx: &RpcRequest<'_>, uri: String) -> Result
         Ok(()) | Err(oxplow_app::terminal_sessions::TerminalSessionError::NotFound(_)) => {}
         Err(err) => return Err(err.into()),
     }
-    let result = open_agent_terminal(ctx, id, None, cols, rows).await;
+    let result = match target {
+        Target::Terminal(id) => open_shell_terminal(ctx, id, None, cols, rows).await,
+        Target::AgentSession(id) => open_agent_terminal(ctx, id, None, cols, rows).await,
+    };
     if let (Ok(opened), Some(held)) = (&result, held) {
         terminals.inherit(&opened.session_id, held).await;
     }
@@ -992,7 +1014,7 @@ mod tests {
             std::fs::rename(upgraded, &program).unwrap();
             let uri = agent_session_uri(session.id);
             let mut events = ctx.terminal_sessions.subscribe();
-            crate::dispatch("restart_agent_terminal", json!({ "uri": uri }), &ctx)
+            crate::dispatch("restart_terminal", json!({ "uri": uri }), &ctx)
                 .await
                 .unwrap();
             let replacement = open(&ctx, &session.id.to_string()).await.unwrap();
@@ -1158,6 +1180,52 @@ mod tests {
         assert!(out.is_null(), "expected null, got {out}");
     }
 
+    /// A shell restarts as an agent does: its process ends, a new shell
+    /// runs under the same terminal at the same size, and a pane that
+    /// watched the old one hears `restart`. A terminal with nothing
+    /// running is refused, as an agent's is.
+    #[tokio::test]
+    async fn a_shell_terminal_restarts_in_place() {
+        let (ctx, _dir) = services().await;
+        let stream = ctx.streams.ensure_primary().await.unwrap();
+        let out = crate::dispatch(
+            "run_command",
+            json!({ "id": "oxplow.terminal.open", "input": { "stream": stream.id.to_string() }, "confirmed": false }),
+            &ctx,
+        )
+        .await
+        .unwrap();
+        let uri = out["result"]["uri"].as_str().unwrap().to_string();
+        let idle = crate::dispatch("restart_terminal", json!({ "uri": uri }), &ctx)
+            .await
+            .unwrap_err();
+        assert!(idle.to_string().contains("Start Again"), "{idle}");
+
+        let before = open_uri(&ctx, &uri).await.unwrap();
+        let old = before["sessionId"].as_str().unwrap().to_string();
+        let mut events = ctx.terminal_sessions.subscribe();
+        crate::dispatch("restart_terminal", json!({ "uri": uri }), &ctx)
+            .await
+            .unwrap();
+        let now = crate::dispatch("lookup_terminal_session", json!({ "uri": uri }), &ctx)
+            .await
+            .unwrap();
+        let new = now.as_str().expect("a shell runs after the restart");
+        assert_ne!(new, old, "a new shell, not the old one");
+        assert_eq!(ctx.terminal_sessions.size(new).await, Some((80, 24)));
+        let heard = loop {
+            let e = tokio::time::timeout(std::time::Duration::from_secs(5), events.recv())
+                .await
+                .expect("the old pane hears the restart")
+                .unwrap();
+            if e.session_id == old && e.message.contains("restart") {
+                break e;
+            }
+        };
+        assert_eq!(heard.message, json!({"type": "restart"}).to_string());
+        let _ = ctx.terminal_sessions.close(new).await;
+    }
+
     #[tokio::test]
     async fn restart_refuses_a_session_with_nothing_running() {
         // Nothing runs (it never started, or it exited and was
@@ -1167,7 +1235,7 @@ mod tests {
         ctx.plugin_runtime = Some(runtime());
         let session = first_session(&ctx).await.id;
         let uri = agent_session_uri(session);
-        let err = crate::dispatch("restart_agent_terminal", json!({ "uri": uri }), &ctx)
+        let err = crate::dispatch("restart_terminal", json!({ "uri": uri }), &ctx)
             .await
             .unwrap_err();
         assert!(err.to_string().contains("Start Again"), "{err}");

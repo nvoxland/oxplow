@@ -23,6 +23,8 @@ function renderStrip(opts?: {
   onActivate?(id: string): void;
   onRename?(id: string, title: string): void;
   onClose?(id: string): void;
+  onRestart?(id: string): void;
+  running?: ReadonlySet<string>;
   tabs?: TerminalTab[];
 }) {
   return render(
@@ -33,6 +35,8 @@ function renderStrip(opts?: {
       onNew={NOOP}
       onClose={opts?.onClose ?? NOOP}
       onRename={opts?.onRename ?? NOOP}
+      onRestart={opts?.onRestart ?? NOOP}
+      running={opts?.running ?? new Set()}
     />,
   );
 }
@@ -155,4 +159,17 @@ test("the rename and close menu items are reachable even for a lone terminal: th
 
   expect((getByTestId("menu-item-terminal.close") as HTMLButtonElement).disabled).toBe(false);
   expect((getByTestId("menu-item-terminal.rename") as HTMLButtonElement).disabled).toBe(false);
+});
+
+test("Restart Terminal is offered for a running shell, and only then", () => {
+  const restarted: string[] = [];
+  const { getByTestId } = renderStrip({ running: new Set(["t2"]), onRestart: (id) => restarted.push(id) });
+  openOverlay(getByTestId);
+  fireEvent.contextMenu(getByTestId("terminal-tab-row-default"));
+  expect((getByTestId("menu-item-terminal.restart") as HTMLButtonElement).disabled).toBe(true);
+  fireEvent.keyDown(document, { key: "Escape" });
+  openOverlay(getByTestId);
+  fireEvent.contextMenu(getByTestId("terminal-tab-row-t2"));
+  fireEvent.click(getByTestId("menu-item-terminal.restart"));
+  expect(restarted).toEqual(["t2"]);
 });

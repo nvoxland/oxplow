@@ -164,8 +164,8 @@ function buildBridge() {
     /// starting one: `null` when none runs.
     lookupTerminalSession: async (uri: string): Promise<string | null> =>
       unwrap(await commands.lookupTerminalSession(uri)),
-    restartAgentTerminal: async (uri: string): Promise<void> => {
-      unwrap(await commands.restartAgentTerminal(uri));
+    restartTerminal: async (uri: string): Promise<void> => {
+      unwrap(await commands.restartTerminal(uri));
     },
     closeTerminalSession: async (sessionId: string): Promise<void> => {
       try {

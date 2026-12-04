@@ -1,9 +1,10 @@
 /// `terminal` viz (`.context/terminal.md` "The terminal viz and its host"):
 /// a terminal per row of the viz (`terminal.of`, a shell's URI), all
-/// kept running, the picked one shown. With several, the strip picks one
-/// — the viz's selection (a `select` column), so Back un-picks — and its
-/// row menu renames (the viz's `rename` action, with the typed title) or
-/// closes (its `close` action, which asks first). `+` opens another
+/// kept running, the picked one shown. A viz of shells has the strip, even
+/// for one: it picks — the viz's selection (a `select` column), so Back
+/// un-picks — and its row menu renames (the viz's `rename` action, with the
+/// typed title), restarts (`oxplow.terminal.restart`, a person's) or closes
+/// (its `close` action, which asks first). `+` opens another
 /// (`oxplow.terminal.open`); a stream with none opens one the first time
 /// the page shows. A row whose URI is an agent session's is that agent:
 /// `conversation` (what it is bound to) comes from the row, Start
@@ -15,7 +16,9 @@ import { useVizActionRunner } from "./vizActionRunner.js";
 import { recordUserInterrupt, runCommand, startAgentSessionFresh, type VizRun, type SqlCell } from "../api.js";
 import { CommandConfirm } from "../components/CommandConfirm.js";
 import { recordOpError } from "../opErrors.js";
+import { personCommands } from "../personCommands.js";
 import { TerminalTabStrip } from "../terminal/TerminalTabStrip.js";
+import { useLiveTerminals } from "../terminal/useTerminalSession.js";
 import { TerminalView, type AgentTerminal } from "../terminal/TerminalView.js";
 import { useWorkspaceLinkIndex } from "../useWorkspaceLinkIndex.js";
 import { idOf, typeOf } from "../uri/uri.js";
@@ -38,6 +41,9 @@ export function TerminalViz({ run, onSetParam }: { run: VizRun; onSetParam?(name
   const list = rows
     .map((row) => ({ row, uri: String(at(row, t?.of) ?? ""), title: String(at(row, t?.title) ?? "") }))
     .filter((r) => r.uri);
+  const running = useLiveTerminals();
+  // A viz of shells (the Terminal page) has the strip; an agent's page is its one terminal.
+  const shells = list.some((r) => typeOf(r.uri) === "oxplow/terminal");
   const isLinkablePath = useWorkspaceLinkIndex(list.some((r) => typeOf(r.uri) === "oxplow/agent_session") ? (stream?.id ?? undefined) : undefined);
   const agentOf = (r: { row: SqlCell[]; uri: string }): AgentTerminal | undefined => {
     const session = idOf(r.uri, "oxplow/agent_session");
@@ -100,7 +106,7 @@ export function TerminalViz({ run, onSetParam }: { run: VizRun; onSetParam?(name
           testIdPrefix="viz-action-confirm"
         />
       ) : null}
-      {list.length > 1 ? (
+      {shells ? (
         <TerminalTabStrip
           tabs={list.map((r) => ({ id: r.uri, title: r.title }))}
           activeId={active?.uri ?? ""}
@@ -111,6 +117,8 @@ export function TerminalViz({ run, onSetParam }: { run: VizRun; onSetParam?(name
             const close = action("close");
             if (r && close) actions.run(close, rowRecord(columns, r.row));
           }}
+          running={running}
+          onRestart={(uri) => void personCommands.run("Restart Terminal", "oxplow.terminal.restart", { uri })}
           onRename={(uri, title) => {
             const r = list.find((x) => x.uri === uri);
             const rename = action("rename");

@@ -77,11 +77,12 @@ Two pages draw it:
 - **The Terminal page** is oxplow-foundation's `terminal` page over the
   kit's **`terminal` viz** (`viz/TerminalViz.tsx`, `terminal: { of,
   title?, conversation?, thread? }`): one `TerminalView` per row, all
-  mounted and kept warm (`display: none`), the picked one shown. With
-  several, the strip picks — the page's selection (`select` on its
+  mounted and kept warm (`display: none`), the picked one shown. The
+  strip picks — the page's selection (`select` on its
   `title` column), so Back un-picks — and its row menu renames (the page's
-  `rename` action, with the typed title) or closes (its `close` action,
-  which asks first). `+` and **New Terminal** run `oxplow.terminal.open`;
+  `rename` action, with the typed title), restarts the shell (Restart
+  Terminal) or closes it (its `close` action, which asks first). The strip
+  shows for one terminal too: rename, restart, close and `+` live there. `+` and **New Terminal** run `oxplow.terminal.open`;
   a stream with none opens one the first time the page shows (the viz is
   its own empty state: a terminal page with no rows isn't "No rows."). A
   clicked file path opens in its own tab. An agent reads the page as the
@@ -487,16 +488,21 @@ without Enter, a swipe scrolls a shell back; a mouse gets no bar).
 
 ## When a session ends or goes away
 
-**Restart Terminal** is available in the agent session page's ☰ menu
-and in Quick Open while that page is active. Both surfaces offer it while
-a process runs in its pane (`useTerminalLive` for the page and
-`agentTerminalLive` for Quick Open, from `useTerminalSession.ts`). An ended
-pane offers Start Again instead. `restart_agent_terminal` refuses when no
-PTY is registered for the session: no pane would follow the replacement,
-so it would start an agent nobody sees
-(`restart_refuses_a_session_with_nothing_running`). It stops the
-old PTY process and launches the selected harness again with the same
-session URI, current conversation binding, worktree and terminal size.
+**Restart Terminal** (`oxplow.terminal.restart { uri }`, scope
+`terminal_process.write`, a person's only) replaces a terminal's process
+in place, a shell's or an agent's. It is in an agent session page's ☰ menu
+and Quick Open while that page is active, and in the Terminal page strip's
+row menu for each shell. Every surface offers it while a process runs in
+its pane (`useLiveTerminals` / `useTerminalLive`, and `agentTerminalLive`
+for Quick Open, from `useTerminalSession.ts`); an ended pane offers Start
+Again instead. `restart_terminal` refuses when no PTY is registered for
+the URI: no pane would follow the replacement, so it would start a process
+nobody sees (`restart_refuses_a_session_with_nothing_running`). It stops
+the old PTY process and opens the same URI again at the same terminal
+size, keeping who owns the size: a shell as a new `$SHELL -l` in its
+directory (`a_shell_terminal_restarts_in_place`); an agent session by
+launching the selected harness again with the same session URI, current
+conversation binding and worktree.
 The normal launch resolves the currently installed executable. Codex's TUI
 rejoins the last conversation opened in the pane through its
 [observer](./agent-model.md#codex-its-tui-on-a-thread-oxplow-observes).
