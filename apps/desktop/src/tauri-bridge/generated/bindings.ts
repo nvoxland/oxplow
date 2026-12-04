@@ -533,15 +533,6 @@ export const commands = {
 	 */
 	updateBackgroundTask: (id: string, label: string | null, detail: string | null, progress: number | null, options?: InvokeOptions) => typedError<null, IpcError>(__TAURI_INVOKE("update_background_task", { id, label, detail, progress }, options)),
 	/**
-	 *  Open an external URL in a sandboxed `WebviewWindow`.
-	 *
-	 *  The new window inherits
-	 *  the `external-url` capability defined in
-	 *  `apps/desktop/src-tauri/capabilities/external-url.json`, which
-	 *  grants zero oxplow commands and zero Tauri plugin permissions.
-	 */
-	openExternalUrl: (url: string, options?: InvokeOptions) => typedError<string, IpcError>(__TAURI_INVOKE("open_external_url", { url }, options)),
-	/**
 	 *  Read clipboard text via the OS. Routed through Rust so we don't
 	 *  have to grant the renderer the broader Tauri clipboard plugin permission.
 	 */
@@ -5757,13 +5748,6 @@ export type Viz =
  */
 "terminal" |
 /**
- *  A web page (`embed.url`, the first row's), opened in oxplow's
- *  sandboxed window: the page is a status panel with Open again, Open in
- *  Browser and Copy URL — core's component for what an `http(s)` link
- *  opens.
- */
-"embed" |
-/**
  *  Per row, the file `media.path` on `media.filesystem` at
  *  `media.revision`, shown as what it is — an image in the page, a PDF
  *  in a frame — at full size, from the file's bytes.
@@ -5865,7 +5849,6 @@ export type VizConfig = {
 	media: VizMedia | null,
 	diff: VizDiff | null,
 	editor: VizEditor | null,
-	embed: VizEmbed | null,
 	terminal: VizTerminal | null,
 	markdown: VizMarkdown | null,
 	settings: VizSettings | null,
@@ -5966,12 +5949,6 @@ export type VizEditor = {
 	 *  (Git ▸ Annotate with Git Blame from outside the editor).
 	 */
 	blame?: string | null,
-};
-
-/**  `embed` viz: the web page the first row names. */
-export type VizEmbed = {
-	/**  The column holding the page's URL (`http` or `https`). */
-	url: string | null,
 };
 
 /**  `graph` viz: which columns make each row an edge. */

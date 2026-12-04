@@ -223,8 +223,8 @@ did).
 Frame messages (`parseFrameMessage`): `ready`; `{ id, method: invoke,
 command, input }`; `{ id, method: invokePoint, point, context, command? }`
 (`invoke_component_point`); `{ id, method: navigate, uri }` (an oxplow page only:
-`componentMayOpen` refuses an external-url URI with `INVALID`, since an
-outside tab would carry whatever the frame put in its URL out); `{ id,
+`componentMayOpen` refuses a web URL with `INVALID`, since the browser
+would carry whatever the frame put in its URL out); `{ id,
 method: querySql, sql, params }` (positional SqlCells;
 `run_component_sql`: the component must declare `sql: read` and its
 extension hold `sql.read`; it runs as the component's `Mode::Pure`

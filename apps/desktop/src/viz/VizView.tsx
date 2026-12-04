@@ -81,7 +81,7 @@ import {
   drawnTreeRows,
   codeRows,
   mediaRows,
-  diffRow, editorRow, embedRow,
+  diffRow, editorRow,
   type BranchRun,
   type DisplayColumn,
   type RowGroup,
@@ -103,7 +103,6 @@ import { CustomComponentViz } from "./CustomComponentViz.js";
 import type { HostedView } from "./hostedView.js";
 import { EditorViz } from "./EditorViz.js";
 import { TerminalViz } from "./TerminalViz.js";
-import { EmbedViz } from "./EmbedViz.js";
 import { CodeViz } from "./CodeViz.js";
 import { MediaViz } from "./MediaViz.js";
 import { DiffViz } from "./DiffViz.js";
@@ -1473,8 +1472,6 @@ function Viz({
       return <EditorViz row={editorRow(viz, result)} onOpenPage={onOpenPage} />;
     case "terminal":
       return <TerminalViz run={{ ...run, result }} onSetParam={onSetParam} />;
-    case "embed":
-      return <EmbedViz url={embedRow(viz, result)?.url ?? null} />;
     case "list":
       return <ListViz rows={result.rows} cols={cols} cell={cell} rowMenu={rowMenu} view={rowsView} dense={compact} />;
     case "icons":

@@ -39,3 +39,11 @@ test("a resource nobody declares opens as itself; only what is no URI opens noth
   expect(await refTarget(gone)).toEqual({ tab: { id: gone } });
   expect("unopenable" in (await refTarget("gone_kind:1"))).toBe(true);
 });
+
+// A web page is no tab: oxplow has no browser of its own, so an http(s)
+// URL opens in the person's browser. Another scheme opens nothing.
+test("a web URL opens in the browser, never as a tab", () => {
+  expect(refTargetNow("https://example.com/a?b=1#c")).toEqual({ browser: "https://example.com/a?b=1#c" });
+  expect(refTargetNow("HTTP://Example.com/")).toEqual({ browser: "http://example.com/" });
+  expect("unopenable" in refTargetNow("javascript:alert(1)")).toBe(true);
+});

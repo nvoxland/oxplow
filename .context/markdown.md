@@ -22,8 +22,8 @@ set**, and a surface never builds its own:
   id, link). An extension's `links:` make prose a link too
   (`ruleLinks.ts`, a rehype plugin over text outside code and links; the
   viewer subscribes to the rules alone, `useLinkRulesKey`, so a reload of
-  the extensions that changes none keeps the drawn tree). A web link opens in the app's web page when the allowlist
-  takes it (`classifyExternalUrl`), else in the browser. An in-page
+  the extensions that changes none keeps the drawn tree). A web link opens in the system browser
+  (`.context/web-links.md`). An in-page
   anchor jumps. A broken `[[…]]` is inert and marked. A bare ref link
   (a record of a store, an extension's ref, written without a
   `|label`) shows its title (`useRefLinkTitle`, one rule for both modes;

@@ -661,7 +661,7 @@ surface calls it and adds nothing of its own.
 |---|---|
 | A file on disk | Reveal in Finder (Show in Explorer, Show in File Manager), Default App, Terminal (its folder) |
 | A directory on disk | Reveal in Finder (…), Terminal |
-| A web URL | Browser, Oxplow (the web tab, when the allowlist takes it) |
+| A web URL | Browser |
 
 - **Only what applies shows.** Reveal and Default App need the files on
   this machine (`filesAreLocal()`: a shell window on a project folder

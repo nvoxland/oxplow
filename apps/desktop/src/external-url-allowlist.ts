@@ -1,10 +1,6 @@
 /**
- * Scheme allowlist for external URLs that may be opened inside the app
- * (in a sandboxed external-url tab) or routed to the system browser.
- *
- * Pure — no IPC, no DOM. Shared by the renderer (link click → tab open)
- * and the main process (will-navigate / setWindowOpenHandler / context
- * menu "Open in browser") so both sides apply the same gate.
+ * Scheme allowlist for external URLs: which text is a web URL that opens
+ * in the person's browser (`tabs/refOpener.ts`). Pure — no IPC, no DOM.
  *
  * The default policy: allow http: and https: only. Reject every other
  * scheme — file:, javascript:, data:, blob:, app:, custom protocol
@@ -28,7 +24,7 @@ export type ExternalUrlRejectionReason =
 const ALLOWED_SCHEMES = new Set(["http:", "https:"]);
 
 /**
- * Validate a URL string for external-tab rendering. Trims whitespace,
+ * Validate a URL string as a web URL to open. Trims whitespace,
  * parses with the WHATWG URL parser, and checks the scheme + host.
  *
  * Returns the canonicalized URL string on success (parser-normalized
@@ -49,26 +45,4 @@ export function classifyExternalUrl(input: string): ExternalUrlVerdict {
   }
   if (!parsed.host) return { ok: false, reason: "host-empty" };
   return { ok: true, url: parsed.toString() };
-}
-
-/** Convenience predicate for callers that only need a yes/no. */
-export function isAllowedExternalUrl(input: string): boolean {
-  return classifyExternalUrl(input).ok;
-}
-
-/**
- * Human-readable description of a rejection. Used by the toast/log
- * surfaced to the user when a link can't be opened.
- */
-export function describeRejection(reason: ExternalUrlRejectionReason): string {
-  switch (reason) {
-    case "empty":
-      return "Link is empty.";
-    case "malformed":
-      return "Link is not a valid URL.";
-    case "scheme-not-allowed":
-      return "Only http(s) links can be opened.";
-    case "host-empty":
-      return "Link has no host.";
-  }
 }

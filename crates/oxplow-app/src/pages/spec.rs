@@ -129,11 +129,6 @@ pub enum Viz {
     /// size; `terminal.title` names it in the strip that picks among
     /// several; an agent row's `conversation` says what it is bound to.
     Terminal,
-    /// A web page (`embed.url`, the first row's), opened in oxplow's
-    /// sandboxed window: the page is a status panel with Open again, Open in
-    /// Browser and Copy URL — core's component for what an `http(s)` link
-    /// opens.
-    Embed,
     /// Per row, the file `media.path` on `media.filesystem` at
     /// `media.revision`, shown as what it is — an image in the page, a PDF
     /// in a frame — at full size, from the file's bytes.
@@ -150,7 +145,7 @@ impl Viz {
     pub fn fills(self) -> bool {
         matches!(
             self,
-            Viz::Code | Viz::Diff | Viz::Editor | Viz::Terminal | Viz::Embed | Viz::Media
+            Viz::Code | Viz::Diff | Viz::Editor | Viz::Terminal | Viz::Media
         )
     }
 }
@@ -930,16 +925,6 @@ pub struct VizTerminal {
     /// The agent's thread (its URI): where its Escape interrupt is logged.
     #[serde(default)]
     pub thread: Option<String>,
-}
-
-/// `embed` viz: the web page the first row names.
-#[derive(
-    Debug, Clone, Default, PartialEq, Serialize, Deserialize, specta::Type, schemars::JsonSchema,
-)]
-#[serde(deny_unknown_fields)]
-pub struct VizEmbed {
-    /// The column holding the page's URL (`http` or `https`).
-    pub url: Option<String>,
 }
 
 /// `editor` viz: the working tree's file the first row names, and the
@@ -2639,7 +2624,6 @@ pub struct VizConfig {
     pub media: Option<VizMedia>,
     pub diff: Option<VizDiff>,
     pub editor: Option<VizEditor>,
-    pub embed: Option<VizEmbed>,
     pub terminal: Option<VizTerminal>,
     pub markdown: Option<VizMarkdown>,
     pub settings: Option<VizSettings>,
@@ -2857,9 +2841,6 @@ impl VizConfig {
                     .flatten()
                     .map(|k| ("terminal", k)),
             );
-        }
-        if let Some(e) = &self.embed {
-            out.extend(e.url.iter().map(|k| ("embed", k)));
         }
         if let Some(e) = &self.editor {
             out.extend(

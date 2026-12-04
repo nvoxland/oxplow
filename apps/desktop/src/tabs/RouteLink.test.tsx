@@ -80,7 +80,7 @@ const nav = (opened: Array<[string, boolean | undefined]>) => ({
 // A right-click on any link opens the menu of what its target allows, in the
 // fixed order: Open, Open in new tab, Add to Context, Open In.
 test("a right-click opens the link's menu: Open, Open in new tab, Add to Context, Open In", async () => {
-  setOpenInHost({ worktree: "/w", openInApp: () => {}, openTerminalAt: () => {} });
+  setOpenInHost({ worktree: "/w", openTerminalAt: () => {} });
   const opened: Array<[string, boolean | undefined]> = [];
   const ref = "oxplow:oxplow/file?path=src%2Fa.ts";
   const view = render(

@@ -872,7 +872,7 @@ fn a_replaceable_node_names_a_known_target_once() {
 /// A page's params are checked though no viz node reads them, and an
 /// inline page can't open a web page.
 #[test]
-fn params_are_checked_on_any_page_and_inline_pages_hold_no_web_page() {
+fn params_are_checked_on_any_page() {
     let why = refused("title: T\nparams:\n  - { name: section }\nview:\n  markdown: hi\n");
     assert!(why.contains("view key"), "{why}");
     // `node` (a link's landing node) and `expand` (the section filling the
@@ -883,11 +883,6 @@ fn params_are_checked_on_any_page_and_inline_pages_hold_no_web_page() {
         ));
         assert!(why.contains("view key"), "{key}: {why}");
     }
-    let why = parse_inline_page(
-        "title: T\nloaders:\n  q: { sql: \"SELECT 'https://x' AS url\" }\nview:\n  viz: embed\n  from: q\n  embed: { url: url }\n",
-    )
-    .expect_err("refused");
-    assert!(why.contains("a web page"), "{why}");
 }
 
 const BODY: &str = "view: { viz: table, from: q }\nloaders:\n  q: { rows: [{ a: 1 }] }\n";

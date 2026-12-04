@@ -10,6 +10,8 @@ interface ThreadList {
   threads: Array<{ id: string }>;
 }
 
+export type Navigation = NavigationPlan | { browse: string };
+
 export interface NavigationPlan {
   /** The stream to show (switched to when it isn't the one shown). */
   streamId: string;
@@ -35,7 +37,7 @@ export interface WindowLookup {
   threads(streamId: string): Promise<ThreadList | undefined>;
 }
 
-/** What `input` (`{ uri, stream? }`) asks for, given the window's `states`
+/** What `input` (`{ uri, stream? }`) asks for (a web URL: the browser), given the window's `states`
  *  and the stream it `shown`: where the ref opens (`refOpener`). A window
  *  that hasn't loaded its stream yet looks it up (`lookup`). Throws what it
  *  can't reach. */
@@ -45,7 +47,7 @@ export async function planNavigation(
   shown: string | null,
   resolve: (ref: string) => Promise<RefTarget> = refTarget,
   lookup?: WindowLookup,
-): Promise<NavigationPlan> {
+): Promise<Navigation> {
   const { uri: ref, stream } = (input ?? {}) as { uri?: unknown; stream?: unknown };
   if (typeof ref !== "string") throw new Error("`uri` is the URI of what to show");
   const known = async (id: string) => {
@@ -59,6 +61,8 @@ export async function planNavigation(
   const selected = (id: string) => states[id]?.selectedThreadId ?? states[id]?.threads[0]?.id ?? null;
 
   const target = await resolve(ref);
+  // A web URL opens in the person's browser: nothing in the window changes.
+  if ("browser" in target) return { browse: target.browser };
   if ("stream" in target) {
     const streamId = await known(target.stream);
     return { streamId, threadId: selected(streamId), selectThread: false, page: null };

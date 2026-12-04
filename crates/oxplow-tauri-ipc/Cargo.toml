@@ -26,7 +26,6 @@ oxplow-git = { workspace = true }
 oxplow-fs-watch = { workspace = true }
 tokio = { workspace = true }
 parking_lot = "0.13"
-uuid = { workspace = true }
 tracing = { workspace = true }
 thiserror = { workspace = true }
 serde = { workspace = true }

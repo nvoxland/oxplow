@@ -90,7 +90,7 @@ struct Origin {
 
 /// What a tab shows, as visits record it (`recordedPageKind` in
 /// `apps/desktop/src/tabs/pageRefs.ts`): a route's page (`tasks`, `acme/pr`),
-/// else the resource its URI names, a web page's scheme, else `link`.
+/// else the resource its URI names, else `link`.
 pub fn page_kind(id: &str) -> String {
     if refs::resource_of(id).as_deref() == Some(res::PAGE) {
         if let Some(head) = OxplowUri::parse(id)
@@ -111,12 +111,6 @@ pub fn page_kind(id: &str) -> String {
     }
     if let Some(resource) = refs::resource_of(id) {
         return resource;
-    }
-    let lower = id.to_ascii_lowercase();
-    for scheme in ["https", "http"] {
-        if lower.starts_with(&format!("{scheme}://")) {
-            return scheme.to_string();
-        }
     }
     "link".to_string()
 }
@@ -192,8 +186,6 @@ mod tests {
             page_kind("oxplow:oxplow/agent_session?id=ses2"),
             "oxplow/agent_session"
         );
-        assert_eq!(page_kind("https://example.com/x"), "https");
-        assert_eq!(page_kind("HTTP://example.com/x"), "http");
         assert_eq!(page_kind("something else"), "link");
     }
 

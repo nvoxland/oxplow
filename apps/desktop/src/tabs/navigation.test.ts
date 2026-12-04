@@ -72,3 +72,8 @@ test("a window that hasn't loaded its stream looks it up", async () => {
   // Nothing to look up: it still says so.
   await expect(planNavigation({ uri: "oxplow:oxplow/knowledge?id=overview&store=oxwiki" }, {}, null)).rejects.toThrow("no stream is shown");
 });
+
+test("a web URL opens the browser and switches nothing", async () => {
+  expect(await planNavigation({ uri: "https://example.com/docs" }, states, "str1")).toEqual({ browse: "https://example.com/docs" });
+  expect(await planNavigation({ uri: "https://example.com/docs" }, states, null)).toEqual({ browse: "https://example.com/docs" });
+});

@@ -220,7 +220,6 @@ export function App() {
     handleCloseOpenFile,
     handleNavigateInTab,
     handleOpenDiffInTab,
-    handleOpenExternalUrl,
     handleOpenFile,
     handleOpenPage,
     handleOpenPageRef,
@@ -365,14 +364,13 @@ export function App() {
 
 
 
-  // Open In ▸ (`openIn.ts`): the stream's worktree, oxplow's web tab, and a
-  // new terminal at a directory, shown once it is open.
+  // Open In ▸ (`openIn.ts`): the stream's worktree and a new terminal at a
+  // directory, shown once it is open.
   useEffect(() => {
     if (!stream) return;
     const streamId = stream.id;
     setOpenInHost({
       worktree: stream.worktree_path,
-      openInApp: (url) => handleOpenExternalUrl(url),
       openRef: (ref) => {
         const tab = refFromTabId(ref);
         if (tab) handleOpenPageRef.current?.(tab);
@@ -409,7 +407,7 @@ export function App() {
       setOpenInHost(null);
       setGitMenuHost(null);
     };
-  }, [stream, handleOpenExternalUrl]);
+  }, [stream]);
 
 
 

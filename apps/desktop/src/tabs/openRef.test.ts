@@ -12,6 +12,7 @@ function host(known: { threads?: string[]; streams?: string[] } = {}) {
     showThread: (t) => (log.push(`thread ${t}`), known.threads?.includes(t) ?? false),
     showStream: (s) => (log.push(`stream ${s}`), known.streams?.includes(s) ?? false),
     failed: (m) => log.push(`failed ${m}`),
+    browse: (url) => log.push(`browse ${url}`),
   };
   return { h, log };
 }
@@ -66,4 +67,11 @@ test("a replace that shows a stream or a thread closes the page it came from", a
     "failed no stream `str9`",
     "stream str1",
   ]);
+});
+
+test("a browser target opens the system browser, whatever the click asked", async () => {
+  const { h, log } = host();
+  await openRef("https://example.com/a", {}, h, resolving({ browser: "https://example.com/a" }));
+  await openRef("https://example.com/a", { newTab: true, replace: true }, h, resolving({ browser: "https://example.com/a" }));
+  expect(log).toEqual(["browse https://example.com/a", "browse https://example.com/a"]);
 });

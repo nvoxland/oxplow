@@ -1,11 +1,9 @@
 import { expect, test } from "bun:test";
-import { classifyExternalUrl, describeRejection, isAllowedExternalUrl } from "./external-url-allowlist.js";
+import { classifyExternalUrl } from "./external-url-allowlist.js";
 
-// The allowlist is the single security gate for opening external URLs in
-// the in-app external-url tab. Anything that slips through here lands in
-// the sandboxed renderer; anything rejected falls back to a refusal so
-// the user sees why the link didn't open. Every reject branch is
-// exercised so an accidental loosening of the policy fails a test.
+// The allowlist says which text is a web URL that opens in the person's
+// browser (`tabs/refOpener.ts`). Every reject branch is exercised so an
+// accidental loosening of the policy fails a test.
 
 test("allows plain https URL", () => {
   const v = classifyExternalUrl("https://example.com/path");
@@ -63,15 +61,4 @@ test("rejects http URL with empty host", () => {
 
 test("scheme check is case-insensitive (parser canonicalizes to lowercase)", () => {
   expect(classifyExternalUrl("HTTPS://EXAMPLE.COM").ok).toBe(true);
-});
-
-test("isAllowedExternalUrl mirrors classifyExternalUrl.ok", () => {
-  expect(isAllowedExternalUrl("https://example.com")).toBe(true);
-  expect(isAllowedExternalUrl("javascript:1")).toBe(false);
-});
-
-test("describeRejection produces a non-empty string for each reason", () => {
-  for (const reason of ["empty", "malformed", "scheme-not-allowed", "host-empty"] as const) {
-    expect(describeRejection(reason).length).toBeGreaterThan(0);
-  }
 });

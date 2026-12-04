@@ -327,7 +327,6 @@ defined. **The label is load-bearing:**
 | `project-<n>` | a project | `capabilities/oxplow-windows.json` |
 | `launcher` | the project picker | same |
 | `setup` | "create a project here?" | same |
-| `ext-url-<uuid>` | sandboxed external URL | `capabilities/external-url.json` (empty) |
 
 `is_project_label` (strictly `project-<digits>`, tighter than the
 capability glob) gates the close handler's session bookkeeping — window

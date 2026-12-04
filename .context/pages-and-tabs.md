@@ -307,8 +307,7 @@ Editor and the Text view, never the default; `embed` it with a `uri` to
 draw a markdown file inside another page), `media` (an image or a PDF
 shown as itself, the default for one anywhere; the Text view stands
 aside for it), `tsv` (a TSV file as a table), `wiki-page`, `task`,
-`diff-view` for `oxplow/snapshot`, `oxplow/request` and `oxplow/turn`, and
-`external-url`, a page over the `embed` viz, for `https` and `http`). An agent
+and `diff-view` for `oxplow/snapshot`, `oxplow/request` and `oxplow/turn`). An agent
 session's tab follows its row (`reconcileSessionTabs`): a session closed on
 another device loses its tab here too, and the thread's other tabs stay. The
 tabs a device keeps per thread (`tab_session`) go with their thread. There is
@@ -358,8 +357,8 @@ position) stay on identity alone. Two shapes:
   so `path=src/a.ts&left=git:abc` stays readable.
 
 `refFromTabId(id)` rebuilds the tab ref from an id alone: every oxplow
-URI is a tab (an agent session's is pinned), and an allowlisted http(s)
-URL is a tab ([external-url-tabs.md](./external-url-tabs.md)). It returns
+URI is a tab (an agent session's is pinned). A web URL is no tab: it opens
+in the system browser ([web-links.md](./web-links.md)). It returns
 `null` for anything else, and callers (rail History, Go To, the
 launcher's Recent) drop the row rather than open a blank tab. Whether a
 page by a route's id exists is the declaration's business, and an
@@ -385,7 +384,6 @@ a stored session (`tab_session`) of an old shape reads as none — see the decis
 | commit | `oxplow:oxplow/commit?sha=<sha>` | `oxplow:oxplow/commit?sha=abc1234` |
 | metric | `oxplow:oxplow/metric?metric=<key>[#view]` (`metricRef(key, view?)`) | `oxplow:oxplow/metric?metric=oxplow.coverage.abs_pct` |
 | route | `oxplow:oxplow/page?page=<id>[&params]` (oxplow's) / `oxplow:oxplow/page?page=<namespace>/<id>[&params]` (`pageTabRef(id, params?, view?)`, `extPageRef(ext, id, params?, view?)`, plus typed wrappers: `diffRef`, `endpointDiffRef`, `duplicateBlockRef`, `settingsRef`, `newTaskRef`, …) — a route; see "Declared pages" below | `oxplow:oxplow/page?page=work`, `oxplow:oxplow/page?page=symbols&path=src/lib.rs`, `oxplow:oxplow/page?page=github/open-prs`, `oxplow:oxplow/page?page=acme/pr&ref=oxplow:acme/pr?id%3D12` |
-| web page | the URL itself, `https://example.com/docs` (`externalUrlRef(url)` is `{ id: url }`) — rendered by foundation's `external-url` page (a `viz: embed` over the URL), `for: [https, http]`, its tab labelled `{{param.uri|url}}`; see [external-url-tabs.md](./external-url-tabs.md) | `https://example.com/docs` |
 | symbol | `oxplow:oxplow/symbol?path=<path>&symbol=<name>` (`v_symbol.uri`, `symbolRef(uri)`) — no revision in the id; never a tab: opening one (`handleOpenPage`, or in-tab navigation) resolves it (`resolve_symbol`) and opens its file at the name's line (`openSymbol`). A pinned one (`rev=snap:<id>` / `rev=git:<sha>`) opens the file viewer at that revision; if the version is gone it shows a notice and opens the current symbol | `oxplow:oxplow/symbol?path=src/lib.rs&symbol=Widget::spin` |
 | agent_session | `oxplow:oxplow/agent_session?id=<ses id>` (`agentSessionRef(id)`, pinned; the one URI whose tab is pinned) — an open agent session's terminal; its tab draws its harness's declared logo (`WindowTab.icon` from `HarnessListing.icon`, `AgentIcon`; the generic robot when it declares none) | `oxplow:oxplow/agent_session?id=ses3` |
 
@@ -1011,8 +1009,7 @@ margin; an embed or a slot takes its title from the page it shows):
   `task` (`for: oxplow/task`) has the `task.detail` and
   `task.detail.state` replaceables and a `sections` slot.
   `agent-session` (`for: oxplow/agent_session`, pinned) is a `terminal`
-  viz. `external-url` (`for: https, http`): an `embed`
-  viz of the URL, label `{{param.uri|url}}`. `resource` is the built-in
+  viz. `resource` is the built-in
   fallback, not a page file.
 - **Routes with a diff or code viz.** `diff` (params `path`, `left`,
   `right`, `label`, `base`, view `lines`; label `{{param.path}}

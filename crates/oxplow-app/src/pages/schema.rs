@@ -24,9 +24,9 @@ use crate::extension::extensions::{shape_problem, Renders, TileSize};
 use crate::pages::spec::{
     holds_one_row, parse_actions, typed, AlertFile, FormSpec, LauncherCategory, PageAction,
     PageAlert, PageColumn, PageParam, PageProvenance, ParamRole, ViewContext, Viz, VizChart,
-    VizCode, VizConfig, VizCustom, VizDiff, VizEditor, VizEmbed, VizGraph, VizGroup, VizHierarchy,
-    VizHunks, VizMarkdown, VizMatrix, VizMedia, VizPager, VizSections, VizSpans, VizSteps,
-    VizTerminal, VizTimeline, VizTree, VizWalkthrough,
+    VizCode, VizConfig, VizCustom, VizDiff, VizEditor, VizGraph, VizGroup, VizHierarchy, VizHunks,
+    VizMarkdown, VizMatrix, VizMedia, VizPager, VizSections, VizSpans, VizSteps, VizTerminal,
+    VizTimeline, VizTree, VizWalkthrough,
 };
 
 /// What a page file is, by the folder it is in. The three kinds share one
@@ -881,8 +881,6 @@ struct VizFile {
     #[serde(default)]
     editor: Option<VizEditor>,
     #[serde(default)]
-    embed: Option<VizEmbed>,
-    #[serde(default)]
     terminal: Option<VizTerminal>,
     #[serde(default)]
     markdown: Option<VizMarkdown>,
@@ -1380,7 +1378,6 @@ fn inline_problem(page: &Page) -> Option<String> {
                 Viz::Terminal => Some("a terminal"),
                 Viz::Editor => Some("an editor"),
                 Viz::Custom => Some("a component"),
-                Viz::Embed => Some("a web page"),
                 _ => None,
             },
             _ => None,
@@ -2025,7 +2022,6 @@ fn leaf_viz(
         media: f.media,
         diff: f.diff,
         editor: f.editor,
-        embed: f.embed,
         terminal: f.terminal,
         markdown: f.markdown,
         settings: f.settings,
