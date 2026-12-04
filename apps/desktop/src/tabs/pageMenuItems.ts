@@ -41,10 +41,9 @@ export interface PageMenuSource {
   outbound?: number;
   /** The page's "See also" links, and how one opens. */
   seeAlso?: { links: ReadonlyArray<{ title: string; uri: string; description?: string | null }>; open(uri: string): void };
-  /** Open In ▸ for the page's file, directory or web URL (`openIn.ts`). */
+  /** Open In ▸ for the page's file, directory or web URL, Files first for a
+   *  working-copy one (`openIn.ts`). */
   openIn?: MenuItem | null;
-  /** Open in Files for the page's working-copy file or folder (`openIn.ts`). */
-  files?: MenuItem | null;
   /** Git ▸ for the page's file or folder (`gitMenu.ts`). */
   git?: MenuItem | null;
   /** The page can be pinned; with a reason, not now. */
@@ -105,7 +104,6 @@ export function pageMenuItems(source: PageMenuSource): MenuItem[] {
     });
   }
   if (source.openIn) standard.push(source.openIn);
-  if (source.files) standard.push(source.files);
   if (source.git) standard.push(source.git);
   sections.push(standard);
 

@@ -343,9 +343,9 @@ test("a row that names a file offers Open In ▸ for it", async () => {
   }
 });
 
-// Open in Files is on a file row's menu on every page but the Files tree's
+// Open In ▸ Files is on a file row's menu on every page but the Files tree's
 // own (the Directory page, which the Files page embeds).
-test("a file row offers Open in Files, except on the Files tree itself", async () => {
+test("a file row's Open In ▸ offers Files, except on the Files tree itself", async () => {
   const opened: string[] = [];
   setOpenInHost({ worktree: "/w", openInApp: () => {}, openTerminalAt: () => {}, openRef: (r) => opened.push(r) });
   try {
@@ -357,12 +357,14 @@ test("a file row offers Open in Files, except on the Files tree itself", async (
       }) as unknown as VizRun;
     const view = render(<VizView run={runOn("x/work#list")} compact onOpenPage={() => {}} />);
     fireEvent.contextMenu(view.getByTestId("viz-row-0"));
+    fireEvent.click(await waitFor(() => view.getByTestId("menu-item-open-in")));
     fireEvent.click(await waitFor(() => view.getByTestId("menu-item-open-in-files")));
     expect(opened).toEqual(["oxplow:oxplow/page?page=files&reveal=src/lib/a.ts"]);
     cleanup();
     const files = render(<VizView run={runOn("oxplow/directory#tree")} compact onOpenPage={() => {}} />);
     fireEvent.contextMenu(files.getByTestId("viz-row-0"));
-    await waitFor(() => files.getByTestId("menu-item-open-in"));
+    fireEvent.click(await waitFor(() => files.getByTestId("menu-item-open-in")));
+    await waitFor(() => files.getByTestId("menu-item-open-in.terminal"));
     expect(files.queryByTestId("menu-item-open-in-files")).toBeNull();
   } finally {
     setOpenInHost(null);

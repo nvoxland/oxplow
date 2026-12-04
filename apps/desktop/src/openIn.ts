@@ -165,24 +165,33 @@ const GROUP_SUBMENUS = [
 ] as const;
 
 /** The page that draws the Files tree (the Files page embeds it): its rows
- *  have no Open in Files, being where it leads. */
+ *  have no Open In ▸ Files, being where it leads. */
 export const FILES_TREE_PAGE = "oxplow/directory";
 
-/** Open in Files: the Files page at a working-copy file or folder of this
- *  window's stream (not the root), its folders opened and it marked (the
- *  page's `reveal`). Null for anything else, or outside a window. */
+/** Open In ▸ Files: the Files page at a working-copy file or folder of
+ *  this window's stream (not the root), its folders opened and it marked
+ *  (the page's `reveal`). Null for anything else, or outside a window. */
 export function filesItemFor(ref: string | null): MenuItem | null {
   const target = ref ? gitTargetOf(ref) : null;
   const open = host?.openRef;
   if (!target || !open) return null;
-  return { id: "open-in-files", label: "Open in Files", enabled: true, run: () => open(pageTabRef("files", { reveal: target.path }).id) };
+  return { id: "open-in-files", label: "Files", enabled: true, run: () => open(pageTabRef("files", { reveal: target.path }).id) };
 }
 
-/** `items` with what is asked about `ref` as the menu opens: Open in Files
- *  and Git ▸ after Open In ▸, and the extensions' commands about it, their
- *  Open In and Git groups joining those submenus. `inFiles`: the menu is
- *  the Files tree's own (a row of the Directory page), which has no Open in
- *  Files. */
+/** `items` with `files` (`filesItemFor`) first in their Open In ▸, which is
+ *  added at the end when `items` has none. */
+export function withFilesItem(items: MenuItem[], files: MenuItem | null): MenuItem[] {
+  if (!files) return items;
+  const at = items.findIndex((i) => i.id === "open-in");
+  if (at === -1) return [...items, { id: "open-in", label: "Open In", enabled: true, submenu: [files] }];
+  return items.map((i, n) => (n === at ? { ...i, submenu: [files, ...(i.submenu ?? [])] } : i));
+}
+
+/** `items` with what is asked about `ref` as the menu opens: Files first in
+ *  Open In ▸, Git ▸ after Open In ▸, and the extensions' commands about it,
+ *  their Open In and Git groups joining those submenus. `inFiles`: the menu
+ *  is the Files tree's own (a row of the Directory page), which has no
+ *  Open In ▸ Files. */
 export async function withLinkOffers(
   items: MenuItem[],
   ref: string | null,
@@ -190,9 +199,8 @@ export async function withLinkOffers(
   opts: { inFiles?: boolean } = {},
 ): Promise<MenuItem[]> {
   const [entries, git] = await Promise.all([ref ? offers(ref) : Promise.resolve([]), gitItemFor(ref)]);
-  const files = opts.inFiles ? null : filesItemFor(ref);
-  const withFiles = files ? insertAfter(items, "open-in", files) : items;
-  const withGit = git ? insertAfter(withFiles, files ? "open-in-files" : "open-in", git) : withFiles;
+  const withFiles = withFilesItem(items, opts.inFiles ? null : filesItemFor(ref));
+  const withGit = git ? insertAfter(withFiles, "open-in", git) : withFiles;
   if (entries.length === 0) return withGit;
   const { items: merged, rest } = mergeGroupOffers(withGit, entries);
   return [...merged, ...refCommandMenuItems(rest)];
