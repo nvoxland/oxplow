@@ -319,7 +319,13 @@ The surface owns:
   `document.fonts.check` can't, as it answers true while a face is still
   loading.
 - A custom keydown handler (Cmd+V paste, Shift+Enter, PageUp/Down as a
-  page of xterm's own scrollback, Escape interrupt detection).
+  page of xterm's own scrollback, Escape interrupt detection, and on
+  macOS Option+Left/Right/forward-Delete as `ESC b` / `ESC f` / `ESC d`,
+  the word keys Terminal.app and iTerm2 send: xterm 6 sends
+  `ESC [1;3D`, which zsh, bash and Claude Code don't read as a word move.
+  `terminal/optionKeys.ts`; Option+Backspace is xterm's own `ESC DEL`.
+  Option isn't Meta (`macOptionIsMeta` off), so Option+letter still types
+  its character).
 - Fast scroll is **Alt**+wheel (`fastScrollSensitivity: 4`). xterm 6
   dropped the `fastScrollModifier` option and hardwired Alt, so it is
   no longer configurable (it was Shift before the v6 upgrade).
