@@ -354,7 +354,15 @@ includes its `live:` and `anchors:`.
   index), `kind` (`object`, `array`, `string`, `number`, `boolean`,
   `null`), `value` (a scalar's text), `count` (a container's children); a
   scalar document is one row at `/`. A text that isn't the format is the
-  loader's error. It reads nothing but its text, so an `accepts.content`
+  loader's error. `{ parse: json, file: <path> }` takes the text from a file
+  instead (`text` or `file`, not both): a path from the project root, one
+  file (no glob, no `..`), read from the stream's latest snapshot as a
+  `grep` reads it (`parse_file`; no rows before the first capture, an error
+  when the capture lacks the file, is over 2 MiB or isn't text). Its result
+  reads `v_snapshot_file` keyed by the path, so a capture that changed the
+  file runs an open page again. It is a loader that reads repo files, with
+  a grep's rules below: `files.read`, no reading by another extension. A
+  `parse` of `text` reads nothing but its text, so an `accepts.content`
   chain may run it. Foundation's file pages over a CSV, a JSON or a YAML
   file are its users.
 - `grep`: the lines of repo files a pattern matches (`pages/grep.rs`):
@@ -377,13 +385,13 @@ includes its `live:` and `anchors:`.
   range.
 
   **Who may read the files** (decided 2026-12-03). An extension's page greps
-  under its extension's `files.read`: a page with a `grep` loader is a
+  under its extension's `files.read`: a page with a `grep` loader (or a `parse` loader with `file`) is a
   contribution `needed_permissions` lists, so an extension without it doesn't
   load (`manifest.missing_permission`), and the run checks the grant again
   (`PageRunner::file_grant`; a draft's is its source's `permissions:`). An
   inline or temp page (`Page::reads_as_viewer`) greps as its viewer, with no
   grant: it only shows, and the viewer can read the repo. A loader that read
-  files (a `grep`, a `page` loader taking such a loader, or one reading
+  files (a `grep`, a `parse` of a `file`, a `page` loader taking such a loader, or one reading
   either on its page) can't be read by another extension: a `{ page, loader
   }` loader, an `options_from`, a form's `choices` or a field's `from`
   naming one is refused at load (`check_cross_refs` follows the chain across

@@ -1476,8 +1476,10 @@ fn a_parse_loader_takes_a_format_and_a_text_source() {
         decl.loader,
         Loader::Parse {
             format: ParseFormat::Csv,
-            text: ArgSource::Column {
-                from: "content.text".into()
+            text: ParseText::Arg {
+                arg: ArgSource::Column {
+                    from: "content.text".into()
+                }
             },
         }
     );

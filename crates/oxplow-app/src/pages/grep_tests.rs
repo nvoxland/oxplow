@@ -15,6 +15,8 @@ use super::test_support::write;
 
 const ROUTES: &str = "title: Functions\nloaders:\n  fns: { grep: { files: \"src/**/*.rs\", match: 'fn (?<name>\\w+)\\((?<arg>\\w+)?', max: 2 } }\n  names: { sql: \"SELECT name FROM fns\" }\nview:\n  stack:\n    - { title: Functions, viz: table, from: fns }\n    - { title: Names, viz: table, from: names }\n";
 
+const CFG: &str = "title: Config\nloaders:\n  doc: { parse: json, file: config/app.json }\n  name: { sql: \"SELECT value FROM doc WHERE id = '/name'\" }\nview:\n  stack:\n    - { title: Doc, viz: table, from: doc }\n    - { title: Name, viz: table, from: name }\n";
+
 async fn project() -> (tempfile::TempDir, Arc<crate::Services>) {
     let dir = tempfile::tempdir().unwrap();
     crate::test_fixtures::init_git_repo(dir.path());
@@ -33,6 +35,7 @@ async fn project() -> (tempfile::TempDir, Arc<crate::Services>) {
         ".oxplow/extensions/codex/pages/mine.yaml",
         "title: Mine\nloaders:\n  got: { page: codex/fns, loader: names }\n  again: { sql: \"SELECT name FROM got\" }\nview:\n  stack:\n    - { title: Got, viz: table, from: got }\n    - { title: Again, viz: table, from: again }\n",
     );
+    write(dir.path(), ".oxplow/extensions/codex/pages/cfg.yaml", CFG);
     write(
         dir.path(),
         ".oxplow/extensions/other/extension.yaml",
@@ -406,4 +409,115 @@ async fn a_grep_reads_the_captured_files_at_its_glob() {
     assert_eq!(reads.keyed.len(), 1);
     assert_eq!(reads.keyed[0].column, "path");
     assert_eq!(reads.keyed[0].globs, ["src/**/*.rs"]);
+}
+
+const CONFIG: &[(&str, &str)] = &[(
+    "config/app.json",
+    "{\"name\": \"oxplow\", \"rules\": [1, 2]}",
+)];
+
+/// `parse … file:` reads the file from the stream's latest snapshot: no
+/// rows before the first capture, an error when the capture lacks the
+/// file, and it reads files like a grep does (`reads_files`, keyed on the path).
+#[tokio::test]
+async fn a_parse_loader_reads_a_file_of_the_latest_snapshot() {
+    let (_dir, svc) = project().await;
+    let runner = PageRunner::of(&svc);
+    let none = run(&runner, RunTarget::Page("codex/cfg".into())).await;
+    assert!(
+        none.loaders["doc"].result.rows.is_empty(),
+        "nothing captured"
+    );
+    snapshot(&svc, FILES).await;
+    let missing = run(&runner, RunTarget::Page("codex/cfg".into())).await;
+    let why = missing.loaders["doc"].error.clone().expect("no such file");
+    assert!(why.contains("config/app.json"), "{why}");
+    snapshot(&svc, &[FILES, CONFIG].concat()).await;
+    let r = run(&runner, RunTarget::Page("codex/cfg".into())).await;
+    assert_eq!(texts(&r, "name", 0), ["oxplow"]);
+    let doc = &r.loaders["doc"];
+    assert!(doc.reads_files);
+    assert_eq!(
+        doc.result.rows.len(),
+        5,
+        "root, name, rules and its two items"
+    );
+    assert_eq!(
+        doc.result.reads.keyed[0].keys,
+        ["config/app.json"],
+        "a capture that changes the file runs it again"
+    );
+    assert!(r.loaders["name"].reads_files);
+}
+
+/// The same refusals as a grep: another extension can't read the rows,
+/// an inline page may, and an extension page needs `files.read`.
+#[tokio::test]
+async fn a_parse_file_loader_has_a_greps_refusals() {
+    let (dir, svc) = project().await;
+    snapshot(&svc, &[FILES, CONFIG].concat()).await;
+    let draft = |extension: &str, slug: &str, text: &str, grant| Draft {
+        extension: extension.into(),
+        checkout: dir.path().to_path_buf(),
+        pages: vec![super::schema::parse_page(
+            extension,
+            extension,
+            slug,
+            &format!("pages/{slug}.yaml"),
+            text,
+            super::schema::PageKind::Page,
+        )
+        .unwrap()],
+        grant,
+        broken: Vec::new(),
+    };
+    let mut runner = PageRunner::of(&svc);
+    runner.draft = Some(draft(
+        "other",
+        "borrow",
+        "title: B\nloaders:\n  got: { page: codex/cfg, loader: name }\nview: { viz: table, from: got }\n",
+        Default::default(),
+    ));
+    let borrow = run(&runner, RunTarget::Page("other/borrow".into())).await;
+    let why = borrow.loaders["got"].error.clone().expect("refused");
+    assert!(
+        why.contains("codex/cfg#name") && why.contains("embed"),
+        "{why}"
+    );
+
+    runner.draft = Some(draft("codex", "cfg", CFG, Default::default()));
+    let bare = run(&runner, RunTarget::Page("codex/cfg".into())).await;
+    let why = bare.loaders["doc"].error.clone().expect("no grant");
+    assert!(
+        why.contains("files.read") && why.contains("permissions"),
+        "{why}"
+    );
+
+    let runner = PageRunner::of(&svc);
+    let inline = parse_inline_page(
+        "title: T\nloaders:\n  doc: { parse: json, file: config/app.json }\nview: { viz: table, from: doc }\n",
+    )
+    .unwrap();
+    let r = run(&runner, RunTarget::Spec(Arc::new(inline))).await;
+    assert_eq!(r.loaders["doc"].result.rows.len(), 5);
+}
+
+/// A `parse` loader has one text source, and `file` is a path inside the project.
+#[test]
+fn a_parse_loader_names_one_text_source_and_a_project_path() {
+    let page = |loader: &str| {
+        parse_inline_page(&format!(
+            "title: T\nloaders:\n  doc: {{ {loader} }}\nview: {{ viz: table, from: doc }}\n"
+        ))
+    };
+    assert!(page("parse: json, file: a.json").is_ok());
+    for bad in [
+        "parse: json, file: a.json, text: x",
+        "parse: json, file: /etc/a.json",
+        "parse: json, file: ../a.json",
+        "parse: json, file: ''",
+        "parse: json, file: 'src/*.json'",
+    ] {
+        assert!(page(bad).is_err(), "{bad}");
+    }
 }

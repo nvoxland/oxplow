@@ -117,6 +117,15 @@ loaders:
 One text as rows: `parse` is `csv`, `tsv`, `json` or `yaml`; `text` is an
 arg (a resource page's `content.text`, a param, or the text itself).
 
+To read a project file by path, give `file: <path>` in place of `text`
+(`doc: { parse: json, file: .oxlintrc.json }`): a path from the project root,
+one file (no glob, no `..`). It reads the stream's latest snapshot as `grep`
+does, runs again after a capture that changed the file, and has `grep`'s
+rules (below): the extension needs `permissions: [files.read]`, an inline
+page needs nothing, and another extension can't read its rows. No capture
+yet is no rows; a capture without the file, a file over 2 MiB, or one that
+isn't text is the loader's error.
+
 - A CSV or TSV is a table: the first record names the columns (a blank
   header is `column_<n>`, a repeat `<name>_<k>`), every cell is text, a
   short record is padded with nulls. Show it with `viz: table`.

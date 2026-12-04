@@ -460,7 +460,7 @@ pub struct LoaderDecl {
     pub reads_loaders: Vec<String>,
     /// The page params it binds.
     pub reads_params: Vec<String>,
-    /// It reads repo files: a `grep` loader, or one that reads a loader of
+    /// It reads repo files: a `grep` loader, a `parse` loader with `file`, or one that reads a loader of
     /// this page that does. Another extension can't read it
     /// (`extensions-pages.md` "grep").
     pub reads_files: bool,
@@ -502,7 +502,7 @@ pub enum Loader {
     /// earlier loader's first row (a file's `content.text`), a literal.
     Parse {
         format: ParseFormat,
-        text: ArgSource,
+        text: ParseText,
     },
     /// The lines of the files `files` keeps (a glob from the project root)
     /// that `pattern` matches, in the stream's latest snapshot
@@ -526,6 +526,32 @@ pub enum Loader {
         /// The most bytes of a file's text read.
         max_bytes: u32,
     },
+}
+
+impl Loader {
+    /// It reads repo files itself: a `grep`, or a `parse` of a `file`.
+    pub fn reads_repo_files(&self) -> bool {
+        matches!(
+            self,
+            Loader::Grep { .. }
+                | Loader::Parse {
+                    text: ParseText::File { .. },
+                    ..
+                }
+        )
+    }
+}
+
+/// Where a `parse` loader's text comes from.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, specta::Type)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum ParseText {
+    /// Where an arg comes from: a param, an earlier loader's first row, a literal.
+    Arg { arg: ArgSource },
+    /// A file of the stream's latest snapshot (a path from the project
+    /// root), read as a `grep` reads: under the extension's `files.read`,
+    /// and another extension can't read its rows.
+    File { path: String },
 }
 
 /// What a `parse` loader reads its text as.
@@ -852,6 +878,8 @@ struct LoaderFile {
     #[serde(default)]
     text: Option<ArgSource>,
     #[serde(default)]
+    file: Option<String>,
+    #[serde(default)]
     grep: Option<GrepFile>,
     #[serde(default)]
     columns: Vec<PageColumn>,
@@ -880,6 +908,27 @@ struct GrepFile {
 
 /// The most rows a `grep` loader returns, and its default.
 pub const GREP_MAX: u32 = oxplow_script::grep::MAX_HITS as u32;
+
+/// Why `path` can't be a `parse` loader's `file`: one file inside the project.
+fn parse_file_problem(path: &str) -> Option<String> {
+    if path.trim().is_empty() {
+        return Some("is empty".into());
+    }
+    if path.starts_with('/') || path.contains('\\') {
+        return Some(format!(
+            "`{path}` must be relative to the project root, with `/`"
+        ));
+    }
+    if path.split('/').any(|part| part == "..") {
+        return Some(format!("`{path}` can't go above the project root (`..`)"));
+    }
+    if path.contains(['*', '?', '[', '{']) {
+        return Some(format!(
+            "`{path}` is one file, not a glob (`grep` takes globs)"
+        ));
+    }
+    None
+}
 
 /// Why `glob` can't be a `grep` loader's `files`: it must be a relative
 /// glob inside the project.
@@ -1782,13 +1831,30 @@ fn parse_loaders(
                     ParseFormat::NAMES
                 )
             })?;
-            let text = file.text.ok_or_else(|| {
-                format!(
-                    "loader `{name}`: a `parse` loader says where its `text` comes from (a param, \
-                     `{{ from: content.text }}`, or the text itself)"
-                )
-            })?;
-            check_arg(&text, &mut reads_loaders, &mut reads_params)?;
+            let text = match (file.text, file.file) {
+                (Some(_), Some(_)) => {
+                    return Err(format!(
+                        "loader `{name}`: a `parse` loader has `text` or `file`, not both"
+                    ))
+                }
+                (Some(arg), None) => {
+                    check_arg(&arg, &mut reads_loaders, &mut reads_params)?;
+                    ParseText::Arg { arg }
+                }
+                (None, Some(path)) => {
+                    if let Some(why) = parse_file_problem(&path) {
+                        return Err(format!("loader `{name}`: `file` {why}"));
+                    }
+                    ParseText::File { path }
+                }
+                (None, None) => {
+                    return Err(format!(
+                        "loader `{name}`: a `parse` loader says where its text comes from: \
+                         `text` (a param, `{{ from: content.text }}`, or the text itself) or \
+                         `file` (a path in the project)"
+                    ))
+                }
+            };
             Loader::Parse { format, text }
         } else if let Some(grep) = file.grep {
             if let Some(why) = grep_glob_problem(&grep.files) {
@@ -1848,7 +1914,7 @@ fn parse_loaders(
                 .collect();
             Loader::Rows { columns, rows }
         };
-        let reads_files = matches!(loader, Loader::Grep { .. })
+        let reads_files = loader.reads_repo_files()
             || out
                 .iter()
                 .any(|d: &LoaderDecl| d.reads_files && reads_loaders.contains(&d.name));

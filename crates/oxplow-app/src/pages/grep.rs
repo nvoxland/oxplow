@@ -37,6 +37,38 @@ fn skipped_notes(skipped: &[String]) -> Vec<String> {
     notes
 }
 
+/// The checkout root and id of `stream`'s latest snapshot (the primary
+/// stream's when none); `None` before the first capture. What a loader
+/// that reads repo files reads from.
+pub(crate) async fn latest_snapshot(
+    svc: &Services,
+    stream: Option<i64>,
+) -> Result<Option<(std::path::PathBuf, i64)>, String> {
+    let (root, stream_id) = match stream {
+        Some(s) => (
+            crate::change_analysis::stream_root(&svc.worktrees, s).await,
+            StreamId::new(s),
+        ),
+        None => {
+            let primary = svc
+                .streams
+                .ensure_primary()
+                .await
+                .map_err(|e| e.to_string())?;
+            (
+                crate::collector_runner::primary_root(&svc.worktrees).await,
+                primary.id,
+            )
+        }
+    };
+    let snapshot = svc
+        .snapshot_store
+        .latest_snapshot_id_for_stream(stream_id)
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(snapshot.map(|s| (root, s)))
+}
+
 /// The rows of `pattern` over the files `glob` keeps in `stream`'s latest
 /// snapshot (the primary stream's when none): `path`, `line`, `text` and
 /// each of `captures`, at most `max`, `truncated` when more matched. The
@@ -74,29 +106,7 @@ pub(crate) async fn grep_rows(
     }];
     let keep = super::schema::grep_matcher(glob)?;
     let re = regex::Regex::new(pattern).map_err(|e| e.to_string())?;
-    let (root, stream_id) = match stream {
-        Some(s) => (
-            crate::change_analysis::stream_root(&svc.worktrees, s).await,
-            StreamId::new(s),
-        ),
-        None => {
-            let primary = svc
-                .streams
-                .ensure_primary()
-                .await
-                .map_err(|e| e.to_string())?;
-            (
-                crate::collector_runner::primary_root(&svc.worktrees).await,
-                primary.id,
-            )
-        }
-    };
-    let Some(snapshot) = svc
-        .snapshot_store
-        .latest_snapshot_id_for_stream(stream_id)
-        .await
-        .map_err(|e| e.to_string())?
-    else {
+    let Some((root, snapshot)) = latest_snapshot(svc, stream).await? else {
         // Nothing captured yet: no lines, and the first capture runs it again.
         return Ok(out);
     };
