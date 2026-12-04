@@ -45,11 +45,14 @@ test("Open In ▸ Files from a file's page opens the tree at the file, marked", 
   await shown(page).getByTestId("page-nav-menu").click();
   await page.getByTestId("menu-item-open-in").click();
   await page.getByTestId("menu-item-open-in-files").click();
-  const marked = page.locator('[data-testid="viz-tree-row"][data-reveal="true"]:visible');
+  // The rail's Git panel is a tree too, and lists the untracked files: the
+  // rows are the Files page's own.
+  const rows = shown(page).locator('[data-testid="viz-tree-row"]:visible');
+  const marked = shown(page).locator('[data-testid="viz-tree-row"][data-reveal="true"]:visible');
   await expect(marked).toHaveCount(1);
   await expect(marked).toContainText("leaf.txt");
   await expect(marked).toHaveClass(/ox-selected/);
   await expect(marked).toBeInViewport();
   // Its folders opened; a sibling of a folder above it shows, unmarked.
-  await expect(page.locator('[data-testid="viz-tree-row"]:visible').filter({ hasText: "other.txt" })).toHaveCount(1);
+  await expect(rows.filter({ hasText: "other.txt" })).toHaveCount(1);
 });
