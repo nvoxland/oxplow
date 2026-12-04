@@ -102,7 +102,9 @@ impl AgentHarness for Codex {
     }
 
     /// Its threads begun in the worktree, from the daemon (`thread/list`);
-    /// a subagent's thread isn't one to resume.
+    /// a subagent's thread isn't one to resume. Listing never starts the
+    /// daemon: a start can take 30 s, and the page that lists waits on it.
+    /// A session starts it.
     async fn conversations(
         &self,
         query: &ConversationQuery,
@@ -113,15 +115,10 @@ impl AgentHarness for Codex {
         let home = query.home.as_deref().ok_or_else(|| {
             HarnessError::Unavailable("Codex's threads are on another machine".into())
         })?;
-        let program = query.resolve_program("codex").map(PathBuf::from);
         let socket = app_server::control_socket(&app_server::codex_home(home));
         let list = async {
-            let (server, _) = app_server::AppServer::connect_for(
-                &socket,
-                program.as_deref(),
-                app_server::LISTING,
-            )
-            .await?;
+            let (server, _) =
+                app_server::AppServer::connect_for(&socket, None, app_server::LISTING).await?;
             server
                 .request(
                     "thread/list",
@@ -453,6 +450,40 @@ mod tests {
             Err(HarnessError::Unavailable(_))
         ));
         drop(fake);
+    }
+
+    /// Listing never starts Codex's daemon (a start can take 30 s, and a
+    /// page waits on the list): with none on the socket it is unavailable
+    /// at once, and the `codex` on the search path isn't run.
+    #[tokio::test]
+    async fn listing_doesnt_start_the_daemon() {
+        use std::os::unix::fs::PermissionsExt;
+        let home = tempfile::Builder::new().tempdir_in("/tmp").unwrap();
+        let bin = home.path().join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let ran = home.path().join("ran");
+        let codex = bin.join("codex");
+        std::fs::write(
+            &codex,
+            format!("#!/bin/sh\ntouch {}\nsleep 5\n", ran.display()),
+        )
+        .unwrap();
+        std::fs::set_permissions(&codex, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let h = harness("oxplow:codex-cli", "codex");
+        let query = ConversationQuery {
+            cwd: "/repo/wt".into(),
+            home: Some(home.path().to_path_buf()),
+            search_path: vec![bin],
+            limit: 10,
+        };
+        let at = std::time::Instant::now();
+        let why = match h.conversations(&query).await {
+            Err(HarnessError::Unavailable(why)) => why,
+            other => panic!("{other:?}"),
+        };
+        assert!(why.contains("isn't running"), "{why}");
+        assert!(at.elapsed() < std::time::Duration::from_secs(2));
+        assert!(!ran.exists(), "listing ran `codex`");
     }
 
     /// The TUI attaches to the daemon's thread oxplow opened: `codex

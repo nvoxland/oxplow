@@ -1525,8 +1525,9 @@ what changed:
 `v_agent_conversation` (~420 ms: listing opencode's sessions runs
 `opencode session list`, a process start, on every read, and its pages
 re-read on every turn) keeps each harness's list until a conversation is
-bound or for 30 s (`saved_conversations.rs`); no other live dataset starts
-a program. Left as they are: the
+bound or for 30 s (`saved_conversations.rs`), and a harness's failure the
+same way (a Codex list that timed out after 10 s once held every New
+Session open for 10 s); no other live dataset starts a program. Left as they are: the
 streams page's `apart` (~170 ms: it compares every branch with the base,
 as a per-row head can't narrow it), item-requests on a 225-request task
 (~250 ms, a file confidence check per file), task-rows `items` (~150 ms,
