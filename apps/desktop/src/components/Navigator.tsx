@@ -1,4 +1,4 @@
-import type { CSSProperties, ReactNode } from "react";
+import type { CSSProperties, DragEvent, ReactNode } from "react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useSlideoutStrip } from "./useSlideoutStrip.js";
 import { SlideoutChevron } from "./SlideoutChevron.js";
@@ -9,6 +9,8 @@ import { useRowContextMenu, type MenuItems } from "./useRowContextMenu.js";
 import { markColour, useStreamThreadMenus } from "../window/useStreamThreadMenus.js";
 import { RemoveStreamDialog } from "./RemoveStreamDialog.js";
 import { titleInitials } from "../initials.js";
+import { THREAD_DRAG_MIME } from "../dragMimes.js";
+import { threadMoveFor } from "./threadMove.js";
 
 interface NavigatorProps {
   streams: Stream[];
@@ -29,6 +31,9 @@ interface NavigatorProps {
   onRenameThread?(threadId: string, title: string): void | Promise<void>;
   /** Mark a thread's tab with a colour, or clear it (`null`). */
   onMarkThread?(threadId: string, mark: ThreadMark | null): void | Promise<void>;
+  /** Move a thread just before `before` in its stream, or last (`null`):
+   *  a drop of its panel row's move handle. Absent, the rows have none. */
+  onMoveThread?(threadId: string, before: string | null): void | Promise<void>;
   onCloseThread?(threadId: string): void | Promise<void>;
   onOpenStreamSettings?(streamId: string): void;
   onOpenThreadSettings?(threadId: string): void;
@@ -98,6 +103,7 @@ export function Navigator({
   onRenameStream,
   onRenameThread,
   onMarkThread,
+  onMoveThread,
   onCloseThread,
   onOpenStreamSettings,
   onOpenThreadSettings,
@@ -155,6 +161,63 @@ export function Navigator({
       return 0;
     });
   }, [streams]);
+
+  // A thread dragged by its move handle, and the line it would go in. The
+  // drag is a ref: WebKit cancels a drag whose page changes in its
+  // `dragstart` (`.context/usability.md` "Drag and drop").
+  const dragged = useRef<{ streamId: string; threadId: string } | null>(null);
+  const [dropAt, setDropAt] = useState<{ threadId: string; side: "before" | "after" } | null>(null);
+  const endDrag = () => {
+    dragged.current = null;
+    setDropAt(null);
+  };
+  const threadMove = (streamId: string, threadId: string): RowMove | undefined => {
+    if (!onMoveThread) return undefined;
+    const sideOf = (e: DragEvent): "before" | "after" => {
+      const rect = e.currentTarget.getBoundingClientRect();
+      return e.clientY < rect.top + rect.height / 2 ? "before" : "after";
+    };
+    // Only a thread of this stream, dragged here. Safari accepts a drop
+    // only where `dragenter` was cancelled too.
+    const accept = (e: DragEvent) => {
+      if (dragged.current?.streamId !== streamId) return;
+      if (!e.dataTransfer.types.includes(THREAD_DRAG_MIME)) return;
+      e.preventDefault();
+      e.dataTransfer.dropEffect = "move";
+      const side = sideOf(e);
+      if (dropAt?.threadId !== threadId || dropAt.side !== side) setDropAt({ threadId, side });
+    };
+    return {
+      handle: {
+        draggable: true,
+        onDragStart(e) {
+          e.stopPropagation();
+          e.dataTransfer.setData(THREAD_DRAG_MIME, threadId);
+          e.dataTransfer.effectAllowed = "move";
+          dragged.current = { streamId, threadId };
+        },
+        onDragEnd: endDrag,
+      },
+      drop: {
+        onDragEnter: accept,
+        onDragOver: accept,
+        onDragLeave() {
+          if (dropAt?.threadId === threadId) setDropAt(null);
+        },
+        onDrop(e) {
+          const from = dragged.current;
+          if (from?.streamId !== streamId || !e.dataTransfer.types.includes(THREAD_DRAG_MIME)) return;
+          e.preventDefault();
+          const side = sideOf(e);
+          endDrag();
+          const ids = (threadStates[streamId]?.threads ?? []).map((t) => t.id);
+          const move = threadMoveFor(ids, from.threadId, threadId, side);
+          if (move) void onMoveThread(from.threadId, move.before);
+        },
+      },
+      side: dropAt?.threadId === threadId ? dropAt.side : null,
+    };
+  };
 
   const handleSelectThread = (streamId: string, threadId: string) => {
     // useWindowStreams.selectThread switches the stream first when streamId
@@ -365,6 +428,9 @@ export function Navigator({
                         }}
                         onCancelRename={() => setRenaming(null)}
                         menu={() => threadMenu(thread)}
+                        move={threadMove(g.stream.id, thread.id)}
+                        moveTestId={`navigator-thread-move-${thread.id}`}
+                        dropLineTestId={`navigator-thread-drop-line-${thread.id}`}
                         testId={`navigator-thread-row-${thread.id}`}
                       />
                     );
@@ -513,6 +579,9 @@ function OverlayRow({
   onCommitRename,
   onCancelRename,
   menu,
+  move,
+  moveTestId,
+  dropLineTestId,
   testId,
 }: {
   letter: string;
@@ -526,6 +595,11 @@ function OverlayRow({
   status: AgentStatusDotState | undefined;
   question?: string;
   onClick?(): void;
+  /** A thread row's reordering: the handle at its tab's end, the row as
+   *  a drop target and the side its insertion line shows on. */
+  move?: RowMove;
+  moveTestId?: string;
+  dropLineTestId?: string;
   renaming?: boolean;
   onCommitRename?(next: string): void | Promise<void>;
   onCancelRename?(): void;
@@ -541,6 +615,7 @@ function OverlayRow({
       tabIndex={interactive ? 0 : undefined}
       onClick={interactive ? () => onClick!() : undefined}
       onContextMenu={renaming ? undefined : cm.onContextMenu}
+      {...move?.drop}
       onKeyDown={
         interactive
           ? (e) => {
@@ -564,8 +639,26 @@ function OverlayRow({
         // accent left line.
         background: "transparent",
         transition: "background 120ms ease",
+        position: "relative",
       }}
     >
+      {move?.side ? (
+        <span
+          aria-hidden
+          data-testid={`${dropLineTestId}-${move.side}`}
+          style={{
+            position: "absolute",
+            left: 4,
+            right: 4,
+            [move.side === "before" ? "top" : "bottom"]: -2,
+            height: 3,
+            background: "var(--accent)",
+            borderRadius: 2,
+            pointerEvents: "none",
+            zIndex: 2,
+          }}
+        />
+      ) : null}
       <IconColumn guide={guide} selected={selected} wide>
         <IconCell
           selected={selected}
@@ -585,24 +678,48 @@ function OverlayRow({
                 onCancel={() => onCancelRename?.()}
               />
             ) : (
-              <span
-                style={{
-                  flex: 1,
-                  minWidth: 0,
-                  fontSize: "var(--text-sm)",
-                  fontWeight: isStream ? 700 : 400,
-                  color: isStream
-                    ? "var(--text-on-stream-tile)"
-                    : selected
-                      ? "var(--text-primary)"
-                      : "var(--text-secondary)",
-                  overflow: "hidden",
-                  textOverflow: "ellipsis",
-                  whiteSpace: "nowrap",
-                }}
-              >
-                {label}
-              </span>
+              <>
+                <span
+                  style={{
+                    flex: 1,
+                    minWidth: 0,
+                    fontSize: "var(--text-sm)",
+                    fontWeight: isStream ? 700 : 400,
+                    color: isStream
+                      ? "var(--text-on-stream-tile)"
+                      : selected
+                        ? "var(--text-primary)"
+                        : "var(--text-secondary)",
+                    overflow: "hidden",
+                    textOverflow: "ellipsis",
+                    whiteSpace: "nowrap",
+                  }}
+                >
+                  {label}
+                </span>
+                {move ? (
+                  <span
+                    {...move.handle}
+                    data-testid={moveTestId}
+                    title="Drag to reorder"
+                    aria-hidden
+                    onClick={(e) => e.stopPropagation()}
+                    style={{
+                      cursor: "grab",
+                      color: "var(--text-muted)",
+                      fontSize: "var(--text-xs)",
+                      lineHeight: 1,
+                      // Clear of the agent's dot, on the tab's end.
+                      padding: "2px 2px",
+                      marginRight: 6,
+                      flexShrink: 0,
+                      userSelect: "none",
+                    }}
+                  >
+                    ⠿
+                  </span>
+                ) : null}
+              </>
             )
           }
         />
@@ -659,6 +776,22 @@ function RenameInput({
       }}
     />
   );
+}
+
+/** A thread row's reordering (`OverlayRow`'s `move`). */
+interface RowMove {
+  handle: {
+    draggable: true;
+    onDragStart(e: DragEvent): void;
+    onDragEnd(): void;
+  };
+  drop: {
+    onDragEnter(e: DragEvent): void;
+    onDragOver(e: DragEvent): void;
+    onDragLeave(): void;
+    onDrop(e: DragEvent): void;
+  };
+  side: "before" | "after" | null;
 }
 
 /** Where a row sits on its stream's guide line: the stream that starts it

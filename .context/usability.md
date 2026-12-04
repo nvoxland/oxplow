@@ -1339,7 +1339,7 @@ its right-click menu.
   lives in `apps/desktop/src/dragMimes.ts`** — `RAIL_SECTION_DRAG_MIME`
   (RailHud section reorder), `VIZ_ROW_DRAG_MIME` (a page's rows, to
   where a drag action runs), `TAB_DRAG_MIME` (a center tab, to reorder the
-  strip) and `TILE_MIME` (a dashboard tile, to move it). **Nothing drags into an agent**: what the
+  strip), `TILE_MIME` (a dashboard tile, to move it) and `THREAD_DRAG_MIME` (a thread in the Navigator's panel, to reorder its stream's threads). **Nothing drags into an agent**: what the
   person wants an agent to read goes in the thread's context basket from a
   right-click or a ☰ ("Add to Context" below), never by a drop — the
   agent's terminal is a center tab, so a page's rows never share a screen
@@ -1351,6 +1351,16 @@ its right-click menu.
   with a unit test whose only job was asserting the copies hadn't drifted.
   The module is deliberately import-free so decoders, pure
   helpers, and components can all reach it.
+- **Threads in the Navigator's panel are drag-reorderable** within their
+  stream. Each thread row's tab ends in a ⠿ move handle
+  (`navigator-thread-move-<id>`); dragging it over another thread row of
+  the same stream shows an accent insertion line above or below that row
+  (`navigator-thread-drop-line-<id>-before|after`, by the cursor's half of
+  the row), and the drop runs `oxplow.thread.move`. The new order shows at
+  once (`useWindowStreams` `handleMoveThread`); a failure reloads the
+  stream's order. A drop where the thread already is runs nothing. The
+  drop math is `components/threadMove.ts` (unit-tested). The collapsed
+  strip has no handles; the tablet shell's switcher has no reorder.
 - **Tabs in the center pane are drag-reorderable.**
   CenterTabs reorders **every non-pinned tab freely across the whole
   strip** — there are no per-kind groups. "Pinned" = non-closable (only

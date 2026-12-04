@@ -34,10 +34,15 @@ export const TAB_DRAG_MIME = "application/x-oxplow-center-tab";
 /** A dashboard tile, dragged to move it (the payload is `{ page, id }`). */
 export const TILE_MIME = "application/x-oxplow-dashboard-tile";
 
+/** A thread in the Navigator's panel, dragged to reorder its stream's
+ *  threads (the payload is the thread id). */
+export const THREAD_DRAG_MIME = "application/x-oxplow-thread";
+
 /** Every MIME above, for invariant checks. Extend when adding one. */
 export const ALL_DRAG_MIMES = [
   RAIL_SECTION_DRAG_MIME,
   VIZ_ROW_DRAG_MIME,
   TAB_DRAG_MIME,
   TILE_MIME,
+  THREAD_DRAG_MIME,
 ] as const;

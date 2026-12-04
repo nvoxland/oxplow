@@ -497,7 +497,10 @@ one-active-thread-per-stream unique index. `mark` (nullable TEXT, CHECK
 of `amber`, `red`, `green`, `blue`, `violet`; `Thread.mark:
 Option<ThreadMark>`) is a colour on the thread's Navigator tab, set by
 `oxplow.thread.mark`, for grouping threads the person's way; it changes
-nothing else. A newly-seeded
+nothing else. `sort_index` is the thread's place in its stream's order:
+`oxplow.thread.create` puts a new one last, and `oxplow.thread.move` (a
+drag of the thread's move handle in the Navigator's panel) numbers the
+stream's threads again. A newly-seeded
 stream ships with one thread titled `Thread` and no agent session; neither
 does `oxplow.thread.create` open one. A person opens sessions
 (`oxplow.agent_session.open`, whose default harness is the project's first

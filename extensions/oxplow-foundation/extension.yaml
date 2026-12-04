@@ -1783,6 +1783,11 @@ commands:
     scope: threads.write
     op: mark
     example: {"thread": "thr12", "mark": "amber"}
+  - name: thread.move
+    summary: "Move a thread (`thr12`) just before another thread of its stream (`before`), or last with no `before`. It changes only the order of the stream's threads."
+    scope: threads.write
+    op: move
+    example: {"thread": "thr12", "before": "thr7"}
   - name: thread.rename
     summary: "Rename a thread (`thr12`)."
     scope: threads.write
