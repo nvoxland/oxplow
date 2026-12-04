@@ -9,7 +9,8 @@ use oxplow_domain::StreamId;
 
 use crate::Services;
 
-/// The dataset a grep reads: a new capture runs it again.
+/// The dataset a grep reads: a capture that changed a path its glob keeps
+/// runs it again.
 pub(crate) const GREP_READS: &str = "v_snapshot_file";
 
 /// The largest file a grep reads: a bigger one is left out of the search.
@@ -63,6 +64,14 @@ pub(crate) async fn grep_rows(
         notes: Vec::new(),
     };
     out.reads.datasets = vec![GREP_READS.to_string()];
+    // Read at the paths the glob keeps (one added later included): a
+    // capture that changed other files leaves the run alone.
+    out.reads.keyed = vec![oxplow_db::KeyedRead {
+        dataset: GREP_READS.to_string(),
+        column: "path".to_string(),
+        keys: Vec::new(),
+        globs: vec![glob.to_string()],
+    }];
     let keep = super::schema::grep_matcher(glob)?;
     let re = regex::Regex::new(pattern).map_err(|e| e.to_string())?;
     let (root, stream_id) = match stream {

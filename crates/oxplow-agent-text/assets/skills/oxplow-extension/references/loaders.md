@@ -166,7 +166,8 @@ view:
   is not searched; the page says which, in a note under the rows
   (`notes` in `oxplow_run_page`'s json).
 - It reads the stream's latest snapshot, so it follows the code as the
-  work changes it, and runs again after each capture.
+  work changes it, and runs again after a capture that changed a file
+  `files` keeps.
 - **The extension needs `permissions: [files.read]`** (the person approves
   it at deploy); without it the extension doesn't load. An inline page
   (`oxplow_show_page { spec }`, an `oxplow-page` block) needs nothing.

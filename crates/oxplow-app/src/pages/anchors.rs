@@ -118,6 +118,7 @@ pub(crate) async fn resolve_anchors(
             dataset: ANCHOR_DATASET.to_string(),
             column: "path".to_string(),
             keys: paths.into_iter().collect(),
+            globs: Vec::new(),
         });
     }
     result

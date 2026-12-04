@@ -3102,6 +3102,12 @@ export type KeyedRead = {
 	column: string,
 	/**  Sorted, distinct. */
 	keys: string[],
+	/**
+	 *  Globs (`*` stays in a folder, `**` crosses them) whose paths it
+	 *  read too, those not yet there included: a change at a path one
+	 *  keeps reaches it.
+	 */
+	globs?: string[],
 };
 
 /**

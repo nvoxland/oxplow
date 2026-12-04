@@ -1316,8 +1316,10 @@ mod tests {
     /// A loader's notes (a grep's files left out) reach the agent's JSON.
     #[test]
     fn a_loader_s_notes_are_in_the_json() {
-        let mut result = oxplow_db::SqlQueryResult::default();
-        result.notes = vec!["big.rs is over 2 MiB: not searched".into()];
+        let result = oxplow_db::SqlQueryResult {
+            notes: vec!["big.rs is over 2 MiB: not searched".into()],
+            ..Default::default()
+        };
         let loaders = std::collections::BTreeMap::from([(
             "fns".to_string(),
             crate::pages::runner::LoaderRun {

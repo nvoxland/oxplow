@@ -910,11 +910,7 @@ pub(crate) fn glob_prefix(glob: &str) -> &str {
 /// What a `grep` loader's `files` keeps: `*` stays in a folder, `**`
 /// crosses them.
 pub(crate) fn grep_matcher(glob: &str) -> Result<globset::GlobMatcher, String> {
-    globset::GlobBuilder::new(glob)
-        .literal_separator(true)
-        .build()
-        .map(|g| g.compile_matcher())
-        .map_err(|e| format!("`{glob}` isn't a glob: {e}"))
+    oxplow_db::path_glob(glob)
 }
 
 /// A viz node's own keys, beside `id`, `title`, `replaceable`, `size`

@@ -145,6 +145,11 @@ pub struct KeyedRead {
     pub column: String,
     /// Sorted, distinct.
     pub keys: Vec<String>,
+    /// Globs (`*` stays in a folder, `**` crosses them) whose paths it
+    /// read too, those not yet there included: a change at a path one
+    /// keeps reaches it.
+    #[serde(default)]
+    pub globs: Vec<String>,
 }
 
 /// A change to `dataset` that says where: the values of `column` it
@@ -154,6 +159,16 @@ pub struct KeyedChange {
     pub dataset: String,
     pub column: String,
     pub keys: Vec<String>,
+}
+
+/// The paths `glob` keeps: `*` stays in a folder, `**` crosses them. What a
+/// `grep` loader's `files` and a keyed read's `globs` mean.
+pub fn path_glob(glob: &str) -> Result<globset::GlobMatcher, String> {
+    globset::GlobBuilder::new(glob)
+        .literal_separator(true)
+        .build()
+        .map(|g| g.compile_matcher())
+        .map_err(|e| format!("`{glob}` isn't a glob: {e}"))
 }
 
 impl Reads {
@@ -174,13 +189,16 @@ impl Reads {
             measure_scoped: merge(|r| &r.measure_scoped),
             keyed: {
                 // A dataset one run reads whole is read whole by the union.
-                let mut by: std::collections::BTreeMap<(String, String), BTreeSet<String>> =
-                    Default::default();
+                let mut by: std::collections::BTreeMap<
+                    (String, String),
+                    (BTreeSet<String>, BTreeSet<String>),
+                > = Default::default();
                 for r in all {
                     for k in &r.keyed {
-                        by.entry((k.dataset.clone(), k.column.clone()))
-                            .or_default()
-                            .extend(k.keys.iter().cloned());
+                        let (keys, globs) =
+                            by.entry((k.dataset.clone(), k.column.clone())).or_default();
+                        keys.extend(k.keys.iter().cloned());
+                        globs.extend(k.globs.iter().cloned());
                     }
                 }
                 by.into_iter()
@@ -189,10 +207,11 @@ impl Reads {
                             !r.datasets.contains(d) || r.keyed.iter().any(|k| &k.dataset == d)
                         })
                     })
-                    .map(|((dataset, column), keys)| KeyedRead {
+                    .map(|((dataset, column), (keys, globs))| KeyedRead {
                         dataset,
                         column,
                         keys: keys.into_iter().collect(),
+                        globs: globs.into_iter().collect(),
                     })
                     .collect()
             },
@@ -215,7 +234,16 @@ impl Reads {
                             .iter()
                             .find(|k| &k.dataset == d && k.column == c.column)
                         {
-                            Some(read) => c.keys.iter().any(|k| read.keys.contains(k)),
+                            Some(read) => {
+                                let globs: Vec<_> = read
+                                    .globs
+                                    .iter()
+                                    .filter_map(|g| path_glob(g).ok())
+                                    .collect();
+                                c.keys.iter().any(|k| {
+                                    read.keys.contains(k) || globs.iter().any(|g| g.is_match(k))
+                                })
+                            }
                             None => true,
                         }
                     })
@@ -1364,6 +1392,38 @@ fn check_dataset_policy(
 
 #[cfg(test)]
 mod tests {
+    /// A read at a glob is reached by a change at any path the glob keeps,
+    /// one not yet there included, and by none other.
+    #[test]
+    fn a_read_at_a_glob_is_reached_by_a_path_it_keeps() {
+        let read = Reads {
+            datasets: vec!["v_snapshot_file".into()],
+            keyed: vec![KeyedRead {
+                dataset: "v_snapshot_file".into(),
+                column: "path".into(),
+                keys: Vec::new(),
+                globs: vec!["src/**/*.rs".into()],
+            }],
+            ..Reads::default()
+        };
+        let at = |paths: &[&str]| {
+            read.reached_by(
+                &[],
+                &[KeyedChange {
+                    dataset: "v_snapshot_file".into(),
+                    column: "path".into(),
+                    keys: paths.iter().map(|p| p.to_string()).collect(),
+                }],
+            )
+        };
+        assert!(at(&["src/a/b.rs"]));
+        assert!(at(&["README.md", "src/x.rs"]));
+        assert!(!at(&["README.md", "src/a/b.txt"]));
+        assert!(!at(&["docs/src/x.rs"]));
+        let both = Reads::union(&[read.clone(), read]);
+        assert_eq!(both.keyed[0].globs, ["src/**/*.rs"]);
+    }
+
     use super::*;
     use serde_json::json;
 

@@ -392,3 +392,18 @@ fn a_globs_prefix_is_the_text_before_its_first_wildcard() {
     assert_eq!(glob_prefix("src/a?/x"), "src/a");
     assert_eq!(glob_prefix("src/a\\*/x"), "src/a");
 }
+
+/// The grep reads the captured files only at the paths its glob keeps, so a
+/// capture that changed others leaves an open page alone.
+#[tokio::test]
+async fn a_grep_reads_the_captured_files_at_its_glob() {
+    let (_dir, svc) = project().await;
+    snapshot(&svc, FILES).await;
+    let runner = PageRunner::of(&svc);
+    let r = run(&runner, RunTarget::Page("codex/fns".into())).await;
+    let reads = &r.loaders["fns"].result.reads;
+    assert_eq!(reads.datasets, ["v_snapshot_file"]);
+    assert_eq!(reads.keyed.len(), 1);
+    assert_eq!(reads.keyed[0].column, "path");
+    assert_eq!(reads.keyed[0].globs, ["src/**/*.rs"]);
+}

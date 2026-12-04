@@ -369,8 +369,10 @@ includes its `live:` and `anchors:`.
   300 characters), then each capture whole, NULL when its group took no part;
   path then line order; past `max` the result is `truncated`. A capture
   named `path`, `line` or `text` is refused. No snapshot yet is no rows. Its
-  result reads `v_snapshot_file` whole, so an open page runs it again after
-  each capture. A fact that spans lines (a union's members, a docstring)
+  result reads `v_snapshot_file` keyed by the glob (`KeyedRead.globs`): an
+  open page runs again only after a capture that changed a path the glob
+  keeps (a new one too); a capture that changed others, or changed too
+  many paths to name, leaves it alone or runs it, respectively. A fact that spans lines (a union's members, a docstring)
   is a later `sql` loader joining the hits to `v_symbol` on path and line
   range.
 
