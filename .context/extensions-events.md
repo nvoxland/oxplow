@@ -691,6 +691,16 @@ again. Once the run finishes, the store keeps the composition only
 while a retry is scheduled. Delivery shows when a failed reaction is
 awaiting its retry. A person may still retry it first.
 
+**Composed again when oxplow couldn't run it.** When oxplow's own script
+worker can't start (`CollectError::NoWorker`, the run marked
+`failed_in_oxplow`), the script never ran: nothing was composed and no step
+was sent. That attempt is scheduled again by itself (`oxplows_retry`) with
+`resend_json` `"compose"` instead of a composition, asking for
+`NO_WORKER_WAIT` (5 minutes, long enough for a rebuild to put the worker
+back), so its two retries come 5 and 10 minutes on. The automatic attempt
+runs the script afresh, as a live one does. Neither the waiting attempt nor
+the one that exhausts the retries counts against the effect's health.
+
 **Backfill** (P9.D5). The live consumer never reacts to what was logged
 before an effect started. A person has it react to that past with
 `oxplow.effect.backfill { effect, from_seq? | since?, to_seq? }` (`Confirm::Always`,

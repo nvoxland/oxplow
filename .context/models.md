@@ -367,7 +367,10 @@ falling in a turn's window" needs better: the plan is that
 composing extension's observers directly with the command's anchors and
 cause, so the change event is the command's. Built: a store's write is
 observed as its command, and its change events (and `set_fields'`) carry the
-command's thread and open turn. The cause is `reconcile` for a `start`
+command's thread and open turn. An observer that can't observe the write
+(disabled, or its run failed) doesn't fail the command, whose write already
+landed: the write's result names it in `unobserved` (`{ collector, reason }`),
+which the caller sees on the write's entry in `children`. The cause is `reconcile` for a `start`
 run and for any `snapshot` output (it states the whole store: catching up,
 whatever ran it), else `trigger`. There is no "first run" rule: the app runs
 a store's `start` when it activates it (and the fixture harness does the
