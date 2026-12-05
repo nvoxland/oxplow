@@ -103,9 +103,10 @@ pub use database::{
 pub use diagnostic_store::{DiagnosticRow, SqliteDiagnosticStore};
 pub use event_log_store::{anchors_for_thread_tx, DeadLetter, EventCtx, SqliteEventLogStore};
 pub use fact_store::{
-    BatchApply, BatchRows, CaptureGroup, CubeReadRow, Dimension, FactRow, FactSliceKey, Measure,
-    Members, MetricCapture, MetricDelta, MetricSpec, NewCubeRow, NewDimension, NewFact, NewMeasure,
-    NewMetricCapture, NewMetricSpec, SqliteFactStore, TestCaseResult, TestCaseStat,
+    BatchApply, BatchRows, CaptureAt, CaptureGroup, CaptureWindow, CubeReadRow, Dimension, FactRow,
+    FactSliceKey, Measure, Members, MetricCapture, MetricDelta, MetricSpec, NewCubeRow,
+    NewDimension, NewFact, NewMeasure, NewMetricCapture, NewMetricSpec, SqliteFactStore,
+    TestCaseResult, TestCaseStat,
 };
 pub use git_store::{GitBranchRow, GitCommitFileRow, GitCommitRow, GitTagRow, SqliteGitStore};
 pub use page_ref_projections::{FileRefVersion, OwnedFileRefVersion};

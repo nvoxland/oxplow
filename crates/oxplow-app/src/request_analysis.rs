@@ -35,7 +35,7 @@ const RECENT_HOURS: i64 = 24;
 
 /// The window `request` covers on `stream`; `None` when it has no turn
 /// there.
-pub(crate) async fn window(
+pub async fn window(
     svc: &crate::Services,
     request: i64,
     stream: i64,

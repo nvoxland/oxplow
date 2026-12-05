@@ -31,7 +31,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use oxplow_db::{FactRow, Measure, MetricCapture, NewCubeRow, SqliteFactStore};
-use oxplow_domain::{DomainError, Timestamp};
+use oxplow_domain::DomainError;
 
 use crate::metric_engine::{
     dim_value_cached, fold_key, parse_capture_scope, ratio_empty, splice_zero_points, Aggregation,
@@ -298,7 +298,7 @@ impl MetricCubeBuilder {
         producers: Vec<String>,
         grain: &Grain,
     ) -> Result<usize, DomainError> {
-        let captures = self.facts.captures_for_producers(producers).await?;
+        let captures = self.facts.captures_for_producers(producers, None).await?;
 
         // One fold per stream — a stream is a WORKTREE and the fold reconstructs
         // one worktree's state.
@@ -804,9 +804,7 @@ pub async fn cube_series(
         return Ok(None);
     }
 
-    // The capture list, built exactly as the fact path builds it — but from
-    // CAPTURES, never from facts. Deriving it by scanning facts is the 374k-row
-    // decode the cube exists to remove, so doing it here would fix nothing.
+    // The producers whose captures the read may plot.
     let producers = facts.producers_for_measure(measure.id).await?;
     if producers.is_empty() {
         // Leave the empty-producer case to the facts: `oxplow.lint_hit` seeds its
@@ -814,41 +812,35 @@ pub async fn cube_series(
         // must never be the reason a metric reads blank.
         return Ok(None);
     }
-    let captures: Vec<MetricCapture> = facts
-        .captures_for_producers(producers)
-        .await?
-        .into_iter()
-        .filter(|c| stream.is_none_or(|s| c.stream_id == s))
-        .collect();
-    if captures.is_empty() {
-        return Ok(None);
-    }
-
     // The cube must cover EVERY capture this read would use. "No cube rows for
     // capture N" is otherwise AMBIGUOUS — legitimately-empty state (a real 0
     // point) vs not-cubed-yet — and conflating those is how a materialized read
-    // reports 0 instead of admitting it doesn't know.
-    let mut watermarks: HashMap<i64, (Timestamp, i64)> = HashMap::new();
-    for stream_id in captures
-        .iter()
-        .map(|c| c.stream_id)
-        .collect::<BTreeSet<i64>>()
-    {
+    // reports 0 instead of admitting it doesn't know. Captures are ordered by
+    // `(captured_at, id)` within a stream, so each stream's newest one at or
+    // under its watermark means all of them are.
+    let newest = facts.newest_captures_per_stream(producers, stream).await?;
+    if newest.is_empty() {
+        return Ok(None);
+    }
+    for (stream_id, captured_at, id) in newest {
         let Some(w) = facts.cube_watermark(measure.id, stream_id).await? else {
             return Ok(None);
         };
-        watermarks.insert(stream_id, w);
-    }
-    if !captures.iter().all(|c| {
-        watermarks
-            .get(&c.stream_id)
-            .is_some_and(|w| (c.captured_at, c.id) <= *w)
-    }) {
-        return Ok(None);
+        if (captured_at, id) > w {
+            return Ok(None);
+        }
     }
 
     // --- serve ---
     let rows = facts.cube_rows_for_measure(measure.id, stream).await?;
+    // Many rows share a bucket's dims: each distinct `dims_key` is parsed
+    // once per read, not once per row.
+    let mut parsed: HashMap<&str, BTreeMap<String, String>> = HashMap::new();
+    for r in rows.iter() {
+        parsed
+            .entry(r.dims_key.as_str())
+            .or_insert_with(|| serde_json::from_str(&r.dims_key).unwrap_or_default());
+    }
     // Buckets that pass the FILTER. The group dim is deliberately NOT part of
     // this cut — the fact path derives its capture list from filter-matching
     // facts alone, so a producer whose matching facts carry no group dim must
@@ -856,8 +848,8 @@ pub async fn cube_series(
     // producers' grouped live state, exactly as `tree_state_series` does).
     // Group placement is decided per bucket below, at emit time.
     let mut kept: Vec<&oxplow_db::CubeReadRow> = Vec::new();
-    'rows: for r in &rows {
-        let dims: BTreeMap<String, String> = serde_json::from_str(&r.dims_key).unwrap_or_default();
+    'rows: for r in rows.iter() {
+        let dims = &parsed[r.dims_key.as_str()];
         let hit = |key: &str, want: &str| dims.get(key).map(String::as_str) == Some(want);
         for bound in &bounds {
             match dims.get(&bound.key()).map(String::as_str) {
@@ -887,21 +879,30 @@ pub async fn cube_series(
     if narrowed.is_empty() {
         return Ok(None);
     }
+    // The capture list, built exactly as the fact path builds it — but from
+    // CAPTURES, never from facts. Deriving it by scanning facts is the 374k-row
+    // decode the cube exists to remove, so doing it here would fix nothing.
+    // Only the narrowed producers' captures are plotted, so only theirs are
+    // read.
+    let captures: Vec<MetricCapture> = facts
+        .captures_for_producers(narrowed.iter().map(|p| p.to_string()).collect(), stream)
+        .await?;
 
+    // Only in-window captures are plotted, so only their buckets are
+    // folded; `narrowed` above still comes from every row.
     let mut by_capture: HashMap<i64, BTreeMap<Option<String>, Cell>> = HashMap::new();
-    for r in &kept {
+    for r in kept
+        .iter()
+        .filter(|r| window.is_none_or(|w| w.contains(r.captured_at)))
+    {
         let group = match group_by {
             // A bucket missing the slice dim can't be placed on the axis —
             // `tree_state_series` drops it from the buckets, so this must too
             // (the row still counted for `narrowed` above).
-            Some(dim) => {
-                let dims: BTreeMap<String, String> =
-                    serde_json::from_str(&r.dims_key).unwrap_or_default();
-                match dims.get(dim) {
-                    Some(g) => Some(g.clone()),
-                    None => continue,
-                }
-            }
+            Some(dim) => match parsed[r.dims_key.as_str()].get(dim) {
+                Some(g) => Some(g.clone()),
+                None => continue,
+            },
             // Ungrouped merges ALL matching buckets, the null-dim one included.
             None => None,
         };
@@ -928,7 +929,6 @@ pub async fn cube_series(
     // renderer's old client-side range filter exactly.
     let used: Vec<&MetricCapture> = captures
         .iter()
-        .filter(|c| narrowed.contains(c.producer.as_str()))
         .filter(|c| window.is_none_or(|w| w.contains(c.captured_at)))
         .collect();
     let mut out: Vec<SeriesPoint> = Vec::new();
@@ -1040,6 +1040,7 @@ mod tests {
     use oxplow_db::{
         Database, MetricSpec, NewFact, NewMetricCapture, NewMetricSpec, SqliteFactStore,
     };
+    use oxplow_domain::Timestamp;
 
     fn ts(s: &str) -> Timestamp {
         serde_json::from_str(&format!("\"{s}\"")).unwrap()

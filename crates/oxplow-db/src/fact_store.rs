@@ -421,6 +421,26 @@ impl Members {
     }
 }
 
+/// A capture's id and when it was captured.
+pub type CaptureAt = (i64, Timestamp);
+
+/// The span a window's baseline and current captures are read for
+/// ([`SqliteFactStore::window_captures`]). A capture that names a snapshot
+/// is placed by it when the edge names one too; any other by its time. The
+/// baseline falls strictly before the start (`captured_at < started_at`),
+/// the current at or before the end, or is one of `members`' own; an open
+/// window's current is the latest capture.
+#[derive(Debug, Clone)]
+pub struct CaptureWindow {
+    /// `None`: every stream's captures.
+    pub stream: Option<i64>,
+    pub started_at: Timestamp,
+    pub start_snapshot_id: Option<i64>,
+    pub ended_at: Option<Timestamp>,
+    pub end_snapshot_id: Option<i64>,
+    pub members: Members,
+}
+
 /// An analysis's captures of one producer and trigger.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CaptureGroup {
@@ -2330,10 +2350,12 @@ impl SqliteFactStore {
     /// Every capture recorded by the given producers (gauge keys / ingest
     /// kinds), oldest first — INCLUDING empty captures (a scan that found zero
     /// offenders writes a capture with no facts). The engine zero-fills a
-    /// series from these so a count metric can drop back to zero.
+    /// series from these so a count metric can drop back to zero. `stream`
+    /// keeps one worktree's; `None` reads every stream's.
     pub async fn captures_for_producers(
         &self,
         producers: Vec<String>,
+        stream: Option<i64>,
     ) -> Result<Vec<MetricCapture>, DomainError> {
         if producers.is_empty() {
             return Ok(Vec::new());
@@ -2353,12 +2375,141 @@ impl SqliteFactStore {
                 let sql = format!(
                     "SELECT {CAPTURE_COLS} FROM metric_capture
                       WHERE producer IN ({placeholders}) AND status = 'done'
-                      ORDER BY captured_at ASC, id ASC"
+                        AND (?{n} IS NULL OR stream_id = ?{n})
+                      ORDER BY captured_at ASC, id ASC",
+                    n = producers.len() + 1
                 );
                 let mut stmt = conn.prepare_cached(&sql)?;
-                let rows =
-                    stmt.query_map(rusqlite::params_from_iter(producers.iter()), row_to_capture)?;
+                let mut params: Vec<rusqlite::types::Value> =
+                    producers.iter().cloned().map(Into::into).collect();
+                params.push(stream.into());
+                let rows = stmt.query_map(rusqlite::params_from_iter(params), row_to_capture)?;
                 rows.collect::<rusqlite::Result<Vec<_>>>()
+            })
+            .await
+    }
+
+    /// The newest done capture of `producers` in each stream (or in `stream`
+    /// alone), as `(stream, captured_at, id)` ordered by stream: newest by
+    /// `(captured_at, id)`, the order [`Self::captures_for_producers`] lists
+    /// them in.
+    pub async fn newest_captures_per_stream(
+        &self,
+        producers: Vec<String>,
+        stream: Option<i64>,
+    ) -> Result<Vec<(i64, Timestamp, i64)>, DomainError> {
+        if producers.is_empty() {
+            return Ok(Vec::new());
+        }
+        self.db
+            .call(move |conn| {
+                let placeholders = (1..=producers.len())
+                    .map(|i| format!("?{i}"))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                let sql = format!(
+                    "SELECT stream_id, captured_at, id FROM (
+                       SELECT stream_id, captured_at, id,
+                              row_number() OVER (PARTITION BY stream_id
+                                                 ORDER BY captured_at DESC, id DESC) AS n
+                         FROM metric_capture
+                        WHERE producer IN ({placeholders}) AND status = 'done'
+                          AND (?{s} IS NULL OR stream_id = ?{s}))
+                      WHERE n = 1 ORDER BY stream_id",
+                    s = producers.len() + 1
+                );
+                let mut stmt = conn.prepare_cached(&sql)?;
+                let mut params: Vec<rusqlite::types::Value> =
+                    producers.iter().cloned().map(Into::into).collect();
+                params.push(stream.into());
+                let rows = stmt.query_map(rusqlite::params_from_iter(params), |r| {
+                    let at: String = r.get(1)?;
+                    Ok((
+                        r.get(0)?,
+                        string_to_ts(&at).map_err(ts_conv_err)?,
+                        r.get(2)?,
+                    ))
+                })?;
+                rows.collect::<rusqlite::Result<Vec<_>>>()
+            })
+            .await
+    }
+
+    /// The window's baseline and current capture of `producers`, as
+    /// `(id, captured_at)`: the latest done capture placed at or before its
+    /// start, and the latest at or before its end ([`CaptureWindow`] says
+    /// how a capture is placed). One indexed newest-first read per producer
+    /// and edge, instead of every capture the producers ever made.
+    pub async fn window_captures(
+        &self,
+        producers: Vec<String>,
+        window: CaptureWindow,
+    ) -> Result<(Option<CaptureAt>, Option<CaptureAt>), DomainError> {
+        if producers.is_empty() {
+            return Ok((None, None));
+        }
+        self.db
+            .call(move |conn| {
+                let started = ts_to_string(window.started_at);
+                let baseline = "CASE WHEN snapshot_id IS NOT NULL AND ?3 IS NOT NULL
+                          THEN snapshot_id <= ?3 ELSE captured_at < ?4 END"
+                    .to_string();
+                let (members, members_value) = window.members.condition(5);
+                let current = match window.ended_at {
+                    None => "1".to_string(),
+                    Some(_) => format!(
+                        "CASE WHEN snapshot_id IS NOT NULL AND ?3 IS NOT NULL
+                              THEN snapshot_id <= ?3 ELSE (captured_at <= ?4 OR {members}) END"
+                    ),
+                };
+                let newest = |placement: &str,
+                              snapshot: Option<i64>,
+                              at: &str|
+                 -> rusqlite::Result<Option<CaptureAt>> {
+                    let sql = format!(
+                        "SELECT id, captured_at FROM metric_capture
+                          WHERE producer = ?1 AND status = 'done'
+                            AND (?2 IS NULL OR stream_id = ?2) AND {placement}
+                          ORDER BY captured_at DESC, id DESC LIMIT 1"
+                    );
+                    let mut stmt = conn.prepare_cached(&sql)?;
+                    let mut best: Option<(String, i64)> = None;
+                    for producer in &producers {
+                        let mut params: Vec<rusqlite::types::Value> = vec![
+                            producer.clone().into(),
+                            window.stream.into(),
+                            snapshot.into(),
+                            at.to_string().into(),
+                        ];
+                        if placement.contains("?5") {
+                            params.push(members_value.clone());
+                        } else if !placement.contains("?3") {
+                            // An open window's current reads no edge.
+                            params.truncate(2);
+                        }
+                        let found = stmt
+                            .query_row(rusqlite::params_from_iter(params), |r| {
+                                Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))
+                            })
+                            .optional()?;
+                        if let Some((id, captured_at)) = found {
+                            if best
+                                .as_ref()
+                                .is_none_or(|(b_at, b_id)| (&captured_at, id) > (b_at, *b_id))
+                            {
+                                best = Some((captured_at, id));
+                            }
+                        }
+                    }
+                    best.map(|(at, id)| Ok((id, string_to_ts(&at).map_err(ts_conv_err)?)))
+                        .transpose()
+                };
+                let baseline_id = newest(&baseline, window.start_snapshot_id, &started)?;
+                let current_id = match window.ended_at {
+                    None => newest(&current, None, &started)?,
+                    Some(end) => newest(&current, window.end_snapshot_id, &ts_to_string(end))?,
+                };
+                Ok((baseline_id, current_id))
             })
             .await
     }
@@ -2967,12 +3118,13 @@ impl SqliteFactStore {
     /// row, and the UI fires it once per mounted tile on every
     /// `metricSamplesChanged` — so N tiles meant N identical scans. The version
     /// is trigger-maintained, so a hit is only ever served while the cube is
-    /// provably unchanged; this trades memory for CPU, never freshness.
+    /// provably unchanged; this trades memory for CPU, never freshness. A hit
+    /// shares the cached rows: a reader never copies them.
     pub async fn cube_rows_for_measure(
         &self,
         measure_id: i64,
         stream: Option<i64>,
-    ) -> Result<Vec<CubeReadRow>, DomainError> {
+    ) -> Result<Arc<Vec<CubeReadRow>>, DomainError> {
         // Read the version FIRST: the query then observes a cube at least as
         // new as `version`. Caching newer rows under an older key is harmless
         // (the next reader sees the moved version and misses); the reverse —
@@ -2984,16 +3136,17 @@ impl SqliteFactStore {
             cache.get(version, measure_id, stream).cloned()
         };
         if let Some(rows) = hit {
-            return Ok(rows.as_ref().clone());
+            return Ok(rows);
         }
 
-        let rows = self
-            .cube_rows_for_measure_uncached(measure_id, stream)
-            .await?;
+        let rows = Arc::new(
+            self.cube_rows_for_measure_uncached(measure_id, stream)
+                .await?,
+        );
         self.cube_rows
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .put(version, measure_id, stream, Arc::new(rows.clone()));
+            .put(version, measure_id, stream, rows.clone());
         Ok(rows)
     }
 
@@ -4322,7 +4475,7 @@ mod tests {
             "{err:?}"
         );
         assert!(store
-            .captures_for_producers(vec!["acme".into()])
+            .captures_for_producers(vec!["acme".into()], None)
             .await
             .unwrap()
             .is_empty());
@@ -6009,6 +6162,168 @@ mod tests {
         assert_eq!(paths, vec!["a.rs".to_string(), "b.rs".to_string()]);
     }
 
+    /// A producer's captures are read for one stream, or every stream's
+    /// with none named.
+    #[tokio::test]
+    async fn captures_for_producers_reads_one_streams_captures_when_named() {
+        let store = fixture().await;
+        let db = store.db.clone();
+        tokio::task::spawn_blocking(move || {
+            db.with_conn(|conn| {
+                conn.execute(
+                    "INSERT INTO streams (id, kind, title, branch, branch_ref, branch_source, worktree_path, created_at, updated_at)
+                     VALUES (2, 'worktree', 'w', 'w', 'refs/heads/w', 'main', '/w', ?1, ?1)",
+                    ["2026-06-30T00:00:00Z"],
+                )?;
+                Ok(())
+            })
+        })
+        .await
+        .unwrap()
+        .unwrap();
+        let mut ids = Vec::new();
+        for stream in [1, 2] {
+            let c = NewMetricCapture::done(stream, "g", "oxplow:oxplow/metric?metric=g");
+            ids.push(store.record_facts(c, Vec::new()).await.unwrap());
+        }
+        let read = |stream| {
+            let store = store.clone();
+            async move {
+                store
+                    .captures_for_producers(vec!["g".into()], stream)
+                    .await
+                    .unwrap()
+                    .into_iter()
+                    .map(|c| c.id)
+                    .collect::<Vec<_>>()
+            }
+        };
+        assert_eq!(read(Some(2)).await, vec![ids[1]]);
+        assert_eq!(read(None).await, ids);
+    }
+
+    /// The newest done capture of the producers, per stream, by
+    /// `(captured_at, id)`: what a cube read checks against each stream's
+    /// watermark without reading every capture.
+    #[tokio::test]
+    async fn newest_captures_per_stream_are_read_by_time_then_id() {
+        let store = fixture().await;
+        let record = |producer: &str, when: &str, status: &str| {
+            let mut c = NewMetricCapture::done(1, producer, "oxplow:oxplow/metric?metric=g");
+            c.captured_at = Some(at(when));
+            c.status = status.into();
+            store.record_facts(c, Vec::new())
+        };
+        record("g", "2026-06-30T08:00:00.000000Z", "done")
+            .await
+            .unwrap();
+        let tied_first = record("h", "2026-06-30T09:00:00.000000Z", "done")
+            .await
+            .unwrap();
+        let newest = record("g", "2026-06-30T09:00:00.000000Z", "done")
+            .await
+            .unwrap();
+        assert!(newest > tied_first);
+        record("g", "2026-06-30T10:00:00.000000Z", "failed")
+            .await
+            .unwrap();
+        record("other", "2026-06-30T11:00:00.000000Z", "done")
+            .await
+            .unwrap();
+
+        let read = store
+            .newest_captures_per_stream(vec!["g".into(), "h".into()], None)
+            .await
+            .unwrap();
+        assert_eq!(read, vec![(1, at("2026-06-30T09:00:00.000000Z"), newest)]);
+        assert!(store
+            .newest_captures_per_stream(vec!["g".into()], Some(2))
+            .await
+            .unwrap()
+            .is_empty());
+    }
+
+    /// A window's baseline is the latest done capture placed at or before
+    /// its start, its current the latest at or before its end: a capture
+    /// that names a snapshot is placed by it when the window's edge names
+    /// one too, any other by its time; a finished window's current may
+    /// also be one its own turns made. Only the window's stream counts.
+    #[tokio::test]
+    async fn a_windows_baseline_and_current_captures_are_read_by_their_placement() {
+        let store = fixture().await;
+        for snap in 1..=3 {
+            snapshot_with(&store, snap, &[("a.rs", "oxplow")]).await;
+        }
+        let record = |snapshot: Option<i64>, when: &str, turn: Option<i64>, status: &str| {
+            let mut c = NewMetricCapture::done(1, "g", "oxplow:oxplow/metric?metric=g");
+            c.snapshot_id = snapshot;
+            c.captured_at = Some(at(when));
+            c.turn_id = turn;
+            c.status = status.into();
+            store.record_facts(c, Vec::new())
+        };
+        let by_snapshot = record(Some(1), "2026-06-30T08:00:00.000000Z", None, "done")
+            .await
+            .unwrap();
+        // After the start by time, though it names no snapshot.
+        record(None, "2026-06-30T09:00:00.000000Z", None, "done")
+            .await
+            .unwrap();
+        // Past the start snapshot, though its time is early.
+        record(Some(3), "2026-06-30T08:10:00.000000Z", None, "done")
+            .await
+            .unwrap();
+        // After the end by time, but made by the window's own turn.
+        let own = record(None, "2026-06-30T10:00:00.000000Z", Some(1), "done")
+            .await
+            .unwrap();
+        let later = record(None, "2026-06-30T11:00:00.000000Z", None, "done")
+            .await
+            .unwrap();
+        record(None, "2026-06-30T12:00:00.000000Z", None, "failed")
+            .await
+            .unwrap();
+
+        let bounds = |ended: Option<&str>, stream: i64| CaptureWindow {
+            stream: Some(stream),
+            started_at: at("2026-06-30T08:30:00.000000Z"),
+            start_snapshot_id: Some(2),
+            ended_at: ended.map(at),
+            end_snapshot_id: None,
+            members: Members::Turns(vec![1]),
+        };
+        let finished = store
+            .window_captures(
+                vec!["g".into()],
+                bounds(Some("2026-06-30T09:15:00.000000Z"), 1),
+            )
+            .await
+            .unwrap();
+        let ids = |pair: (Option<CaptureAt>, Option<CaptureAt>)| {
+            (pair.0.map(|c| c.0), pair.1.map(|c| c.0))
+        };
+        assert_eq!(ids(finished), (Some(by_snapshot), Some(own)));
+        assert_eq!(
+            finished.1.map(|c| c.1),
+            Some(at("2026-06-30T10:00:00.000000Z")),
+            "each capture comes with its time"
+        );
+        let running = store
+            .window_captures(vec!["g".into()], bounds(None, 1))
+            .await
+            .unwrap();
+        assert_eq!(
+            ids(running),
+            (Some(by_snapshot), Some(later)),
+            "a failed capture never counts"
+        );
+        let elsewhere = store
+            .window_captures(vec!["g".into()], bounds(None, 2))
+            .await
+            .unwrap();
+        assert_eq!(ids(elsewhere), (None, None));
+    }
+
     #[tokio::test]
     async fn prune_drops_tree_captures_dominated_by_the_latest_full() {
         // every turn-less tree capture strictly OLDER than the latest
@@ -6094,7 +6409,7 @@ mod tests {
         assert_eq!(before, after, "the fold must not move");
 
         let alive: Vec<i64> = store
-            .captures_for_producers(vec!["g".into(), "h".into()])
+            .captures_for_producers(vec!["g".into(), "h".into()], None)
             .await
             .unwrap()
             .into_iter()
@@ -6277,7 +6592,7 @@ mod tests {
             "an empty restate of a complete measure dominates nothing"
         );
         let alive: Vec<i64> = store
-            .captures_for_producers(vec!["dup".into()])
+            .captures_for_producers(vec!["dup".into()], None)
             .await
             .unwrap()
             .into_iter()
@@ -6776,7 +7091,7 @@ mod tests {
         let pruned = store.prune_dominated_tree_captures(1).await.unwrap();
         assert_eq!(pruned, 0, "mixed-measure capture must survive");
         let alive: Vec<i64> = store
-            .captures_for_producers(vec!["g".into()])
+            .captures_for_producers(vec!["g".into()], None)
             .await
             .unwrap()
             .into_iter()
@@ -6908,7 +7223,7 @@ mod tests {
         assert_eq!(pruned, 1, "exactly c1 — old, superseded, unstamped");
 
         let alive: Vec<i64> = store
-            .captures_for_producers(vec!["tests".into()])
+            .captures_for_producers(vec!["tests".into()], None)
             .await
             .unwrap()
             .into_iter()
@@ -7573,6 +7888,10 @@ mod tests {
         let cached = store.cube_rows_for_measure(m, Some(1)).await.unwrap();
         assert_eq!(first.len(), 1);
         assert_eq!(cached.len(), 1, "a repeat read inside the version agrees");
+        assert!(
+            Arc::ptr_eq(&first, &cached),
+            "a repeat read shares the cached rows instead of copying every one"
+        );
 
         // A second capture folds in — the next read must see it.
         let c2 = store
@@ -7806,7 +8125,7 @@ mod tests {
             .await
             .unwrap();
         let caps = store
-            .captures_for_producers(vec!["tests".into()])
+            .captures_for_producers(vec!["tests".into()], None)
             .await
             .unwrap();
         assert_eq!(
