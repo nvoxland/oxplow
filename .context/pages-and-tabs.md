@@ -1377,8 +1377,10 @@ zone grouping); each appears only when it has content:
    with none. Its header opens the `work` page, the same list in a tab,
    every row. The body part `work-panel` groups the lines (`group`): "In
    progress" (the thread's in-progress tasks: each epic's header followed
-   by its children (a child in progress on another thread is shown, not
-   active), then the stand-alone tasks; each task says what the thread's
+   by its open children — done and canceled ones are left out; a child in
+   progress on another thread is shown, not active — then the stand-alone
+   tasks; an epic the thread has in progress itself is a header too, and
+   active; each task says what the thread's
    latest request is doing now), "Up next" (the ready and blocked tasks
    assigned to the thread, in its queue's order) and "Finished" (the last
    20 done tasks the thread worked, `v_oxplow_request_link` basis assigned or

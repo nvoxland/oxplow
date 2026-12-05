@@ -2,7 +2,8 @@
 -- tasks the thread is working on, what is next, and what it finished — a
 -- project-manager view of tasks, never of turns or requests.
 -- In progress is the tasks assigned to the thread in progress (under their
--- epic, with the epic's other children, when they have one). Up next is the
+-- epic, with the epic's other open children, when they have one) and the
+-- epics assigned to it in progress (with their open children). Up next is the
 -- tasks assigned to the thread that are ready or blocked, in its queue's
 -- order. It reads no request: what a thread's request is doing now changes
 -- on every tool call, and a reader that shows it (the Work panel's `now`)
@@ -12,7 +13,9 @@
 -- or being prompted with its id is not working it; read from the link rows
 -- alone, never `v_oxplow_request_link`, whose totals move with every turn) since the person last
 -- cleared the list, and the knowledge pages it touched. An epic is a task with
--- children; it's shown as context, never as up next.
+-- children; it's shown as context (or as the work, when the thread has it in
+-- progress), never as up next. A done or canceled child is left out: a long
+-- epic near its end shows what is still to do.
 -- The tasks that have children, found once: an EXISTS per task searched
 -- every task for each.
 WITH parent AS (
@@ -30,10 +33,19 @@ doing AS (
   SELECT i.* FROM item i
   WHERE i.thread_id IS NOT NULL AND i.state = 'in_progress' AND NOT i.is_epic
 ),
+-- The epics In progress shows on a thread: each one a task in progress on
+-- it belongs to, and each one it has in progress itself (`own`: its line is
+-- this thread's active work).
 epic AS (
-  SELECT d.thread_id, e.uri AS epic_ref, e.title AS epic_title, min(d.pos) AS first_pos
-  FROM doing d JOIN item e ON e.uri = d.parent_uri AND e.is_epic
-  GROUP BY d.thread_id, e.uri, e.title
+  SELECT thread_id, epic_ref, epic_title, min(first_pos) AS first_pos, max(own) AS own FROM (
+    SELECT d.thread_id, e.uri AS epic_ref, e.title AS epic_title, d.pos AS first_pos, 0 AS own
+    FROM doing d JOIN item e ON e.uri = d.parent_uri AND e.is_epic
+    UNION ALL
+    SELECT i.thread_id, i.uri, i.title, i.pos, 1
+    FROM item i
+    WHERE i.thread_id IS NOT NULL AND i.state = 'in_progress' AND i.is_epic
+  )
+  GROUP BY thread_id, epic_ref, epic_title
 ),
 finished AS (
   SELECT thread_id, title, icon, uri, at FROM (
@@ -57,7 +69,7 @@ SELECT d.thread_id, 'In progress' AS grp, 0 AS g, d.pos AS ord, 1 AS s1, 0 AS s2
 FROM doing d
 WHERE NOT EXISTS (SELECT 1 FROM epic e WHERE e.thread_id = d.thread_id AND e.epic_ref = d.parent_uri)
 UNION ALL
-SELECT e.thread_id, 'In progress', 0, 0, 0, e.first_pos, 0, e.epic_title, 'epic', e.epic_ref, 0, 0
+SELECT e.thread_id, 'In progress', 0, 0, 0, e.first_pos, 0, e.epic_title, 'epic', e.epic_ref, 0, e.own
 FROM epic e
 UNION ALL
 -- A child in progress on another thread is shown but isn't this thread's
@@ -65,7 +77,7 @@ UNION ALL
 SELECT e.thread_id, 'In progress', 0, 0, 0, e.first_pos,
        CASE WHEN c.thread_id = e.thread_id THEN 0 ELSE 1000000 END + c.pos, c.title, c.state, c.uri, 1,
        c.state = 'in_progress' AND c.thread_id = e.thread_id
-FROM epic e JOIN item c ON c.parent_uri = e.epic_ref AND c.state <> 'canceled'
+FROM epic e JOIN item c ON c.parent_uri = e.epic_ref AND c.state NOT IN ('done', 'canceled')
 UNION ALL
 SELECT thread_id, 'Up next', 1, rn, 0, 0, 0, title, state, uri, 0, 0 FROM (
   SELECT i.*, row_number() OVER (PARTITION BY i.thread_id ORDER BY i.pos) AS rn

@@ -500,7 +500,9 @@ screens and Bundled's add review and analysis:
   the panel run whole, as the rail shows it. Work (`work-panel`, collapsed
   `work-line`, no count; its header opens the Work board) is the
   thread's tasks, a project-manager view (never turns or requests): In
-  progress is the tasks in progress assigned to it (under their epic),
+  progress is the tasks in progress assigned to it (under their epic,
+  beside its other open children; a done or canceled child is left out)
+  and the epics in progress assigned to it (with their open children),
   each with what the thread's latest request is doing now (the Now
   column: the panel's loader reads `v_request.state` for its own thread;
   `v_oxplow_thread_tasks` reads no request, because a request changes on

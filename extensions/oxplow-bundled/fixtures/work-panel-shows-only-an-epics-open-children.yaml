@@ -1,0 +1,19 @@
+# Under its epic, In progress lists the epic's open children only: a done
+# or canceled sibling is left out, so a long epic near its end shows what
+# is still to do, not everything it ever held.
+requires: [oxtask]
+given:
+  - { command: oxtask.task.create, input: { title: The epic, stage: ready } }
+  - { command: oxtask.task.create, input: { title: Doing it, stage: in_progress, parent: tsk1 } }
+  - { command: oxplow.tasks.assign, input: { uri: "oxplow:oxplow/task?id=tsk2&provider=oxtask", to: "oxplow:oxplow/thread?id=thr1" } }
+  - { command: oxtask.task.create, input: { title: Did it, stage: done, parent: tsk1 } }
+  - { command: oxtask.task.create, input: { title: Dropped it, stage: canceled, parent: tsk1 } }
+  - { command: oxtask.task.create, input: { title: Later, stage: backlog, parent: tsk1 } }
+when: { part: oxplow/work-panel, params: { thread_id: 1 } }
+expect:
+  loaders:
+    work:
+      rows:
+        - { grp: In progress, title: The epic, icon: epic, depth: 0, active: 0 }
+        - { grp: In progress, title: Doing it, depth: 1, active: 1 }
+        - { grp: In progress, title: Later, depth: 1, active: 0 }
