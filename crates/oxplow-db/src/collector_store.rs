@@ -446,7 +446,8 @@ pub fn record_run_in(
         rusqlite::params![owner, id, run_id, counts, cursor, observation.last_event_id, good],
     )
     .map_err(map_sql_err)?;
-    if let Some(vocabulary) = vocabulary {
+    // A run oxplow itself couldn't do isn't the collector's failure.
+    if let Some(vocabulary) = vocabulary.filter(|_| run.oxplows_failure().is_none()) {
         let key = crate::ContributionKey {
             namespace: owner.clone(),
             contribution: id.clone(),
@@ -1130,6 +1131,50 @@ mod tests {
             .query_sql("SELECT * FROM v_my_gh_pr", vec![], None)
             .await
             .is_err());
+    }
+
+    /// A run oxplow itself couldn't run (its script worker didn't start)
+    /// is recorded failed but isn't counted against the collector: three
+    /// of them don't disable it. The collector's own failure still counts.
+    #[tokio::test]
+    async fn a_failure_of_oxplows_own_is_not_counted_against_the_collector() {
+        use oxplow_domain::run::Outcome;
+        let db = Database::in_memory();
+        let failures = db
+            .transaction(|tx| {
+                let vocabulary = oxplow_domain::vocabulary::Vocabulary::core();
+                let failed = |run: &oxplow_domain::run::RunContext| {
+                    record_run_in(
+                        tx,
+                        run,
+                        Outcome::Failed,
+                        Some("couldn't start the script worker"),
+                        &CollectorObservation::default(),
+                        Some(&vocabulary),
+                    )
+                };
+                for _ in 0..3 {
+                    let run = test_run("oxtask", "oxtask", "tasks");
+                    run.failed_in_oxplow("couldn't start the script worker");
+                    failed(&run)?;
+                }
+                let count = |tx: &rusqlite::Transaction<'_>| {
+                    tx.query_row(
+                        "SELECT consecutive_failures FROM contribution_health
+                          WHERE namespace = 'oxtask' AND contribution = 'tasks'",
+                        [],
+                        |row| row.get::<_, i64>(0),
+                    )
+                    .optional()
+                    .map_err(map_sql_err)
+                };
+                let before = count(tx)?;
+                failed(&test_run("oxtask", "oxtask", "tasks"))?;
+                Ok((before, count(tx)?))
+            })
+            .await
+            .unwrap();
+        assert_eq!(failures, (None, Some(1)));
     }
 
     /// P7.B3: a run keeps its checkpoint — the cursor and the last event

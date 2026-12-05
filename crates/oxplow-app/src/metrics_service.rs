@@ -2789,12 +2789,10 @@ impl FactRunner {
         run.check_authority()?;
         let budget = Budget::with_timeout(FACT_COLLECTOR_TIMEOUT);
         let script = |script_run: ScriptRun<'_>| {
-            shared()
-                .run(&budget, script_run, Some(run.cancel()))
-                .map(|r| {
-                    run.used_cpu(r.cpu_ms, r.peak_bytes);
-                    r.value
-                })
+            crate::run_context::script_ran(
+                run,
+                shared().run(&budget, script_run, Some(run.cancel())),
+            )
         };
         match self {
             FactRunner::Starlark(text) => {

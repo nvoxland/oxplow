@@ -70,7 +70,11 @@ in (a row's extension is `v_contribution`'s for its `uri`; Enable takes
   count over. A collector or effect's store applies its health update in
   the transaction that finishes its run. Providers update health through
   their own call path. A refusal, denial or cancellation leaves the failure
-  count alone.
+  count alone. So does a failure of oxplow's own: when the script worker
+  can't start (`CollectError::NoWorker`, a sidecar missing mid-rebuild) the
+  script never ran, so the run that called it (`run_context::script_ran`)
+  is marked `RunContext::failed_in_oxplow`, recorded `failed` with its
+  error, and its store counts nothing against the contribution.
 - **Disabling.** The third failure in a row disables it on this machine
   and logs `contribution.disabled@1` in that same transaction. A
   provider instance stops. A disabled collector doesn't run: the

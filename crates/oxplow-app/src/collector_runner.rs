@@ -831,10 +831,7 @@ pub async fn derive_collector(
             CollectorRuntime::Jaq => ScriptRun::jaq(&script, input),
             _ => given.onto(ScriptRun::starlark(&script, input), Some(&mut serve)),
         };
-        shared().run(&budget, script_run, Some(&cancel)).map(|ran| {
-            cost.used_cpu(ran.cpu_ms, ran.peak_bytes);
-            ran.value
-        })
+        crate::run_context::script_ran(&cost, shared().run(&budget, script_run, Some(&cancel)))
     })
     .await
     .map_err(|e| format!("collector task panicked: {e}"))?

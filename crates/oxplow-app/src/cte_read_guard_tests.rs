@@ -35,8 +35,8 @@ const KEPT: &[(&str, &str, &str)] = &[
     ),
     (
         "extensions/oxplow-bundled/datasets/thread_tasks.sql",
-        "doing×2, epic×3, item×5",
-        "an epic is a join of a thread's items to their children; no window makes the (thread, epic) rows",
+        "doing×2, epic×3, item×6",
+        "an epic is a join of a thread's items to their children, from a doing item's parent or the epic itself in progress; no window makes the (thread, epic) rows",
     ),
     (
         "extensions/oxplow-bundled/pages/assigned-to-you.yaml#lines",

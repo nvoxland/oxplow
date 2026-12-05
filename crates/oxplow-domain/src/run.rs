@@ -141,6 +141,9 @@ struct RunAccounting {
     usage: Usage,
     children: Vec<RunContext>,
     rolled_back: Option<(Outcome, Option<String>)>,
+    /// Why oxplow itself couldn't do the run's work (its script worker
+    /// didn't start): a failure that isn't the contribution's.
+    oxplows_failure: Option<String>,
 }
 
 impl RunAccounting {
@@ -789,6 +792,19 @@ impl RunContext {
         usage.peak_bytes = usage.peak_bytes.max(peak_bytes);
     }
 
+    /// oxplow itself couldn't do this run's work, for `reason` (its
+    /// script worker didn't start). The run still fails, but its
+    /// contribution's health doesn't count it. Marks the run's
+    /// same-contribution work with it, not another contribution's.
+    pub fn failed_in_oxplow(&self, reason: impl Into<String>) {
+        self.accounting().oxplows_failure = Some(reason.into());
+    }
+
+    /// Why oxplow itself couldn't do this run's work, when it couldn't.
+    pub fn oxplows_failure(&self) -> Option<String> {
+        self.accounting().oxplows_failure.clone()
+    }
+
     /// It called a model.
     pub fn used_ai(&self) {
         self.accounting().usage.ai_calls += 1;
@@ -954,6 +970,19 @@ mod tests {
         parent.cancel().cancel();
         assert!(child.cancel().is_cancelled());
         assert!(child.check_authority().is_err());
+    }
+
+    /// A failure of oxplow's own (its script worker couldn't start) marks
+    /// the run and its same-contribution work, not another contribution's.
+    #[test]
+    fn oxplows_own_failure_marks_the_contributions_run() {
+        let run = RunContext::contribution(effect("g1"), Actor::System, Mode::External);
+        let composing = run.child(None, Mode::Pure);
+        let other = run.child(Some(effect("g2")), Mode::External);
+        assert_eq!(run.oxplows_failure(), None);
+        composing.failed_in_oxplow("no worker");
+        assert_eq!(run.oxplows_failure().as_deref(), Some("no worker"));
+        assert_eq!(other.oxplows_failure(), None);
     }
 
     /// Same-contribution nested work adds to the run's usage; another

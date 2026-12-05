@@ -2337,7 +2337,8 @@ runs now) plus the interval plus one scheduler tick
 `on:`, disabled, `syncMinutes: 0`). A rate-limited instance
 keeps its last plan. The policy is `oxplow-app/src/contribution_health.rs`:
 three failures in a row disable it, the row and `contribution.disabled@1` in
-one transaction; `oxplow.contribution.enable` clears it (`contribution.enabled@1`).
+one transaction (a run oxplow itself couldn't do, its script worker missing,
+isn't counted); `oxplow.contribution.enable` clears it (`contribution.enabled@1`).
 `v_contribution_health` adds `dead_letters` (pending dead letters of its
 consumer `extension:<namespace>/<contribution>`, or of events whose subject
 is `extension:<extension>`) and `fresh` (0 once `next_due_at` has passed, and 0 for a collector whose
