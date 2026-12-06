@@ -1076,6 +1076,10 @@ fn record_tx(
     if env.kind == HookKind::UserPromptSubmit {
         log_prompt_tx(conn, ev, thread, slot, env, applied.turn, reprompt)?;
     }
+    // A closed session runs nothing, whatever its process still sends.
+    if row.closed {
+        status = status.filter(|(state, _)| *state != AgentStatusState::Running);
+    }
     let status = match status {
         Some((state, detail)) => {
             let current = last_status_tx(conn, ev.vocabulary, thread, slot)?;
@@ -5312,5 +5316,11 @@ mod tests {
         // Its process, not yet killed, delivers one more prompt (a job's report).
         svc.ingest(prompt()).await.unwrap();
         assert!(turns(&svc).list_open(&tid).await.unwrap().is_empty());
+        let status = status(&svc, tid).await.map(|s| s.state);
+        assert_ne!(
+            status,
+            Some(AgentStatusState::Running),
+            "a closed session runs nothing"
+        );
     }
 }

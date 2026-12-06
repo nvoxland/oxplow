@@ -34,9 +34,7 @@ use async_trait::async_trait;
 use oxplow_domain::agent::harness::{
     AgentHarness, HarnessData, HarnessError, HarnessSetting, Launch, LaunchInput, RuntimeRoots,
 };
-use oxplow_domain::agent::observe::{
-    HookAnswer, OtlpRecord, Prompt, TokenReading, Turn, TurnsRead,
-};
+use oxplow_domain::agent::observe::{HookAnswer, OtlpRecord, Prompt, TokenReading, TurnsRead};
 use oxplow_domain::agent::registry::HarnessRegistry;
 use oxplow_domain::agent::text::AgentText;
 use oxplow_domain::agent::tool::{Subagent, ToolUse};

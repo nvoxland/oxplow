@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 
-use super::observe::{HookAnswer, OtlpRecord, Prompt, TokenReading, Turn, TurnsRead};
+use super::observe::{HookAnswer, OtlpRecord, Prompt, TokenReading, TurnsRead};
 use super::text::AgentText;
 use super::tool::{Subagent, ToolUse};
 use crate::hook::TurnRun;
