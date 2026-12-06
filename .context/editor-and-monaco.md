@@ -38,7 +38,8 @@ model and its undo history; an `EditorPane` only `setModel`s it.
 
 - **Buffers follow the tabs.** `window/useWindowTabs.ts` calls `buffers.retainOnly` with
   every file a tab of any thread shows (any step of its history): the
-  rest close and their models are disposed. A closed tab with unsaved
+  rest close and their models are disposed — except a file still being
+  read, whose tab opens only once the read is done. A closed tab with unsaved
   edits is `stash`ed first, and the toast's Undo `restore`s it.
 - **The worktree is followed per stream** (`watch`): a file changed on
   disk (debounced 75 ms) is read again — a clean buffer takes it, a

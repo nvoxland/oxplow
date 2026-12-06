@@ -302,7 +302,9 @@ export function createBufferStore(io: BufferIO): BufferStore {
     },
     retainOnly(keep) {
       const wanted = new Set(keep.map((k) => keyOf(k.stream, k.path)));
-      for (const key of [...held.keys()]) if (!wanted.has(key)) close(key);
+      // A file still being read has no tab yet (its tab opens once the read
+      // is done), so it is not the rest.
+      for (const key of [...held.keys()]) if (!wanted.has(key) && !pending.has(key)) close(key);
     },
     renamed(stream, from, to) {
       for (const [key, h] of [...held.entries()]) {

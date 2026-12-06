@@ -2,9 +2,10 @@
 // What the window does today, pinned before App.tsx is split into hooks:
 // stream and thread switching, the tab cap, resync after a dropped event
 // socket, and who a tab open reaches. Each test asserts current behavior.
+import { mkdirSync, writeFileSync } from "node:fs";
 import { ipc, run, until, type Daemon } from "../../support/daemon.js";
 import { expect, test, type Workspace } from "../../support/fixtures.js";
-import { load, open, reload, shown, streamName, tabOf, threadName, tabsWith } from "../../support/ui.js";
+import { load, navigate, open, reload, shown, streamName, tabOf, threadName, tabsWith } from "../../support/ui.js";
 
 const home = "oxplow:oxplow/page?page=e2e/home";
 const second = "oxplow:oxplow/page?page=e2e/second";
@@ -78,8 +79,7 @@ test("past the tab cap the least recently used page tab closes and the session t
   const session = tabsWith(page, "oxplow:oxplow/agent_session?").first();
   await expect(session).toBeVisible();
 
-  // Distinct pages: one page with a param of its own each (a file's tab
-  // opens only once its buffer is read, which drops an open now and then).
+  // Distinct pages: one page with a param of its own each.
   const uris = Array.from({ length: cap + 1 }, (_, i) => `oxplow:oxplow/page?page=e2e/item&uri=cap-${String(i).padStart(2, "0")}`);
   for (const u of uris.slice(0, cap)) await open(page, daemon, u, { new_tab: true });
   // At the cap nothing has closed yet.
@@ -89,6 +89,20 @@ test("past the tab cap the least recently used page tab closes and the session t
   await expect(tabOf(page, uris[0]!)).not.toBeVisible();
   for (const u of uris.slice(1)) await expect(tabOf(page, u)).toBeVisible();
   await expect(session).toBeVisible();
+});
+
+// A file's tab opens once its buffer is read, and a tab opened meanwhile
+// must not drop that buffer: opens made one after another each get a tab.
+test("files opened one after another in new tabs each get a tab", async ({ page, daemon }) => {
+  test.setTimeout(120_000);
+  await page.setViewportSize({ width: 3200, height: 900 });
+  mkdirSync(daemon.project, { recursive: true });
+  const names = Array.from({ length: 14 }, (_, i) => `f${String(i).padStart(2, "0")}.txt`);
+  for (const n of names) writeFileSync(`${daemon.project}/${n}`, `${n}\n`);
+  await load(page);
+  const uris = names.map((n) => `oxplow:oxplow/file?path=${n}`);
+  for (const u of uris) await navigate(page, daemon, u, { new_tab: true });
+  for (const u of uris) await expect(tabOf(page, u)).toBeVisible();
 });
 
 test("after the event socket drops and returns, the window shows what changed meanwhile", async ({ page, daemon }) => {

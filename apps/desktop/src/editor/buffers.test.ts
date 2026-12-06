@@ -230,3 +230,16 @@ test("the dirty files of a stream are what an agent is told is open", async () =
     ["b.rs", true],
   ]);
 });
+
+// A file being opened has no tab yet (its tab opens once the buffer reads),
+// so a `retainOnly` from another tab's change must not drop it.
+test("retainOnly keeps a file whose open is still loading", async () => {
+  const { store } = fixture({ "a.rs": "A", "b.rs": "B" });
+  const opening = store.open(stream, "b.rs");
+  store.retainOnly([]);
+  expect((await opening).state).toBe("ready");
+  expect(store.get("str1", "b.rs")?.state).toBe("ready");
+  // Once read, a file no tab shows goes at the next retain.
+  store.retainOnly([]);
+  expect(store.get("str1", "b.rs")).toBeUndefined();
+});
