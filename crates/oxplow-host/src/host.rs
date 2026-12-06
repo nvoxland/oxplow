@@ -102,6 +102,10 @@ struct Runtime {
 struct Inner {
     holds: BTreeSet<Hold>,
     runtime: HashMap<String, Runtime>,
+    /// A daemon that exited while its project was still `Starting` (its start
+    /// had returned, the state hadn't moved yet): its exit code, kept for
+    /// the start to find.
+    early_exits: HashMap<PathBuf, Option<i32>>,
 }
 
 pub struct Host {
@@ -113,6 +117,9 @@ pub struct Host {
     queue: Sender<String>,
     /// Moves at each change of a hold or a daemon's state (`watch`).
     changes: tokio::sync::watch::Sender<u64>,
+    /// Runs on the worker between a start and its state (tests).
+    #[cfg(test)]
+    after_start: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
 }
 
 enum Step {
@@ -142,9 +149,12 @@ impl Host {
             inner: Mutex::new(Inner {
                 holds,
                 runtime: HashMap::new(),
+                early_exits: HashMap::new(),
             }),
             queue,
             changes: tokio::sync::watch::channel(0).0,
+            #[cfg(test)]
+            after_start: Mutex::new(None),
         });
         // The worker owns no strong reference: the host drops when its owner
         // does, which closes the queue and ends the thread.
@@ -314,13 +324,17 @@ impl Host {
     pub fn poll_exits(&self) {
         for (path, status) in self.supervisor.poll_exits() {
             let mut inner = self.lock();
-            let Some((id, rt)) = inner
-                .runtime
-                .iter_mut()
-                .find(|(_, rt)| rt.path == path && rt.state == DaemonState::Running)
-            else {
+            let Some((id, rt)) = inner.runtime.iter_mut().find(|(_, rt)| {
+                rt.path == path && matches!(rt.state, DaemonState::Running | DaemonState::Starting)
+            }) else {
                 continue;
             };
+            if rt.state == DaemonState::Starting {
+                // Its start has returned but not set the state: the start
+                // finds the exit here.
+                inner.early_exits.insert(path, status.code());
+                continue;
+            }
             tracing::warn!(project = %id, ?status, "a project's daemon exited");
             rt.state = DaemonState::Crashed {
                 code: status.code(),
@@ -406,13 +420,26 @@ impl Host {
             match step {
                 Step::Done => return,
                 Step::Start(path) => {
+                    self.lock().early_exits.remove(&path);
                     let started = match taken_elsewhere(&path) {
                         Some(why) => Err(std::io::Error::other(why)),
                         None => self.supervisor.start(&path),
                     };
+                    #[cfg(test)]
+                    if let Some(hook) = self.after_start.lock().unwrap().clone() {
+                        hook();
+                    }
                     let mut inner = self.lock();
+                    let early = inner.early_exits.remove(&path);
                     if let Some(rt) = inner.runtime.get_mut(id) {
                         match started {
+                            Ok(_) if early.is_some() => {
+                                tracing::warn!(project = %id, "a project's daemon exited as it started");
+                                rt.state = DaemonState::Crashed {
+                                    code: early.flatten(),
+                                    message: None,
+                                };
+                            }
                             Ok(endpoint) => {
                                 tracing::info!(project = %id, url = %endpoint.base_url, "daemon running");
                                 rt.state = DaemonState::Running;
@@ -580,6 +607,30 @@ pub(crate) mod tests {
 
     fn running(s: &DaemonState) -> bool {
         *s == DaemonState::Running
+    }
+
+    /// A daemon that exits after it started but before the host moved its
+    /// state is crashed, not `Running` with nothing behind it.
+    #[test]
+    fn an_exit_while_starting_is_not_lost() {
+        let fx = Fixture::new("echo 'oxplow-daemon listening on http://127.0.0.1:12345'; exit 3");
+        let id = fx.project("alpha");
+        *fx.host.after_start.lock().unwrap() = Some(Arc::new(|| {
+            std::thread::sleep(Duration::from_millis(600));
+        }));
+        fx.host.add_hold("dev-a", &id).unwrap();
+        for _ in 0..40 {
+            fx.host.poll_exits();
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        fx.wait_for(&id, |s| !matches!(s, DaemonState::Starting));
+        assert_eq!(
+            fx.state(&id),
+            DaemonState::Crashed {
+                code: Some(3),
+                message: None
+            }
+        );
     }
 
     /// A daemon that takes its grace to stop holds up no other project: a

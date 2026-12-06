@@ -58,7 +58,9 @@ or nobody is connected:
   they boot one at a time. A request changes the hold and queues the work; it
   returns while the project is `starting`. A watcher calls
   `DaemonSupervisor::poll_exits` twice a second and marks an exited daemon
-  `crashed`. There is no restart loop: only a new hold (a device that held
+  `crashed`; an exit seen while the project is still `starting` is kept for the
+  start, which then marks it `crashed` instead of `running`. A client's `open`
+  that fails while it waits lets go of its hold. There is no restart loop: only a new hold (a device that held
   nothing: a person opening the project again) starts a crashed daemon. A
   page's hold at each reconnect is the same hold and leaves it crashed.
 - **API**, all under `/host/` (`api.rs`; who may call each, see "Pairing"):

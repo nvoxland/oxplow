@@ -236,7 +236,14 @@ impl HostClient {
         self.hold(device, id).await?;
         let started = Instant::now();
         loop {
-            let view = self.project(id).await?;
+            let view = match self.project(id).await {
+                Ok(view) => view,
+                Err(e) => {
+                    // The host failed while it was awaited: no hold stays.
+                    let _ = self.release(id, device).await;
+                    return Err(e);
+                }
+            };
             match view.state {
                 DaemonState::Running => {
                     return Ok(OpenedProject {
@@ -579,6 +586,42 @@ pub(crate) mod tests {
         assert!(matches!(err, ClientError::Crashed { .. }), "{err}");
         assert!(err.to_string().contains("alpha"), "{err}");
         assert!(fx.host.holds().is_empty(), "the hold went with it");
+    }
+
+    /// A host that fails while its daemon is awaited doesn't leave the hold
+    /// behind: the open that errors lets go of it.
+    #[tokio::test]
+    async fn an_open_that_fails_while_waiting_lets_go_of_its_hold() {
+        use axum::{routing::get, Router};
+        let released = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let count = released.clone();
+        let app = Router::new()
+            .route(
+                "/host/holds",
+                axum::routing::post(|| async { "{}" }).delete(move || {
+                    let count = count.clone();
+                    async move {
+                        count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        "{}"
+                    }
+                }),
+            )
+            .route(
+                "/host/projects",
+                get(|| async { (axum::http::StatusCode::INTERNAL_SERVER_ERROR, "down") }),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        let err = HostClient::new(&url, TOKEN)
+            .open_held("p1", "dev-mac")
+            .await
+            .err()
+            .unwrap();
+        assert!(!err.to_string().is_empty());
+        assert_eq!(released.load(std::sync::atomic::Ordering::SeqCst), 1);
     }
 
     #[tokio::test]
