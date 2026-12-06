@@ -828,3 +828,56 @@ test("a matrix caps a cell's width and clips its text; a focused cell is not und
   const labels = [...container.querySelectorAll<SVGElement>("svg")].find((s) => (s as unknown as HTMLElement).style.left === "0px")!;
   expect(scroll.style.scrollPaddingLeft).toBe(`${labels.getAttribute("width")}px`);
 });
+
+// Escape closes the topmost layer only: a key a view used (clearing Find,
+// letting go of a drag) is not seen by the layer under it, such as a drawer
+// listening on the window.
+function escapeReaches(target: Element | Window) {
+  let seen = false;
+  const onKey = (e: KeyboardEvent) => {
+    if (e.key === "Escape" && !e.defaultPrevented) seen = true;
+  };
+  window.addEventListener("keydown", onKey);
+  fireEvent.keyDown(target, { key: "Escape" });
+  window.removeEventListener("keydown", onKey);
+  return seen;
+}
+
+test("Escape that clears a flame graph's Find is not passed on to the layer under it", () => {
+  const rows = [["t", null, "turn", 100], ["a", "t", "Read", 30]];
+  const { getByRole } = render(
+    <VizView run={run({ viz: "flame", hierarchy: { id: "id", parent: "up", label: "l", size: "ms" } } as never, ["id", "up", "l", "ms"], rows)} onOpenPage={() => {}} />,
+  );
+  const find = getByRole("searchbox", { name: "Find" });
+  fireEvent.change(find, { target: { value: "read" } });
+  expect(escapeReaches(find)).toBe(false);
+  expect((find as HTMLInputElement).value).toBe("");
+  // Nothing to clear: Escape goes on to the layer under.
+  expect(escapeReaches(find)).toBe(true);
+});
+
+test("Escape that lets go of a spans drag is not passed on to the layer under it", () => {
+  const { container } = render(
+    <VizView run={run({ viz: "spans", spans: spanBlock } as never, ["lane", "s", "e", "l", "id"], spanRows)} onOpenPage={() => {}} />,
+  );
+  const axis = container.querySelector('[data-testid="viz-spans-axis"]')!;
+  sized(container.querySelector('[data-testid="viz-spans"] svg')!);
+  fireEvent.pointerDown(axis, { clientX: 300, pointerId: 1 });
+  expect(escapeReaches(window)).toBe(false);
+  // No drag left: Escape goes on.
+  expect(escapeReaches(window)).toBe(true);
+});
+
+test("a zoom is dropped when the rows come back in another window of time", () => {
+  const view = render(
+    <VizView run={run({ viz: "spans", spans: spanBlock } as never, ["lane", "s", "e", "l", "id"], spanRows)} onOpenPage={() => {}} />,
+  );
+  const axis = view.container.querySelector('[data-testid="viz-spans-axis"]')!;
+  sized(view.container.querySelector('[data-testid="viz-spans"] svg')!);
+  fireEvent.pointerDown(axis, { clientX: 300, pointerId: 1 });
+  fireEvent.pointerMove(axis, { clientX: 500, pointerId: 1 });
+  fireEvent.pointerUp(axis, { clientX: 500, pointerId: 1 });
+  const later = [["agent", "2026-11-02T10:00:00Z", "2026-11-02T10:05:00Z", "turn 9", "t9"]];
+  view.rerender(<VizView run={run({ viz: "spans", spans: spanBlock } as never, ["lane", "s", "e", "l", "id"], later)} onOpenPage={() => {}} />);
+  expect(view.container.querySelectorAll('[data-testid="viz-spans-mark"]').length).toBe(1);
+});

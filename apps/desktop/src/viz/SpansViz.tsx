@@ -42,10 +42,15 @@ export function SpansViz({
   /** Set the viz's `select_range` param to `[from, to]`. */
   onSelectRange?: (from: number, to: number) => void;
 }) {
-  const [zoom, setZoom] = useState<{ from: number; to: number } | null>(null);
+  // The zoom holds the window the rows covered when it was made: rows from
+  // another window (a re-run after the range changed) draw whole again.
+  const [zoomed, setZoom] = useState<{ from: number; to: number; base: string } | null>(null);
+  const whole = spanLayout(run.config, run.result, MAX_SPANS, null);
+  const base = `${whole.from}:${whole.to}`;
+  const zoom = zoomed && zoomed.base === base ? zoomed : null;
   // Zoomed, the spans in the window are laid out again: the cap counts
   // only them, so zooming in shows what the whole view left out.
-  const layout = spanLayout(run.config, run.result, MAX_SPANS, zoom);
+  const layout = zoom ? spanLayout(run.config, run.result, MAX_SPANS, zoom) : whole;
   // Its own clip, apart from another spans viz's on the page.
   const clip = `viz-spans-plot-${useId().replace(/:/g, "")}`;
   const svgRef = useRef<SVGSVGElement | null>(null);
@@ -55,11 +60,15 @@ export function SpansViz({
   // Escape lets go of a drag, as it cancels anything in progress.
   useEffect(() => {
     if (!drag) return;
+    // In the capture phase and used up: the layer under (a drawer) is not
+    // closed by the key that let go of a drag.
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setDrag(null);
+      if (e.key !== "Escape") return;
+      e.preventDefault();
+      setDrag(null);
     };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
   }, [drag]);
 
   // A span picks its row when a column selects; else one with a `uri`
@@ -105,7 +114,7 @@ export function SpansViz({
     if (!drag) return;
     if (Math.abs(drag.x1 - drag.x0) > 4) {
       const [a, b] = [timeAt(Math.min(drag.x0, drag.x1)), timeAt(Math.max(drag.x0, drag.x1))];
-      if (drag.on === "axis") setZoom({ from: a, to: b });
+      if (drag.on === "axis") setZoom({ from: a, to: b, base });
       else onSelectRange?.(a, b);
     }
     setDrag(null);

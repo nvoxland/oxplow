@@ -105,7 +105,11 @@ export function HierarchyViz({ run, leaf, kind }: { run: VizRun; leaf: LeafAct; 
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             onKeyDown={(e) => {
-              if (e.key === "Escape") setQuery("");
+              // Clearing Find uses the key; with nothing to clear it goes on.
+              if (e.key === "Escape" && query !== "") {
+                e.preventDefault();
+                setQuery("");
+              }
             }}
             style={{ marginLeft: "auto", fontSize: "var(--text-xs)" }}
           />
