@@ -479,7 +479,6 @@ impl PageRuns {
         changed: Option<Changed<'_>>,
         shared: Option<&mut SharedMemos>,
     ) -> Result<(PageRun, RunChange), DomainError> {
-        let mut full = false;
         let (revision, req, seed) = {
             let mut runs = self.runs.lock();
             let open = runs
@@ -496,9 +495,9 @@ impl PageRuns {
                 }
                 _ => HashMap::new(),
             };
-            full = seed.is_empty();
             (open.revision, open.req.clone(), seed)
         };
+        let seed_was_empty = seed.is_empty();
         let runner = PageRunner::of(svc);
         let fresh = match shared {
             None => runner.run_seeded(req.clone(), seed).await?,
@@ -535,7 +534,7 @@ impl PageRuns {
         open.req = req;
         open.run = fresh.clone();
         // A run that ran every loader catches the open one up.
-        if full {
+        if seed_was_empty {
             open.catching_up = false;
         }
         Ok((fresh, change))

@@ -79,7 +79,9 @@ def transform(input):
                     removed[n] = "%s:%d" % (f["path"], l["line"])
 
     rows = []
-    names = sorted(removed.keys())[:MOST_NAMES]
+    all_names = sorted(removed.keys())
+    names = all_names[:MOST_NAMES]
+    left_out = all_names[MOST_NAMES:]
     # The change's head tree decides, whatever the worktree holds now:
     # every whole-word mention of each name there (one pass over the tree for
     # all of them), and which of them is the start of a function with that name.
@@ -133,6 +135,22 @@ def transform(input):
                 "Its" if len(too_large) == 1 else "Their",
                 "it wasn't" if len(too_large) == 1 else "they weren't",
                 ", ".join(too_large),
+            ),
+            "uri": None,
+        })
+
+    if left_out:
+        rows.append({
+            "id": "%d|||names-not-checked" % change_id,
+            "change_id": change_id,
+            "path": None,
+            "line": None,
+            "signal": "names-not-checked",
+            "title": "%d name%s not checked" % (len(left_out), "" if len(left_out) == 1 else "s"),
+            "why": "The change removed calls to %d names; the check reads the first %d by alphabet, so it didn't look at: %s." % (
+                len(all_names),
+                MOST_NAMES,
+                ", ".join(left_out[:20]) + (", ..." if len(left_out) > 20 else ""),
             ),
             "uri": None,
         })

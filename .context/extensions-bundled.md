@@ -224,7 +224,9 @@ The `oxplow-foundation` and `oxplow-bundled` extensions, the review packet, and 
       own changed lines are past `change_diff`'s 2 MB is `too_large`, never
       read: the check writes one `too-large-to-check` row for the change
       (`info`, no path, "N files too large to check", the files in `why`), so
-      it never skips a file in silence. Its entity
+      it never skips a file in silence. It reads the first 200 removed
+      names by alphabet; the rest are one `names-not-checked` row (`info`,
+      no path, the names in `why`). Its entity
       `review_unused` (key `change_id|path|line|signal`) holds the rows; a rerun
       reads the change's earlier keys and tombstones the ones it no longer
       produces. `review_signal_unused` adds them to the list.
