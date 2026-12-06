@@ -1,0 +1,15 @@
+# The walk's code is in the reader's stream, not the throwaway one, so its
+# steps are counted, not read; the import edge is drawn from the code
+# relations the Rust pack finds in the snapshot's files.
+requires: [oxplow-rust]
+given:
+  - observe: { snapshot: { files: [{ path: src/lib/take.rs, body: "pub fn take() {}\n" }] } }
+  - observe: { snapshot: { files: [{ path: src/app/main.rs, body: "use crate::lib::take::take;\nfn main() { take(); }\n" }] } }
+when: { page: how-it-runs }
+expect:
+  loaders:
+    steps: { rows: 2 }
+    edges: { rows: [{ source: src/app/, target: src/lib/, n: 1 }] }
+  nodes:
+    - { id: walk, viz: walkthrough }
+    - { id: imports, viz: graph }

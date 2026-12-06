@@ -16,6 +16,7 @@ and runs its fixtures; `tests/examples.rs` adds only what the SDK reports about 
 | [session-history](session-history/) | Adding a section to a core page: earlier prompts from the current thread, mounted on New Session after its start form. |
 | [commit-history](commit-history/) | A page with no code: typed params in the toolbar (a date range, a search, a switch) narrow the commits, and clicking one fills the next section with its files. |
 | [code-index](code-index/) | A page's `grep` loader: a glob and a regex over the latest snapshot give a row per matching line with a column per named capture; a SQL loader counts them by file. |
+| [explainer](explainer/) | An explainer page: a walkthrough of anchored steps beside a graph of folder imports from the code relations, with fixtures that run it. |
 
 ## What the trials prove
 

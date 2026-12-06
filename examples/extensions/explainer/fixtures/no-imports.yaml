@@ -1,0 +1,10 @@
+# With no file importing another folder there is nothing to draw: the walk
+# still has its steps and the graph has no edges.
+requires: [oxplow-rust]
+given:
+  - observe: { snapshot: { files: [{ path: src/lib/take.rs, body: "pub fn take() {}\n" }] } }
+when: { page: how-it-runs }
+expect:
+  loaders:
+    steps: { rows: 2 }
+    edges: { rows: 0 }

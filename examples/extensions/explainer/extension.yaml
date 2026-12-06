@@ -1,0 +1,20 @@
+manifest: 2
+name: explainer
+description: A page that explains how a flow runs, step by step, beside which folders import which.
+engine: ">=0.7"
+version: 0.1.0
+intent:
+  purpose: >-
+    Show the explainer pattern end to end: a walkthrough of anchored steps
+    (the code each step names is read in the reader's own stream) beside a
+    graph of folder imports drawn from the code relations the language
+    pack finds. Nothing on the page is copied from the code, and it reads
+    the stream's files and writes nothing.
+  origin: null
+  examples:
+    - name: walks-and-draws-the-imports
+      input: { page: how-it-runs }
+      expect: two steps, and one edge between the folders that import each other
+    - name: no-imports
+      input: { page: how-it-runs }
+      expect: the steps and no edges when no file imports another folder

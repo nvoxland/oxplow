@@ -14,7 +14,7 @@ when:
 expect:
   loaders:
     fns:
-      columns: [path, line, text, name]
+      columns: [path, line, end_line, text, symbol, symbol_name, name]
       rows:
         - { path: src/lib.rs, line: 1, text: "pub fn alpha() {}", name: alpha }
         - { path: src/lib.rs, line: 3, name: beta }

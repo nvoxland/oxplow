@@ -1,0 +1,37 @@
+title: How it runs, and what imports what
+description: Two steps of the flow, then which folders import which.
+params:
+- { name: stream_id }
+- { name: step, role: view, default: '0' }
+- { name: folder, role: view }
+loaders:
+  steps:
+    anchors: anchor
+    rows:
+    - title: A caller asks
+      body: The caller's file imports what it needs from the library folder.
+      anchor: "oxplow:oxplow/file?path=src/app/main.rs#lines=1-2"
+    - title: The library answers
+      body: The library folder holds the function the caller takes.
+      anchor: "oxplow:oxplow/file?path=src/lib/take.rs#lines=1-1"
+  edges:
+    sql: |
+      SELECT rtrim(path, replace(path, '/', '')) AS source,
+             rtrim(target_path, replace(target_path, '/', '')) AS target,
+             count(*) AS n
+      FROM v_code_relation
+      WHERE stream_id = :stream_id AND kind = 'import' AND target_path IS NOT NULL
+      GROUP BY 1, 2 HAVING source <> target
+      ORDER BY n DESC LIMIT 50
+view:
+  stack:
+  - id: walk
+    title: How it runs
+    viz: walkthrough
+    from: steps
+    walkthrough: { title: title, body: body, step: step }
+  - id: imports
+    title: Which folders import which
+    viz: graph
+    from: edges
+    graph: { source: source, target: target, weight: n, select: folder }

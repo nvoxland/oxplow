@@ -8,5 +8,5 @@ when:
   page: functions
 expect:
   loaders:
-    fns: { rows: 0, columns: [path, line, text, name] }
+    fns: { rows: 0, columns: [path, line, end_line, text, symbol, symbol_name, name] }
     by_file: { rows: 0 }
