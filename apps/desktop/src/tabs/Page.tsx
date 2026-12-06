@@ -240,6 +240,7 @@ export function Page({ title, titleIcon, chips: ownChips, actions, pin, seeAlso,
   return (
     <div
       data-testid={testId ?? "page"}
+      data-page-root=""
       style={{
         display: "flex",
         flexDirection: "column",
@@ -555,7 +556,11 @@ const DRAWER_WIDTH_PX = 320;
 function RailDrawer({ open, onClose, title, children }: { open: boolean; onClose(): void; title?: ReactNode; children: ReactNode }) {
   const self = useRef<HTMLDivElement>(null);
   const close = () => {
-    if (self.current?.contains(document.activeElement)) document.querySelector<HTMLElement>('[data-testid="page-nav-details"]')?.focus();
+    // Its own page's button: every tab's body stays mounted, so the first
+    // one in the document may be a hidden tab's.
+    if (self.current?.contains(document.activeElement)) {
+      self.current.closest("[data-page-root]")?.querySelector<HTMLElement>('[data-testid="page-nav-details"]')?.focus();
+    }
     onClose();
   };
   const closeRef = useRef(close);
@@ -570,6 +575,10 @@ function RailDrawer({ open, onClose, title, children }: { open: boolean; onClose
     if (!open || !visible) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== "Escape" || e.defaultPrevented || hasOpenLayer()) return;
+      // With two panes open, the drawer of the page focus is in.
+      const page = self.current?.closest("[data-page-root]") ?? null;
+      const focused = [...document.querySelectorAll("[data-page-root]")].find((p) => p.contains(document.activeElement) && p.querySelector('[data-testid="page-rail-drawer"][data-open]'));
+      if (focused && focused !== page) return;
       e.preventDefault();
       closeRef.current();
     };

@@ -324,3 +324,35 @@ test("Contents is drawn after the arrows and before the title", () => {
   expect(follows(view.getByTestId("page-nav-forward"), contents)).toBe(true);
   expect(follows(contents, view.getByTestId("page-nav-title"))).toBe(true);
 });
+
+// Every tab's body stays mounted, and two panes show two pages: a drawer
+// acts on its own page, not on the first one in the document.
+function drawerAt(view: ReturnType<typeof render>, n: number) {
+  return view.getAllByTestId("page-rail-drawer")[n] as HTMLElement;
+}
+
+test("closing a drawer with focus inside gives focus back to its own page's Details button", () => {
+  const view = render(
+    <>
+      <div style={{ display: "none" }}><Pinned /></div>
+      <Pinned initial />
+    </>,
+  );
+  view.getAllByTestId("rail-field")[1]!.focus();
+  fireEvent.keyDown(window, { key: "Escape" });
+  expect(drawerAt(view, 1).style.display).toBe("none");
+  expect(document.activeElement === view.getAllByTestId("page-nav-details")[1]).toBe(true);
+});
+
+test("with two panes open, Escape closes the drawer focus is in", () => {
+  const view = render(
+    <>
+      <Pinned initial />
+      <Pinned initial />
+    </>,
+  );
+  view.getAllByTestId("rail-field")[1]!.focus();
+  fireEvent.keyDown(window, { key: "Escape" });
+  expect(drawerAt(view, 0).style.display).not.toBe("none");
+  expect(drawerAt(view, 1).style.display).toBe("none");
+});
