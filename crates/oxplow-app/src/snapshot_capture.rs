@@ -1089,9 +1089,10 @@ impl SnapshotCaptureService {
             .and_modify(|e| {
                 // Preserve the earliest `first_seen` so a path that's
                 // been bouncing in the dirty set still measures its
-                // age from when we first heard about it. Don't
-                // downgrade an already-staged entry — keep its
-                // pre-computed metadata so capture stays fast.
+                // age from when we first heard about it. A staged row is
+                // the file as a sweep read it, and this change may be
+                // newer: it goes, and the take reads the disk.
+                e.staging = None;
                 e.last_kind = kind.clone();
                 e.changed = Some(match e.changed {
                     Some((first, last)) => (first.min(changed.0), last.max(changed.1)),
@@ -2984,6 +2985,34 @@ mod tests {
         let latest = store.latest_stat_per_path(StreamId::new(1)).await.unwrap();
         assert_eq!(latest["a/f.txt"].size_bytes, 7);
         assert_eq!(latest["b/f.txt"].size_bytes, 1, "not rescanned");
+    }
+
+    /// A change heard after a sweep staged a file is what the take stores:
+    /// the staged row is the file as the sweep read it, older than the
+    /// change.
+    #[tokio::test]
+    async fn a_change_after_a_sweep_staged_the_file_is_what_the_take_stores() {
+        let project = tempdir().unwrap();
+        let root = project.path();
+        std::fs::write(root.join("a.rs"), "v1").unwrap();
+        let (svc, store) = svc_for(root).await;
+        svc.enqueue_startup_diff().await.unwrap();
+        svc.request_snapshot(SnapshotTrigger::Startup)
+            .await
+            .unwrap();
+
+        std::fs::write(root.join("a.rs"), "v2 sweep").unwrap();
+        svc.enqueue_startup_diff().await.unwrap();
+        std::fs::write(root.join("a.rs"), "v3 after the sweep").unwrap();
+        svc.on_batch(oxplow_fs_watch::Batch {
+            paths: vec![(root.join("a.rs"), WatchEventKind::Other)],
+            rescans: Vec::new(),
+        })
+        .await;
+        svc.request_snapshot(SnapshotTrigger::Quiet).await.unwrap();
+
+        let latest = store.latest_stat_per_path(StreamId::new(1)).await.unwrap();
+        assert_eq!(latest["a.rs"].size_bytes, "v3 after the sweep".len() as i64);
     }
 
     /// A directory renamed: the OS reports only the two directory paths.
