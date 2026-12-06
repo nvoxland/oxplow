@@ -80,6 +80,20 @@ export const OxplowHooks = async ({ client }) => {
     }
   }
 
+  // A session's turn edges in the order they happened: a prompt that comes
+  // while the idle session's Stop still reads its last message waits for
+  // that Stop, so the turn ends before the next opens.
+  const turnEdges = new Map();
+  function inOrder(sessionID, work) {
+    const done = (turnEdges.get(sessionID) ?? Promise.resolve()).then(work, work);
+    const settled = done.catch(() => {});
+    turnEdges.set(sessionID, settled);
+    settled.then(() => {
+      if (turnEdges.get(sessionID) === settled) turnEdges.delete(sessionID);
+    });
+    return done;
+  }
+
   // The raw recording, on only when oxplow asked for it.
   const recording = !!env.OXPLOW_OPENCODE_RAW;
   const raw = (kind, payload) => (recording ? post("opencode.raw", { kind, ...payload }) : null);
@@ -209,34 +223,40 @@ export const OxplowHooks = async ({ client }) => {
     }
   }
 
+  // A person's prompt: posted, and the context oxplow answers with added
+  // to the message as a synthetic part.
+  async function prompted(sessionID, input, output) {
+    if (await isChildSession(sessionID)) return;
+    const text = (output.parts || [])
+      .filter((p) => p && p.type === "text" && typeof p.text === "string")
+      .map((p) => p.text)
+      .join("\n");
+    errors.delete(sessionID);
+    const context = contextOf(
+      await post("UserPromptSubmit", {
+        session_id: sessionID,
+        prompt: text,
+        // The turn's id in opencode: the user message it opens.
+        message_id: output.message?.id ?? input.messageID,
+      }),
+    );
+    if (context) {
+      output.parts.push({
+        id: partId(),
+        sessionID,
+        messageID: output.message?.id ?? input.messageID,
+        type: "text",
+        text: context,
+        synthetic: true,
+      });
+    }
+  }
+
   return {
     "chat.message": async (input, output) => {
       await raw("hook", { name: "chat.message", input, output });
       const sessionID = input.sessionID || output.message?.sessionID;
-      if (await isChildSession(sessionID)) return;
-      const text = (output.parts || [])
-        .filter((p) => p && p.type === "text" && typeof p.text === "string")
-        .map((p) => p.text)
-        .join("\n");
-      errors.delete(sessionID);
-      const context = contextOf(
-        await post("UserPromptSubmit", {
-          session_id: sessionID,
-          prompt: text,
-          // The turn's id in opencode: the user message it opens.
-          message_id: output.message?.id ?? input.messageID,
-        }),
-      );
-      if (context) {
-        output.parts.push({
-          id: partId(),
-          sessionID,
-          messageID: output.message?.id ?? input.messageID,
-          type: "text",
-          text: context,
-          synthetic: true,
-        });
-      }
+      await inOrder(sessionID, () => prompted(sessionID, input, output));
     },
 
     "tool.execute.before": async (input, output) => {
@@ -372,32 +392,34 @@ export const OxplowHooks = async ({ client }) => {
       }
       if (event.type !== "session.idle") return;
       const sessionID = props.sessionID;
-      if (await isChildSession(sessionID)) {
-        await stopChild(sessionID, null);
-        return;
-      }
-      const last = await lastAssistant(sessionID);
-      const error = errors.get(sessionID);
-      errors.delete(sessionID);
-      // The children still running: the work this turn left behind.
-      const running = [...children.entries()]
-        .filter(([, child]) => child.parent === sessionID)
-        .map(([id, child]) => ({
-          id,
-          type: "subagent",
-          status: "running",
-          ...(child.description ? { description: child.description } : {}),
-        }));
-      // Its text parts, in order; the model, variant and tokens it ran on;
-      // how it ended when it did not simply finish (an abort or an error).
-      await post("Stop", {
-        session_id: sessionID,
-        last_assistant_message: textOf(last),
-        model: last?.info?.modelID,
-        variant: last?.info?.variant,
-        tokens: last?.info?.tokens,
-        background_tasks: running,
-        ...(error ? { error: errorOf(error) } : {}),
+      await inOrder(sessionID, async () => {
+        if (await isChildSession(sessionID)) {
+          await stopChild(sessionID, null);
+          return;
+        }
+        const last = await lastAssistant(sessionID);
+        const error = errors.get(sessionID);
+        errors.delete(sessionID);
+        // The children still running: the work this turn left behind.
+        const running = [...children.entries()]
+          .filter(([, child]) => child.parent === sessionID)
+          .map(([id, child]) => ({
+            id,
+            type: "subagent",
+            status: "running",
+            ...(child.description ? { description: child.description } : {}),
+          }));
+        // Its text parts, in order; the model, variant and tokens it ran on;
+        // how it ended when it did not simply finish (an abort or an error).
+        await post("Stop", {
+          session_id: sessionID,
+          last_assistant_message: textOf(last),
+          model: last?.info?.modelID,
+          variant: last?.info?.variant,
+          tokens: last?.info?.tokens,
+          background_tasks: running,
+          ...(error ? { error: errorOf(error) } : {}),
+        });
       });
     },
   };

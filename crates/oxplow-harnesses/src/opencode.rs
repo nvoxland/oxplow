@@ -597,6 +597,56 @@ console.log(JSON.stringify(posts));
     /// appended to the tool's result — and sends the agent's final message
     /// with the Stop, as the turn's answer. Run
     /// under bun with `fetch` answering and a stubbed plugin client.
+    /// A prompt that comes while the idle session's Stop is still reading
+    /// its last message is posted after that Stop: the turn ends before
+    /// the next opens.
+    #[test]
+    fn its_bridge_posts_a_prompt_after_the_stop_before_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let driver = dir.path().join("drive.mjs");
+        let bridge =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/opencode-hooks.js");
+        std::fs::write(
+            &driver,
+            format!(
+                r#"import {{ OxplowHooks }} from {bridge};
+const posts = [];
+globalThis.fetch = async (url, init) => {{
+  posts.push(url.split("/").pop());
+  return {{ json: async () => ({{}}) }};
+}};
+process.env.OXPLOW_HOOK_BASE_URL = "http://hook.invalid";
+let release;
+const slow = new Promise((r) => (release = r));
+const hooks = await OxplowHooks({{ client: {{ session: {{
+  get: async () => ({{ data: {{}} }}),
+  messages: async () => {{ await slow; return {{ data: [] }}; }},
+}} }} }});
+const idle = hooks.event({{ event: {{ type: "session.idle", properties: {{ sessionID: "ses1" }} }} }});
+await new Promise((r) => setTimeout(r, 10));
+const prompt = hooks["chat.message"]({{ sessionID: "ses1" }}, {{ message: {{ id: "m2", sessionID: "ses1" }}, parts: [{{ type: "text", text: "next" }}] }});
+await new Promise((r) => setTimeout(r, 10));
+release();
+await Promise.all([idle, prompt]);
+console.log(JSON.stringify(posts));
+"#,
+                bridge = serde_json::to_string(&format!("file://{}", bridge.display())).unwrap()
+            ),
+        )
+        .unwrap();
+        let out = std::process::Command::new("bun")
+            .arg(&driver)
+            .output()
+            .expect("bun runs the bridge (the repo's JS runtime)");
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let posts: Vec<String> = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(posts, vec!["Stop", "UserPromptSubmit"]);
+    }
+
     #[test]
     fn its_bridge_delivers_hook_context_and_sends_the_final_message() {
         let dir = tempfile::tempdir().unwrap();
