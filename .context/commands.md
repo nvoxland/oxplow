@@ -855,10 +855,18 @@ proposal is decided once (`Invalid` after):
   claims the row first (approved, no command run row: `claim_tx`), names its
   command run row when recorded (`finish_claim_tx`) and releases the claim if
   it fails (`release_claim_tx`) — the same pattern as an `External`
-  undo's claim. A run that fails leaves the proposal pending (the window
-  records the person's failed approval as an op error and keeps it on the
-  card; its pending read keeps a claimed row, so the card isn't dropped
-  mid-run). An effect's proposal keeps the events the effect composed
+  undo's claim. A run that fails **before anything landed** leaves the
+  proposal pending (the window records the person's failed approval as an
+  op error and keeps it on the card; its pending read keeps a claimed row,
+  so the card isn't dropped mid-run). A steps run that fails **after a step
+  landed** is final: the steps aren't atomic, so oxplow can't know which
+  would be safe to run again. The proposal stays approved with its failed
+  run (`command_run_id`; the run's row and `command.executed` carry the
+  error, and its result's `failed` names the step), `command.approved` is
+  logged, a second approval is refused, and the person's error says which
+  step failed and which ran and stand. An undo is the same: one whose
+  inverse failed after a step landed is undone by that failed run
+  (`undone_by`), and what is left is the person's to do by hand. An effect's proposal keeps the events the effect composed
   (`command_proposal.events_json`, written only by the effect path); its
   approval runs the sequence with them, caused by the trigger event
   (`approve_effect`). A claim whose handler ran but whose record failed is
