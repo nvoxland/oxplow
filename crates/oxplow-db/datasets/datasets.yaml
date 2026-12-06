@@ -739,6 +739,10 @@ datasets:
 - name: op_error_output
   version: 1
   key: [event_id]
+  # Stored: it reads the event log, which every agent event writes; a
+  # live view would re-run the Alerts page and its badge on each one. A
+  # recompute that finds the same rows writes nothing.
+  materialize: on_change
   description: "What a failed operation printed: the stderr and stdout the app captured for each `v_op_error` row (its event's `output` body). The one event body published to SQL — it is what the person saw on screen; tool input and output and prompts stay behind `read_event_content`. A failure that captured nothing, or whose output retention removed (14 days), has no row."
   fields:
     - { name: "event_id", type: "TEXT", doc: "The `ui.op_failed` event (`v_op_error.event_id`)." }
@@ -749,6 +753,10 @@ datasets:
 - name: op_error
   version: 5
   key: [event_id]
+  # Stored: it reads the event log, which every agent event writes; a
+  # live view would re-run the Alerts page and its badge on each one. A
+  # recompute that finds the same rows writes nothing.
+  materialize: on_change
   description: "Operations that failed in front of the person in the app (a merge, a save, a query), as the app showed them: one row per `ui.op_failed` event. The captured stderr and stdout are the event's `output` body — `read_event_content(event_id, output)`. Kept 30 days, the output 14; past that the row stays with its details NULL."
   fields:
     - { name: "event_id", type: "TEXT", doc: "The `ui.op_failed` event (v_event.id); read its output with `read_event_content`." }
