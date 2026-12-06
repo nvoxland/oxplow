@@ -135,7 +135,7 @@ pub(crate) mod ref_drift;
 pub mod ref_moves;
 pub mod ref_read;
 pub mod ref_resolver;
-pub mod request_analysis;
+pub(crate) mod request_analysis;
 #[cfg(test)]
 mod review_plan_tests;
 pub(crate) mod revision_tree;

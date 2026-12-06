@@ -1813,25 +1813,25 @@ fn cube_cells_sql(
     } else {
         missing.join(" OR ")
     };
-    let pass = if passes.is_empty() {
+    let passing = if passes.is_empty() {
         "1".to_string()
     } else {
         passes.join(" AND ")
     };
-    let keys = cube_cells_keys(&group, &pass);
+    let keys = cube_cells_keys(&group, &passing);
     let scope = "FROM metric_cube mc JOIN p ON p.dims_key = mc.dims_key
                  JOIN metric_capture c ON c.id = mc.capture_id
                 WHERE mc.measure_id = ?1 AND (?2 IS NULL OR c.stream_id = ?2)";
     // The window's parameters come last: a statement without them binds
     // the ones before.
-    let prepare = |sql: String| -> rusqlite::Result<(rusqlite::Statement<'_>, Vec<Value>)> {
+    let statement = |sql: String| -> rusqlite::Result<(rusqlite::Statement<'_>, Vec<Value>)> {
         let stmt = conn.prepare(&sql)?;
         let bound = params.0[..stmt.parameter_count()].to_vec();
         Ok((stmt, bound))
     };
 
     let unbounded = !missing.is_empty() && {
-        let (mut stmt, bound) = prepare(format!(
+        let (mut stmt, bound) = statement(format!(
             "{keys} SELECT 1 FROM k WHERE {unbounded_flag} LIMIT 1"
         ))?;
         stmt.exists(rusqlite::params_from_iter(bound))?
@@ -1843,7 +1843,7 @@ fn cube_cells_sql(
         });
     }
     let narrowed = {
-        let (mut stmt, bound) = prepare(format!(
+        let (mut stmt, bound) = statement(format!(
             "{keys} SELECT DISTINCT mc.producer {scope} ORDER BY mc.producer"
         ))?;
         let producers = stmt
@@ -1856,7 +1856,7 @@ fn cube_cells_sql(
     } else {
         ""
     };
-    let (mut stmt, bound) = prepare(format!(
+    let (mut stmt, bound) = statement(format!(
         "{keys} SELECT c.id, p.grp, mc.fact_count, mc.value_sum, mc.value_min, mc.value_max,
                     mc.numerator, mc.denominator
                {scope}{grouped}

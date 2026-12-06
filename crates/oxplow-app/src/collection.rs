@@ -14,6 +14,9 @@
 //! (`oxplow-coverage`), never from the agent — so `diff-coverage` is
 //! always `observed`.
 
+/// The window a request covers on a stream, which [`CollectionService::metric_deltas`]
+/// and [`CollectionService::observations`] read.
+pub use crate::request_analysis::window as request_window;
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::sync::{Arc, RwLock};

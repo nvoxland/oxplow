@@ -196,7 +196,7 @@ async fn main() {
     for (request, stream) in requests {
         eprintln!("-- request {request} on stream {stream}");
         let t = Instant::now();
-        let Some((window, _)) = oxplow_app::request_analysis::window(&svc, request, stream)
+        let Some((window, _)) = oxplow_app::collection::request_window(&svc, request, stream)
             .await
             .unwrap()
         else {
