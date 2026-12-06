@@ -49,7 +49,21 @@
           },
         }
     )
-    # Later record wins for a repeated SF — same as the original `. + {…}`.
+    # A file in two records is both: lines unioned, counters added (lcov
+    # means the sum). One pass per group; `flatten(1)`, not `add`, so no
+    # accumulator is copied.
+    | group_by(.key)
+    | map({
+        key: .[0].key,
+        value: {
+          instrumented: (map(.value.instrumented) | flatten(1)),
+          covered: (map(.value.covered) | flatten(1)),
+          branchesFound: (map(.value.branchesFound) | add),
+          branchesHit: (map(.value.branchesHit) | add),
+          functionsFound: (map(.value.functionsFound) | add),
+          functionsHit: (map(.value.functionsHit) | add),
+        },
+      })
     | from_entries
   )
 }

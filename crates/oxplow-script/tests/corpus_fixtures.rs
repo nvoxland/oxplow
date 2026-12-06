@@ -121,6 +121,28 @@ mod native_lcov {
         same(&lcov::report(30_000));
     }
 
+    /// A file in two records (lcov means the sum) is both: its lines
+    /// unioned, its counters added.
+    #[test]
+    fn a_file_in_two_records_is_their_sum() {
+        let report = "SF:a.rs\nDA:1,1\nDA:2,0\nBRF:4\nBRH:1\nFNF:2\nFNH:1\nend_of_record\n\
+                      SF:a.rs\nDA:2,3\nDA:5,0\nBRF:2\nBRH:2\nFNF:1\nFNH:0\nend_of_record\n";
+        let native = oxplow_script::helpers::lcov_coverage(report);
+        let a = &native.files["a.rs"];
+        assert_eq!(a.instrumented, [1, 2, 5].into());
+        assert_eq!(a.covered, [1, 2].into());
+        assert_eq!(
+            (
+                a.branches_found,
+                a.branches_hit,
+                a.functions_found,
+                a.functions_hit
+            ),
+            (6, 3, 3, 1)
+        );
+        same(report);
+    }
+
     #[test]
     fn the_edges_read_as_the_jq_program_reads_them() {
         // A repeated SF (the later record wins), a trailing record with no
