@@ -140,15 +140,17 @@ impl Registry {
     }
 
     pub fn remove(&self, id: &str) -> Result<Project, RegistryError> {
-        self.db
-            .conn()
-            .query_row(
-                "DELETE FROM project WHERE id = ?1 RETURNING id, path, name",
-                [id],
-                project_of,
-            )
-            .optional()?
-            .ok_or_else(|| RegistryError::UnknownProject(id.to_string()))
+        let conn = self.db.conn();
+        // A hold of a project that is gone holds nothing: the rows of one
+        // removed while no host ran would start it again later.
+        conn.execute("DELETE FROM hold WHERE project = ?1", [id])?;
+        conn.query_row(
+            "DELETE FROM project WHERE id = ?1 RETURNING id, path, name",
+            [id],
+            project_of,
+        )
+        .optional()?
+        .ok_or_else(|| RegistryError::UnknownProject(id.to_string()))
     }
 }
 
@@ -160,6 +162,28 @@ mod tests {
         let dir = root.join(name);
         std::fs::create_dir_all(dir.join(".oxplow")).unwrap();
         dir
+    }
+
+    /// `project remove` with no host running restates nothing else: a hold
+    /// row of the removed project goes with it.
+    #[test]
+    fn removing_a_project_drops_its_hold_rows() {
+        let tmp = tempfile::tempdir().unwrap();
+        let db = HostDb::open(&tmp.path().join("home")).unwrap();
+        let reg = Registry::new(db.clone());
+        let added = reg.add(&project_dir(tmp.path(), "alpha")).unwrap();
+        db.conn()
+            .execute(
+                "INSERT INTO hold (device, project) VALUES ('dev', ?1)",
+                [&added.id],
+            )
+            .unwrap();
+        reg.remove(&added.id).unwrap();
+        let left: i64 = db
+            .conn()
+            .query_row("SELECT count(*) FROM hold", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(left, 0);
     }
 
     #[test]

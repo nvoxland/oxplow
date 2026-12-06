@@ -226,6 +226,23 @@ impl Access {
         }
     }
 
+    /// `device` holds `project`, unless it was removed meanwhile (the request
+    /// passed its token check before `remove_device` ran): then the hold is
+    /// let go again and the answer is `None`.
+    pub fn hold_for(
+        &self,
+        host: &crate::host::Host,
+        device: &PairedDevice,
+        project: &str,
+    ) -> Result<Option<crate::host::ProjectView>, crate::host::HostError> {
+        let view = host.add_hold(device.id.as_str(), project)?;
+        if self.devices.list().iter().any(|d| d.id == device.id) {
+            return Ok(Some(view));
+        }
+        host.release_hold(device.id.as_str(), project)?;
+        Ok(None)
+    }
+
     /// Forget `device`: its token goes, its holds are released and its
     /// sockets close (the page forgets its token and asks to pair again).
     pub fn remove_device(
@@ -259,6 +276,21 @@ mod tests {
             home,
             Access::new("owner-secret".into(), db, Default::default()),
         )
+    }
+
+    /// A hold that was in flight when its device was removed lands after the
+    /// removal released the device's holds: it is let go again.
+    #[test]
+    fn a_hold_of_a_device_removed_meanwhile_is_let_go() {
+        let fx = crate::host::tests::Fixture::new("sleep 30");
+        let id = fx.project("alpha");
+        let access = Access::new("owner".into(), fx.db.clone(), Default::default());
+        let (tablet, _) = access.devices.pair("Tab S9", DeviceKind::Tablet).unwrap();
+        access.remove_device(&fx.host, &tablet.id).unwrap();
+        // The request had passed its token check before the removal.
+        let held = access.hold_for(&fx.host, &tablet, &id).unwrap();
+        assert_eq!(held, None);
+        assert!(fx.host.holds().is_empty());
     }
 
     #[test]

@@ -22,6 +22,11 @@ use oxplow_app::component_http::loopback_host;
 use crate::host::Host;
 use crate::{api, proxy, ui};
 
+/// How often the host pings a page's event socket. The daemon's pings are
+/// answered by the host's side of the tunnel, so they say nothing of the
+/// page; one that answers nothing for two beats is closed.
+pub const CLIENT_BEAT: Duration = Duration::from_secs(20);
+
 /// What `serve` is told.
 pub struct ServeConfig {
     pub host: Arc<Host>,
@@ -36,6 +41,9 @@ pub struct ServeConfig {
     pub allow_hosts: AllowedHosts,
     /// How long a request for a `starting` project waits for its daemon.
     pub boot_wait: Duration,
+    /// How often the host pings a page's event socket; one that answers
+    /// nothing for two beats is closed (`CLIENT_BEAT`).
+    pub client_beat: Duration,
     /// Told when a client asks the host to stop (`POST /host/shutdown`).
     pub stop: Arc<tokio::sync::Notify>,
     /// The home's own root certificate (PEM), when the listener for other
@@ -99,6 +107,7 @@ pub(crate) struct Web {
     pub ui_dir: Option<Arc<PathBuf>>,
     pub allow_hosts: AllowedHosts,
     pub boot_wait: Duration,
+    pub client_beat: Duration,
     pub client: reqwest::Client,
     pub scheme: Scheme,
 }
@@ -111,6 +120,7 @@ pub fn app(cfg: ServeConfig) -> Router {
         ui_dir: cfg.ui_dir.clone().map(Arc::new),
         allow_hosts: cfg.allow_hosts.clone(),
         boot_wait: cfg.boot_wait,
+        client_beat: cfg.client_beat,
         scheme: cfg.scheme,
         // No redirect is followed and no body is read whole: the browser
         // gets the daemon's answer as it is.
@@ -405,6 +415,15 @@ mod tests {
     impl Rig {
         /// `lead` runs in the daemon's script before it reports its address.
         async fn new(lead: &str, boot_wait: Duration, allow: &[&str]) -> Self {
+            Self::beating(lead, boot_wait, allow, CLIENT_BEAT).await
+        }
+
+        async fn beating(
+            lead: &str,
+            boot_wait: Duration,
+            allow: &[&str],
+            client_beat: Duration,
+        ) -> Self {
             let log = Log::default();
             let daemon = serve(fake_daemon(log.clone())).await;
             let script =
@@ -429,6 +448,7 @@ mod tests {
                 ui_dir: Some(ui.path().to_path_buf()),
                 allow_hosts: AllowedHosts::new(allow.iter().map(|s| s.to_string()).collect()),
                 boot_wait,
+                client_beat,
                 stop: Default::default(),
                 scheme: Default::default(),
                 root_pem: Default::default(),
@@ -665,6 +685,28 @@ mod tests {
             .expect("a frame in time")
             .expect("the socket stays open")
             .unwrap()
+    }
+
+    /// A page that stops answering is gone, though the daemon's own pings
+    /// (answered by the host's side of the tunnel) keep coming back: the host
+    /// pings the page and closes a socket that answers nothing for two beats.
+    #[tokio::test]
+    async fn a_page_that_answers_nothing_is_dropped() {
+        let rig = Rig::beating("", Duration::from_secs(10), &[], Duration::from_millis(100)).await;
+        rig.hold().await;
+        rig.wait_running().await;
+        // Connected, and never read: a sleeping tablet's socket.
+        let _silent = connect(&rig.ws(&format!(
+            "token={HOST_TOKEN}&device=dev-1&connection=con-1&name=Mac&kind=desktop"
+        )))
+        .await;
+        for _ in 0..40 {
+            if rig.access.tunnels.connected().is_empty() {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        panic!("the silent page stayed connected");
     }
 
     #[tokio::test]
@@ -1124,6 +1166,7 @@ mod tests {
             ui_dir: None,
             allow_hosts: Default::default(),
             boot_wait: Duration::from_secs(5),
+            client_beat: CLIENT_BEAT,
             stop: Default::default(),
             scheme: Default::default(),
             root_pem: Default::default(),
@@ -1172,6 +1215,7 @@ mod tests {
             ui_dir: None,
             allow_hosts: Default::default(),
             boot_wait: Duration::from_secs(1),
+            client_beat: CLIENT_BEAT,
             stop: Default::default(),
             scheme: Default::default(),
             root_pem: Default::default(),

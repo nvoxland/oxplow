@@ -83,6 +83,10 @@ pub enum Reach {
 pub enum HostError {
     #[error("no project has the id {0}")]
     UnknownProject(String),
+    #[error("the project is open on a device; close it there first")]
+    Held(String),
+    #[error(transparent)]
+    Registry(#[from] crate::registry::RegistryError),
     #[error("a device name is needed")]
     NoDevice,
     #[error("the holds store failed: {0}")]
@@ -221,6 +225,10 @@ impl Host {
             project: project.to_string(),
         };
         let mut inner = self.lock();
+        // Removed while this waited for the lock: nothing to hold.
+        if self.registry.get(project).is_none() {
+            return Err(HostError::UnknownProject(project.to_string()));
+        }
         if let Some(db) = &self.holds_db {
             db.conn().execute(
                 "INSERT OR IGNORE INTO hold (device, project) VALUES (?1, ?2)",
@@ -250,6 +258,19 @@ impl Host {
         self.changed();
         self.enqueue(project);
         Ok(out)
+    }
+
+    /// Forget `project`, unless a device holds it: the check and the removal
+    /// are one step under the lock the holds are taken under.
+    pub fn remove_project(&self, project: &str) -> Result<Project, HostError> {
+        let inner = self.lock();
+        if inner.holds.iter().any(|h| h.project == project) {
+            return Err(HostError::Held(project.to_string()));
+        }
+        let removed = self.registry.remove(project)?;
+        drop(inner);
+        self.changed();
+        Ok(removed)
     }
 
     /// `device` lets go of `project`. The last release stops the daemon.
@@ -763,6 +784,25 @@ pub(crate) mod tests {
             "{:?}",
             other.state
         );
+    }
+
+    /// A project goes only while nobody holds it, and the check and the
+    /// removal are one step: a hold that comes after finds it gone.
+    #[test]
+    fn a_held_project_is_not_removed_and_a_removed_one_not_held() {
+        let fx = Fixture::new(RUNS);
+        let id = fx.project("alpha");
+        fx.host.add_hold("dev", &id).unwrap();
+        assert!(matches!(
+            fx.host.remove_project(&id),
+            Err(HostError::Held(_))
+        ));
+        fx.host.release_hold("dev", &id).unwrap();
+        fx.host.remove_project(&id).unwrap();
+        assert!(matches!(
+            fx.host.add_hold("dev", &id),
+            Err(HostError::UnknownProject(_))
+        ));
     }
 
     #[test]

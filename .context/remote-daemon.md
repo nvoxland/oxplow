@@ -417,6 +417,10 @@ end its hosting. A frozen page is then away, and the tabs agents open for it
 wait. The 2-second `/ipc/ping` probe still drives the
 daemon-down dialog and the resync after an HTTP-level outage.
 
+Behind the host, the daemon's pings are answered by the host's side of the
+tunnel, so the host pings the page itself (`CLIENT_BEAT`, 20 s) and closes a
+socket that said nothing for two beats or took no ping within one.
+
 ### Last used
 
 While the person uses a window (a press or a key, terminal input included),

@@ -541,9 +541,9 @@ impl Drop for DaemonSupervisor {
 fn wait_for_exit(child: &mut Child, grace: Duration) -> bool {
     let deadline = std::time::Instant::now() + grace;
     loop {
-        match child.try_wait() {
-            Ok(Some(_)) => return true,
-            Ok(None) => {}
+        match exited(&mut *child) {
+            Ok(true) => return true,
+            Ok(false) => {}
             Err(_) => return false,
         }
         if std::time::Instant::now() >= deadline {
@@ -551,6 +551,32 @@ fn wait_for_exit(child: &mut Child, grace: Duration) -> bool {
         }
         std::thread::sleep(Duration::from_millis(25));
     }
+}
+
+/// Whether `child` has exited, without reaping it: its pid stays reserved
+/// (a zombie) until `wait`, so the group signal that follows cannot reach a
+/// process the OS gave the pid to.
+#[cfg(unix)]
+fn exited(child: &mut Child) -> std::io::Result<bool> {
+    let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+    let rc = unsafe {
+        libc::waitid(
+            libc::P_PID,
+            child.id() as libc::id_t,
+            &mut info,
+            libc::WEXITED | libc::WNOHANG | libc::WNOWAIT,
+        )
+    };
+    if rc != 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    // With WNOHANG, nothing to report leaves the pid field zero.
+    Ok(unsafe { info.si_pid() } != 0)
+}
+
+#[cfg(not(unix))]
+fn exited(child: &mut Child) -> std::io::Result<bool> {
+    child.try_wait().map(|status| status.is_some())
 }
 
 /// Canonicalize so the same project reached by different paths (symlinks,
@@ -563,6 +589,22 @@ fn canonical(project_dir: &Path) -> PathBuf {
 mod tests {
     use super::*;
     use std::time::Duration;
+
+    /// The grace wait sees the leader exit without reaping it: its pid stays
+    /// reserved until `stop` has signalled the group.
+    #[cfg(unix)]
+    #[test]
+    fn waiting_for_the_leader_to_exit_does_not_reap_it() {
+        let mut child = std::process::Command::new("/bin/sh")
+            .arg("-c")
+            .arg("exit 0")
+            .spawn()
+            .unwrap();
+        assert!(wait_for_exit(&mut child, Duration::from_secs(5)));
+        let alive = unsafe { libc::kill(child.id() as libc::pid_t, 0) };
+        assert_eq!(alive, 0, "the exited leader is still a zombie");
+        child.wait().unwrap();
+    }
 
     /// A launcher that runs `/bin/sh -c <script>` instead of the real
     /// daemon, so the supervisor's spawn/handshake/reap mechanics are

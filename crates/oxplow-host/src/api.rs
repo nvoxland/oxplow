@@ -442,17 +442,15 @@ async fn remove_project(
     Path(id): Path<String>,
 ) -> Response {
     check!(owner(&s, &headers));
-    if s.host.holds().iter().any(|h| h.project == id) {
-        return refuse(
-            StatusCode::CONFLICT,
-            "the project is open on a device; close it there first",
-        );
-    }
-    match s.host.registry().remove(&id) {
+    match s.host.remove_project(&id) {
         Ok(project) => Json(project).into_response(),
-        Err(e @ crate::registry::RegistryError::UnknownProject(_)) => {
-            refuse(StatusCode::NOT_FOUND, &e.to_string())
-        }
+        Err(e @ crate::host::HostError::Held(_)) => refuse(StatusCode::CONFLICT, &e.to_string()),
+        Err(
+            e @ (crate::host::HostError::UnknownProject(_)
+            | crate::host::HostError::Registry(crate::registry::RegistryError::UnknownProject(
+                _,
+            ))),
+        ) => refuse(StatusCode::NOT_FOUND, &e.to_string()),
         Err(e) => refuse(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
     }
 }
@@ -476,10 +474,17 @@ fn hold_device(who: &Caller, named: String) -> String {
 async fn hold(State(s): State<ApiState>, headers: HeaderMap, bytes: axum::body::Bytes) -> Response {
     let who = check!(caller(&s, &headers));
     let req: HoldRequest = check!(body(&bytes));
-    answer(
-        s.host
-            .add_hold(&hold_device(&who, req.device), &req.project),
-    )
+    match &who {
+        Caller::Device(d) => match s.access.hold_for(&s.host, d, &req.project) {
+            Ok(Some(view)) => answer(Ok(view)),
+            Ok(None) => refuse(StatusCode::UNAUTHORIZED, "missing or wrong token"),
+            Err(e) => answer(Err(e)),
+        },
+        Caller::Owner => answer(
+            s.host
+                .add_hold(&hold_device(&who, req.device), &req.project),
+        ),
+    }
 }
 
 async fn release(
