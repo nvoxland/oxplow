@@ -1067,6 +1067,25 @@ async fn stage_deploy(
                 return Err(storage(format!("deploy `{name}`: {e}")).into());
             }
         };
+        if !built_before {
+            // What was copied is what was approved: a source edited while it
+            // built (by a person, an agent or the build) hashes differently,
+            // and would otherwise land under the old hash with permissions
+            // nobody was asked about.
+            let (dir, want) = (deployed_dir.clone(), hash.clone());
+            let copied_hash =
+                tokio::task::spawn_blocking(move || extension_store::source_hash(&dir))
+                    .await
+                    .map_err(storage)?;
+            if copied_hash.as_deref().ok() != Some(want.as_str()) {
+                extension_store::remove(&project, name, std::slice::from_ref(&hash));
+                undo_turn_on(svc, name, enabled_now);
+                return Err(invalid(format!(
+                    "extension `{name}` changed while it was built: deploy it again to review what it is now"
+                ))
+                .into());
+            }
+        }
         if loaded.build.is_some() && !built_before {
             // What the build wrote is checked where it runs from.
             let (dir, owned) = (deployed_dir.clone(), name.to_string());
@@ -2646,6 +2665,24 @@ mod tests {
         let second = deploy(svc, "acme", true).await.unwrap();
         assert!(!second.already);
         assert_ne!(first.hash, second.hash);
+    }
+
+    /// A source that changes while it builds (a person, an agent, the build
+    /// itself) is not what was approved: the deploy is refused and nothing
+    /// lands in the store.
+    #[tokio::test]
+    async fn a_build_that_edits_its_own_manifest_is_refused() {
+        let fx = crate::test_fixtures::services_with_thread().await;
+        let svc = &fx.svc;
+        let root = svc.layout.project_dir.clone();
+        let edit = format!("{BUILD} && echo 'permissions: [files.read]' >> extension.yaml");
+        source_built(svc, "One", &edit);
+        let e = deploy(svc, "acme", true).await.unwrap_err();
+        assert!(e.to_string().contains("changed while it was built"), "{e}");
+        assert!(rows(svc).await.is_empty());
+        let store = root.join(extension_store::STORE_DIR).join("acme");
+        let left = std::fs::read_dir(&store).map(|d| d.count()).unwrap_or(0);
+        assert_eq!(left, 0, "a deployment was left in the store");
     }
 
     /// A build runs with the person's authority: a new or changed command

@@ -222,7 +222,9 @@ The approval covers the command text only — what `npm run build` does is
 whatever `package.json` says. The recorded command
 (`extension_deployment.build_run`, `v_extension_deployment.build`) is what
 rollback compares; rollback never rebuilds, and neither does a deploy whose
-hash is already in the store. A component bundle under `output` loads from
+hash is already in the store. After the copy, the copied tree's hash must equal
+the approved one: a source that changed while it built (its manifest included)
+is refused and the copy removed. A component bundle under `output` loads from
 the source as declared (`BundleLook::Unknown`) while `output` doesn't
 exist yet, so validate and preview pass before any build. A bundled
 extension's build runs when oxplow is built ("Shipped deployments"); while
