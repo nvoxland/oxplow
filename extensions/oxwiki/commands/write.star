@@ -26,11 +26,23 @@ def valid(slug):
                 return False
     return True
 
+# `[[oxwiki:some-page]]` names the same page as `[[some-page]]`.
+def page_of(target):
+    return target[len("oxwiki:"):] if target.startswith("oxwiki:") else target
+
 def current(slug):
     listed = scope("files.list", {"path": FOLDER, "glob": slug + ".md"})["files"]
     if len(listed) == 0:
         return None
     return scope("files.read", {"path": FOLDER + "/" + slug + ".md"})["body"]
+
+# When the page was last written (its file's mtime, as its row's `updated_at`
+# states it), or None when there is no such page.
+def written_at(slug):
+    listed = scope("files.list", {"path": FOLDER, "glob": slug + ".md"})["files"]
+    if len(listed) == 0:
+        return None
+    return listed[0]["modified_at"]
 
 def transform(x):
     i = x["input"]
@@ -45,6 +57,11 @@ def transform(x):
     elif not valid(slug):
         return {"refuse": "`" + slug + "` isn't an oxwiki page id (kebab-case: `some-page`)"}
     before = current(slug)
+    # A write that says which version of the page it edited (the edit page
+    # does) is refused when the page has moved since: another edit would be lost.
+    expected = i.get("expect_updated_at")
+    if expected != None and written_at(slug) != expected:
+        return {"refuse": "oxwiki page `" + slug + "` changed since you read it (now " + str(written_at(slug)) + "): read it again and redo your edit"}
     # A page the title names is new: one already there is replaced only when
     # the write names it.
     if i.get("id") == None and before != None:
@@ -53,7 +70,7 @@ def transform(x):
     # the folder a moment after a write) is no dangling link.
     warnings = [
         w for w in scope("links.check", {"body": i["body"], "self": "oxplow:oxplow/knowledge?id=" + slug + "&store=oxwiki"})["warnings"]
-        if not (valid(w["target"]) and current(w["target"]) != None)
+        if not (valid(page_of(w["target"])) and current(page_of(w["target"])) != None)
     ]
     if len(warnings) > 0:
         return {"refuse": "a link doesn't resolve: " + "; ".join(["[[" + w["target"] + "]]: " + w["reason"] for w in warnings])}

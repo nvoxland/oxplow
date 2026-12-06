@@ -1,0 +1,14 @@
+# `expect_updated_at` names the version an edit started from: the page
+# changed since (another write), the write is refused and says so.
+requires: [oxplow-bundled]
+given:
+  - files: { ".oxplow/oxwiki/ferrets.md": "# Ferrets\n" }
+when:
+  command: oxwiki.page.write
+  input: { id: ferrets, body: "# Ferrets\n\nstale\n", expect_updated_at: "2000-01-01T00:00:00Z" }
+expect: { ok: false, refused: "changed since you read it" }
+steps:
+  - when:
+      command: oxwiki.page.write
+      input: { id: nowhere, body: "# Nowhere\n", expect_updated_at: "2000-01-01T00:00:00Z" }
+    expect: { ok: false, refused: "changed since you read it" }

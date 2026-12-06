@@ -87,7 +87,9 @@ A tool's write of a row file is refused where it would be lost: a thread in a
 worktree may not write `<its worktree>/<folder>/<id><suffix>` of any fill's
 `files:` (only the primary checkout's folder is watched; `.oxplow` is
 git-ignored). The refusal names the store's extension, whose command writes to
-the primary checkout from anywhere. In the primary checkout a direct write is
+the primary checkout from anywhere. A path is resolved (`..`, `.` and symlinks
+folded, through its nearest existing parent) before it is compared. A removed
+row's `page_ref` edges go with it. In the primary checkout a direct write is
 allowed: the store's collector converges it. `write_guard::record_file_reason`,
 from the running generation's fills; `agent-model.md` "Isolation".
 
@@ -108,7 +110,10 @@ oxplow-bundled), oxplow's own knowledge store: one markdown file per page,
   through `oxplow.extension_files.write`/`delete`; the files service resolves
   against the project root, so a write from any worktree lands in the primary
   checkout's folder. Slugs are kebab-case; a title makes one; a title naming an
-  existing page is refused. `oxwiki.page.restore` is their undo. A write joins
+  existing page is refused. `expect_updated_at` (the page's `updated_at` as it
+  was read; the edit page sends it) refuses a write over a page that changed
+  since. `[[oxwiki:id]]` counts as `[[id]]` for a page whose file is there before
+  its row. `oxwiki.page.restore` is their undo. A write joins
   `oxplow/knowledge.new`, a delete `oxplow/knowledge.delete`.
 - **The collector** `pages` (`on: [start, { files: ".oxplow/oxwiki/*.md" }]`)
   states every page file as a snapshot of the store's rows (`id`, `title` from

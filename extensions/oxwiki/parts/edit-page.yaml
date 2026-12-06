@@ -7,7 +7,7 @@ params:
 loaders:
   body:
     sql: |
-      SELECT p.uri, p.id, p.title, p.body AS body
+      SELECT p.uri, p.id, p.title, p.body AS body, p.updated_at AS updated_at
       FROM v_oxplow_knowledge_page p WHERE p.uri = :uri AND p.store = 'oxwiki'
 view:
   stack:
@@ -26,7 +26,9 @@ view:
       fixed:
       - id
       - title
+      - expect_updated_at
       input:
         id: '{{row.id}}'
         title: '{{row.title}}'
         body: '{{row.body}}'
+        expect_updated_at: '{{row.updated_at}}'

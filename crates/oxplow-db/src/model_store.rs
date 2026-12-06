@@ -1899,6 +1899,12 @@ fn remove_tx(
             params![uri, now],
         )
         .map_err(map_sql_err)?;
+    if n > 0 {
+        // What the row mentioned is no longer mentioned: its page isn't a
+        // backlink while it waits as a tombstone to be swept.
+        conn.execute("DELETE FROM page_ref WHERE source_uri = ?1", [uri])
+            .map_err(map_sql_err)?;
+    }
     Ok(n > 0)
 }
 
@@ -3544,6 +3550,54 @@ mod tests {
                 "an unchanged body rewrote its edges"
             );
         }
+    }
+
+    /// A removed row leaves no edges behind: its page isn't a backlink of
+    /// what it mentioned once the store has dropped it, tombstone or not.
+    #[tokio::test]
+    async fn a_removed_row_takes_its_edges_with_it() {
+        let db = Database::in_memory();
+        write_decl(
+            &db,
+            book(),
+            vec![row(
+                json!({"id": "b1", "title": "t", "body": "see [[file:src/a.rs]]"}),
+            )],
+        )
+        .await;
+        assert_eq!(edges(&db, B1).await.len(), 1);
+        db.transaction(move |tx| {
+            write_tx(
+                tx,
+                &book(),
+                &kinds(),
+                "test",
+                "s",
+                &[],
+                &ModelWrite::Upsert {
+                    rows: vec![],
+                    delete: vec!["b1".into()],
+                    rename: vec![],
+                },
+            )
+        })
+        .await
+        .unwrap();
+        assert!(edges(&db, B1).await.is_empty(), "a stale backlink");
+        // The page written again has its edges again.
+        write_decl(
+            &db,
+            book(),
+            vec![row(
+                json!({"id": "b1", "title": "t", "body": "see [[file:src/a.rs]]"}),
+            )],
+        )
+        .await;
+        assert_eq!(
+            edges(&db, B1).await.len(),
+            1,
+            "a revived row lost its edges"
+        );
     }
 
     /// A pinned body's file refs are pinned to the primary stream's latest

@@ -1145,6 +1145,14 @@ impl Services {
             oxplow_db::SqliteAiResultStore::new(db.clone()),
         ));
         let lsp = lsp_sessions::LspSessionManager::new(config_arc.clone(), languages.clone());
+        // A stream's language servers end with it, however it was archived.
+        {
+            let lsp = lsp.clone();
+            streams.on_ended(Arc::new(move |id| {
+                let lsp = lsp.clone();
+                Box::pin(async move { lsp.drop_for_stream(&id.to_string()).await })
+            }));
+        }
         let lsp_installer_svc =
             lsp_installer::LspInstallerService::new(&layout.state_dir, lsp.clone());
         if let Err(e) = futures::executor::block_on(lsp_installer_svc.replay_into_sessions()) {
@@ -1537,7 +1545,6 @@ impl Services {
                 db: db.clone(),
                 terminals: terminal_store.clone(),
                 terminal_sessions: terminal_sessions.clone(),
-                lsp: lsp.clone(),
             }))
         {
             commands.add_op(command).expect("core ops register");

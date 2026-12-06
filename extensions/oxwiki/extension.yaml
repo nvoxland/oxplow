@@ -52,6 +52,7 @@ commands:
         id: { type: string, pattern: "^[a-z0-9]+(-[a-z0-9]+)*$", description: "The page's id: kebab-case. Give it to replace or add to a page." }
         title: { type: string, description: "A new page's title: its id is made from it." }
         body: { type: string, contentMediaType: text/markdown, description: "The page, in markdown." }
+        expect_updated_at: { type: string, description: "The page's `updated_at` as you read it: the write is refused when the page has changed since, so another edit isn't lost. Omit to replace it whatever it is now." }
       additionalProperties: false
     entry: commands/write.star
     needs: [files.read, links.check]

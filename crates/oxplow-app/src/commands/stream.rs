@@ -113,8 +113,6 @@ pub struct StreamDeps {
     /// A stream's terminals close with it: their shells end, their rows go.
     pub terminals: Arc<oxplow_db::SqliteTerminalStore>,
     pub terminal_sessions: crate::terminal_sessions::TerminalSessionRegistry,
-    /// A stream's language servers end with it.
-    pub lsp: crate::lsp_sessions::LspSessionManager,
 }
 
 fn session(e: oxplow_session::SessionError) -> CommandError {
@@ -387,7 +385,6 @@ pub fn archive_op(deps: StreamDeps) -> Op {
                 }
                 deps.worktrees.forget(&id).await;
                 deps.snapshot_captures.unregister(&id);
-                deps.lsp.drop_for_stream(&id.to_string()).await;
                 let events = vec![archived];
                 Ok(HandlerOutput {
                     result: json!({ "stream": input.stream, "archived": true }),

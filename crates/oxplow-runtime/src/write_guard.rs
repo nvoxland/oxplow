@@ -105,9 +105,45 @@ pub fn foreign_worktree_reason(
 }
 
 fn is_inside(path: &Path, root: &Path) -> bool {
-    let path_canon = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
-    let root_canon = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
-    path_canon.starts_with(&root_canon)
+    resolve(path).starts_with(resolve(root))
+}
+
+/// Where `path` really is, though it may not exist yet: its nearest existing
+/// parent, resolved through symlinks, then the rest with `.` and `..` folded.
+fn resolve(path: &Path) -> PathBuf {
+    use std::path::Component;
+    // Fold the parts lexically first, so a `..` can't hide a folder.
+    let mut folded: Vec<std::ffi::OsString> = Vec::new();
+    let mut base = PathBuf::new();
+    for c in path.components() {
+        match c {
+            Component::Prefix(_) | Component::RootDir => base.push(c.as_os_str()),
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if folded.pop().is_none() {
+                    base.pop();
+                }
+            }
+            Component::Normal(n) => folded.push(n.to_os_string()),
+        }
+    }
+    // The longest existing prefix is resolved; what follows is appended.
+    let mut existing = base.clone();
+    let mut used = 0;
+    for part in &folded {
+        let next = existing.join(part);
+        if std::fs::symlink_metadata(&next).is_ok() {
+            existing = next;
+            used += 1;
+        } else {
+            break;
+        }
+    }
+    let mut out = std::fs::canonicalize(&existing).unwrap_or(existing);
+    for part in &folded[used..] {
+        out.push(part);
+    }
+    out
 }
 
 #[cfg(test)]
@@ -122,6 +158,44 @@ mod tests {
             model: "oxplow/knowledge_record".into(),
             extension: "oxwiki".into(),
         }]
+    }
+
+    /// A new row file named through a `..` or a symlinked folder is still the
+    /// store's folder: the path is resolved by its nearest existing parent,
+    /// not read as written.
+    #[cfg(unix)]
+    #[test]
+    fn a_path_that_reaches_the_folder_by_dotdot_or_a_symlink_is_refused() {
+        let primary = tempfile::tempdir().unwrap();
+        let worktree = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(worktree.path().join(".oxplow/oxwiki")).unwrap();
+        std::fs::create_dir_all(worktree.path().join("elsewhere")).unwrap();
+        std::os::unix::fs::symlink(
+            worktree.path().join(".oxplow/oxwiki"),
+            worktree.path().join("shortcut"),
+        )
+        .unwrap();
+        for raw in [
+            "elsewhere/../.oxplow/oxwiki/new.md",
+            "shortcut/new.md",
+            "./.oxplow/./oxwiki/new.md",
+        ] {
+            let reason = record_file_reason(
+                Some(raw),
+                Some(worktree.path()),
+                Some(primary.path()),
+                &oxwiki(),
+            );
+            assert!(reason.is_some(), "{raw} was allowed");
+        }
+        // Not the folder: still allowed.
+        assert!(record_file_reason(
+            Some("elsewhere/../notes.md"),
+            Some(worktree.path()),
+            Some(primary.path()),
+            &oxwiki()
+        )
+        .is_none());
     }
 
     #[test]

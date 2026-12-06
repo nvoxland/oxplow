@@ -57,8 +57,8 @@ manager owns:
   afresh, and a person's restart skips it. `restart` kills a server that
   ignores `shutdown`/`exit` after 1 s. A request fails when the server's pipe
   closes or after 60 s; `initialize` gets 30 s, then the start fails and
-  backs off. Ending a stream's servers (stream archive → `drop_for_stream`;
-  the daemon's exit → `shutdown_all`) kills a server still starting too, and
+  backs off. Ending a stream's servers (any archive or delete of a stream, through `StreamService::on_ended` →
+  `drop_for_stream`; the daemon's exit → `shutdown_all`) kills a server still starting too, and
   never waits for a start. An open of a file already open is a change one
   version above the server's.
 - **Ending servers**: a stream's delete (`drop_for_stream`) and the

@@ -433,7 +433,13 @@ fn files(
                 std::fs::create_dir_all(parent).map_err(|e| format!("`{rel}`: {e}"))?;
             }
             // Whole or not at all: write beside, then move into place.
-            let temp = full.with_extension(format!("oxplow-{}.tmp", std::process::id()));
+            // A name of its own: writers of one file at once don't share it.
+            static TEMPS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+            let temp = full.with_extension(format!(
+                "oxplow-{}-{}.tmp",
+                std::process::id(),
+                TEMPS.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+            ));
             std::fs::write(&temp, body).map_err(|e| format!("`{rel}`: {e}"))?;
             std::fs::rename(&temp, &full).map_err(|e| {
                 let _ = std::fs::remove_file(&temp);
@@ -511,6 +517,46 @@ mod tests {
                 watch: false,
             },
         ]
+    }
+
+    /// Two writes of one file at once each land whole, and the last to
+    /// finish is what is there: neither fails for want of the other's
+    /// temporary file.
+    #[test]
+    fn concurrent_writes_of_one_file_do_not_fail_each_other() {
+        let dir = tempfile::tempdir().unwrap();
+        let folders = folders();
+        struct Base(std::path::PathBuf);
+        impl FolderBases for Base {
+            fn base(&self, root: &FolderRoot) -> Option<std::path::PathBuf> {
+                root.is_project().then(|| self.0.clone())
+            }
+        }
+        let base = std::sync::Arc::new(Base(dir.path().to_path_buf()));
+        for round in 0..200 {
+            let handles: Vec<_> = (0..4)
+                .map(|n| {
+                    let (base, folders) = (base.clone(), folders.clone());
+                    std::thread::spawn(move || {
+                        files(
+                            &*base,
+                            &folders,
+                            "files.write",
+                            json!({ "path": "shelf/page.md", "body": format!("writer {n}") }),
+                        )
+                    })
+                })
+                .collect();
+            for h in handles {
+                let r = h.join().unwrap();
+                assert!(r.is_ok(), "round {round}: {r:?}");
+            }
+        }
+        let leftover: Vec<_> = std::fs::read_dir(dir.path().join("shelf"))
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().to_string())
+            .collect();
+        assert_eq!(leftover, ["page.md"], "a temp file was left");
     }
 
     #[test]

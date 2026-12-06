@@ -385,6 +385,26 @@ mod tests {
         }
     }
 
+    /// An orphaned stream, archived by the watch itself, ends through the
+    /// same hook as one a person archives.
+    #[tokio::test]
+    async fn an_orphan_auto_archived_ends_through_the_streams_hook() {
+        let rig = rig().await;
+        let ended = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let seen = ended.clone();
+        rig.svc.on_ended(Arc::new(move |id| {
+            let seen = seen.clone();
+            Box::pin(async move { seen.lock().unwrap().push(id) })
+        }));
+        let later = rig
+            .svc
+            .create_worktree("orphan", "Orphan", "orphan", "main")
+            .await
+            .unwrap();
+        auto_archive_orphan(&rig.svc, &rig.bus, &later).await;
+        assert_eq!(*ended.lock().unwrap(), vec![later.id]);
+    }
+
     /// A stream made after boot is followed like one that was there, and an
     /// archived one stops: its watch and what hangs off it end.
     #[tokio::test]

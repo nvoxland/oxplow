@@ -107,7 +107,17 @@ pub struct StreamService {
     vcs: Arc<dyn Vcs>,
     streams: Arc<dyn StreamStore>,
     threads: Arc<dyn oxplow_domain::stores::ThreadStore>,
+    /// What runs once a stream is archived or deleted, whichever way: the
+    /// one place its ending reaches (set once, shared by every clone).
+    ended: Arc<std::sync::OnceLock<EndedHook>>,
 }
+
+/// Something to do when a stream ends (see [`StreamService::on_ended`]).
+pub type EndedHook = Arc<
+    dyn Fn(StreamId) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>
+        + Send
+        + Sync,
+>;
 
 /// Default title applied to the auto-generated thread that every
 /// new stream gets. The model invariant "every stream has ≥1 thread"
@@ -127,6 +137,19 @@ impl StreamService {
             vcs,
             streams,
             threads,
+            ended: Arc::default(),
+        }
+    }
+
+    /// Run `hook` whenever a stream is archived or deleted, by any caller.
+    /// Set once; a second call is ignored.
+    pub fn on_ended(&self, hook: EndedHook) {
+        let _ = self.ended.set(hook);
+    }
+
+    async fn ended(&self, id: &StreamId) {
+        if let Some(hook) = self.ended.get() {
+            hook(*id).await;
         }
     }
 
@@ -580,6 +603,7 @@ impl StreamService {
         if stream.archived_at.is_some() {
             return Err(SessionError::AlreadyArchived(*id));
         }
+        self.ended(id).await;
         Ok(stream)
     }
 
@@ -656,6 +680,7 @@ impl StreamService {
         // fails, the user can still see the row and clean up manually).
         self.remove_workspace(&stream.worktree_path).await;
         self.streams.delete(id).await?;
+        self.ended(id).await;
         Ok(())
     }
 }
