@@ -66,6 +66,12 @@ impl ExtensionSecrets {
             return Err(DomainError::Invalid("invalid extension secret size".into()));
         }
         let reference = reference.unwrap_or_else(SecretRef::generate);
+        // Where it is kept is written beside it, so it can be revoked after
+        // its extension is gone (whose namespace can't be read then).
+        let _ = self.secrets.set(
+            &owner_account(&self.project, extension, &reference),
+            &namespace,
+        );
         let result = self
             .secrets
             .set(&account(&self.project, &namespace, &reference), value);
@@ -93,18 +99,26 @@ impl ExtensionSecrets {
     /// Explicit human revocation remains available after disable/uninstall.
     pub fn revoke(&self, extension: &str, reference: &SecretRef) -> Result<(), DomainError> {
         valid_owner(extension)?;
-        // One no longer here is revoked under the namespace its name makes.
+        // The namespace it is kept under: the extension's, while it is here;
+        // else the one written when it was saved; else what its name makes.
+        let kept_under = self
+            .secrets
+            .get(&owner_account(&self.project, extension, reference))
+            .ok()
+            .flatten();
         let namespace = crate::extension::extensions::owner(
             self.catalog.live_snapshot(&self.root).extensions(),
             extension,
         )
-        .map_or_else(
-            || oxplow_domain::contribution::extension_namespace(extension),
-            |ext| ext.namespace.clone(),
-        );
+        .map(|ext| ext.namespace.clone())
+        .or(kept_under)
+        .unwrap_or_else(|| oxplow_domain::contribution::extension_namespace(extension));
         let result = self
             .secrets
             .delete(&account(&self.project, &namespace, reference));
+        let _ = self
+            .secrets
+            .delete(&owner_account(&self.project, extension, reference));
         self.changed(&namespace, reference);
         result.map_err(|_| secret_failure())
     }
@@ -163,6 +177,14 @@ fn secret_failure() -> DomainError {
 /// between siblings there.
 pub(crate) fn account(project: &str, namespace: &str, reference: &SecretRef) -> String {
     format!("extension-secret:{project}:{namespace}:{}", reference.id())
+}
+
+/// Where the namespace a secret is kept under is recorded.
+fn owner_account(project: &str, extension: &str, reference: &SecretRef) -> String {
+    format!(
+        "extension-secret-owner:{project}:{extension}:{}",
+        reference.id()
+    )
 }
 
 #[cfg(test)]
@@ -234,6 +256,34 @@ mod tests {
 
         secrets.revoke("alpha", &reference).unwrap();
         assert!(!secrets.is_set("alpha", &reference).await.unwrap());
+    }
+
+    /// A secret outlives its extension (it is the person's to revoke): the
+    /// revoke finds it under the namespace it was saved under, one the
+    /// extension declared and its name doesn't make.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn revoking_after_uninstall_deletes_the_keychain_value() {
+        let (svc, keychain, dir) = fixture().await;
+        let ext = dir.path().join(".oxplow/extensions/vault-tools");
+        std::fs::create_dir_all(&ext).unwrap();
+        std::fs::write(
+            ext.join("extension.yaml"),
+            "manifest: 2\nname: vault-tools\nnamespace: vault\nintent:\n  purpose: p\n",
+        )
+        .unwrap();
+        crate::test_fixtures::activate(&svc).await;
+        let secrets = &svc.extension_secrets;
+        let reference = secrets.save("vault-tools", None, "s3cr3t").await.unwrap();
+        let project = crate::collector_runner::project_key(dir.path());
+        let stored = account(&project, "vault", &reference);
+        assert_eq!(keychain.get(&stored).unwrap().as_deref(), Some("s3cr3t"));
+
+        std::fs::remove_dir_all(&ext).unwrap();
+        crate::extension::extension_deploy::remove(&svc, "vault-tools")
+            .await
+            .unwrap();
+        secrets.revoke("vault-tools", &reference).unwrap();
+        assert_eq!(keychain.get(&stored).unwrap(), None);
     }
 
     #[tokio::test(flavor = "multi_thread")]

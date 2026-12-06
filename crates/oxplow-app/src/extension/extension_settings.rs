@@ -263,6 +263,15 @@ fn collect(
         }
     }
 
+    // A secret is a setting of its own (it has no plain value in a file): one
+    // inside a dynamic object, an array or an `x-atomic` setting would be
+    // stored as plain YAML with the rest.
+    if !secret && holds_secret(&declaration.schema, &schema, 0) {
+        return Err(ExtensionSettingsError::Declaration(
+            "x-secret inside a dynamic object, an array or an x-atomic setting isn't kept \
+             secret: declare the secret as a property of its own",
+        ));
+    }
     let mut schema_with_defs = schema.clone();
     if let Some(definitions) = declaration.schema.get("$defs") {
         schema_with_defs
@@ -338,6 +347,30 @@ fn collect(
         path: path.clone(),
     });
     Ok(())
+}
+
+/// Does a schema below `schema` (through local `$ref`s) say `x-secret`?
+fn holds_secret(root: &Value, schema: &Value, depth: usize) -> bool {
+    if depth > MAX_DEPTH {
+        return false;
+    }
+    match schema {
+        Value::Object(node) => node.iter().any(|(key, value)| {
+            if key == "x-secret" {
+                return value == &Value::Bool(true);
+            }
+            if key == "$ref" {
+                return value
+                    .as_str()
+                    .and_then(|r| r.strip_prefix('#'))
+                    .and_then(|r| root.pointer(r))
+                    .is_some_and(|target| holds_secret(root, target, depth + 1));
+            }
+            holds_secret(root, value, depth + 1)
+        }),
+        Value::Array(items) => items.iter().any(|item| holds_secret(root, item, depth + 1)),
+        _ => false,
+    }
 }
 
 fn dereference(root: &Value, schema: &Value) -> Result<Value, ExtensionSettingsError> {
@@ -502,6 +535,29 @@ mod tests {
         assert_eq!(definition.title, "Choose");
         assert_eq!(definition.schema["enum"], json!(["a", "b"]));
         assert_eq!(definition.default, Some(json!("b")));
+    }
+
+    /// A secret inside a dynamic object or an array would be stored as plain
+    /// YAML with its setting, so it is refused at load.
+    #[test]
+    fn a_secret_inside_a_dynamic_or_array_setting_is_refused() {
+        for nested in [
+            json!({"type":"object","additionalProperties":{"type":"object","properties":{
+                "token":{"type":"string","x-secret":true}}}}),
+            json!({"type":"array","items":{"type":"string","x-secret":true}}),
+            json!({"type":"object","x-atomic":true,"properties":{
+                "token":{"type":"string","x-secret":true}}}),
+        ] {
+            let result = definitions(&extension(
+                json!({"type":"object","properties":{"nested":nested.clone()}}),
+            ));
+            assert!(result.is_err(), "{nested}: {result:?}");
+        }
+        // A secret of its own beside them is fine.
+        assert!(definitions(&extension(json!({"type":"object","properties":{
+            "token":{"type":"string","x-secret":true},
+            "hosts":{"type":"object","additionalProperties":{"type":"string"}}}})))
+        .is_ok());
     }
 
     #[test]

@@ -5,12 +5,21 @@
 //! Reading a secret from the macOS keychain asks the person (a password
 //! prompt, once per read unless they Always Allow), so the keychain is read
 //! through one process-wide [`CachedSecrets`]: each secret is read at most
-//! once per run, and saving or removing one updates what is remembered.
+//! once per [`CACHE_TTL`], and saving or removing one updates what is
+//! remembered. The time limit is what lets one process see a secret another
+//! (the app, a daemon, the command line) saved or removed.
 //! Whether one is saved is answered without reading it ([`SecretStore::exists`]),
 //! which asks nobody.
 
 use std::collections::HashMap;
 use std::sync::{LazyLock, Mutex};
+use std::time::{Duration, Instant};
+
+/// How long a secret read (or saved, or removed) here is believed before the
+/// keychain is asked again: the bound on how stale one process's view of a
+/// secret another process changed can be. It costs a person who hasn't
+/// chosen "Always Allow" one keychain prompt per secret per window.
+pub const CACHE_TTL: Duration = Duration::from_secs(15 * 60);
 
 /// Keychain service name for every oxplow secret.
 pub const KEYCHAIN_SERVICE: &str = "net.voxland.oxplow";
@@ -42,7 +51,8 @@ pub trait SecretStore: Send + Sync {
 /// answered from what is remembered, else by `inner` without reading it.
 pub struct CachedSecrets<S> {
     inner: S,
-    known: Mutex<HashMap<String, Option<String>>>,
+    known: Mutex<HashMap<String, (Option<String>, Instant)>>,
+    ttl: Duration,
     /// Held while a secret is read from `inner`: a read that starts while
     /// another waits (on the person's answer to the keychain) waits too,
     /// then finds the answer in `known`, so the person is asked once.
@@ -51,44 +61,69 @@ pub struct CachedSecrets<S> {
 
 impl<S> CachedSecrets<S> {
     pub fn new(inner: S) -> Self {
+        Self::with_ttl(inner, CACHE_TTL)
+    }
+
+    pub fn with_ttl(inner: S, ttl: Duration) -> Self {
         Self {
             inner,
             known: Mutex::new(HashMap::new()),
+            ttl,
             reading: Mutex::new(()),
         }
     }
 
-    fn known(&self) -> std::sync::MutexGuard<'_, HashMap<String, Option<String>>> {
+    fn known(&self) -> std::sync::MutexGuard<'_, HashMap<String, (Option<String>, Instant)>> {
         self.known.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// What is remembered of `name`, if it is still believed.
+    fn fresh(&self, name: &str) -> Option<Option<String>> {
+        self.known()
+            .get(name)
+            .filter(|(_, at)| at.elapsed() < self.ttl)
+            .map(|(value, _)| value.clone())
+    }
+
+    fn remember(&self, name: &str, value: Option<String>) {
+        self.known()
+            .insert(name.to_string(), (value, Instant::now()));
+    }
+
+    /// Held by a read, a save and a removal, so none lands between another's
+    /// asking the store and remembering the answer.
+    fn serial(&self) -> std::sync::MutexGuard<'_, ()> {
+        self.reading.lock().unwrap_or_else(|e| e.into_inner())
     }
 }
 
 impl<S: SecretStore> SecretStore for CachedSecrets<S> {
     fn get(&self, name: &str) -> Result<Option<String>, SecretError> {
-        if let Some(value) = self.known().get(name) {
-            return Ok(value.clone());
+        if let Some(value) = self.fresh(name) {
+            return Ok(value);
         }
-        let _reading = self.reading.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(value) = self.known().get(name) {
-            return Ok(value.clone());
+        let _serial = self.serial();
+        if let Some(value) = self.fresh(name) {
+            return Ok(value);
         }
         let value = self.inner.get(name)?;
-        self.known().insert(name.to_string(), value.clone());
+        self.remember(name, value.clone());
         Ok(value)
     }
     fn set(&self, name: &str, value: &str) -> Result<(), SecretError> {
+        let _serial = self.serial();
         self.inner.set(name, value)?;
-        self.known()
-            .insert(name.to_string(), Some(value.to_string()));
+        self.remember(name, Some(value.to_string()));
         Ok(())
     }
     fn delete(&self, name: &str) -> Result<(), SecretError> {
+        let _serial = self.serial();
         self.inner.delete(name)?;
-        self.known().insert(name.to_string(), None);
+        self.remember(name, None);
         Ok(())
     }
     fn exists(&self, name: &str) -> Result<bool, SecretError> {
-        if let Some(value) = self.known().get(name) {
+        if let Some(value) = self.fresh(name) {
             return Ok(value.is_some());
         }
         match self.inner.exists(name) {
@@ -208,6 +243,8 @@ mod tests {
         slow: Option<std::time::Duration>,
         /// A store that can't answer presence without a read.
         no_search: bool,
+        /// How long a read lingers after it has taken its answer.
+        after: Option<std::time::Duration>,
     }
 
     impl SecretStore for &Counting {
@@ -216,7 +253,11 @@ mod tests {
             if let Some(slow) = self.slow {
                 std::thread::sleep(slow);
             }
-            self.store.get(name)
+            let value = self.store.get(name);
+            if let Some(after) = self.after {
+                std::thread::sleep(after);
+            }
+            value
         }
         fn set(&self, name: &str, value: &str) -> Result<(), SecretError> {
             self.store.set(name, value)
@@ -268,6 +309,44 @@ mod tests {
             1,
             "a save and a removal are remembered"
         );
+    }
+
+    /// A removal that lands while a read waits on the store is not undone
+    /// by the read's older answer.
+    #[test]
+    fn a_removal_during_a_read_is_not_undone_by_it() {
+        let under = Counting {
+            after: Some(std::time::Duration::from_millis(300)),
+            ..Counting::default()
+        };
+        under.store.set("anthropic", "sk-old").unwrap();
+        let cached = CachedSecrets::new(&under);
+        std::thread::scope(|s| {
+            s.spawn(|| {
+                let _ = cached.get("anthropic");
+            });
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            cached.delete("anthropic").unwrap();
+        });
+        assert_eq!(cached.get("anthropic").unwrap(), None);
+    }
+
+    /// A secret another process changed is seen once what was remembered has
+    /// aged out.
+    #[test]
+    fn another_processes_change_is_seen_after_the_time_limit() {
+        let under = Counting::default();
+        under.store.set("anthropic", "sk-old").unwrap();
+        let ttl = std::time::Duration::from_millis(80);
+        let (a, b) = (
+            CachedSecrets::with_ttl(&under, ttl),
+            CachedSecrets::with_ttl(&under, ttl),
+        );
+        assert_eq!(b.get("anthropic").unwrap().as_deref(), Some("sk-old"));
+        a.set("anthropic", "sk-new").unwrap();
+        assert_eq!(b.get("anthropic").unwrap().as_deref(), Some("sk-old"));
+        std::thread::sleep(ttl + std::time::Duration::from_millis(40));
+        assert_eq!(b.get("anthropic").unwrap().as_deref(), Some("sk-new"));
     }
 
     /// Two reads at once ask the store once: the second waits for the

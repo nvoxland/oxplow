@@ -1168,13 +1168,17 @@ fn edit_top_level_key(text: &str, key: &str, block: Option<&str>) -> String {
         }
         return out;
     };
-    // The block runs to the next top-level key, less the comments that
-    // belong to that key (directly above it).
+    // The block runs to the next top-level key, less the comments and blank
+    // lines after its last line of value: those belong to what follows (or to
+    // the end of the file), not to this key.
     let mut end = lines[at + 1..]
         .iter()
         .position(|l| top_key(l).is_some())
         .map_or(lines.len(), |i| at + 1 + i);
-    while end > at + 1 && lines[end - 1].trim_start().starts_with('#') && end < lines.len() {
+    while end > at + 1 && {
+        let t = lines[end - 1].trim_start();
+        t.is_empty() || t.starts_with('#')
+    } {
         end -= 1;
     }
     // Its own comments: the comment lines directly above it.
