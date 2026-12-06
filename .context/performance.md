@@ -603,6 +603,14 @@ for a window it isn't drawing, while a real block starts after frames were
 running. A hidden document (`visibilitychange`) is still discounted. At
 most one tick right after a window is covered can still report.
 
+It came back (4,132 WARNs on 2026-12-05, one every ~4 s, `blockedMs`
+1000–1170, mostly on an agent tab with no agent turn running): macOS also
+runs a *visible* window's timers late when the app isn't frontmost, and
+that window still draws. A blocked thread runs no frames, so a stall now
+also needs the longest wait between frames over the gap
+(`longestFrameGapMs`, logged with the WARN) to reach the threshold; a late
+timer while frames kept running is not one.
+
 ## A worktree's files as a live dataset (measured 2026-10-18)
 
 `v_file` (on the local filesystem) reads a stream's worktree on every query: the VCS

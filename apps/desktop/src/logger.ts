@@ -42,6 +42,11 @@ export interface StallEval {
  * throttle timers (macOS runs them every ~2 s and still calls the
  * document visible), which would otherwise look like a freeze on every
  * tick: a window that draws no frames isn't blocked, it isn't running.
+ * A window that kept drawing (`longestFrameGapMs`, the longest wait between
+ * frames over the gap, under the threshold) wasn't blocked either: a
+ * blocked thread runs no frames, and macOS runs an unfocused window's
+ * timers late while it still draws. Unknown (no frame callbacks), it
+ * doesn't decide.
  */
 export function evaluateStall(opts: {
   actualElapsedMs: number;
@@ -49,9 +54,14 @@ export function evaluateStall(opts: {
   thresholdMs: number;
   wasHidden: boolean;
   rendering: boolean;
+  longestFrameGapMs?: number | null;
 }): StallEval {
   const blockedMs = opts.actualElapsedMs - opts.expectedMs;
-  return { stalled: !opts.wasHidden && opts.rendering && blockedMs >= opts.thresholdMs, blockedMs };
+  const framesStopped = opts.longestFrameGapMs == null || opts.longestFrameGapMs >= opts.thresholdMs;
+  return {
+    stalled: !opts.wasHidden && opts.rendering && framesStopped && blockedMs >= opts.thresholdMs,
+    blockedMs,
+  };
 }
 
 /**
@@ -181,9 +191,13 @@ function startStallWatchdog(): () => void {
   const raf = (globalThis as { requestAnimationFrame?: (cb: () => void) => number }).requestAnimationFrame;
   const caf = (globalThis as { cancelAnimationFrame?: (id: number) => void }).cancelAnimationFrame;
   let lastFrameAt: number | null = raf ? Date.now() : null;
+  // The longest wait between frames since the last tick.
+  let longestFrameGap = 0;
   let frame: number | null = null;
   const onFrame = () => {
-    lastFrameAt = Date.now();
+    const now = Date.now();
+    if (lastFrameAt !== null) longestFrameGap = Math.max(longestFrameGap, now - lastFrameAt);
+    lastFrameAt = now;
     frame = raf!.call(globalThis, onFrame);
   };
   if (raf) frame = raf.call(globalThis, onFrame);
@@ -198,12 +212,17 @@ function startStallWatchdog(): () => void {
 
   const tick = () => {
     const now = Date.now();
+    // The wait since the last frame counts too: a block may still hold the
+    // frames back when the late timer runs.
+    const longestFrameGapMs = lastFrameAt === null ? null : Math.max(longestFrameGap, now - lastFrameAt);
+    longestFrameGap = 0;
     const { stalled, blockedMs } = evaluateStall({
       actualElapsedMs: now - lastTick,
       expectedMs: STALL_TICK_MS,
       thresholdMs: STALL_THRESHOLD_MS,
       wasHidden,
       rendering: framesRanSince({ lastFrameAt, previousTickAt: lastTick, slackMs: STALL_TICK_MS }),
+      longestFrameGapMs,
     });
     lastTick = now;
     wasHidden = docHidden();
@@ -213,6 +232,7 @@ function startStallWatchdog(): () => void {
       // (e.g. a per-frame render looping); domNodes flags DOM bloat.
       void sendUiLog("warn", "main thread stalled", {
         blockedMs,
+        longestFrameGapMs,
         consecutiveStalls,
         domNodes: countDomNodes(),
         ...uiLogContext,

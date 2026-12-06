@@ -123,6 +123,33 @@ test("evaluateStall: a real block in a window that was drawing still reports", (
   expect(r.stalled).toBe(true);
 });
 
+test("evaluateStall: a late timer while frames kept running is not a stall", () => {
+  // macOS runs an unfocused window's timers every ~2 s while it still draws:
+  // the thread was free the whole time, so frames never stopped.
+  const r = evaluateStall({
+    actualElapsedMs: 2100,
+    expectedMs: 1000,
+    thresholdMs: 1000,
+    wasHidden: false,
+    rendering: true,
+    longestFrameGapMs: 34,
+  });
+  expect(r.stalled).toBe(false);
+  expect(r.blockedMs).toBe(1100);
+});
+
+test("evaluateStall: a block stops the frames too, so it reports", () => {
+  const r = evaluateStall({
+    actualElapsedMs: 2100,
+    expectedMs: 1000,
+    thresholdMs: 1000,
+    wasHidden: false,
+    rendering: true,
+    longestFrameGapMs: 1180,
+  });
+  expect(r.stalled).toBe(true);
+});
+
 test("framesRanSince: a frame at or after the previous tick (less a tick of slack) means it was drawing", () => {
   // Drawing right up to the block: the last frame is just before the tick that started it.
   expect(framesRanSince({ lastFrameAt: 5_990, previousTickAt: 6_000, slackMs: 1000 })).toBe(true);
