@@ -85,37 +85,101 @@ impl CommandBus {
         }
     }
 
+    /// Let go of every claim: at a start no run is in flight, so a row still
+    /// marked as being undone, or a proposal approved with no run, was cut
+    /// off by a crash (or a dropped future) and is undoable or pending again.
+    pub async fn release_stale_claims(&self) {
+        let released = self
+            .db
+            .transaction(|tx| {
+                let storage =
+                    |e: rusqlite::Error| oxplow_domain::DomainError::Storage(e.to_string());
+                tx.execute(
+                    "UPDATE command_run SET undone_by = NULL WHERE undone_by = ?1",
+                    [UNDO_PENDING],
+                )
+                .map_err(storage)?;
+                tx.execute(
+                    "UPDATE command_proposal SET decision = 'pending', decided_at = NULL
+                      WHERE decision = 'approved' AND command_run_id IS NULL",
+                    [],
+                )
+                .map_err(storage)?;
+                Ok(())
+            })
+            .await;
+        if let Err(e) = released {
+            tracing::error!(error = %e, "releasing stale claims failed");
+        }
+    }
+
     /// The `External` run failed: the row is undoable again, the proposal
     /// pending again.
     pub(super) async fn release(&self, origin: &RunOrigin) {
-        let released = match *origin {
-            // A claimed reaction stays `started`: the effect's runner
-            // records it failed (`effect_triggers::run_reaction`), never
-            // runs it again — and one cut off before that is recorded at
-            // the next start (a person's retry or backfill) or by the
-            // pump's redelivery (a live one).
-            RunOrigin::Call | RunOrigin::Effect(..) => return,
-            RunOrigin::Undo(command_run_id) => {
-                self.db
-                    .transaction(move |tx| {
-                        tx.execute(
-                            "UPDATE command_run SET undone_by = NULL
-                              WHERE id = ?1 AND undone_by = ?2",
-                            rusqlite::params![command_run_id, UNDO_PENDING],
-                        )
-                        .map(|_| ())
-                        .map_err(|e| oxplow_domain::DomainError::Storage(e.to_string()))
-                    })
-                    .await
-            }
-            RunOrigin::Approval(id) => {
-                self.db
-                    .transaction(move |tx| proposal_store::release_claim_tx(tx, id))
-                    .await
-            }
-        };
-        if let Err(e) = released {
-            tracing::error!(?origin, error = %e, "releasing a claim failed");
+        release_claim(&self.db, origin).await;
+    }
+}
+
+/// [`CommandBus::release`] over the database alone, so a guard can run it
+/// when the run's future is dropped.
+pub(super) async fn release_claim(db: &oxplow_db::Database, origin: &RunOrigin) {
+    let released = match *origin {
+        // A claimed reaction stays `started`: the effect's runner
+        // records it failed (`effect_triggers::run_reaction`), never
+        // runs it again — and one cut off before that is recorded at
+        // the next start (a person's retry or backfill) or by the
+        // pump's redelivery (a live one).
+        RunOrigin::Call | RunOrigin::Effect(..) => return,
+        RunOrigin::Undo(command_run_id) => {
+            db.transaction(move |tx| {
+                tx.execute(
+                    "UPDATE command_run SET undone_by = NULL
+                      WHERE id = ?1 AND undone_by = ?2",
+                    rusqlite::params![command_run_id, UNDO_PENDING],
+                )
+                .map(|_| ())
+                .map_err(|e| oxplow_domain::DomainError::Storage(e.to_string()))
+            })
+            .await
+        }
+        RunOrigin::Approval(id) => {
+            db.transaction(move |tx| proposal_store::release_claim_tx(tx, id))
+                .await
+        }
+    };
+    if let Err(e) = released {
+        tracing::error!(?origin, error = %e, "releasing a claim failed");
+    }
+}
+
+/// Holds an undo's or an approval's claim while its External handler runs:
+/// dropped armed (the run's future was cancelled), it lets the claim go.
+pub(super) struct ClaimGuard {
+    db: oxplow_db::Database,
+    origin: Option<RunOrigin>,
+}
+
+impl ClaimGuard {
+    pub(super) fn new(db: oxplow_db::Database, origin: RunOrigin) -> Self {
+        Self {
+            db,
+            origin: Some(origin),
+        }
+    }
+
+    /// The claim ended some other way (finished or released): nothing to let go.
+    pub(super) fn disarm(&mut self) {
+        self.origin = None;
+    }
+}
+
+impl Drop for ClaimGuard {
+    fn drop(&mut self) {
+        if let (Some(origin), Ok(runtime)) =
+            (self.origin.take(), tokio::runtime::Handle::try_current())
+        {
+            let db = self.db.clone();
+            runtime.spawn(async move { release_claim(&db, &origin).await });
         }
     }
 }

@@ -409,6 +409,40 @@ async fn a_thread_that_may_not_write_cant_write_through_a_composite() {
     assert_eq!(kv_value(&db, "a").await.as_deref(), Some("1"));
 }
 
+/// A composite's children keep the thread rule a command run alone meets: an
+/// agent with no thread can't write through a composite either.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_agent_without_a_thread_cant_write_through_a_composite() {
+    let (db, bus) = bus();
+    bus.register(Command::new(kv_spec("oxplow.kv.set", Confirm::Never), kv_set()).unwrap())
+        .unwrap();
+    let mut spec = kv_spec("oxplow.kv.compose", Confirm::Never);
+    spec.access = Access::Record;
+    spec.input_schema = json!({ "type": "object" });
+    use super::compose::{Compose, Composer, Composition};
+    spec.atomicity = Atomicity::Dispatch;
+    let compose: Arc<Composer> = Arc::new(|_composing, _run, input: &Value| {
+        Ok(Composition {
+            calls: serde_json::from_value(input["calls"].clone()).unwrap(),
+            ..Composition::default()
+        })
+    });
+    bus.register(Command::new(spec, Compose::handler(compose)).unwrap())
+        .unwrap();
+    let calls = json!({ "calls": [{ "name": "oxplow.kv.set", "input": { "k": "a", "v": "1" } }] });
+    let lost = Actor::Agent {
+        session_id: None,
+        thread_id: None,
+        stream_id: None,
+    };
+    let err = bus
+        .run(&lost, "oxplow.kv.compose", calls, false)
+        .await
+        .unwrap_err();
+    assert!(matches!(err, CommandError::Denied { .. }), "{err:?}");
+    assert_eq!(kv_value(&db, "a").await, None);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_tx_command_writes_its_state_run_and_events_together() {
     let (db, bus) = bus();
@@ -2418,6 +2452,141 @@ async fn concurrent_approvals_run_it_once() {
         .filter(|e| e.envelope.event_type == "command.approved")
         .count();
     assert_eq!(approved, 1);
+}
+
+/// A second approval of an `External` command's proposal is refused, and
+/// leaves no run behind: the Tx path records nothing for a lost race, so
+/// neither does this one (no `invalid` run for a race that was lost).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_lost_external_approval_records_nothing() {
+    let (db, bus) = bus();
+    let mut spec = kv_spec("oxplow.kv.remote", Confirm::Always);
+    spec.atomicity = Atomicity::External;
+    bus.register(
+        Command::new(
+            spec,
+            Handler::External(Arc::new(|_actor, input| {
+                Box::pin(async move {
+                    Ok(HandlerOutput {
+                        result: input,
+                        ..HandlerOutput::default()
+                    })
+                })
+            })),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    bus.run(
+        &effect(),
+        "oxplow.kv.remote",
+        json!({"k": "a", "v": "1"}),
+        false,
+    )
+    .await
+    .unwrap_err();
+    let id = pending(&db).await.remove(0).id;
+    let bus = Arc::new(bus);
+    let (b1, b2) = (bus.clone(), bus.clone());
+    let (r1, r2) = tokio::join!(
+        tokio::spawn(async move { b1.approve(&Actor::Human, id).await }),
+        tokio::spawn(async move { b2.approve(&Actor::Human, id).await }),
+    );
+    let results = [r1.unwrap(), r2.unwrap()];
+    assert_eq!(results.iter().filter(|r| r.is_ok()).count(), 1);
+    assert_eq!(command_runs(&db).await.len(), 1, "a lost race left a run");
+}
+
+/// An External undo or approval claims its row before the handler runs: a
+/// crash, or a dropped future, between the claim and the end leaves the
+/// claim behind, and the row could never be undone or approved again. A start
+/// (no run is in flight) lets every claim go.
+#[tokio::test(flavor = "multi_thread")]
+async fn stale_claims_are_released() {
+    let (db, bus) = confirming_bus();
+    let first = bus
+        .run(
+            &Actor::Human,
+            "oxplow.kv.set",
+            json!({"k": "b", "v": "1"}),
+            true,
+        )
+        .await
+        .unwrap();
+    let run_id = first.command_run_id.unwrap();
+    let id = propose(&bus, "a", "1").await;
+    db.transaction(move |tx| {
+        tx.execute(
+            "UPDATE command_run SET undone_by = 0 WHERE id = ?1",
+            [run_id],
+        )
+        .map_err(|e| oxplow_domain::DomainError::Storage(e.to_string()))?;
+        tx.execute(
+            "UPDATE command_proposal SET decision = 'approved' WHERE id = ?1",
+            [id],
+        )
+        .map_err(|e| oxplow_domain::DomainError::Storage(e.to_string()))?;
+        Ok(())
+    })
+    .await
+    .unwrap();
+    bus.release_stale_claims().await;
+    let row = bus.command_run_store().get(run_id).await.unwrap().unwrap();
+    assert_eq!(row.undone_by, None);
+    assert_eq!(
+        proposal(&db, id).await.decision,
+        oxplow_db::ProposalDecision::Pending
+    );
+}
+
+/// An approval's future dropped while its External handler runs (a closed
+/// window, a cancelled request) lets its claim go: the proposal is pending
+/// again, not approved by nobody.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_dropped_external_approval_releases_its_claim() {
+    let (db, bus) = bus();
+    let started = Arc::new(tokio::sync::Notify::new());
+    let mut spec = kv_spec("oxplow.kv.remote", Confirm::Always);
+    spec.atomicity = Atomicity::External;
+    let signal = started.clone();
+    bus.register(
+        Command::new(
+            spec,
+            Handler::External(Arc::new(move |_actor, _input| {
+                let signal = signal.clone();
+                Box::pin(async move {
+                    signal.notify_one();
+                    std::future::pending().await
+                })
+            })),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    bus.run(
+        &effect(),
+        "oxplow.kv.remote",
+        json!({"k": "a", "v": "1"}),
+        false,
+    )
+    .await
+    .unwrap_err();
+    let id = pending(&db).await.remove(0).id;
+    let bus = Arc::new(bus);
+    let running = {
+        let bus = bus.clone();
+        tokio::spawn(async move { bus.approve(&Actor::Human, id).await })
+    };
+    started.notified().await;
+    running.abort();
+    let _ = running.await;
+    for _ in 0..100 {
+        if proposal(&db, id).await.decision == oxplow_db::ProposalDecision::Pending {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    panic!("the dropped approval kept its claim");
 }
 
 /// An `External` approval whose run fails releases its claim: the

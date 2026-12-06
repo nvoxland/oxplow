@@ -1686,8 +1686,31 @@ impl CommandBus {
         let Resolved::External(handler) = &resolved else {
             unreachable!("an external run holds an external handler")
         };
+        // A claim lost to another run of the same undo or approval is
+        // refused with nothing recorded, as the Tx path does: the run that
+        // won is the one on record.
+        match self.claim(&origin).await {
+            Err(lost @ CommandError::Invalid { .. }) => return Err(lost),
+            claimed => {
+                if let Err(err) = claimed {
+                    return self
+                        .settle(
+                            Err(err),
+                            Settling {
+                                run: &run,
+                                command: &command,
+                                resolved: &resolved,
+                                input,
+                                origin,
+                                gates,
+                            },
+                        )
+                        .await;
+                }
+            }
+        }
+        let mut guard = undo::ClaimGuard::new(self.db.clone(), origin.clone());
         let outcome = async {
-            self.claim(&origin).await?;
             // The command's own run: what it starts (a collector run,
             // a provider's `host/call`s) is part of the run recorded.
             let invocation = Invocation {
@@ -1714,6 +1737,7 @@ impl CommandBus {
             }
         }
         .await;
+        guard.disarm();
         self.settle(
             outcome,
             Settling {
