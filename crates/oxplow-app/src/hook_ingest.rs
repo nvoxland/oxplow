@@ -1486,8 +1486,8 @@ fn last_turn_tx(
 }
 
 /// The session's last turn when the UI's Escape ended it (the status it
-/// left, no prompt since) and `env` names it by the harness's turn id:
-/// open again, for `env` to end.
+/// left, no prompt since) and `env` is its Stop (named by the turn's id, or
+/// by an id no other turn has): open again, for `env` to end.
 fn escaped_turn_tx(
     conn: &rusqlite::Connection,
     ev: &EventCtx<'_>,
@@ -1506,9 +1506,18 @@ fn escaped_turn_tx(
     };
     let reopened = conn
         .execute(
+            // Its Stop names it by its id, or the turn has none (a call
+            // opened it) or the Stop names another id of the session's that
+            // no other turn has (a second prompt of the turn). A Stop that
+            // names another turn is that turn's, late.
             "UPDATE agent_turn SET ended_at = NULL
-              WHERE id = ?1 AND harness_turn_id = ?2 AND outcome = 'interrupted'",
-            rusqlite::params![last.value(), named],
+              WHERE id = ?1 AND outcome = 'interrupted'
+                AND (harness_turn_id IS NULL OR harness_turn_id = ?2
+                     OR NOT EXISTS (
+                         SELECT 1 FROM agent_turn o
+                          WHERE o.thread_id = ?3 AND o.agent_session_id IS ?4
+                            AND o.id <> ?1 AND o.harness_turn_id = ?2))",
+            rusqlite::params![last.value(), named, thread.value(), slot.map(|s| s.value())],
         )
         .map_err(oxplow_db::map_sql_err)?;
     Ok((reopened == 1).then_some(last))
@@ -5175,6 +5184,90 @@ mod tests {
         let all = turns(&svc).list_for_thread(&tid, 10).await.unwrap();
         assert_eq!(all.len(), 1);
         assert_eq!(all[0].answer.as_deref(), Some("done"));
+    }
+
+    /// An escaped turn the Stop doesn't name by its own id still gets its
+    /// Stop: one with no id (opened by a call) or one the Stop names by
+    /// another id (a second prompt). A Stop that names another turn of the
+    /// session (a late one) leaves it alone.
+    #[tokio::test]
+    async fn a_stop_after_an_escape_finds_its_turn_without_a_matching_id() {
+        for (opened_as, stop_names) in [(None, "p9"), (Some("p1"), "p2")] {
+            let (svc, tid) = fixture().await;
+            svc.ingest(HookEnvelope {
+                harness_turn: opened_as.map(String::from),
+                ..hook(
+                    HookKind::UserPromptSubmit,
+                    tid,
+                    Some("h1"),
+                    json!({"prompt": "go"}),
+                )
+            })
+            .await
+            .unwrap();
+            svc.ingest(hook(HookKind::Interrupt, tid, Some("h1"), json!({})))
+                .await
+                .unwrap();
+            svc.ingest(HookEnvelope {
+                harness_turn: Some(stop_names.into()),
+                ..hook(
+                    HookKind::Stop,
+                    tid,
+                    Some("h1"),
+                    json!({"last_assistant_message": "done"}),
+                )
+            })
+            .await
+            .unwrap();
+            let all = turns(&svc).list_for_thread(&tid, 10).await.unwrap();
+            assert_eq!(all.len(), 1, "{opened_as:?}");
+            assert_eq!(all[0].answer.as_deref(), Some("done"), "{opened_as:?}");
+        }
+        // A late Stop of an earlier turn doesn't end the escaped one.
+        let (svc, tid) = fixture().await;
+        for (id, said) in [("p1", true), ("p2", false)] {
+            svc.ingest(HookEnvelope {
+                harness_turn: Some(id.into()),
+                ..hook(
+                    HookKind::UserPromptSubmit,
+                    tid,
+                    Some("h1"),
+                    json!({"prompt": id}),
+                )
+            })
+            .await
+            .unwrap();
+            if said {
+                svc.ingest(HookEnvelope {
+                    harness_turn: Some(id.into()),
+                    ..hook(
+                        HookKind::Stop,
+                        tid,
+                        Some("h1"),
+                        json!({"last_assistant_message": "one"}),
+                    )
+                })
+                .await
+                .unwrap();
+            }
+        }
+        svc.ingest(hook(HookKind::Interrupt, tid, Some("h1"), json!({})))
+            .await
+            .unwrap();
+        svc.ingest(HookEnvelope {
+            harness_turn: Some("p1".into()),
+            ..hook(
+                HookKind::Stop,
+                tid,
+                Some("h1"),
+                json!({"last_assistant_message": "late"}),
+            )
+        })
+        .await
+        .unwrap();
+        let all = turns(&svc).list_for_thread(&tid, 10).await.unwrap();
+        let second = all.iter().find(|t| t.prompt == "p2").unwrap();
+        assert_eq!(second.answer, None, "{all:?}");
     }
 
     /// 2. A background subagent's call after a real Escape opens a turn for the

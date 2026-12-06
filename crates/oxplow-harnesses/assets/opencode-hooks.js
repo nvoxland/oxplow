@@ -96,7 +96,11 @@ export const OxplowHooks = async ({ client }) => {
 
   // The raw recording, on only when oxplow asked for it.
   const recording = !!env.OXPLOW_OPENCODE_RAW;
-  const raw = (kind, payload) => (recording ? post("opencode.raw", { kind, ...payload }) : null);
+  // Never awaited: a slow recording must not delay a hook, nor reorder the
+  // turn edges the queue above keeps in the order the hooks were called.
+  const raw = (kind, payload) => {
+    if (recording) post("opencode.raw", { kind, ...payload }).catch(() => {});
+  };
 
   // opencode tool names are lowercase; the control plane's write guard
   // matches Claude's names (Edit/Write/Bash/...).
@@ -254,13 +258,13 @@ export const OxplowHooks = async ({ client }) => {
 
   return {
     "chat.message": async (input, output) => {
-      await raw("hook", { name: "chat.message", input, output });
+      raw("hook", { name: "chat.message", input, output });
       const sessionID = input.sessionID || output.message?.sessionID;
       await inOrder(sessionID, () => prompted(sessionID, input, output));
     },
 
     "tool.execute.before": async (input, output) => {
-      await raw("hook", { name: "tool.execute.before", input, output });
+      raw("hook", { name: "tool.execute.before", input, output });
       if (input.callID) toolStarts.set(input.callID, Date.now());
       const res = await post("PreToolUse", {
         ...(await whose(input.sessionID)),
@@ -277,7 +281,7 @@ export const OxplowHooks = async ({ client }) => {
     },
 
     "tool.execute.after": async (input, output) => {
-      await raw("hook", { name: "tool.execute.after", input, output });
+      raw("hook", { name: "tool.execute.after", input, output });
       // Its bash tool reports the command's exit code as `metadata.exit`;
       // other tools have none, and send none.
       const exit = output?.metadata?.exit;
@@ -301,7 +305,7 @@ export const OxplowHooks = async ({ client }) => {
 
     event: async ({ event }) => {
       if (!event) return;
-      await raw("event", { type: event.type, event });
+      raw("event", { type: event.type, event });
       const props = event.properties || {};
       // The agent waits on the person (or no longer does): reported, never
       // answered. A child session's wait is its parent's.
