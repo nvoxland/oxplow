@@ -640,7 +640,7 @@ a `KINDS` entry and a `dispatch` arm. The forms:
   analyzed to the end, a working one's file list refreshed first
   (`refresh_files`, as the change reactor does on every move: which files
   are staged or untracked); real files come from `turn.write` and real commits from
-  `oxplow.vcs.stage` / `oxplow.vcs.commit`, a throwaway's forks keep their
+  `oxplow.vcs.stage` / `oxplow.vcs.commit` (a step that runs an `oxplow.vcs.*` command restates the commit index after it, as the app's watcher of `.git` does on a ref move, so the commit is in `v_commit` and linked to the requests that made its files in `v_commit_request`; `observe: commit` is for a commit no real one stands for, or one at a time you set), a throwaway's forks keep their
   streams in their own folder),
   `refs` (branches, tags and stream heads, `replace_branches` /
   `replace_tags` / `replace_stream_heads`),

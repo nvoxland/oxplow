@@ -367,7 +367,7 @@ takes never run mid-turn). A run delivered after an edit landed (a file in the
 take written after the run's event time) is recorded with **no pin**, so no
 diff rather than one against code it never ran. So it holds for a worktree
 stream, and an edit after the run moves nothing. A path new since the start counts all its
-lines as changed; a side whose bytes were collected (blob GC) gives **no row**,
+lines as changed. The diff-coverage payload names the revisions its line numbers are of — `base` (the start take) and `measured` (the run's), as `snap:<id>` revisions, and `capture`, the run's capture id — because a request's review diff can end at a later snapshot, where a line has moved; open the file at `measured` to land on the line measured. A side whose bytes were collected (blob GC) gives **no row**,
 not "every line changed"; an oversize file (no bytes kept) contributes nothing.
 
 **Sub-agent runs.** A subagent's tool calls reach the hooks like the

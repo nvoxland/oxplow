@@ -12,8 +12,6 @@ given:
   - observe: { turn: { prompt: widen, write: { path: src/lib.rs, body: "pub fn grow(a: u32, b: u32) -> u32 {\n    a + b\n}\n" } } }
   - { command: oxplow.vcs.stage, input: { stream: str1, paths: [tests/it.rs, src/lib.rs] } }
   - { command: oxplow.vcs.commit, input: { stream: str1, message: "Make grow add two numbers" }, bind: change }
-  # The indexer that reads commits doesn't run in a fixture: say what it read.
-  - observe: { commit: { sha: $change.rev, subject: Make grow add two numbers } }
   - observe: { analyze: { kind: commit, sha: $change.rev } }
 steps:
   - when: { page: change-review, params: { change_id: 1 } }
@@ -30,7 +28,6 @@ steps:
           rows:
             - { area: tests, high: 3, medium: 0, info: 0 }
             - { area: code, high: 0, medium: 1, info: 1 }
-            - { area: history, high: 0, medium: 0, info: 2 }
   - when: { part: oxplow/change-review-brief, params: { change_id: 1 } }
     expect:
       loaders:
@@ -47,4 +44,3 @@ steps:
             - { title: Fewer assertions, severity: high, line: null }
             - { title: Test skipped, severity: high, line: null }
             - { title: "Test deleted: b", severity: high, line: 8 }
-            - { title: Long-untouched file changed, severity: info, line: null }

@@ -217,6 +217,33 @@ fn a_loaders_sql_is_read_with_the_one_sql_tokenizer() {
     assert_eq!(q.reads_params, ["kept"]);
 }
 
+/// Only a name in table position reads a loader: an alias, a column, a
+/// qualified column or a comment that spells another loader's name doesn't
+/// (and so doesn't order against it), while a real read still does.
+#[test]
+fn a_name_that_is_not_a_table_does_not_read_the_loader() {
+    let p = page(
+        "title: T\nloaders:\n  files: { rows: [{ x: 1 }] }\n  q:\n    sql: |\n      -- not files\n      SELECT x AS files, t.files, files_total FROM (SELECT 1 AS x, 2 AS files) t\nview: { viz: table, from: q }\n",
+    )
+    .expect("loads");
+    assert_eq!(p.loader("q").unwrap().reads_loaders, Vec::<String>::new());
+    // Declared before `files` it still loads: nothing is read.
+    page(
+        "title: T\nloaders:\n  q:\n    sql: SELECT 1 AS files\n  files: { rows: [{ x: 1 }] }\nview: { viz: table, from: q }\n",
+    )
+    .expect("an alias is not a read of a later loader");
+    let read = page(
+        "title: T\nloaders:\n  files: { rows: [{ x: 1 }] }\n  q: { sql: \"SELECT x FROM files\" }\nview: { viz: table, from: q }\n",
+    )
+    .expect("loads");
+    assert_eq!(read.loader("q").unwrap().reads_loaders, ["files"]);
+    let why = page(
+        "title: T\nloaders:\n  q: { sql: \"SELECT x FROM files\" }\n  files: { rows: [{ x: 1 }] }\nview: { viz: table, from: q }\n",
+    )
+    .unwrap_err();
+    assert!(why.contains("declared after"), "{why}");
+}
+
 /// A loader isn't named for a SQL keyword SQLite won't take as a table
 /// name (`order`, not `row`): the SQL that reads it couldn't name it, and
 /// a later loader's `ORDER BY` would read as reading it.
