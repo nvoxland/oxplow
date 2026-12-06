@@ -7,7 +7,7 @@
 # empty on a parse error so they're skipped. Span-less summary messages
 # ("N warnings emitted") have no real location and are dropped.
 {
-  findings: [
+  findings: ([
     .[]
     | (fromjson?)
     | select(.reason == "compiler-message")
@@ -28,4 +28,10 @@
         message: $m.message
       }
   ]
+  # `--all-targets` prints a lib's warning once for the lib and once for
+  # its test target: one finding per code, file, line and message.
+  | reduce .[] as $f ({seen: {}, out: []};
+      ([$f.rule, $f.path, $f.line, $f.message] | tojson) as $k
+      | if .seen[$k] then . else .seen[$k] = true | .out += [$f] end)
+  | .out)
 }

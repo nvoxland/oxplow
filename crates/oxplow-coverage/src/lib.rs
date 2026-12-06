@@ -116,13 +116,26 @@ impl FileCoverage {
 /// file of this project. An empty path (a project-level finding) stays
 /// empty.
 pub fn repo_relative(path: &str, root: &Path) -> Option<String> {
+    // Windows tools write `src\foo.rs`; paths are stored with `/`.
+    let slashed;
+    let path = if cfg!(windows) {
+        slashed = path.replace('\\', "/");
+        slashed.as_str()
+    } else {
+        path
+    };
     let p = Path::new(path);
     if !p.is_absolute() {
         let rel = path.trim_start_matches("./");
         return (!rel.split('/').any(|part| part == "..")).then(|| rel.to_string());
     }
     let under = |p: &Path, r: &Path| -> Option<String> {
-        p.strip_prefix(r).ok()?.to_str().map(str::to_string)
+        let rel = p.strip_prefix(r).ok()?.to_str()?;
+        Some(if cfg!(windows) {
+            rel.replace('\\', "/")
+        } else {
+            rel.to_string()
+        })
     };
     if let Some(rel) = under(p, root) {
         return Some(rel);

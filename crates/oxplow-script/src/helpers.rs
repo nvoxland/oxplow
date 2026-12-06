@@ -139,7 +139,7 @@ pub fn lcov_records(content: &str) -> Value {
 ///   and a missing or non-numeric hits count is 0;
 /// - `BRF`, `BRH`, `FNF` and `FNH` are each the record's first, 0 when it
 ///   has none or it isn't a whole number;
-/// - a file in two records is the later one.
+/// - a file in two records is both: its lines unioned, its counters added.
 pub fn lcov_coverage(content: &str) -> oxplow_coverage::CoverageReport {
     use oxplow_coverage::{CoverageReport, FileCoverage};
     use std::collections::{BTreeMap, BTreeSet};
@@ -164,17 +164,14 @@ pub fn lcov_coverage(content: &str) -> oxplow_coverage::CoverageReport {
     fn finish(rec: Record, files: &mut BTreeMap<String, FileCoverage>) {
         let Some(path) = rec.sf else { return };
         let total = |i: usize| rec.totals[i].flatten().unwrap_or(0);
-        files.insert(
-            path,
-            FileCoverage {
-                instrumented: rec.instrumented.into_iter().collect::<BTreeSet<u32>>(),
-                covered: rec.covered.into_iter().collect::<BTreeSet<u32>>(),
-                branches_found: total(0),
-                branches_hit: total(1),
-                functions_found: total(2),
-                functions_hit: total(3),
-            },
-        );
+        // A file in two records is both: lcov means their sum.
+        let file = files.entry(path).or_insert_with(FileCoverage::default);
+        file.instrumented.extend(rec.instrumented);
+        file.covered.extend(rec.covered);
+        file.branches_found = file.branches_found.saturating_add(total(0));
+        file.branches_hit = file.branches_hit.saturating_add(total(1));
+        file.functions_found = file.functions_found.saturating_add(total(2));
+        file.functions_hit = file.functions_hit.saturating_add(total(3));
     }
 
     let mut files = BTreeMap::new();

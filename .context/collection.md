@@ -429,7 +429,7 @@ A detected test run can complete without producing a report Oxplow reads.
 When report collection is configured, a missing or unreadable report may
 leave one notice per request in Alerts. The notice names the configured
 report command or the collector's reader error. Report collection and
-notice delivery are independent of the agent's testing decisions.
+notice delivery are independent of the agent's testing decisions. A report that fails beside one that parsed is not lost: the notice names it, and a coverage report that failed leaves its `failed` capture whether or not another parsed. A report is read as UTF-8 or, by its BOM, UTF-16 (PowerShell's redirection); other bytes make it unreadable (a failed read), not missing. A script worker that can't start fails the parse as oxplow's own (`failed_in_oxplow`), which the collector's health doesn't count. A path new since a run started that holds the bytes of a path now gone is a rename: none of its lines are changed lines (found by content hash, so a rename that also edits counts as new). An lcov file in two records is both (lines unioned, counters added); clippy findings are one per code, file, line and message, so `--all-targets` doesn't count a lib's warning twice.
 
 **What isn't a test run.** The command is split into sub-commands on
 shell operators; a sub-command led by a read-only executable (`grep`,

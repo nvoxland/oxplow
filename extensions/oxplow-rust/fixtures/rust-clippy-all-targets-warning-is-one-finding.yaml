@@ -1,0 +1,9 @@
+# `cargo clippy --all-targets` prints a lib's warning once for the lib and
+# once for its test target: the two are one finding.
+requires: [oxplow-rust]
+given:
+  - observe: { turn: { prompt: run clippy, write: { path: target/clippy.json, body: "{\"reason\": \"compiler-message\", \"message\": {\"level\": \"warning\", \"message\": \"this `if` has identical blocks\", \"code\": {\"code\": \"clippy::if_same_then_else\"}, \"spans\": [{\"file_name\": \"src/lib.rs\", \"line_start\": 3, \"column_start\": 5, \"is_primary\": true}]}}\n{\"reason\": \"compiler-message\", \"message\": {\"level\": \"warning\", \"message\": \"this `if` has identical blocks\", \"code\": {\"code\": \"clippy::if_same_then_else\"}, \"spans\": [{\"file_name\": \"src/lib.rs\", \"line_start\": 3, \"column_start\": 5, \"is_primary\": true}]}}\n" } } }
+when: { command: oxplow.collector.sync, input: { collector: oxplow/oxplow.rust.clippy_report, thread: thr1 } }
+expect:
+  ok: true
+  result: { recorded: { status: stored, records: analysis, findings: 1, warningCount: 1, errorCount: 0 } }

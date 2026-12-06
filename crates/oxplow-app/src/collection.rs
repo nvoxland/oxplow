@@ -912,8 +912,18 @@ impl CollectionService {
         if window.is_some_and(|w| !w.holds(&abs)) {
             return ReportRead::NotFresh;
         }
-        let Ok(content) = std::fs::read_to_string(&abs) else {
-            return ReportRead::Missing(path);
+        let bytes = match std::fs::read(&abs) {
+            Ok(bytes) => bytes,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return ReportRead::Missing(path),
+            Err(e) => {
+                return ReportRead::Failed(format!("{path} ({}): couldn't read it: {e}", spec.id))
+            }
+        };
+        let Some(content) = decode_report(&bytes) else {
+            return ReportRead::Failed(format!(
+                "{path} ({}): the report isn't UTF-8 or UTF-16 text",
+                spec.id
+            ));
         };
         let key = crate::collector_runner::contribution_key(&collector.namespace, &spec.id);
         if let Some(log) = &self.run_log {
@@ -955,7 +965,16 @@ impl CollectionService {
                 })
                 .await
                 .map_err(|e| format!("parser task failed: {e}"))
-                .and_then(|r| r.map_err(|e| e.to_string()))
+                .and_then(|r| {
+                    r.map_err(|e| {
+                        // A worker that couldn't start is oxplow's failure,
+                        // not the parser's: its health doesn't count it.
+                        if e.is_oxplows() {
+                            run.failed_in_oxplow(e.to_string());
+                        }
+                        e.to_string()
+                    })
+                })
                 .map(|output| (output, exec, label))
             }
         };
@@ -2359,7 +2378,9 @@ impl CollectionService {
             // The label says whether a lower-trust program parser produced it.
             self.coverage_ride_along_with_retry(thread, merged, source, origin)
                 .await;
-        } else if !reads.coverage_errors.is_empty() {
+        }
+        // A report that failed is lost whether or not another parsed.
+        if !reads.coverage_errors.is_empty() {
             self.record_coverage_failure(thread, &reads.coverage_errors.join("; "), origin)
                 .await;
         }
@@ -2377,7 +2398,8 @@ impl CollectionService {
         let ran_the_runner = reads.unread.is_empty()
             && test_run_segment(bash.command, &test_patterns)
                 .is_some_and(|run| names_configured_runner(&cfg, &run));
-        if produced_report || ran_the_runner {
+        // A report that couldn't be read is said even when another parsed.
+        if reads.unread.is_empty() && (produced_report || ran_the_runner) {
             return Ok(None);
         }
         let message = if reads.unread.is_empty() {
@@ -3621,6 +3643,11 @@ impl CollectionService {
         if before.is_some_and(|b| b.identity() == now.identity()) {
             return Some(BTreeSet::new());
         }
+        // A path new since the start that holds the bytes a deleted path
+        // held is that path renamed: nothing in it changed.
+        if before.is_none() && renamed_from(now, start, measured) {
+            return Some(BTreeSet::new());
+        }
         // `Some(None)`: no bytes kept by design (oversize); `None`: gone.
         let text = |entry: &oxplow_db::TreeEntry| -> Option<Option<String>> {
             match entry.content_ref() {
@@ -3647,6 +3674,49 @@ impl CollectionService {
         }
         Some(diff_new_side_lines(&old, &new))
     }
+}
+
+/// A report's text: UTF-8 (a BOM dropped), or UTF-16 by its BOM (what
+/// PowerShell's redirection writes). `None` for any other bytes.
+fn decode_report(bytes: &[u8]) -> Option<String> {
+    let utf16 = |rest: &[u8], le: bool| {
+        let units: Vec<u16> = rest
+            .chunks_exact(2)
+            .map(|p| {
+                if le {
+                    u16::from_le_bytes([p[0], p[1]])
+                } else {
+                    u16::from_be_bytes([p[0], p[1]])
+                }
+            })
+            .collect();
+        (rest.len() % 2 == 0)
+            .then(|| String::from_utf16(&units).ok())
+            .flatten()
+    };
+    match bytes {
+        [0xFF, 0xFE, rest @ ..] => utf16(rest, true),
+        [0xFE, 0xFF, rest @ ..] => utf16(rest, false),
+        [0xEF, 0xBB, 0xBF, rest @ ..] => String::from_utf8(rest.to_vec()).ok(),
+        _ => String::from_utf8(bytes.to_vec()).ok(),
+    }
+}
+
+/// Whether `now`, a path new since `start`, holds the bytes of a path
+/// `measured` no longer has: a rename with no edit. Found by content hash,
+/// so a rename that also edits (or a git-backed entry not yet hashed) counts
+/// as a new file.
+fn renamed_from(
+    now: &oxplow_db::TreeEntry,
+    start: &oxplow_db::SnapshotTree,
+    measured: &oxplow_db::SnapshotTree,
+) -> bool {
+    let Some(hash) = now.content_hash.as_deref().filter(|_| now.size_bytes > 0) else {
+        return false;
+    };
+    start.iter().any(|(old, entry)| {
+        entry.content_hash.as_deref() == Some(hash) && !measured.contains_key(old)
+    })
 }
 
 /// Does `run` (a test run's sub-command) invoke the project's configured
@@ -4472,6 +4542,66 @@ mod tests {
         let new = "a\nB\nc\nd\n";
         let changed = diff_new_side_lines(old, new);
         assert_eq!(changed, [2u32, 4].into_iter().collect());
+    }
+
+    #[test]
+    fn a_renamed_file_is_not_changed() {
+        let entry = |hash: &str, size: i64| oxplow_db::TreeEntry {
+            storage: oxplow_db::SnapshotStorage::Oxplow,
+            address: Some(hash.into()),
+            content_hash: Some(hash.into()),
+            size_bytes: size,
+            mtime_ms: None,
+        };
+        let start: oxplow_db::SnapshotTree = [
+            ("old.rs".to_string(), entry("h1", 10)),
+            ("keep.rs".to_string(), entry("h2", 5)),
+        ]
+        .into();
+        let measured: oxplow_db::SnapshotTree = [
+            ("new.rs".to_string(), entry("h1", 10)),
+            ("keep.rs".to_string(), entry("h2", 5)),
+        ]
+        .into();
+        assert!(renamed_from(&measured["new.rs"], &start, &measured));
+        // A copy (the old path stays) is a new file; so is edited content
+        // and an empty file.
+        let copied: oxplow_db::SnapshotTree = [
+            ("old.rs".to_string(), entry("h1", 10)),
+            ("new.rs".to_string(), entry("h1", 10)),
+        ]
+        .into();
+        assert!(!renamed_from(&copied["new.rs"], &start, &copied));
+        assert!(!renamed_from(&entry("h3", 10), &start, &measured));
+        let empty: oxplow_db::SnapshotTree = [("e.rs".to_string(), entry("h0", 0))].into();
+        assert!(!renamed_from(&entry("h0", 0), &empty, &measured));
+    }
+
+    #[test]
+    fn a_report_is_decoded_from_utf8_or_by_its_utf16_bom() {
+        assert_eq!(decode_report(b"plain").as_deref(), Some("plain"));
+        assert_eq!(decode_report(b"\xEF\xBB\xBFbom").as_deref(), Some("bom"));
+        let utf16 = |bom: [u8; 2], le: bool| {
+            let mut bytes = bom.to_vec();
+            for unit in "caf\u{e9} {}".encode_utf16() {
+                bytes.extend(if le {
+                    unit.to_le_bytes()
+                } else {
+                    unit.to_be_bytes()
+                });
+            }
+            bytes
+        };
+        assert_eq!(
+            decode_report(&utf16([0xFF, 0xFE], true)).as_deref(),
+            Some("caf\u{e9} {}")
+        );
+        assert_eq!(
+            decode_report(&utf16([0xFE, 0xFF], false)).as_deref(),
+            Some("caf\u{e9} {}")
+        );
+        // Neither: not text oxplow can read.
+        assert_eq!(decode_report(&[0x80, 0x81, 0x82]), None);
     }
 
     #[test]
@@ -5426,12 +5556,63 @@ mod tests {
             std::fs::write(h.tmp.path().join("cov.xml"), report).unwrap();
             declare(
                 &h,
-                vec![report_collector("r0", "coverage", "oxplow:cobertura", "cov.xml", "test")],
+                vec![report_collector(
+                    "r0",
+                    "coverage",
+                    "oxplow:cobertura",
+                    "cov.xml",
+                    "test",
+                )],
             );
             let reads = run_reads(&h, RunKind::Test).await;
             let (report, _) = reads.coverage().expect("the report merges");
             let files: Vec<&String> = report.files.keys().collect();
             assert_eq!(files, vec!["mypkg/core.py"]);
+        }
+
+        /// A coverage report that fails beside one that parses is no less
+        /// lost: it leaves a failed capture, and the run says it couldn't
+        /// read it.
+        #[tokio::test]
+        async fn a_coverage_report_that_fails_beside_one_that_parses_leaves_a_failed_capture() {
+            const GOOD: &str = r#"<?xml version="1.0"?>
+<coverage><packages><package name="p"><classes>
+  <class name="Foo" filename="src/foo.rs"><lines><line number="1" hits="1"/></lines></class>
+</classes></package></packages></coverage>"#;
+            let h = build(None).await;
+            std::fs::write(h.tmp.path().join("good.xml"), GOOD).unwrap();
+            std::fs::write(h.tmp.path().join("bad.xml"), "<coverage this is not xml").unwrap();
+            declare(
+                &h,
+                vec![
+                    report_collector("good", "coverage", "oxplow:cobertura", "good.xml", "test"),
+                    report_collector("bad", "coverage", "oxplow:cobertura", "bad.xml", "test"),
+                ],
+            );
+            let msg = h
+                .service
+                .on_shell_run(
+                    &h.thread,
+                    bash_payload("bun test", 0),
+                    crate::collection::RunOrigin::Command { turn: Some(TURN) },
+                )
+                .await
+                .unwrap()
+                .expect("a nudge naming what couldn't be read");
+            assert!(msg.contains("bad"), "{msg}");
+            let failed: i64 =
+                h.db.transaction(|tx| {
+                    tx.query_row(
+                        "SELECT count(*) FROM metric_capture \
+                         WHERE producer = 'coverage' AND status = 'failed'",
+                        [],
+                        |r| r.get(0),
+                    )
+                    .map_err(oxplow_db::map_sql_err)
+                })
+                .await
+                .unwrap();
+            assert_eq!(failed, 1);
         }
 
         #[tokio::test]
