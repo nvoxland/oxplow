@@ -3024,3 +3024,55 @@ async fn a_rebase_and_a_merge_say_what_they_do() {
         );
     }
 }
+
+/// An approval whose steps fail after one landed is final: the steps that
+/// ran stand and can't be told safe to run again, so the proposal is
+/// approved with its failed run, and a second approval is refused. One that
+/// failed before any step landed changed nothing: it is pending again.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_approval_that_fails_partway_is_final_and_one_that_changed_nothing_is_not() {
+    let (db, bus) = composing_bus();
+    let propose = |items: &'static [(&'static str, &'static str, &'static str)]| {
+        let bus = bus.clone();
+        async move {
+            match bus
+                .run(&effect(), super::compose::SEQUENCE, calls(items), false)
+                .await
+                .unwrap_err()
+            {
+                CommandError::Proposed { proposal, .. } => proposal,
+                err => panic!("{err:?}"),
+            }
+        }
+    };
+    let partway = propose(&[
+        ("oxplow.kv.danger", "a", "1"),
+        ("oxplow.kv.external", "b", "fail"),
+    ])
+    .await;
+    let failed = bus.approve(&Actor::Human, partway).await.unwrap_err();
+    assert!(
+        failed.to_string().contains("they stand"),
+        "it says what stands: {failed}"
+    );
+    assert_eq!(kv_value(&db, "a").await.as_deref(), Some("1"));
+    let p = proposal(&db, partway).await;
+    assert_eq!(p.decision, ProposalDecision::Approved);
+    assert!(p.command_run_id.is_some(), "it names its failed run");
+    assert!(matches!(
+        bus.approve(&Actor::Human, partway).await,
+        Err(CommandError::Invalid { .. })
+    ));
+
+    let first = propose(&[
+        ("oxplow.kv.external", "b", "fail"),
+        ("oxplow.kv.danger", "c", "1"),
+    ])
+    .await;
+    assert!(bus.approve(&Actor::Human, first).await.is_err());
+    assert_eq!(kv_value(&db, "c").await, None);
+    assert_eq!(
+        proposal(&db, first).await.decision,
+        ProposalDecision::Pending
+    );
+}
