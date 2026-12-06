@@ -260,7 +260,7 @@ generation.
 enabled extension that can't load (its own errors, a blocked contract, or a
 required import whose owner is out) replaced by its version in the active
 generation, or left out when it has none; everything else activates together
-as one coherent generation. Required bundled extensions are never replaced:
+as one coherent generation. A held candidate's generation id is `<source generation>+held(<names>)@<active source generation>`: it doesn't nest the active generation's own id, so activating again with the same extension held keeps the id (a new id marks every open component frame stale). A deployment that gave way to the shipped copy returns to the live set when the activation then fails. Required bundled extensions are never replaced:
 their errors still reject the candidate. The held extensions and why are the
 activation's `problems` (the Extensions page), so the reason is visible
 while the last working version keeps running. `problems` (`VocabularyErrors`)

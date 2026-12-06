@@ -1022,6 +1022,9 @@ async fn stage_deploy(
         }));
     }
     if target.is_some() {
+        // One build and copy per source folder at a time: a second deploy
+        // of it waits, then finds the first's deployment in the store.
+        let _building = source_lock(&source).lock_owned().await;
         let built_before = extension_store::deployment_dir(&project, name, &hash).is_dir();
         if let (Some(build), false) = (&loaded.build, built_before) {
             let (dir, run, env) = (source.clone(), build.run.clone(), svc.providers.host_env());
@@ -1183,11 +1186,16 @@ pub async fn rollback(
             }
         }
         None => {
-            let previous = rows
-                .iter()
-                .skip_while(|r| Some(&r.hash) != live.as_ref())
-                .nth(1)
-                .or_else(|| rows.iter().find(|r| Some(&r.hash) != live.as_ref()));
+            // The one after the live one (rows run newest first). Past the
+            // oldest there is none: the live one is never a step forward.
+            let live_is_stored = rows.iter().any(|r| Some(&r.hash) == live.as_ref());
+            let previous = if live_is_stored {
+                rows.iter()
+                    .skip_while(|r| Some(&r.hash) != live.as_ref())
+                    .nth(1)
+            } else {
+                rows.iter().find(|r| Some(&r.hash) != live.as_ref())
+            };
             match (previous, shipped_of(svc, name)) {
                 (Some(row), _) => Some(row.hash.clone()),
                 (None, Some(_)) if live.is_some() => None,
@@ -1343,6 +1351,19 @@ fn enablement_store(
     Ok(store)
 }
 
+/// The lock of one source folder's build and copy.
+fn source_lock(source: &Path) -> Arc<tokio::sync::Mutex<()>> {
+    static LOCKS: std::sync::LazyLock<
+        std::sync::Mutex<std::collections::HashMap<PathBuf, Arc<tokio::sync::Mutex<()>>>>,
+    > = std::sync::LazyLock::new(Default::default);
+    LOCKS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .entry(source.to_path_buf())
+        .or_default()
+        .clone()
+}
+
 fn write_enabled(
     svc: &Services,
     name: &str,
@@ -1420,19 +1441,21 @@ pub async fn set_enabled(
     } else {
         not_required(svc, name)?;
     }
+    let undeployed = enabled
+        && shipped_of(svc, name).is_none()
+        && !svc.extension_catalog.live().contains_key(name);
+    if undeployed {
+        // The deploy turns it on, and takes that back when it is refused
+        // or asks first.
+        deploy(svc, name, confirmed).await?;
+        return Ok(());
+    }
     write_enabled(
         svc,
         name,
         Some(enabled),
         oxplow_config::settings::Level::Local,
     )?;
-    let undeployed = enabled
-        && shipped_of(svc, name).is_none()
-        && !svc.extension_catalog.live().contains_key(name);
-    if undeployed {
-        deploy(svc, name, confirmed).await?;
-        return Ok(());
-    }
     Ok(activate(svc, &LiveChanges::new()).await?)
 }
 
@@ -2501,6 +2524,23 @@ mod tests {
         assert!(is_on());
     }
 
+    /// Turning on an extension with no deployment deploys it; one that asks
+    /// leaves the switch as it was.
+    #[tokio::test]
+    async fn turning_on_an_undeployed_extension_that_asks_leaves_it_off() {
+        let fx = crate::test_fixtures::services_with_thread().await;
+        let svc = &fx.svc;
+        source_with(svc, "One", AI);
+        let is_on =
+            || oxplow_config::extension_settings(&svc.layout.project_dir).is_enabled("acme");
+        assert!(!is_on());
+        match set_enabled(svc, "acme", true, false).await {
+            Err(DeployError::NeedsApproval { .. }) => {}
+            other => panic!("expected it to ask, got {other:?}"),
+        }
+        assert!(!is_on(), "a deploy that asked left it on");
+    }
+
     /// A deploy that adds a permission asks before anything changes: it
     /// names what it adds, writes nothing, and goes live once confirmed.
     #[tokio::test]
@@ -2665,6 +2705,26 @@ mod tests {
         let second = deploy(svc, "acme", true).await.unwrap();
         assert!(!second.already);
         assert_ne!(first.hash, second.hash);
+    }
+
+    /// Two deploys of one built extension don't build in its folder at once.
+    #[tokio::test]
+    async fn two_deploys_of_one_source_do_not_build_together() {
+        let fx = crate::test_fixtures::services_with_thread().await;
+        let svc = &fx.svc;
+        let marks = tempfile::tempdir().unwrap();
+        let (busy, overlap) = (marks.path().join("busy"), marks.path().join("overlap"));
+        // `mkdir` is the atomic claim: failing it means another build holds it.
+        let run = format!(
+            "{BUILD} && if mkdir {busy}; then sleep 1; rmdir {busy}; else touch {overlap}; fi",
+            busy = busy.display(),
+            overlap = overlap.display(),
+        );
+        source_built(svc, "One", &run);
+        let (a, b) = tokio::join!(deploy(svc, "acme", true), deploy(svc, "acme", true));
+        a.unwrap();
+        b.unwrap();
+        assert!(!overlap.exists(), "two builds ran in one folder at once");
     }
 
     /// A source that changes while it builds (a person, an agent, the build
@@ -3178,6 +3238,22 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(page_title(svc).as_deref(), Some("Uno"));
+    }
+
+    /// Back from the oldest deployment goes nowhere: it is no step forward.
+    #[tokio::test]
+    async fn rolling_back_the_oldest_deployment_does_not_go_forward() {
+        let fx = crate::test_fixtures::services_with_thread().await;
+        let svc = &fx.svc;
+        source(svc, "One");
+        deploy(svc, "acme", true).await.unwrap();
+        source(svc, "Uno");
+        deploy(svc, "acme", true).await.unwrap();
+        rollback(svc, "acme", None, true).await.unwrap();
+        assert_eq!(page_title(svc).as_deref(), Some("One"));
+        let e = rollback(svc, "acme", None, true).await.unwrap_err();
+        assert!(e.to_string().contains("no earlier deployment"), "{e}");
+        assert_eq!(page_title(svc).as_deref(), Some("One"));
     }
 
     /// A source that doesn't load is refused and changes nothing: not run,
