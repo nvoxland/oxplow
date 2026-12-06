@@ -1961,6 +1961,61 @@ async fn an_external_composite_is_checked_and_confirmed_before_any_step_runs() {
     assert_eq!(kv_value(&db, "b").await.as_deref(), Some("2"));
 }
 
+/// An external step that asks for consent itself (a deploy that adds
+/// permissions) sees the person's answer: a confirmed run runs it.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_external_step_sees_that_the_run_was_confirmed() {
+    let (_db, bus) = composing_bus();
+    let mut spec = kv_spec("oxplow.kv.asks_itself", Confirm::Never);
+    spec.atomicity = Atomicity::External;
+    bus.register(
+        Command::new(
+            spec,
+            Handler::External(Arc::new(|invocation: Invocation, input| {
+                Box::pin(async move {
+                    if !invocation.confirmed {
+                        return Err(CommandError::NeedsConfirmation {
+                            preview: Box::new(Preview {
+                                command: "oxplow.kv.asks_itself".into(),
+                                summary: "asks".into(),
+                                input: input.clone(),
+                                destructive: false,
+                                details: Vec::new(),
+                            }),
+                        });
+                    }
+                    Ok(HandlerOutput {
+                        result: input,
+                        ..HandlerOutput::default()
+                    })
+                })
+            })),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    let asks = calls(&[
+        ("oxplow.kv.asks_itself", "b", "2"),
+        ("oxplow.kv.set", "a", "1"),
+    ]);
+    let err = bus
+        .run(
+            &Actor::Human,
+            "oxplow.command.sequence",
+            asks.clone(),
+            false,
+        )
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(err, CommandError::NeedsConfirmation { .. }),
+        "{err:?}"
+    );
+    bus.run(&Actor::Human, "oxplow.command.sequence", asks, true)
+        .await
+        .unwrap();
+}
+
 /// A composite runs commands that write; a read (or a view) can't join it.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_nested_run_refuses_a_read_child() {

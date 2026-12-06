@@ -994,6 +994,7 @@ impl CommandBus {
                 (None, Handler::External(handler)) => {
                     let invocation = Invocation {
                         run: step.run.clone(),
+                        confirmed,
                         ..origin.invocation(&step.run, index, &step.call.name, &step.call.input)
                     };
                     let key = invocation.idempotency_key.clone();
