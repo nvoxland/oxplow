@@ -200,7 +200,11 @@ the user guide is `docs/guide/pages.md`.
     holds what the hidden-time change reached. A file loader (`parse` file,
     `grep`) that fails keeps its reads, so a capture that fixes the file runs
     the page again; `anchors:` keep a loader's own whole read of the captured
-    files whole. A host that opens onto a paused run (a page drawn
+    files whole. A loader that failed is run again by any change (never
+    seeded from the old run, and its run is reached by every change), a re-run
+    that fails leaves the run `catching_up` so the next one runs every loader,
+    and a page opening retries its first read once when changes landed during
+    it, then goes in `catching_up` and is run again through the change loop. A host that opens onto a paused run (a page drawn
     again by a new host while its run stays open) tells the daemon too,
     as a host shown again does. Rail panels and the selected tab stay live.
   - A window that goes quiet for `FORGET_AFTER_MS` (a background window's

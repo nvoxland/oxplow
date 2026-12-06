@@ -256,3 +256,22 @@ async fn a_change_during_the_show_re_run_keeps_the_missed_change() {
         "v_dataset changed while the run was hidden, but shown again it kept `a`'s old rows"
     );
 }
+
+/// A loader that failed is run again by any change: it is never carried over
+/// as if a change that missed its (empty) reads left it as it was.
+#[tokio::test]
+async fn a_failed_loader_is_never_seeded_into_the_next_run() {
+    let (_dir, svc) = project().await;
+    let page = "title: T\nloaders:\n  bad: { sql: \"SELECT * FROM v_no_such_dataset\" }\n  good: { sql: \"SELECT count(*) AS n FROM v_dataset\" }\nview:\n  stack:\n    - { title: A, viz: table, from: bad }\n    - { title: B, viz: table, from: good }\n";
+    let runs = PageRuns::default();
+    let (id, first) = runs.open(&svc, inline(page), "w").await.unwrap();
+    assert!(first.loaders["bad"].error.is_some());
+    assert_eq!(first.loaders["good"].error, None);
+    let run = runs.get(&id).unwrap();
+    let seed = oxplow_app::pages::runner::unreached(&run, &["v_stream".to_string()], &[]);
+    assert!(
+        !seed.values().any(|l| l.error.is_some()),
+        "a failed loader was carried over"
+    );
+    assert_eq!(seed.len(), 1, "the loader that worked is carried over");
+}
