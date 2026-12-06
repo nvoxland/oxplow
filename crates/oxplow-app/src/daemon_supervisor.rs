@@ -311,6 +311,9 @@ pub struct DaemonSupervisor {
     startup_timeout: Duration,
     shutdown_grace: Duration,
     running: Mutex<HashMap<PathBuf, DaemonHandle>>,
+    /// The groups of daemons `stop` took out of `running` and is giving
+    /// their grace, unreaped: `stop_all` kills them at once.
+    stopping: Mutex<std::collections::HashSet<u32>>,
 }
 
 impl Default for DaemonSupervisor {
@@ -326,6 +329,7 @@ impl DaemonSupervisor {
             startup_timeout: DEFAULT_STARTUP_TIMEOUT,
             shutdown_grace: DEFAULT_SHUTDOWN_GRACE,
             running: Mutex::new(HashMap::new()),
+            stopping: Mutex::new(std::collections::HashSet::new()),
         }
     }
 
@@ -479,6 +483,7 @@ impl DaemonSupervisor {
             // `pid` — known, not asked of the OS (`getpgid` fails once the
             // leader is a zombie, which would spare its children).
             let pid = handle.child.id();
+            self.stopping_set().insert(pid);
             signal_group(pid, Signal::Term);
             if !wait_for_exit(&mut handle.child, self.shutdown_grace) {
                 tracing::warn!(project = %key.display(), "daemon ignored SIGTERM; killing");
@@ -491,6 +496,9 @@ impl DaemonSupervisor {
             // recycle it onto an unrelated process whose group we would
             // then be signalling.
             signal_group(pid, Signal::Kill);
+            // Out of the set before the reap: `stop_all` signals only an
+            // unreaped group, whose pid the OS can't have given away.
+            self.stopping_set().remove(&pid);
             let _ = handle.child.wait();
             if let Some(reader) = handle.reader.take() {
                 let _ = reader.join();
@@ -524,10 +532,19 @@ impl DaemonSupervisor {
 
     /// Stop every daemon (shell exiting).
     pub fn stop_all(&self) {
+        // A daemon another call is still stopping gets no grace left: the
+        // caller is about to exit, and that call's KILL would never come.
+        for pid in self.stopping_set().iter() {
+            signal_group(*pid, Signal::Kill);
+        }
         let keys: Vec<PathBuf> = self.lock().keys().cloned().collect();
         for key in keys {
             self.stop(&key);
         }
+    }
+
+    fn stopping_set(&self) -> std::sync::MutexGuard<'_, std::collections::HashSet<u32>> {
+        self.stopping.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<PathBuf, DaemonHandle>> {
@@ -802,6 +819,51 @@ mod tests {
         sup.stop(tmp.path());
         assert_eq!(sup.running_count(), 0);
         assert!(sup.base_url(tmp.path()).is_none());
+    }
+
+    /// `stop_all` (the host quitting) ends a daemon another call is still
+    /// giving its grace to stop, at once: the process is about to exit, and
+    /// the grace's KILL would never come.
+    #[test]
+    fn stop_all_ends_a_daemon_that_is_stopping() {
+        let tmp = tempfile::tempdir().unwrap();
+        let pid_file = tmp.path().join("pid");
+        let script: &'static str = Box::leak(
+            format!(
+                "trap '' TERM; echo $$ > {}; \
+                 echo 'oxplow-daemon listening on http://127.0.0.1:12345'; \
+                 while true; do sleep 0.05; done",
+                pid_file.display()
+            )
+            .into_boxed_str(),
+        );
+        let sup = std::sync::Arc::new(
+            DaemonSupervisor::with_launcher(Box::new(FakeDaemon(script)))
+                .with_startup_timeout(Duration::from_secs(5))
+                .with_shutdown_grace(Duration::from_secs(5)),
+        );
+        sup.start(tmp.path()).unwrap();
+        let pid: u32 = std::fs::read_to_string(&pid_file)
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        let stopping = {
+            let (sup, path) = (sup.clone(), tmp.path().to_path_buf());
+            std::thread::spawn(move || sup.stop(&path))
+        };
+        std::thread::sleep(Duration::from_millis(200));
+        let asked = std::time::Instant::now();
+        sup.stop_all();
+        while process_alive(pid) {
+            assert!(
+                asked.elapsed() < Duration::from_secs(1),
+                "still running {:?} after stop_all",
+                asked.elapsed()
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        stopping.join().unwrap();
     }
 
     /// SIGTERM has to reach the daemon with time to act on it — a hard
