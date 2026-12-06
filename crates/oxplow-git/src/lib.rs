@@ -10,7 +10,9 @@ pub mod blame;
 mod branch;
 mod branch_changes;
 mod branch_ops;
-mod cli;
+/// How git runs as a subprocess (bounded, no prompt): for any caller that
+/// runs git itself.
+pub mod cli;
 mod conflict;
 pub mod divergence;
 pub mod log;

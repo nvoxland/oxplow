@@ -392,6 +392,17 @@ deleted, so it toasts nothing. An orphan is archived with its worktree removed (
 
 A path given to a history read (`get_git_log`'s `path`, `list_file_commits`) is a file or folder name, matched literally (`disable_pathspec_match`): `[id].tsx` is that file, not a pattern.
 
+## Running git as a subprocess
+
+Every git subprocess goes through `oxplow_git::cli`: `git()` (no stdin, no
+terminal or credential prompt) and `bounded_output()` (killed after `LIMIT`,
+15 minutes). A call starts git in its own process group and a timeout kills
+the group, so a hung hook or ssh child goes with git. The call answers the
+moment git exits (no polling), and its output pipes get `DRAIN_GRACE` (2 s)
+to close after that: a hook that left a background child holding them gives
+back what was read, not a wait without end. The SDK's grammar fetch uses the
+same calls.
+
 ## The git provider
 
 `GitProvider` (`crates/oxplow-app/src/vcs/git.rs`) implements the `Vcs`

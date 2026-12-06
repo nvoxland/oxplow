@@ -401,8 +401,9 @@ pub fn grammar_name(base: &Path, language: &str) -> String {
 }
 
 fn run(cmd: &mut Command, what: &str) -> Result<std::process::Output, String> {
+    use oxplow_git::cli::Bounded as _;
     let out = cmd
-        .output()
+        .bounded_output()
         .map_err(|e| format!("{what}: couldn't run it ({e})"))?;
     if out.status.success() {
         Ok(out)
@@ -421,7 +422,7 @@ pub fn fetch(cache: &Path, source: &GrammarSource) -> Result<PathBuf, String> {
     if dir.join(".git").is_dir() {
         // Already fetched: the same repository and rev.
         if run(
-            Command::new("git")
+            oxplow_git::cli::git()
                 .args(["checkout", "--quiet", &source.rev])
                 .current_dir(&dir),
             "git checkout",
@@ -433,27 +434,27 @@ pub fn fetch(cache: &Path, source: &GrammarSource) -> Result<PathBuf, String> {
     } else {
         std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
         run(
-            Command::new("git")
+            oxplow_git::cli::git()
                 .arg("init")
                 .arg("--quiet")
                 .current_dir(&dir),
             "git init",
         )?;
         run(
-            Command::new("git")
+            oxplow_git::cli::git()
                 .args(["remote", "add", "origin", &source.repository])
                 .current_dir(&dir),
             "git remote add",
         )?;
     }
     run(
-        Command::new("git")
+        oxplow_git::cli::git()
             .args(["fetch", "--quiet", "--depth", "1", "origin", &source.rev])
             .current_dir(&dir),
         &format!("git fetch {} {}", source.repository, source.rev),
     )?;
     run(
-        Command::new("git")
+        oxplow_git::cli::git()
             .args(["checkout", "--quiet", "FETCH_HEAD"])
             .current_dir(&dir),
         "git checkout",
