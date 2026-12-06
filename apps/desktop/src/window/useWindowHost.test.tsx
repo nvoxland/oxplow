@@ -60,7 +60,7 @@ const { useWindowHost } = await import("./useWindowHost.js");
 const stream = { id: "str1", title: "s", branch: "main", created_at: "1", worktree_path: "/w" } as never;
 const page = (n: number) => ({ id: `oxplow:oxplow/page?page=e2e/item&uri=${n}` });
 
-function setup(ready: { extensions: unknown[] | null }) {
+function setup(ready: { extensions: unknown[] | null }, shown?: string) {
   return renderHook(
     ({ extensions }: { extensions: unknown[] | null }) => {
       const tabs = useWindowTabs({ selectedThreadId: "thr1", stream, threadStates: {}, selectedThreadSessions: null });
@@ -76,7 +76,7 @@ function setup(ready: { extensions: unknown[] | null }) {
         switchStream: async () => {},
         selectThread: async () => {},
         view: {
-          effectiveCenterActive: tabs.centerActive,
+          effectiveCenterActive: shown ?? tabs.centerActive,
           visitContextRef: { current: { pageTabs: [] } } as never,
         },
         openQuickOpen: () => {},
@@ -195,4 +195,21 @@ test("a remote shell window hosts nothing that acts on this Mac", async () => {
   expect(Object.keys(remote["window.show"]!)).toEqual(["find"]);
   expect(hostedHere(handlers, { shell: true, local: true })).toBe(handlers);
   expect(hostedHere(handlers, { shell: false, local: false })).toBe(handlers);
+});
+
+// With no tab chosen the window shows the thread's home tab; Save and Find
+// act on the tab on screen, not on the chosen one (none).
+test("Save and Find act on the tab shown when none is chosen", async () => {
+  const hook = setup({ extensions: [] }, "home-tab");
+  expect(hook.result.current.tabs.centerActive).toBe("");
+  const saves: string[] = [];
+  const finds: string[] = [];
+  hook.result.current.tabs.tabSavesRef.current["home-tab"] = () => void saves.push("save");
+  hook.result.current.tabs.tabFindsRef.current["home-tab"] = () => void finds.push("find");
+  const ctx = { threadId: "thr1", actor: "person", call: null } as never;
+  const handlers = hook.result.current.host.windowHandlersRef.current;
+  await act(async () => void (await handlers["editor.write"]!.save!({}, ctx)));
+  expect(saves).toEqual(["save"]);
+  await act(async () => void (await handlers["window.show"]!.find!({}, ctx)));
+  expect(finds).toEqual(["find"]);
 });

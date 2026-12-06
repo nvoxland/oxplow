@@ -484,7 +484,7 @@ export function App() {
     selectedThread,
     workspaceContext,
     harnesses,
-    tabs: { centerActive, dirtyTabs, shownFilePath },
+    tabs: { effectiveCenterActive, dirtyTabs, shownFilePath },
     handleOpenPageRef,
     windowHandlersRef,
     navKeysRef,

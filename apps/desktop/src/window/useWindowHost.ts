@@ -196,7 +196,7 @@ export function useWindowHost({
         save: async (input, ctx) => {
           const thread = threadOf(ctx);
           const id = (input as { uri?: unknown } | null)?.uri;
-          const shown = thread === selectedThreadId ? centerActive : activeRef(sessions[thread])?.id;
+          const shown = thread === selectedThreadId ? effectiveCenterActive : activeRef(sessions[thread])?.id;
           const tab = typeof id === "string" ? id : shown;
           const path = tab ? diskFilePath(tab) : null;
           // The page shown that isn't a file saves through its own Save
@@ -216,7 +216,7 @@ export function useWindowHost({
       "window.show": {
         find: () => {
           // The page shown finds in what it edits (`useTabEditing`).
-          const find = tabFindsRef.current[centerActive];
+          const find = tabFindsRef.current[effectiveCenterActive];
           if (!find) throw new Error("nothing to find in on the page shown");
           find();
           return null;

@@ -27,7 +27,7 @@ export interface WindowCommandsOptions {
   /** The agent harnesses, for `enabledAgents`. */
   harnesses: ReturnType<typeof useAgentHarnesses>;
   /** The shown tab: what it is and whether it holds unsaved edits. */
-  tabs: { centerActive: string; dirtyTabs: Record<string, boolean>; shownFilePath: string | null };
+  tabs: { effectiveCenterActive: string; dirtyTabs: Record<string, boolean>; shownFilePath: string | null };
   handleOpenPageRef: { current: ((ref: TabRef) => void) | null };
   /** What the window hosts: a command it can do runs here, not on the daemon. */
   windowHandlersRef: { current: ClientHandlers };
@@ -49,7 +49,7 @@ export function useWindowCommands({
   windowHandlersRef,
   navKeysRef,
 }: WindowCommandsOptions) {
-  const { centerActive, dirtyTabs, shownFilePath } = tabs;
+  const { effectiveCenterActive: centerActive, dirtyTabs, shownFilePath } = tabs;
   const selectedThreadId = selectedThread?.id ?? null;
   // The window's context keys: what a command's `when` reads
   // (`oxplow_domain::when::CONTEXT_KEYS`; `.context/commands.md`).

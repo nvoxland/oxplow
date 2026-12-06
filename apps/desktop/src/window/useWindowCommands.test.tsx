@@ -37,14 +37,14 @@ afterEach(() => {
   cleanup();
 });
 
-function setup(finds: string[]) {
+function setup(finds: string[], shown = "oxplow:oxplow/file?path=a.ts") {
   return renderHook(() =>
     useWindowCommands({
       stream: { id: "str1", kind: "worktree" } as never,
       selectedThread: { id: "thr1" } as never,
       workspaceContext: { vcsEnabled: true },
       harnesses: [],
-      tabs: { centerActive: "oxplow:oxplow/file?path=a.ts", dirtyTabs: { "oxplow:oxplow/file?path=a.ts": true }, shownFilePath: "a.ts" },
+      tabs: { effectiveCenterActive: shown, dirtyTabs: { "oxplow:oxplow/file?path=a.ts": true }, shownFilePath: "a.ts" },
       handleOpenPageRef: { current: null },
       windowHandlersRef: { current: { "window.show": { find: () => (finds.push("found"), null) } } },
       navKeysRef: { current: { back: () => {}, forward: () => {}, step: () => {}, mode: () => {} } },
@@ -66,4 +66,10 @@ test("a shortcut runs its offer, and one the window hosts runs in the window", a
   });
   expect(finds).toEqual(["found"]);
   expect(daemonRuns).toEqual([]);
+});
+
+// The keys read the tab on screen (the home tab when none is chosen).
+test("a command's `when` reads the page kind of the tab shown", () => {
+  const hook = setup([], "oxplow:oxplow/page?page=oxplow/home");
+  expect(hook.result.current.whenContext).toMatchObject({ pageKind: "home", pageDirty: false });
 });
