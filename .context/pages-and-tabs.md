@@ -687,7 +687,13 @@ closed instead of resurrecting old ids. A dataset change keeps the loaders it di
 the re-run is seeded (`PageRunner::run_seeded`) with every loader run —
 embeds' and mounts' too — that read none of the changed datasets or
 measures and reads no loader that did (`runner::unreached`), so only the
-rest query again. A param change or Refresh runs the page whole. Per-run request revisions fence
+rest query again. The runs one change re-runs also share what they run
+(`PageRunner::run_in` over one memo per viewer and view context): the
+Git panel's parts all borrow foundation's `worktree-files` loaders, and
+each edit used to run them once per part. A memo key names the loader, its
+bound params, the stream, its inputs and the reading extension, so two
+extensions' identical loaders don't share an answer. A param change or
+Refresh runs the page whole. Per-run request revisions fence
 asynchronous completions: a slow older refresh cannot replace newer params or rows.
 The desired request is recorded before execution so concurrent invalidation uses it.
 
