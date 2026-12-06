@@ -217,6 +217,14 @@ pub fn restore_path(repo_path: &Path, path: &str) -> std::io::Result<()> {
                 ))),
             };
         }
+        // Another repository inside (listed as a folder): its work isn't
+        // this repository's to discard, so nothing here is touched.
+        if let Some(nested) = untracked.iter().find(|f| f.ends_with(b"/")) {
+            return Err(std::io::Error::other(format!(
+                "`{}` is another git repository: `{path}` left as is",
+                String::from_utf8_lossy(nested).trim_end_matches('/')
+            )));
+        }
         for file in untracked {
             let file = String::from_utf8_lossy(file);
             match std::fs::remove_file(repo_path.join(file.as_ref())) {
@@ -365,6 +373,22 @@ mod tests {
             "edited",
             "a pattern matches no other file"
         );
+    }
+
+    /// An untracked folder holding another repository is left whole, with
+    /// nothing in it deleted: that repository may hold work.
+    #[test]
+    fn discarding_a_folder_with_a_repository_in_it_deletes_nothing() {
+        let dir = init_repo();
+        let d = dir.path();
+        std::fs::create_dir_all(d.join("vendor/lib")).unwrap();
+        std::fs::write(d.join("vendor/a.txt"), "a").unwrap();
+        std::fs::write(d.join("vendor/z.txt"), "z").unwrap();
+        git2::Repository::init(d.join("vendor/lib")).unwrap();
+        std::fs::write(d.join("vendor/lib/work.txt"), "mine").unwrap();
+        assert!(restore_path(d, "vendor").is_err());
+        assert!(d.join("vendor/a.txt").exists() && d.join("vendor/z.txt").exists());
+        assert!(d.join("vendor/lib/work.txt").exists());
     }
 
     #[test]
