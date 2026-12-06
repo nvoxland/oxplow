@@ -44,7 +44,7 @@ title from its id and order 1000. `v_config_value` carries `category_title`,
 category pages sort and title by them.
 
 Extension schema annotations are `title`, `description`, `x-category`, `x-ui`,
-`x-order`, `x-secret`, `x-mask` and `x-atomic`; any other `x-` key is refused at check
+`x-order`, `x-secret`, `x-mask` and `x-atomic`; any other `x-` key is refused at check, and an `x-secret` inside a dynamic object, an array or an `x-atomic` setting is too (declare the secret as a property of its own)
 (`extension_settings::ANNOTATIONS`). `x-mask: { prefix, suffix }` (a secret's
 only; each 0–8; the definition's `mask`, `settings::SecretMask`, default
 `{0, 4}`) is how many characters of each end an agent sees. `x-ui` (the

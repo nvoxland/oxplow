@@ -311,7 +311,9 @@ left out; `summarize` or `decide` otherwise) and optional
     asks the person (a password prompt per read unless they Always Allow;
     a dev build is a new app to macOS after each rebuild), so every
     `KeychainSecrets` goes through one process-wide `CachedSecrets`
-    (`oxplow_ai::secrets`): each key is read at most once per run, a save
+    (`oxplow_ai::secrets`): each key is read at most once per 15 minutes
+    (`CACHE_TTL`, so a key another process changed is seen; a save or removal
+    takes the read's lock, so a slow read never undoes it), a save
     or removal updates it, and `exists` answers presence by an
     attribute-only search that decrypts nothing (the Settings statuses).
     A provider's "key saved" (`ProviderStatus::key_set`) still reads it,

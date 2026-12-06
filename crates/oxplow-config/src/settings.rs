@@ -2178,6 +2178,43 @@ mod tests {
         );
     }
 
+    /// Another key's comments stay: one before a blank line, and the
+    /// comments at the end of the file.
+    #[test]
+    fn a_write_keeps_comments_after_the_key_it_edits() {
+        let (_project, _global, store) = store(vec![
+            number_definition(),
+            definition("example.mode", json!({ "type": "string" }), None),
+        ]);
+        let path = store.path(Level::Project);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(
+            &path,
+            "example.limit: 2\n# ---- modes: ask the team before changing ----\n\nexample.mode: fast\n# end of file note\n",
+        )
+        .unwrap();
+        store
+            .set("example.limit", json!(3), Level::Project)
+            .unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(
+            text.contains("# ---- modes: ask the team before changing ----\n\n"),
+            "{text}"
+        );
+        assert!(text.contains("example.limit: 3"), "{text}");
+        // The last key edited: the note at the end stays.
+        std::fs::write(
+            &path,
+            "example.limit: 2\nexample.mode: fast\n# end of file note\n",
+        )
+        .unwrap();
+        store
+            .set("example.mode", json!("safe"), Level::Project)
+            .unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains("# end of file note"), "{text}");
+    }
+
     #[test]
     fn settings_concurrent_writers_preserve_each_others_keys() {
         let definitions: Vec<_> = (0..12)

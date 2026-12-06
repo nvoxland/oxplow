@@ -530,7 +530,7 @@ explicit human revocation can delete a retained keychain value after uninstall.
 `ExtensionSecrets` keeps the values; whoever sets one does it with a command,
 `oxplow.extension.set_secret { extension, reference?, value }` (a fresh
 reference when none is given) and `oxplow.extension.revoke_secret { extension,
-reference }`, scope `credentials.write`. A secret is a kind of value, not a
+reference }`, scope `credentials.write`. Where a secret is kept (its namespace) is recorded beside it, so a revoke after the extension is removed still finds it. A secret is a kind of value, not a
 kind of actor (commands.md "Secrets"): `value` is `writeOnly`, so a person, an
 agent and a page for either may set one, and no record, event, result or
 dataset carries it. Presence is the live dataset `v_extension_secret` (`extension`,
