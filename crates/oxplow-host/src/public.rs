@@ -59,9 +59,13 @@ impl Wanted {
 /// force give (a `--allow-host` name for a proxy in front of loopback). Pure.
 pub fn allowed_names(effective: &Effective, wanted: Option<&Wanted>) -> Vec<String> {
     match wanted {
-        Some(w) => std::iter::once(w.addr.ip().to_string())
-            .chain(w.names.iter().cloned())
-            .collect(),
+        // An IPv6 address is a `Host` name in brackets.
+        Some(w) => std::iter::once(match w.addr.ip() {
+            std::net::IpAddr::V6(ip) => format!("[{ip}]"),
+            ip => ip.to_string(),
+        })
+        .chain(w.names.iter().cloned())
+        .collect(),
         None => effective.names.clone(),
     }
 }
@@ -278,6 +282,12 @@ mod tests {
         assert_eq!(
             allowed_names(&on("192.168.1.20", 7400), Some(&wanted)),
             ["192.168.1.20", "mac.ts.net", "studio.local"]
+        );
+        let v6 = Wanted::of(&on("fd00::1", 7400), None).unwrap();
+        assert_eq!(
+            allowed_names(&on("fd00::1", 7400), Some(&v6))[0],
+            "[fd00::1]",
+            "a `Host` keeps the brackets"
         );
         let own = Effective {
             tls_cert: Some("/c.pem".into()),

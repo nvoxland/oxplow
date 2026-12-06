@@ -107,6 +107,12 @@ impl OpeningWindows {
         Ok(label)
     }
 
+    /// Whether a window is opening `dir`.
+    pub fn is_opening(&self, dir: &Path) -> bool {
+        let dir = canonical(dir);
+        self.lock().iter().any(|o| o.dir == dir)
+    }
+
     /// Its start failed: the window shows `why`.
     pub fn fail(&self, label: &str, why: &str) {
         if let Some(o) = self.lock().iter_mut().find(|o| o.label == label) {
@@ -483,9 +489,9 @@ impl ShellWindows {
             }
             // Registered but gone — a window we lost track of. Let go of
             // it and open a fresh one rather than refusing.
-            if let Some(lost) = self.registry.remove(&label) {
-                self.release(lost.project);
-            }
+            // Its hold stays: the open that follows holds the same hold, and
+            // a release that ran after it would stop the daemon under it.
+            self.registry.remove(&label);
         }
         let device = self
             .device
@@ -543,7 +549,12 @@ impl ShellWindows {
         let (host, opened) = tauri::async_runtime::block_on(self.open_on_host(dir, device))?;
         // The person closed the opening window meanwhile: they let it go.
         let Some(placeholder) = app.get_webview_window(opening) else {
-            self.release(opened.id);
+            // Unless the project was opened again meanwhile: that open (or
+            // its window) holds the same hold, and a release would stop the
+            // daemon under it.
+            if !self.opening.is_opening(dir) && self.registry.label_for(&canonical(dir)).is_none() {
+                self.release(opened.id);
+            }
             return Ok(());
         };
         let label = next_project_label();
@@ -1162,6 +1173,21 @@ mod tests {
         assert!(!opening.remove(&first), "already gone");
         let again = opening.begin(tmp.path()).expect("gone: a new open starts");
         assert_ne!(again, first);
+    }
+
+    /// An open that finds its window gone lets go of the project only when
+    /// no other open of it wants the hold (they share one: a hold is a
+    /// device and a project, not a count).
+    #[test]
+    fn a_second_open_of_the_project_is_seen_while_the_first_finishes() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let opening = OpeningWindows::default();
+        let first = opening.begin(tmp.path()).unwrap();
+        assert!(opening.is_opening(tmp.path()));
+        assert!(opening.remove(&first));
+        assert!(!opening.is_opening(tmp.path()), "nothing opens it now");
+        opening.begin(tmp.path()).unwrap();
+        assert!(opening.is_opening(tmp.path()), "the second open wants it");
     }
 
     /// A start that failed stays told: the window asks when it is ready,

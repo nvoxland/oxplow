@@ -499,6 +499,7 @@ pub(crate) mod tests {
             ui_dir: None,
             allow_hosts: Default::default(),
             boot_wait: Duration::from_secs(5),
+            client_beat: crate::web::CLIENT_BEAT,
             stop: stop.clone(),
             scheme: Default::default(),
             root_pem: Default::default(),

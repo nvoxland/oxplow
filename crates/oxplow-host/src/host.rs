@@ -83,6 +83,10 @@ pub enum Reach {
 pub enum HostError {
     #[error("no project has the id {0}")]
     UnknownProject(String),
+    #[error("the project is open on a device; close it there first")]
+    Held(String),
+    #[error(transparent)]
+    Registry(#[from] crate::registry::RegistryError),
     #[error("a device name is needed")]
     NoDevice,
     #[error("the holds store failed: {0}")]
@@ -221,20 +225,30 @@ impl Host {
             project: project.to_string(),
         };
         let mut inner = self.lock();
+        // Removed while this waited for the lock: nothing to hold.
+        if self.registry.get(project).is_none() {
+            return Err(HostError::UnknownProject(project.to_string()));
+        }
         if let Some(db) = &self.holds_db {
             db.conn().execute(
                 "INSERT OR IGNORE INTO hold (device, project) VALUES (?1, ?2)",
                 [&hold.device, &hold.project],
             )?;
         }
-        inner.holds.insert(hold);
+        let new_hold = inner.holds.insert(hold);
         let rt = inner.runtime.entry(project.to_string()).or_insert(Runtime {
             path: known.path.clone(),
             state: DaemonState::Stopped,
         });
-        // A crashed daemon starts again: a new hold is a person opening the
-        // project again (after quitting the other Oxplow, say).
-        let startable = matches!(rt.state, DaemonState::Stopped | DaemonState::Crashed { .. });
+        // A crashed daemon starts again for a new hold: a person opening the
+        // project again (after quitting the other Oxplow, say). A hold held
+        // already is a page holding again at a reconnect, which would make
+        // a daemon that keeps crashing start in a loop.
+        let startable = match rt.state {
+            DaemonState::Stopped => true,
+            DaemonState::Crashed { .. } => new_hold,
+            _ => false,
+        };
         if startable {
             rt.path = known.path.clone();
             rt.state = DaemonState::Starting;
@@ -244,6 +258,19 @@ impl Host {
         self.changed();
         self.enqueue(project);
         Ok(out)
+    }
+
+    /// Forget `project`, unless a device holds it: the check and the removal
+    /// are one step under the lock the holds are taken under.
+    pub fn remove_project(&self, project: &str) -> Result<Project, HostError> {
+        let inner = self.lock();
+        if inner.holds.iter().any(|h| h.project == project) {
+            return Err(HostError::Held(project.to_string()));
+        }
+        let removed = self.registry.remove(project)?;
+        drop(inner);
+        self.changed();
+        Ok(removed)
     }
 
     /// `device` lets go of `project`. The last release stops the daemon.
@@ -734,6 +761,48 @@ pub(crate) mod tests {
         };
         assert_eq!(code, None);
         assert!(message.unwrap().contains("exited"));
+    }
+
+    /// A page holds again at each reconnect (`checkHost`): that is the same
+    /// hold, not a person opening the project, so a crashed daemon stays
+    /// crashed. A hold of a device that held nothing starts it again.
+    #[test]
+    fn holding_again_does_not_restart_a_crashed_daemon() {
+        let fx = Fixture::new("exit 1");
+        let id = fx.project("alpha");
+        fx.host.add_hold("dev", &id).unwrap();
+        fx.wait_for(&id, |s| matches!(s, DaemonState::Crashed { .. }));
+        let again = fx.host.add_hold("dev", &id).unwrap();
+        assert!(
+            matches!(again.state, DaemonState::Crashed { .. }),
+            "{:?}",
+            again.state
+        );
+        let other = fx.host.add_hold("dev-b", &id).unwrap();
+        assert!(
+            matches!(other.state, DaemonState::Starting),
+            "{:?}",
+            other.state
+        );
+    }
+
+    /// A project goes only while nobody holds it, and the check and the
+    /// removal are one step: a hold that comes after finds it gone.
+    #[test]
+    fn a_held_project_is_not_removed_and_a_removed_one_not_held() {
+        let fx = Fixture::new(RUNS);
+        let id = fx.project("alpha");
+        fx.host.add_hold("dev", &id).unwrap();
+        assert!(matches!(
+            fx.host.remove_project(&id),
+            Err(HostError::Held(_))
+        ));
+        fx.host.release_hold("dev", &id).unwrap();
+        fx.host.remove_project(&id).unwrap();
+        assert!(matches!(
+            fx.host.add_hold("dev", &id),
+            Err(HostError::UnknownProject(_))
+        ));
     }
 
     #[test]

@@ -335,7 +335,8 @@ pub(crate) async fn events(
             return refuse(StatusCode::UNAUTHORIZED, "missing or wrong token");
         }
     }
-    ws.on_upgrade(move |client| tunnel(client, upstream, lease))
+    let beat = web.client_beat;
+    ws.on_upgrade(move |client| tunnel(client, upstream, lease, beat))
 }
 
 /// What the daemon is told about the socket's page load, and who it is for
@@ -388,13 +389,20 @@ type UpstreamSocket =
 /// Frames both ways, each direction in order. A send waits for the other
 /// side to take the frame, so a slow reader slows the writer instead of the
 /// host holding what it cannot deliver. It ends when either side does.
-async fn tunnel(client: WebSocket, upstream: UpstreamSocket, lease: TunnelLease) {
+async fn tunnel(
+    client: WebSocket,
+    upstream: UpstreamSocket,
+    lease: TunnelLease,
+    beat: std::time::Duration,
+) {
     let (to_client, mut from_client) = client.split();
     let to_client = tokio::sync::Mutex::new(to_client);
     let (mut to_daemon, mut from_daemon) = upstream.split();
     let mut closed = lease.closed.clone();
+    let heard = std::sync::Mutex::new(tokio::time::Instant::now());
     let up = async {
         while let Some(Ok(frame)) = from_client.next().await {
+            *heard.lock().unwrap_or_else(|e| e.into_inner()) = tokio::time::Instant::now();
             let end = matches!(frame, Message::Close(_));
             if to_daemon.send(to_upstream(frame)).await.is_err() || end {
                 break;
@@ -409,6 +417,30 @@ async fn tunnel(client: WebSocket, upstream: UpstreamSocket, lease: TunnelLease)
             let end = matches!(frame, Message::Close(_));
             if to_client.lock().await.send(frame).await.is_err() || end {
                 break;
+            }
+        }
+    };
+    // The page's own liveness: the daemon's pings are answered by this
+    // side, so the host asks the page itself, and ends a socket that said
+    // nothing for two beats or took no ping within one.
+    let alive = async {
+        let mut tick = tokio::time::interval(beat);
+        tick.tick().await;
+        loop {
+            tick.tick().await;
+            let quiet = heard.lock().unwrap_or_else(|e| e.into_inner()).elapsed();
+            if quiet > beat * 2 {
+                return;
+            }
+            let ping = async {
+                to_client
+                    .lock()
+                    .await
+                    .send(Message::Ping(Vec::new().into()))
+                    .await
+            };
+            if !matches!(tokio::time::timeout(beat, ping).await, Ok(Ok(()))) {
+                return;
             }
         }
     };
@@ -427,6 +459,7 @@ async fn tunnel(client: WebSocket, upstream: UpstreamSocket, lease: TunnelLease)
     let code = tokio::select! {
         _ = up => None,
         _ = down => None,
+        _ = alive => None,
         code = ended => Some(code),
     };
     if let Some(code) = code {

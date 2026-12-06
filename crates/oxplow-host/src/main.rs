@@ -458,6 +458,7 @@ fn serve(config_dir: &std::path::Path, rest: &[&str]) {
                     allow_hosts: allowed.clone(),
                     // A daemon that boots no faster than this is a crash.
                     boot_wait: DEFAULT_STARTUP_TIMEOUT,
+                    client_beat: oxplow_host::web::CLIENT_BEAT,
                     stop: stop.clone(),
                     scheme,
                 }
