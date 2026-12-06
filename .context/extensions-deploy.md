@@ -241,7 +241,11 @@ source caught half-edited. (Until 2026-10-24 boot deployed those sources
 itself; with a held deployment losing its record, that made a core change
 take two restarts and put whatever the source held live unasked.)
 Boot is one activation (`ExtensionActivation::initialize`: `start`, then
-the first generation).
+the first generation). The one exception is an extension that turns itself
+on (`enabled_when`, `auto_enable::at_start`) and runs from a source with no
+deployment: it is deployed as Enable would, and that runs after `start`,
+since a deploy activates over the live set and one made over an empty set
+recorded only itself as active, dropping every other deployment.
 
 **The live set is what was chosen, not what happened to run.** A
 deployment that is held — it doesn't load or doesn't prepare against this
