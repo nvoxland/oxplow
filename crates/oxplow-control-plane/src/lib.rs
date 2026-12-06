@@ -533,6 +533,7 @@ async fn handle_hook_inner(
 
     // What a prompt hook is, as the bearer's harness reads it (who opened
     // the turn, and its text), and the harness's own id of that turn.
+    // A Stop names its turn too: the one an Escape may have ended.
     let (prompt, harness_turn) = match (kind, body_value.as_ref()) {
         (HookKind::UserPromptSubmit, Some(body)) => {
             match ctx.services.harnesses.get(&principal.harness) {
@@ -540,6 +541,10 @@ async fn handle_hook_inner(
                 Err(_) => (None, None),
             }
         }
+        (HookKind::Stop, Some(body)) => match ctx.services.harnesses.get(&principal.harness) {
+            Ok(h) => (None, h.harness_turn_id(body)),
+            Err(_) => (None, None),
+        },
         _ => (None, None),
     };
 
@@ -755,7 +760,9 @@ fn parse_hook_kind(event: &str) -> Option<HookKind> {
         "PreToolUse" => Some(HookKind::PreToolUse),
         "PostToolUse" => Some(HookKind::PostToolUse),
         "UserPromptSubmit" => Some(HookKind::UserPromptSubmit),
-        "Stop" => Some(HookKind::Stop),
+        // Claude posts StopFailure instead of Stop when an API error ends
+        // the turn: its harness reads the error (`turn_run`).
+        "Stop" | "StopFailure" => Some(HookKind::Stop),
         // SessionStart / SessionEnd / Notification are routed before this
         // (they carry no policy); anything else is acked unread.
         _ => None,
@@ -881,6 +888,11 @@ mod tests {
             Some(HookKind::PreToolUse)
         ));
         assert!(matches!(parse_hook_kind("Stop"), Some(HookKind::Stop)));
+        // Claude's Stop for a turn an API error ended.
+        assert!(matches!(
+            parse_hook_kind("StopFailure"),
+            Some(HookKind::Stop)
+        ));
     }
 
     #[test]

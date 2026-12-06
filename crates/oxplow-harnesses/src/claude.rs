@@ -315,7 +315,12 @@ impl AgentHarness for Claude {
     }
 
     fn reading(&self, body: &serde_json::Value) -> oxplow_domain::hook::HookReading {
-        super::shared::claude_shaped_reading(body)
+        let mut reading = super::shared::claude_shaped_reading(body);
+        // A StopFailure's message is the API error's text, not an answer.
+        if stop_failure(body) {
+            reading.final_message = None;
+        }
+        reading
     }
 
     /// A prompt hook names the session's custom title, once it has one.
@@ -347,14 +352,31 @@ impl AgentHarness for Claude {
         };
         let (model, context_tokens) = last.unzip();
         let left_running = super::shared::left_running(body);
-        (model.is_some() || effort.is_some() || left_running.is_some()).then_some(TurnRun {
-            model,
-            effort,
-            context_tokens,
-            context_window: None,
-            left_running,
-            ..TurnRun::default()
-        })
+        // An API error ended it: Claude's error type, and its details.
+        let error = stop_failure(body).then(|| {
+            let text = |k: &str| {
+                body.get(k)
+                    .and_then(|v| v.as_str())
+                    .filter(|s| !s.is_empty())
+            };
+            match (text("error"), text("error_details")) {
+                (Some(kind), Some(details)) => format!("{kind}: {details}"),
+                (kind, details) => kind.or(details).unwrap_or("unknown").to_string(),
+            }
+        });
+        (model.is_some() || effort.is_some() || left_running.is_some() || error.is_some())
+            .then_some(TurnRun {
+                model,
+                effort,
+                context_tokens,
+                context_window: None,
+                left_running,
+                outcome: error
+                    .as_ref()
+                    .map(|_| oxplow_domain::hook::TurnOutcome::Errored),
+                error,
+                ..TurnRun::default()
+            })
     }
 
     /// `SubagentStart` / `SubagentStop` name it by `agent_id` / `agent_type`.
@@ -586,6 +608,12 @@ const PLUGIN_DIR_REL: &str = ".oxplow/runtime/claude-plugin";
 const PLUGIN_NAME: &str = "oxplow";
 const PLUGIN_VERSION: &str = "0.0.0";
 
+/// Whether `body` is Claude's `StopFailure`: the Stop of a turn an API
+/// error ended.
+fn stop_failure(body: &serde_json::Value) -> bool {
+    body.get("hook_event_name").and_then(|e| e.as_str()) == Some("StopFailure")
+}
+
 /// The hook events registered. SessionStart is registered even though
 /// Claude Code drops HTTP hooks for it ("HTTP hooks are not supported for
 /// SessionStart" in its debug log) — the session id comes from whichever
@@ -601,6 +629,8 @@ const HOOK_EVENTS: &[&str] = &[
     "SessionStart",
     "SessionEnd",
     "Stop",
+    // Posted instead of Stop when an API error ends the turn.
+    "StopFailure",
     "Notification",
     "PermissionRequest",
     "SubagentStart",
@@ -1965,6 +1995,28 @@ mod tests {
     /// real assistant line the model and the context it ended on (the
     /// input, cache reads and cache writes of its request); either is left
     /// out when Claude doesn't give it. The window isn't in the transcript.
+    /// Claude posts `StopFailure` instead of `Stop` when an API error ends
+    /// the turn: the turn errored, with the error's words, and the message
+    /// it carries is that error, not an answer. It is a hook it posts.
+    #[test]
+    fn a_stop_failure_ends_the_turn_errored() {
+        let h = harness("oxplow:claude-code", "claude");
+        let body = json!({
+            "hook_event_name": "StopFailure",
+            "error": "rate_limit",
+            "error_details": "429 Too Many Requests",
+            "last_assistant_message": "API Error: Rate limit reached",
+        });
+        let run = crate::test_launch::block(h.turn_run(&body)).unwrap();
+        assert_eq!(run.outcome, Some(oxplow_domain::hook::TurnOutcome::Errored));
+        assert_eq!(
+            run.error.as_deref(),
+            Some("rate_limit: 429 Too Many Requests")
+        );
+        assert_eq!(h.reading(&body).final_message, None);
+        assert!(HOOK_EVENTS.contains(&"StopFailure"));
+    }
+
     #[test]
     fn a_stop_names_the_effort_and_the_transcript_names_the_model() {
         let h = harness("oxplow:claude-code", "claude");

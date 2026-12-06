@@ -2106,8 +2106,15 @@ documented hooks, not recorded).
   exit logs `agent.session.ended` unless the harness already logged one
   and no turn started since (a `--resume` of the same conversation logs no
   second start).
-- **Stalls.** Claude Code emits no hook when a turn dies on a transient
-  API error or an unavailable model, and drops back to its prompt.
+- **API errors.** Claude Code posts `StopFailure` instead of `Stop` when
+  an API error ends a turn (a rate limit, an overload, an unavailable
+  model). It is routed as a Stop: the turn closes `errored`, with
+  `agent_turn.error` = Claude's error type and details
+  (`rate_limit: 429 Too Many Requests`); its `last_assistant_message` is
+  the error's text, so no answer is stored. Every Stop also names its turn
+  (`prompt_id`), which the hook route reads for Stops as well as prompts.
+- **Stalls.** A turn can still die with no hook (a crash, a hung request)
+  and Claude drops back to its prompt.
   `derive_session_status(events, now)` degrades a derived Running whose
   newest event is older than a threshold to `Stalled` (derived only, never
   logged): `AGENT_STALL_AFTER_MS` (15 min) while a tool call is open (a
