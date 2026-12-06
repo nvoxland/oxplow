@@ -14,6 +14,24 @@ fn sql(e: rusqlite::Error) -> DomainError {
     oxplow_db::map_sql_err(e)
 }
 
+/// The pinned sources a primary-stream take (`?1`, a snapshot id) drifted,
+/// with the changed paths: the pins first (a handful, by
+/// `idx_page_ref_pins`), then the take's files under each.
+const DRIFTED_SQL: &str = "
+    WITH pin AS (
+      SELECT pr.source_uri, pr.ref_type, uri_param(pr.target_uri, 'path') AS path
+        FROM page_ref pr
+       WHERE pr.ref_type IN ('file_pin', 'dir_pin')
+         AND EXISTS (SELECT 1 FROM snapshot s
+                       JOIN streams st ON st.id = s.stream_id AND st.kind = 'primary'
+                      WHERE s.id = ?1))
+    SELECT pin.source_uri, fs.path
+      FROM pin JOIN file_snapshot fs ON fs.snapshot_id = ?1
+     WHERE (pin.ref_type = 'file_pin' AND fs.path = pin.path)
+        OR (pin.ref_type = 'dir_pin'
+            AND substr(fs.path, 1, length(pin.path) + 1) = pin.path || '/')
+     ORDER BY pin.source_uri, fs.path";
+
 pub struct RefDrift {
     pub vocabulary: oxplow_domain::vocabulary::VocabularyHandle,
 }
@@ -43,21 +61,7 @@ impl crate::event_pump::EventConsumer for RefDrift {
         if taken.unchanged || taken.file_count == 0 {
             return Ok(());
         }
-        let mut stmt = conn
-            .prepare_cached(
-                "SELECT pr.source_uri, fs.path
-                   FROM snapshot s
-                   JOIN streams st ON st.id = s.stream_id AND st.kind = 'primary'
-                   JOIN file_snapshot fs ON fs.snapshot_id = s.id
-                   JOIN page_ref pr
-                     ON (pr.ref_type = 'file_pin' AND uri_param(pr.target_uri, 'path') = fs.path)
-                     OR (pr.ref_type = 'dir_pin'
-                         AND substr(fs.path, 1, length(uri_param(pr.target_uri, 'path')) + 1)
-                             = uri_param(pr.target_uri, 'path') || '/')
-                  WHERE s.id = ?1
-                  ORDER BY pr.source_uri, fs.path",
-            )
-            .map_err(sql)?;
+        let mut stmt = conn.prepare_cached(DRIFTED_SQL).map_err(sql)?;
         let mut drifted: std::collections::BTreeMap<String, Vec<String>> = Default::default();
         for row in stmt
             .query_map([taken.snapshot], |r| {
@@ -98,6 +102,37 @@ impl crate::event_pump::EventConsumer for RefDrift {
 #[cfg(test)]
 mod tests {
     use oxplow_domain::events::schema::{RefDrifted, RefDriftedV1, SnapshotTaken, SnapshotTakenV3};
+
+    /// The drift query runs in the event pump's write transaction for
+    /// each take: it reads the pins by an index, never by scanning every
+    /// page_ref row (finding paths and touched files, hundreds of
+    /// thousands), which held the write lock for seconds.
+    #[tokio::test]
+    async fn the_drift_query_reads_the_pins_by_index() {
+        let fx = crate::test_fixtures::services_with_thread().await;
+        let plan: Vec<String> = fx
+            .svc
+            .db
+            .read(|c| {
+                let mut stmt = c
+                    .prepare(&format!("EXPLAIN QUERY PLAN {}", super::DRIFTED_SQL))
+                    .map_err(oxplow_db::map_sql_err)?;
+                let rows = stmt
+                    .query_map([1_i64], |r| r.get::<_, String>(3))
+                    .map_err(oxplow_db::map_sql_err)?
+                    .collect::<rusqlite::Result<Vec<_>>>()
+                    .map_err(oxplow_db::map_sql_err)?;
+                Ok(rows)
+            })
+            .await
+            .unwrap();
+        assert!(
+            !plan
+                .iter()
+                .any(|l| l.starts_with("SCAN pr") || l.starts_with("SCAN page_ref")),
+            "{plan:#?}"
+        );
+    }
 
     /// A primary-stream take that changed a file a source pins, or a file
     /// under a directory it pins, drifts that source; one that changed no

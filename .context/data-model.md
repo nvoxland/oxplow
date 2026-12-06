@@ -1400,7 +1400,11 @@ version pin rides in the columns, not the URI). Indexes on `target_uri`
 for backlinks, `source_uri` for outbound, `target_resource` /
 `source_resource`, and `local_snapshot_id` for the cascade-on-commit-attach
 update. The resource is denormalised next to each URI so
-resource-filtered queries don't need to parse the URI.
+resource-filtered queries don't need to parse the URI. A partial index
+(`idx_page_ref_pins`, V113) holds only the `file_pin` / `dir_pin` rows:
+`RefDrift` reads them for every primary-stream take inside the event
+pump's write transaction, and the table has hundreds of thousands of
+other rows (finding paths, touched files) a scan would read.
 
 **File-ref versioning (V20).** Edges whose target is a file or
 directory carry a snapshot pin so callers can tell how out-of-date
