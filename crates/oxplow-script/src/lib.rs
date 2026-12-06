@@ -274,6 +274,16 @@ pub enum CollectError {
     /// The script's worker ended without answering.
     #[error("the script's worker died: {0}")]
     WorkerDied(String),
+    /// oxplow couldn't start its script worker: the script never ran.
+    #[error("oxplow couldn't run the script: {0}")]
+    NoWorker(String),
+}
+
+impl CollectError {
+    /// The failure is oxplow's own, not the script's: it never ran.
+    pub fn is_oxplows(&self) -> bool {
+        matches!(self, CollectError::NoWorker(_))
+    }
 }
 
 impl From<HelperError> for CollectError {

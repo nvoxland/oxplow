@@ -577,3 +577,50 @@ async fn a_keyed_read_re_runs_only_for_its_keys() {
         .await;
     assert_eq!(seq(&runs), before + 2, "a change naming no keys re-runs it");
 }
+
+/// Open runs re-run by one change share their loaders: a page another open
+/// page borrows from runs its loader once, and both show the same rows.
+#[tokio::test]
+async fn runs_re_run_by_one_change_share_a_loader_they_both_read() {
+    let (_dir, svc) = fixture().await;
+    let runs = PageRuns::default();
+    let (mixed, _) = runs
+        .open(&svc, request("acme/mixed", &[]), "w")
+        .await
+        .unwrap();
+    let (borrows, _) = runs
+        .open(&svc, request("acme/borrows-after", &[]), "w")
+        .await
+        .unwrap();
+    runs.datasets_changed(&svc, &["v_dataset".to_string()])
+        .await;
+    let rows = |id: &str, loader: &str| runs.get(id).unwrap().loaders[loader].result.rows.clone();
+    assert_eq!(
+        rows(&mixed, "after"),
+        rows(&borrows, "borrowed"),
+        "`after` (a random number) ran once for both"
+    );
+}
+
+/// A viewer's runs don't share loaders with another viewer's: a command
+/// loader runs as its viewer.
+#[tokio::test]
+async fn runs_of_different_viewers_share_no_loader() {
+    let (_dir, svc) = fixture().await;
+    let runs = PageRuns::default();
+    let (person, _) = runs
+        .open(&svc, request("acme/mixed", &[]), "w")
+        .await
+        .unwrap();
+    let mut as_agent = request("acme/borrows-after", &[]);
+    as_agent.viewer = Actor::Agent {
+        session_id: None,
+        thread_id: None,
+        stream_id: None,
+    };
+    let (agent, _) = runs.open(&svc, as_agent, "w").await.unwrap();
+    runs.datasets_changed(&svc, &["v_dataset".to_string()])
+        .await;
+    let rows = |id: &str, loader: &str| runs.get(id).unwrap().loaders[loader].result.rows.clone();
+    assert_ne!(rows(&person, "after"), rows(&agent, "borrowed"));
+}

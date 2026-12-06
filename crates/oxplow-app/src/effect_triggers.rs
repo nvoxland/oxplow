@@ -43,7 +43,9 @@
 //! when it started — found at start by [`recover_interrupted`] when no
 //! pump delivery will find it. Anything else — a step inside oxplow,
 //! another provider — waits for a person's retry, asked first
-//! (`.context/providers.md` "Idempotency").
+//! (`.context/providers.md` "Idempotency"). An attempt oxplow itself
+//! couldn't run (its script worker didn't start) composed and sent nothing,
+//! so it is retried the same way but composed afresh ([`oxplows_retry`]).
 
 use oxplow_domain::events::EventView;
 use oxplow_domain::run::{Mode, RunContext};
@@ -599,6 +601,17 @@ pub(crate) async fn run_reaction(
         // Stopped (a person's cancel, or its approval or extension revoked):
         // recorded `cancelled`, and no failure of the effect's own.
         let stopped = run.cancel().is_cancelled();
+        // oxplow itself couldn't run the script: composed again later.
+        if let Some(retry) = oxplows_retry(&run).filter(|_| !stopped) {
+            let done = ended(Outcome::Failed, reason.clone());
+            return Ok(
+                match fail(svc, &key, Some(&run), done, Some(retry)).await? {
+                    (false, _) => Reacted::Nothing,
+                    (true, true) => Reacted::Retrying(reason),
+                    (true, false) => Reacted::Failed(reason),
+                },
+            );
+        }
         let outcome = if stopped {
             Outcome::Cancelled
         } else {
@@ -623,19 +636,28 @@ pub(crate) async fn run_reaction(
     // the failure is a person's.
     // What the script called: a resend composes nothing, so calls nothing.
     let mut scopes = BTreeMap::new();
-    let (calls, events) = if origin == ReactionOrigin::Auto {
-        let failed_attempt = EffectRunKey {
-            attempt: key.attempt - 1,
-            ..key.clone()
-        };
-        let resend = resend
-            .and_then(|json| serde_json::from_str::<Resend>(&json).ok())
-            .filter(|r| safe_to_resend(svc, &r.calls));
-        let Some(Resend { calls, events }) = resend else {
-            drop_retry(svc, &failed_attempt, Some(NO_LONGER_RESENT)).await?;
-            return Ok(Reacted::NotResent(NO_LONGER_RESENT.into()));
-        };
-        (calls, events)
+    let sent = match origin {
+        ReactionOrigin::Auto => {
+            match resend.and_then(|json| serde_json::from_str::<Resend>(&json).ok()) {
+                Some(Resend::Sent { calls, events }) if safe_to_resend(svc, &calls) => {
+                    Some((calls, events))
+                }
+                // The failed attempt composed nothing: compose afresh.
+                Some(Resend::Compose) => None,
+                _ => {
+                    let failed_attempt = EffectRunKey {
+                        attempt: key.attempt - 1,
+                        ..key.clone()
+                    };
+                    drop_retry(svc, &failed_attempt, Some(NO_LONGER_RESENT)).await?;
+                    return Ok(Reacted::NotResent(NO_LONGER_RESENT.into()));
+                }
+            }
+        }
+        _ => None,
+    };
+    let (calls, events) = if let Some(sent) = sent {
+        sent
     } else {
         let (composed, used) = match run_script(svc, &run, decl, event).await {
             Ok(c) => c,
@@ -647,7 +669,7 @@ pub(crate) async fn run_reaction(
             Reaction::Run { calls, events } => (calls, events),
         }
     };
-    let resend = serde_json::to_string(&Resend {
+    let resend = serde_json::to_string(&Resend::Sent {
         calls: calls.clone(),
         events: events.clone(),
     })
@@ -732,12 +754,35 @@ pub(crate) async fn run_reaction(
     }
 }
 
-/// What a failed attempt composed, kept for its automatic retry to send
-/// exactly.
+/// What an automatic retry does, kept with the failed attempt while the
+/// retry is scheduled: send exactly what the failed attempt composed, or,
+/// when it composed nothing because oxplow itself couldn't run its script,
+/// compose afresh.
 #[derive(serde::Serialize, serde::Deserialize)]
-struct Resend {
-    calls: Vec<CommandCall>,
-    events: Vec<crate::extension::extension_commands::ComposedEvent>,
+#[serde(rename_all = "snake_case")]
+enum Resend {
+    Sent {
+        calls: Vec<CommandCall>,
+        events: Vec<crate::extension::extension_commands::ComposedEvent>,
+    },
+    Compose,
+}
+
+/// How long a reaction oxplow itself couldn't run waits before it is
+/// composed again: its script worker is a sidecar that a rebuild puts back
+/// within minutes.
+const NO_WORKER_WAIT: Duration = Duration::from_secs(5 * 60);
+
+/// The automatic retry of a reaction oxplow itself couldn't run on `run`
+/// (its script worker didn't start): nothing was composed or sent, so
+/// composing it again is safe.
+fn oxplows_retry(run: &RunContext) -> Option<AutomaticRetry> {
+    run.oxplows_failure()?;
+    Some(AutomaticRetry {
+        resend: serde_json::to_string(&Resend::Compose).expect("a resend serializes"),
+        asked: Some(NO_WORKER_WAIT),
+        from: oxplow_domain::Timestamp::now(),
+    })
 }
 
 /// Why a scheduled automatic retry wasn't sent: what it would send no
@@ -1464,6 +1509,69 @@ mod tests {
             .handle(ev)
             .await
             .unwrap();
+    }
+
+    /// Only a reaction oxplow itself couldn't run (its script worker didn't
+    /// start) is composed again by itself, after a wait long enough for a
+    /// rebuild to put the worker back.
+    #[test]
+    fn only_oxplows_own_failure_is_composed_again() {
+        let key = EffectRunKey::first("acme/mark-done", "e1", 1, ReactionOrigin::Live);
+        let run = crate::effects::tests::context(&key);
+        assert!(oxplows_retry(&run).is_none());
+        run.failed_in_oxplow("couldn't start the script worker");
+        let retry = oxplows_retry(&run).unwrap();
+        assert_eq!(retry.asked, Some(NO_WORKER_WAIT));
+        assert!(matches!(
+            serde_json::from_str::<Resend>(&retry.resend).unwrap(),
+            Resend::Compose
+        ));
+    }
+
+    /// A reaction oxplow itself couldn't run composed nothing, so its
+    /// automatic retry composes it afresh: when it is due, the effect's
+    /// script runs and its reaction lands.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_reaction_oxplow_couldnt_run_is_composed_again_when_due() {
+        let fx = crate::test_fixtures::services_with_thread().await;
+        let svc = &fx.svc;
+        extension(svc, MARK_DONE, &[("mark.star", MARK)]).await;
+        start(svc).await;
+        register(svc);
+        let before = title(&fx).await;
+        let ev = log(svc, settled(&fx, "taken")).await;
+        let key = EffectRunKey::first(
+            "acme/mark-done",
+            ev.envelope.id.to_string(),
+            ev.seq,
+            ReactionOrigin::Live,
+        );
+        let vocabulary = svc.vocabulary.current();
+        let scheduled = svc
+            .db
+            .transaction(move |tx| {
+                let run = crate::effects::tests::context(&key);
+                oxplow_db::effect_run_store::claim_tx(tx, &key, &run, None)?;
+                run.failed_in_oxplow("couldn't start the script worker");
+                let retry = oxplows_retry(&run).expect("oxplow's own failure is retried");
+                oxplow_db::effect_run_store::finish_with_retry_tx(
+                    tx,
+                    &key,
+                    &ended(Outcome::Failed, "couldn't start the script worker"),
+                    Some(&run),
+                    Some(&vocabulary),
+                    Some(&retry),
+                )
+            })
+            .await
+            .unwrap();
+        assert!(scheduled);
+        assert_eq!(title(&fx).await, before);
+        let due = oxplow_domain::Timestamp::from_unix_ms(
+            oxplow_domain::Timestamp::now().unix_ms() + (NO_WORKER_WAIT.as_millis() as i64) + 1000,
+        );
+        assert_eq!(auto_retry_due(svc, due).await.unwrap(), 1);
+        assert_eq!(title(&fx).await, format!("{before} (done)"));
     }
 
     /// A reaction of two steps: the item marked inside oxplow, then a

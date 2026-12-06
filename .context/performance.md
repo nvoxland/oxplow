@@ -409,6 +409,70 @@ a debug build, back to back. A test holds it: another producer's capture
 stamped to the request recomputes nothing; one of the spec's own producers
 does.
 
+## A request's analysis allocates what it reads, not the history (measured 2026-12-05)
+
+The daemon's RSS jumped from about 400 MB to 1–3.8 GB and back within two
+minutes, several times an hour. 29 of the 36 jumps over 1 GB in four days of
+`daemon.*.log` self-diagnostics had a `tests`, `coverage` or `test-run`
+capture in the same minute, against 2% of calm minutes: a test run makes its
+request's analysis due. The memory is short-lived allocation, not a leak: a
+heap read after the work holds about 150 MB live, and macOS returns freed
+large regions to the system lazily ("Malloc Large (empty)" in `vmmap`), which
+is the "and back" part.
+
+`crates/oxplow-app/examples/request_analysis_memory.rs` runs the analysis of
+the latest requests with a `tests` capture on a copy of the live database
+(debug build, like the daemon) and counts every byte allocated;
+`ALLOC_SITES=1` samples one stack per 4 MB allocated and groups them by
+oxplow source line. Async frames have no names in a debug backtrace, so it
+keys on the `at file:line` lines. Ten requests, before → after:
+
+| | before | after |
+|---|---|---|
+| bytes allocated by `metric_deltas` | 10.2 GB | 1.16 GB |
+| time per request (warm) | 1.6–2.9 s | 0.9–1.7 s |
+
+What it found, in order of bytes:
+
+- **`captures_for_producers` loaded every capture of a producer set**, each
+  with its `detail_json`, for every File-family spec and every cube read. The
+  File-family delta needs two captures: `window_captures` reads the baseline
+  and current ids (with their times) newest-first, one indexed `LIMIT 1` per
+  producer and edge. The cube read checks its watermark against
+  `newest_captures_per_stream` and loads only the producers its kept rows
+  narrow to; every caller now passes its stream to SQL instead of filtering
+  every stream's captures in Rust.
+- **`cube_rows_for_measure` deep-copied its cache on every hit** (all of a
+  measure's rows and their strings): it returns the cached `Arc`.
+- **`cube_series` parsed each row's `dims_key` JSON on every read**, twice
+  for a grouped read: each distinct `dims_key` is parsed once per read (rows
+  share few). Storing the parsed map on the cached rows was tried and dropped:
+  the cache can hold a whole measure (`oxplow.ast_hit` has 188k rows), so it
+  would keep about 100 bytes more per row resident.
+- **The per-path tree totals folded the whole history into per-capture
+  cells** to read two points: the File-family delta passes the span from its
+  baseline to its current capture as the read's window, and `cube_series`
+  folds only in-window rows (`narrowed` still comes from every row).
+
+Then, once the daemon with these changes ran and still swung between
+0.5 and 1.7 GB about once a minute, a 20 s `sample` of it (demangled) put
+`captures_for_producers` first among the database reads. Three readers
+still loaded whole capture lists:
+
+- **The cube build** read every capture of a measure's producers on each
+  burst (a token report every ~10 s) to keep the ones past the watermark:
+  it reads `uncubed_captures` (past each stream's watermark, in SQL), and
+  the whole list only to seed a new branch. `cube_burst`'s peak RSS went
+  from 358 MB to 134 MB on the same copy.
+- **`partial_state_facts`** and **`current_captures`** wanted the newest
+  capture per stream (and per producer): `newest_captures` reads just those.
+- **`cube_series`** reads the narrowed producers' captures inside its
+  window (`captures_for_producers_between`), not the whole history.
+
+Left as it is: the cube row cache refills a whole measure after every cube
+version move, and the version moves on every fold. A request analysis pays
+about 40 MB for it.
+
 ## The renderer is not the problem (at idle)
 
 Every measurement above is of the Rust side. The renderer had never been

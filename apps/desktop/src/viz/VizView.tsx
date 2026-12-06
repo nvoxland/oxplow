@@ -2421,13 +2421,13 @@ function ListViz({ rows, cols, cell, rowMenu, view, dense = false }: RowsVizProp
               aria-expanded={look.fold.open}
               aria-label={look.fold.open ? "Fold its children away" : "Show its children"}
               className="ox-link"
-              style={foldStyle}
+              style={dense ? { ...foldStyle, flexShrink: 0 } : foldStyle}
               onClick={look.fold.toggle}
             >
               <DisclosureGlyph open={look.fold.open} />
             </button>
           ) : null}
-          {head ? cell(row, head) : null}
+          {head ? dense ? <span style={denseCellStyle}>{cell(row, head)}</span> : cell(row, head) : null}
         </div>
         {/* A cell with no value is left out, not drawn as "—". */}
         {rest.some((c) => row[c.index] !== null && row[c.index] !== undefined) ? (
@@ -2644,7 +2644,12 @@ const foldStyle: CSSProperties = { background: "transparent", border: "none", pa
 const listRowStyle: CSSProperties = { padding: "12px 0", borderBottom: "1px solid var(--border-subtle)" };
 /** A compact list's row: one line, headline left, the rest right. */
 const denseRowStyle: CSSProperties = { display: "flex", alignItems: "center", gap: 8, padding: "3px 0", minHeight: 22 };
-const denseHeadStyle: CSSProperties = { flex: 1, minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" };
+/** Its head: the fold arrow and the cell side by side, the cell shrinking
+ *  so its own text is cut. As one nowrap block, the cell (an inline box as
+ *  wide as the head) ran past the arrow and the whole box, icon and title,
+ *  was cut to "…". */
+const denseHeadStyle: CSSProperties = { flex: 1, minWidth: 0, display: "flex", alignItems: "center", overflow: "hidden" };
+const denseCellStyle: CSSProperties = { flex: 1, minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" };
 const denseRestStyle: CSSProperties = { color: "var(--text-muted)", fontSize: "var(--text-xs)", whiteSpace: "nowrap", flexShrink: 0 };
 /** An `emphasis` row: the soft accent wash an active row gets. */
 const emphasisStyle: CSSProperties = { background: "var(--accent-soft-bg)", fontWeight: 500 };

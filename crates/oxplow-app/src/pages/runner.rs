@@ -217,7 +217,8 @@ pub struct Draft {
     pub broken: Vec<(String, String)>,
 }
 
-type Memo = HashMap<String, LoaderRun>;
+/// Loader runs by key: what a run reuses instead of running a loader again.
+pub(crate) type Memo = HashMap<String, LoaderRun>;
 
 /// Data shared by recursive page execution: memoized work and admission
 /// into the retained run's result budget. Borrowed-page loaders share the
@@ -315,11 +316,23 @@ impl<'a> PageRunner<'a> {
         req: RunRequest,
         seed: HashMap<String, LoaderRun>,
     ) -> Result<PageRun, DomainError> {
+        let mut memo = seed;
+        self.run_in(req, &mut memo).await
+    }
+
+    /// [`PageRunner::run`], reusing `memo`'s loader runs by key and leaving
+    /// in it every loader run it made: runs that share a memo run a loader
+    /// they both read once. Share one only between runs of one viewer and
+    /// view context over the same data.
+    pub(crate) async fn run_in(
+        &self,
+        req: RunRequest,
+        memo: &mut Memo,
+    ) -> Result<PageRun, DomainError> {
         let page = match req.target {
             RunTarget::Page(id) => self.find(&id)?,
             RunTarget::Spec(page) => self.sized(page.as_ref().clone()),
         };
-        let mut memo = seed;
         let mut budget = ResultBudget::new(MAX_RESULT_BYTES);
         self.run_page(
             page,
@@ -327,7 +340,7 @@ impl<'a> PageRunner<'a> {
             &req.ctx,
             &req.viewer,
             RunData {
-                memo: &mut memo,
+                memo,
                 budget: &mut budget,
             },
             0,
@@ -626,12 +639,10 @@ impl<'a> PageRunner<'a> {
         let after = format!("{:?}|{:?}", decl.live, decl.anchors);
         let mut inputs = inputs;
         inputs.push(&after);
-        // Whether another page's loader may be read depends on who reads
-        // it: two extensions reading the same one don't share the answer.
-        let reader = match decl.loader {
-            Loader::Page { .. } => format!("reader:{:?}", page.reader()),
-            _ => String::new(),
-        };
+        // What a loader may read, and the settings its `config()` reads,
+        // depend on whose page it is: two extensions' identical loaders
+        // don't share an answer.
+        let reader = format!("reader:{:?}", page.reader());
         inputs.push(&reader);
         let key = key_of(&decl.loader, &bound, stream, &inputs);
         if let Some(hit) = memo.get(&key) {

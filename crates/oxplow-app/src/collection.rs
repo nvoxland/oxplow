@@ -2973,51 +2973,40 @@ impl CollectionService {
         if producers.is_empty() {
             return None;
         }
+        // A scan that names its snapshot is placed by it: the baseline is
+        // the latest at or before the window's start take, the current the
+        // latest at or before its end take (whose scan lands after its last
+        // turn ended). One that names none is placed by its time. Read as two
+        // capture ids, never the producers' whole capture history.
         let key: Vec<String> = producers.iter().cloned().collect();
-        let all_caps = match cache.captures.get(&key) {
-            Some(c) => c.clone(),
+        let (baseline, current) = match cache.captures.get(&key) {
+            Some(pair) => *pair,
             None => {
-                let loaded = std::sync::Arc::new(
-                    self.facts
-                        .captures_for_producers(key.clone())
-                        .await
-                        .ok()?
-                        .into_iter()
-                        .filter(|c| stream.is_none_or(|s| c.stream_id == s))
-                        .collect::<Vec<_>>(),
-                );
-                cache.captures.insert(key, loaded.clone());
-                loaded
+                let pair = self
+                    .facts
+                    .window_captures(
+                        key.clone(),
+                        oxplow_db::CaptureWindow {
+                            stream,
+                            started_at: window.started_at,
+                            start_snapshot_id: window.start_snapshot_id,
+                            ended_at: window.ended_at,
+                            end_snapshot_id: window.end_snapshot_id,
+                            members: window.members.clone(),
+                        },
+                    )
+                    .await
+                    .ok()?;
+                cache.captures.insert(key, pair);
+                pair
             }
         };
-        // Oldest first, as the store returns them. A scan that names its
-        // snapshot is placed by it: the baseline is the latest at or before
-        // the window's start take, the current the latest at or before its
-        // end take (whose scan lands after its last turn ended). One that
-        // names none is placed by its time.
-        let baseline_cap = all_caps
-            .iter()
-            .rev()
-            .find(|c| match (c.snapshot_id, window.start_snapshot_id) {
-                (Some(at), Some(start)) => at <= start,
-                _ => c.captured_at < window.started_at,
-            })
-            .map(|c| c.id);
-        let current_cap = all_caps
-            .iter()
-            .rev()
-            .find(
-                |c| match (window.ended_at, c.snapshot_id, window.end_snapshot_id) {
-                    (None, _, _) => true,
-                    (Some(_), Some(at), Some(end)) => at <= end,
-                    (Some(end), _, _) => c.captured_at <= end || window.members.holds(c),
-                },
-            )
-            .map(|c| c.id);
         // A finished window with no capture in (or made by its turns) its
         // span has nothing attributable — never fabricate a drop-to-zero
         // against an earlier baseline, and never read a later capture.
-        let current_id = current_cap?;
+        let (current_id, current_at) = current?;
+        let baseline_cap = baseline.map(|c| c.0);
+        let current_cap = Some(current_id);
         let wanted: Vec<i64> = baseline_cap.into_iter().chain([current_id]).collect();
         let facts = match cache.facts.get(&(measure.id, wanted.clone())) {
             Some(f) => f.clone(),
@@ -3064,8 +3053,15 @@ impl CollectionService {
         // history).
         let per_path = measure.capture_scope == "per-path";
         let tree_totals: std::collections::HashMap<i64, f64> = if per_path {
+            // Only the span from the baseline to the current capture is
+            // read: a point's value is its capture's folded state, so the
+            // history before it changes nothing.
+            let span = crate::metric_engine::TimeWindow {
+                from: Some(baseline.map_or(current_at, |c| c.1)),
+                to: Some(current_at),
+            };
             self.metric_engine
-                .series_in_stream(measure_key, agg, &filter, None, stream, None)
+                .series_in_stream(measure_key, agg, &filter, None, stream, Some(span))
                 .await
                 .unwrap_or_default()
                 .into_iter()
@@ -3642,7 +3638,12 @@ fn delta_row_spec(spec: &oxplow_db::MetricSpec, c: DeltaCalc) -> oxplow_db::Metr
 /// in the captures a delta compares. Rebuilt every call — never stale.
 #[derive(Default)]
 struct FileDeltaCache {
-    captures: std::collections::HashMap<Vec<String>, std::sync::Arc<Vec<oxplow_db::MetricCapture>>>,
+    /// Per producer set: the window's baseline and current capture, as
+    /// `(id, captured_at)`.
+    captures: std::collections::HashMap<
+        Vec<String>,
+        (Option<oxplow_db::CaptureAt>, Option<oxplow_db::CaptureAt>),
+    >,
     facts: std::collections::HashMap<(i64, Vec<i64>), std::sync::Arc<Vec<oxplow_db::FactRow>>>,
 }
 

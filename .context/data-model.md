@@ -497,7 +497,10 @@ one-active-thread-per-stream unique index. `mark` (nullable TEXT, CHECK
 of `amber`, `red`, `green`, `blue`, `violet`; `Thread.mark:
 Option<ThreadMark>`) is a colour on the thread's Navigator tab, set by
 `oxplow.thread.mark`, for grouping threads the person's way; it changes
-nothing else. A newly-seeded
+nothing else. `sort_index` is the thread's place in its stream's order:
+`oxplow.thread.create` puts a new one last, and `oxplow.thread.move` (a
+drag of the thread's move handle in the Navigator's panel) numbers the
+stream's threads again. A newly-seeded
 stream ships with one thread titled `Thread` and no agent session; neither
 does `oxplow.thread.create` open one. A person opens sessions
 (`oxplow.agent_session.open`, whose default harness is the project's first
@@ -2334,7 +2337,8 @@ runs now) plus the interval plus one scheduler tick
 `on:`, disabled, `syncMinutes: 0`). A rate-limited instance
 keeps its last plan. The policy is `oxplow-app/src/contribution_health.rs`:
 three failures in a row disable it, the row and `contribution.disabled@1` in
-one transaction; `oxplow.contribution.enable` clears it (`contribution.enabled@1`).
+one transaction (a run oxplow itself couldn't do, its script worker missing,
+isn't counted); `oxplow.contribution.enable` clears it (`contribution.enabled@1`).
 `v_contribution_health` adds `dead_letters` (pending dead letters of its
 consumer `extension:<namespace>/<contribution>`, or of events whose subject
 is `extension:<extension>`) and `fresh` (0 once `next_due_at` has passed, and 0 for a collector whose

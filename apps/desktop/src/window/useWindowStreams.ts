@@ -7,6 +7,7 @@ import {
   getWorkspaceContext,
   listStreams,
   markThread,
+  moveThread,
   onRemoteReconnect,
   renameStream,
   renameThread,
@@ -18,6 +19,7 @@ import {
   type WorkspaceContext,
 } from "../api.js";
 import { runForPerson } from "../commands/runForPerson.js";
+import { applyThreadMove } from "../components/threadMove.js";
 import { logUi } from "../logger.js";
 
 const NO_THREADS: ThreadState = { selectedThreadId: null, threads: [] };
@@ -206,6 +208,26 @@ export function useWindowStreams({ setError, setDaemonUnavailable }: WindowStrea
     });
   }
 
+  /** Move a thread before `before` in its stream (last for `null`). The
+   *  new order shows at once; a failure puts the backend's order back. */
+  async function handleMoveThread(threadId: string, before: string | null) {
+    const owner = streams.find((s) => threadStates[s.id]?.threads.some((t) => t.id === threadId));
+    if (!owner) return;
+    setThreadStates((prev) => {
+      const state = prev[owner.id];
+      if (!state) return prev;
+      return { ...prev, [owner.id]: { ...state, threads: [...applyThreadMove(state.threads, threadId, before)] } };
+    });
+    const ran = await runForPerson("Move thread", async () => {
+      const next = await moveThread(owner.id, threadId, before);
+      setThreadStates((prev) => ({ ...prev, [owner.id]: next }));
+    });
+    if (!ran.ok) {
+      const next = await getThreadState(owner.id).catch(() => null);
+      if (next) setThreadStates((prev) => ({ ...prev, [owner.id]: next }));
+    }
+  }
+
   async function handleCloseThread(threadId: string) {
     if (!stream) return;
     await runForPerson("Close thread", async () => {
@@ -235,6 +257,7 @@ export function useWindowStreams({ setError, setDaemonUnavailable }: WindowStrea
     selectThread: handleSelectThread,
     createThread: handleCreateThread,
     markThread: handleMarkThread,
+    moveThread: handleMoveThread,
     closeThread: handleCloseThread,
     /** The setters the backend's events write through
      *  (`useBackendSubscriptions`). */

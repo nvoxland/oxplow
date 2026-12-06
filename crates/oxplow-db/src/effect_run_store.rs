@@ -593,6 +593,10 @@ pub(crate) fn account_completion_tx(
         if !attempt_tx(conn, key)?.is_some_and(|(id, _)| id == run.run().as_str()) {
             return Ok(());
         }
+        // A reaction oxplow itself couldn't run isn't the effect's failure.
+        if run.oxplows_failure().is_some() {
+            return Ok(());
+        }
     }
     let (namespace, id) = key.effect.split_once('/').unwrap_or(("", &key.effect));
     let health_key = crate::ContributionKey {
@@ -715,6 +719,41 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(counts, (0, 0));
+    }
+
+    /// A reaction oxplow itself couldn't run (its script worker didn't
+    /// start) is recorded failed, and isn't counted against the effect.
+    #[tokio::test]
+    async fn a_failure_of_oxplows_own_is_not_counted_against_the_effect() {
+        let db = Database::in_memory();
+        db.transaction(|tx| {
+            let key = key();
+            let run = context(&key);
+            run.failed_in_oxplow("couldn't start the script worker");
+            let failed = Finished {
+                outcome: Outcome::Failed,
+                reason: Some("couldn't start the script worker".into()),
+                command_run_id: None,
+                proposal_id: None,
+            };
+            let vocabulary = oxplow_domain::vocabulary::Vocabulary::core();
+            claim_tx(tx, &key, &run, None)?;
+            finish_tx(tx, &key, &failed, Some(&run), Some(&vocabulary))?;
+            assert_eq!(state_tx(tx, &key)?, Some(state(Some(Outcome::Failed))));
+            let health: Option<i64> = tx
+                .query_row(
+                    "SELECT consecutive_failures FROM contribution_health
+                      WHERE namespace = 'acme' AND contribution = 'notify' AND kind = 'effect'",
+                    [],
+                    |row| row.get(0),
+                )
+                .optional()
+                .map_err(map_sql_err)?;
+            assert_eq!(health, None);
+            Ok(())
+        })
+        .await
+        .unwrap();
     }
 
     /// an attempt claimed with what it composed keeps it while it

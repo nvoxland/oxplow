@@ -342,6 +342,55 @@ async fn a_stores_write_shows_in_the_model_when_its_command_returns() {
     );
 }
 
+/// A store's write its disabled collector can't observe still lands, and
+/// the write's result says so: which collector didn't observe it and why,
+/// so the caller knows the model won't show it yet.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_write_its_disabled_collector_cant_observe_says_so() {
+    let (fx, agent) = shelfdb_with_an_agent_mid_turn().await;
+    let add = |id: &'static str| {
+        let (svc, agent) = (fx.svc.clone(), agent.clone());
+        async move {
+            svc.commands
+                .run(
+                    &agent,
+                    "shelfdb.book.add",
+                    json!({ "id": id, "title": id }),
+                    true,
+                )
+                .await
+                .unwrap()
+                .result
+        }
+    };
+    let observed = add("dune").await;
+    assert_eq!(
+        observed["children"][0]["result"].get("unobserved"),
+        None,
+        "{observed}"
+    );
+    fx.svc
+        .commands
+        .run(
+            &Actor::Human,
+            "oxplow.contribution.disable",
+            json!({ "namespace": "shelfdb", "kind": "collector", "contribution": "books" }),
+            true,
+        )
+        .await
+        .unwrap();
+    let out = add("emma").await;
+    let unobserved = &out["children"][0]["result"]["unobserved"];
+    assert_eq!(unobserved[0]["collector"], "shelfdb/books", "{out}");
+    assert!(
+        unobserved[0]["reason"]
+            .as_str()
+            .is_some_and(|r| r.contains("disabled")),
+        "{out}"
+    );
+    assert_eq!(out["children"][0]["result"]["changes"], 1, "{out}");
+}
+
 /// A write to the store's file from outside (a person's sqlite3) that no
 /// trigger has observed yet is nobody's, even when a command's write is
 /// observed next: the command's turn takes only its own change.

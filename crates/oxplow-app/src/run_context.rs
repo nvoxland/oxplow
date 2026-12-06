@@ -13,6 +13,27 @@ use oxplow_domain::{Actor, StoredEvent};
 use crate::extension::extension_catalog::ExtensionCatalog;
 use crate::extension::extensions::Extension;
 
+/// What a script that ran on the shared workers gave, accounted on `run`:
+/// its cost, or that the failure is oxplow's own (no worker started, so the
+/// script never ran), which its contribution's health doesn't count.
+pub fn script_ran(
+    run: &RunContext,
+    ran: Result<oxplow_script::workers::Ran, oxplow_script::CollectError>,
+) -> Result<serde_json::Value, oxplow_script::CollectError> {
+    match ran {
+        Ok(ran) => {
+            run.used_cpu(ran.cpu_ms, ran.peak_bytes);
+            Ok(ran.value)
+        }
+        Err(e) => {
+            if e.is_oxplows() {
+                run.failed_in_oxplow(e.to_string());
+            }
+            Err(e)
+        }
+    }
+}
+
 /// `ext`'s contribution `kind`/`local`, at its version and the catalog
 /// generation `root` is served at now.
 pub fn contribution(

@@ -9,11 +9,12 @@ use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
 use oxplow_db::SqlCell;
-use oxplow_domain::{DomainError, Timestamp};
+use oxplow_domain::{Actor, DomainError, Timestamp};
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 
 use super::runner::{PageRun, PageRunner, RunNode, RunRequest};
+use super::spec::ViewContext;
 
 /// What a re-run changed: the loaders whose rows differ (embedded pages'
 /// as `<embed id>/<loader>`), and whether its tree did.
@@ -437,7 +438,8 @@ impl PageRuns {
             visible && std::mem::take(&mut open.stale)
         };
         if rerun {
-            self.rerun_with(svc, id, BTreeMap::new(), None).await?;
+            self.rerun_with(svc, id, BTreeMap::new(), None, None)
+                .await?;
         }
         Ok(rerun)
     }
@@ -450,7 +452,7 @@ impl PageRuns {
         id: &str,
         params: BTreeMap<String, SqlCell>,
     ) -> Result<(PageRun, RunChange), DomainError> {
-        self.rerun_with(svc, id, params, None).await
+        self.rerun_with(svc, id, params, None, None).await
     }
 
     /// Re-run `id` as it is (Refresh).
@@ -459,7 +461,7 @@ impl PageRuns {
         svc: &crate::Services,
         id: &str,
     ) -> Result<(PageRun, RunChange), DomainError> {
-        self.rerun_with(svc, id, BTreeMap::new(), None).await
+        self.rerun_with(svc, id, BTreeMap::new(), None, None).await
     }
 
     async fn rerun_with(
@@ -468,6 +470,7 @@ impl PageRuns {
         id: &str,
         params: BTreeMap<String, SqlCell>,
         changed: Option<Changed<'_>>,
+        shared: Option<&mut SharedMemos>,
     ) -> Result<(PageRun, RunChange), DomainError> {
         let (revision, req, seed) = {
             let mut runs = self.runs.lock();
@@ -485,7 +488,18 @@ impl PageRuns {
             };
             (open.revision, open.req.clone(), seed)
         };
-        let fresh = PageRunner::of(svc).run_seeded(req.clone(), seed).await?;
+        let runner = PageRunner::of(svc);
+        let fresh = match shared {
+            None => runner.run_seeded(req.clone(), seed).await?,
+            Some(shared) => {
+                let slot = shared.slot(&req);
+                let mut memo = seed;
+                memo.extend(slot.iter().map(|(k, v)| (k.clone(), v.clone())));
+                let fresh = runner.run_in(req.clone(), &mut memo).await;
+                *slot = memo;
+                fresh?
+            }
+        };
         let mut runs = self.runs.lock();
         let open = runs
             .get_mut(id)
@@ -603,9 +617,14 @@ impl PageRuns {
         changed: Option<Changed<'_>>,
     ) -> Vec<RunChange> {
         let mut out = Vec::new();
+        // One change: runs of one viewer and view context run a loader they
+        // share once (the panels that borrow one page's loader).
+        let mut shared = SharedMemos::default();
         for id in ids {
             let started = std::time::Instant::now();
-            let outcome = self.rerun_with(svc, &id, BTreeMap::new(), changed).await;
+            let outcome = self
+                .rerun_with(svc, &id, BTreeMap::new(), changed, Some(&mut shared))
+                .await;
             let took = started.elapsed();
             if took >= SLOW_RERUN {
                 let loaders = match &outcome {
@@ -629,6 +648,30 @@ impl PageRuns {
             }
         }
         out
+    }
+}
+
+/// The loader runs one pass of re-runs made, per viewer and view context:
+/// a loader depends on both (a command loader runs as its viewer), so only
+/// runs that agree on them share.
+#[derive(Default)]
+struct SharedMemos(Vec<(ViewContext, Actor, super::runner::Memo)>);
+
+impl SharedMemos {
+    fn slot(&mut self, req: &RunRequest) -> &mut super::runner::Memo {
+        let at = match self
+            .0
+            .iter()
+            .position(|(ctx, viewer, _)| *ctx == req.ctx && *viewer == req.viewer)
+        {
+            Some(at) => at,
+            None => {
+                self.0
+                    .push((req.ctx.clone(), req.viewer.clone(), Default::default()));
+                self.0.len() - 1
+            }
+        };
+        &mut self.0[at].2
     }
 }
 

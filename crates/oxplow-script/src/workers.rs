@@ -458,7 +458,7 @@ impl ScriptWorkers {
             .stderr(Stdio::piped())
             .spawn()
             .map_err(|e| {
-                CollectError::WorkerDied(format!(
+                CollectError::NoWorker(format!(
                     "couldn't start the script worker {}: {e} (it is built with the sidecars: `bun run build:dev`)",
                     self.exe.display()
                 ))

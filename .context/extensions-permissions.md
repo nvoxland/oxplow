@@ -603,7 +603,10 @@ migrations without `storage:`, is a load error.
   must change exactly `n` rows of its own (a trigger's changes don't count):
   any other count fails the command, rolls the whole batch back and names the
   statement. A command uses it to say "no such row" (`UPDATE … WHERE id = ?`
-  with `expect_changes: 1`). **A script's own `result` cannot see them**: the
+  with `expect_changes: 1`). **`unobserved: [{ collector, reason }]`** is added
+  when one of the extension's own `sqlite` observers didn't observe the write
+  (disabled, or its run failed): the write landed, but the model won't show it
+  until that collector runs again (`.context/models.md` "Attribution"). **A script's own `result` cannot see them**: the
   script runs once, when the bus routes the run, before any step has run, and
   nothing binds an earlier step's answer into a later step's input or into the
   script's `result` (the calls and the `inverse` are fixed at compose time). The

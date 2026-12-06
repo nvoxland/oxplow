@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
-import { act, cleanup, fireEvent, render, waitFor } from "@testing-library/react";
+import { act, cleanup, createEvent, fireEvent, render, waitFor } from "@testing-library/react";
 
 import type { Stream, Thread, ThreadState } from "../api.js";
 import { requestNavigatorMenu, requestNavigatorOpen } from "../navigator-bus.js";
@@ -45,6 +45,7 @@ function renderNavigator(opts?: {
   onSwitchStream?: (streamId: string) => void;
   onSelectThread?: (streamId: string, threadId: string) => void;
   onRenameThread?: (threadId: string, title: string) => void;
+  onMoveThread?: (threadId: string, before: string | null) => void;
   streams?: Stream[];
 }) {
   return render(
@@ -60,6 +61,7 @@ function renderNavigator(opts?: {
       onCreateThread={async () => true}
       onMarkThread={opts?.onMarkThread}
       onRenameThread={opts?.onRenameThread}
+      onMoveThread={opts?.onMoveThread}
       vcsEnabled
     />,
   );
@@ -581,4 +583,94 @@ test("a stream's menu has Open In ▸ Terminal for this window's stream", () => 
   } finally {
     setOpenInHost(null);
   }
+});
+
+/** A drag's data, as the browser keeps it between dragstart and drop. */
+function dataTransfer() {
+  const data: Record<string, string> = {};
+  return {
+    setData: (key: string, value: string) => {
+      data[key] = value;
+    },
+    getData: (key: string) => data[key] ?? "",
+    get types() {
+      return Object.keys(data);
+    },
+    effectAllowed: "",
+    dropEffect: "",
+  };
+}
+
+/** A drag event at `clientY`: happy-dom has no DragEvent, so the plain
+ *  Event it makes drops the pointer's place unless it is set on it. */
+function dragAt(kind: "dragEnter" | "dragOver" | "drop", el: HTMLElement, dt: unknown, clientY: number) {
+  const e = createEvent[kind](el, { dataTransfer: dt });
+  Object.defineProperty(e, "clientY", { value: clientY });
+  fireEvent(el, e);
+}
+
+/** A row 20px high at y 100: its top half is y < 110. */
+function giveRowRect(el: HTMLElement) {
+  el.getBoundingClientRect = () =>
+    ({ top: 100, bottom: 120, height: 20, left: 0, right: 200, width: 200, x: 0, y: 100, toJSON() {} }) as DOMRect;
+}
+
+test("each thread row in the panel ends in a move handle; a stream row has none", () => {
+  const { getByTestId, queryByTestId } = renderNavigator({ onMoveThread: () => {} });
+  openOverlay(getByTestId);
+  for (const id of ["thr1", "thr2"]) {
+    const row = getByTestId(`navigator-thread-row-${id}`);
+    const handle = getByTestId(`navigator-thread-move-${id}`);
+    expect(handle.getAttribute("draggable")).toBe("true");
+    expect(row.lastElementChild?.contains(handle) || row.lastElementChild === handle).toBe(true);
+  }
+  expect(queryByTestId("navigator-stream-move-str1")).toBeNull();
+});
+
+test("dragging a thread shows the line it will go in, and a drop moves it there", async () => {
+  const moves: Array<[string, string | null]> = [];
+  const { getByTestId, queryByTestId } = renderNavigator({ onMoveThread: (t, b) => void moves.push([t, b]) });
+  openOverlay(getByTestId);
+  const dt = dataTransfer();
+  fireEvent.dragStart(getByTestId("navigator-thread-move-thr2"), { dataTransfer: dt });
+  const target = getByTestId("navigator-thread-row-thr1");
+  giveRowRect(target);
+  dragAt("dragEnter", target, dt, 104);
+  dragAt("dragOver", target, dt, 104);
+  await waitFor(() => getByTestId("navigator-thread-drop-line-thr1-before"));
+  // The lower half: the line moves below the row.
+  dragAt("dragOver", target, dt, 116);
+  await waitFor(() => getByTestId("navigator-thread-drop-line-thr1-after"));
+  expect(queryByTestId("navigator-thread-drop-line-thr1-before")).toBeNull();
+  dragAt("dragOver", target, dt, 104);
+  dragAt("drop", target, dt, 104);
+  expect(moves).toEqual([["thr2", "thr1"]]);
+  await waitFor(() => expect(queryByTestId("navigator-thread-drop-line-thr1-before")).toBeNull());
+});
+
+test("a drop where the thread already is moves nothing", () => {
+  const moves: Array<[string, string | null]> = [];
+  const { getByTestId } = renderNavigator({ onMoveThread: (t, b) => void moves.push([t, b]) });
+  openOverlay(getByTestId);
+  const dt = dataTransfer();
+  fireEvent.dragStart(getByTestId("navigator-thread-move-thr2"), { dataTransfer: dt });
+  const target = getByTestId("navigator-thread-row-thr1");
+  giveRowRect(target);
+  dragAt("dragOver", target, dt, 116);
+  dragAt("drop", target, dt, 116);
+  expect(moves).toEqual([]);
+});
+
+test("a drag from outside the navigator shows no line and moves nothing", async () => {
+  const moves: Array<[string, string | null]> = [];
+  const { getByTestId, queryByTestId } = renderNavigator({ onMoveThread: (t, b) => void moves.push([t, b]) });
+  openOverlay(getByTestId);
+  const dt = dataTransfer();
+  dt.setData("text/plain", "hello");
+  const target = getByTestId("navigator-thread-row-thr1");
+  giveRowRect(target);
+  dragAt("dragOver", target, dt, 104);
+  dragAt("drop", target, dt, 104);
+  expect(queryByTestId("navigator-thread-drop-line-thr1-before")).toBeNull();
+  expect(moves).toEqual([]);
 });

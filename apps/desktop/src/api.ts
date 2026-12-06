@@ -863,6 +863,17 @@ export async function markThread(
   return getThreadState(streamId);
 }
 
+/** Move a thread just before `before` in its stream's order, or last
+ *  (`null`). The stream's state after. */
+export async function moveThread(
+  streamId: string,
+  threadId: string,
+  before: string | null,
+): Promise<ThreadState> {
+  await runCommand("oxplow.thread.move", { thread: threadId, ...(before ? { before } : {}) });
+  return getThreadState(streamId);
+}
+
 export async function closeThread(streamId: string, threadId: string): Promise<ThreadState> {
   await runCommand("oxplow.thread.close", { thread: threadId });
   return getThreadState(streamId);

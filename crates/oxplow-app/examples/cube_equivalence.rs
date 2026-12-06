@@ -67,7 +67,15 @@ async fn main() {
         );
     }
 
-    let specs = facts.list_specs().await.unwrap();
+    // Entity metrics read the project's datasets (an extension's, which a
+    // bare database open doesn't have), not facts: the cube has no part in them.
+    let specs: Vec<_> = facts
+        .list_specs()
+        .await
+        .unwrap()
+        .into_iter()
+        .filter(|s| s.entity_json.is_none())
+        .collect();
     eprintln!("{} specs over {} measures", specs.len(), measures.len());
 
     // The ORACLE: every spec fact-served, timed.

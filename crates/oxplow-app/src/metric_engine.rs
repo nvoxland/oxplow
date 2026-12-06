@@ -1574,11 +1574,8 @@ impl MetricEngine {
         if scope.is_partial() {
             let captures = self
                 .facts
-                .captures_for_producers(producers.into_iter().collect())
-                .await?
-                .into_iter()
-                .filter(|c| stream.is_none_or(|s| c.stream_id == s))
-                .collect::<Vec<_>>();
+                .captures_for_producers(producers.into_iter().collect(), stream)
+                .await?;
             let restated = match scope {
                 CaptureScope::PerPath => self.scanned_paths(&captures).await?,
                 // A test run restates exactly the cases it executed.
@@ -1661,7 +1658,7 @@ impl MetricEngine {
         }
         let caps = self
             .facts
-            .captures_for_producers(producers.into_iter().collect())
+            .captures_for_producers(producers.into_iter().collect(), stream)
             .await?;
         Ok(splice_zero_points(points, &caps, agg, group_by, stream))
     }
@@ -1780,22 +1777,15 @@ impl MetricEngine {
         stream: Option<i64>,
     ) -> Result<Vec<FactRow>, DomainError> {
         let producers = self.facts.producers_for_measure(measure.id).await?;
-        let captures: Vec<MetricCapture> = self
+        // Newest capture per stream, in stream order.
+        let newest = self
             .facts
-            .captures_for_producers(producers)
-            .await?
-            .into_iter()
-            .filter(|c| stream.is_none_or(|s| c.stream_id == s))
-            .collect();
-        // Newest capture per stream — `captures_for_producers` is oldest-first,
-        // so the last insert wins; BTreeMap for deterministic output order.
-        let mut newest: BTreeMap<i64, (Timestamp, i64, Option<String>)> = BTreeMap::new();
-        for c in &captures {
-            newest.insert(c.stream_id, (c.captured_at, c.id, c.branch.clone()));
-        }
+            .newest_captures(producers, stream, oxplow_db::NewestPer::Stream)
+            .await?;
         let mut out: Vec<FactRow> = Vec::new();
         let mut fallback_streams: Vec<i64> = Vec::new();
-        for (stream_id, (at, id, branch)) in newest {
+        for c in newest {
+            let (stream_id, at, id, branch) = (c.stream_id, c.captured_at, c.id, c.branch);
             let covered = self
                 .facts
                 .cube_watermark(measure.id, stream_id)
@@ -1905,9 +1895,14 @@ impl MetricEngine {
     ) -> Result<std::collections::HashSet<i64>, DomainError> {
         let producers: std::collections::BTreeSet<String> =
             kept.iter().map(|f| f.producer.clone()).collect();
+        // Only each (stream, producer)'s newest capture can be current.
         let caps = self
             .facts
-            .captures_for_producers(producers.into_iter().collect())
+            .newest_captures(
+                producers.into_iter().collect(),
+                None,
+                oxplow_db::NewestPer::StreamAndProducer,
+            )
             .await?;
         Ok(current_capture_ids(kept, &caps))
     }

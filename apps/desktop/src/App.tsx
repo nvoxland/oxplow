@@ -123,6 +123,7 @@ export function App() {
     selectThread: handleSelectThread,
     createThread: handleCreateThread,
     markThread: handleMarkThread,
+    moveThread: handleMoveThread,
     closeThread: handleCloseThread,
     live: windowStreamsLive,
   } = useWindowStreams({ setError, setDaemonUnavailable });
@@ -759,6 +760,7 @@ export function App() {
           onRenameStream={handleRenameStreamById}
           onRenameThread={handleRenameThreadById}
           onMarkThread={handleMarkThread}
+          onMoveThread={handleMoveThread}
           onCloseThread={handleCloseThread}
           onOpenStreamSettings={(streamId) => handleOpenPage(streamSettingsRef(streamId))}
           onOpenThreadSettings={(threadId) => handleOpenPage(threadSettingsRef(threadId))}

@@ -1106,16 +1106,14 @@ pub fn run_command_fn(
     run: &oxplow_domain::run::RunContext,
 ) -> Result<Value, oxplow_script::CollectError> {
     use oxplow_script::workers::{shared, ScriptRun};
-    shared()
-        .run(
+    crate::run_context::script_ran(
+        run,
+        shared().run(
             &COMMAND_SCRIPT_BUDGET,
             given.onto(ScriptRun::starlark_fn(script, func, input), Some(serve)),
             Some(run.cancel()),
-        )
-        .map(|ran| {
-            run.used_cpu(ran.cpu_ms, ran.peak_bytes);
-            ran.value
-        })
+        ),
+    )
 }
 
 /// The most examples one command may declare: `check_extension` runs

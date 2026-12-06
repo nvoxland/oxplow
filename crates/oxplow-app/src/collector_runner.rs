@@ -831,10 +831,7 @@ pub async fn derive_collector(
             CollectorRuntime::Jaq => ScriptRun::jaq(&script, input),
             _ => given.onto(ScriptRun::starlark(&script, input), Some(&mut serve)),
         };
-        shared().run(&budget, script_run, Some(&cancel)).map(|ran| {
-            cost.used_cpu(ran.cpu_ms, ran.peak_bytes);
-            ran.value
-        })
+        crate::run_context::script_ran(&cost, shared().run(&budget, script_run, Some(&cancel)))
     })
     .await
     .map_err(|e| format!("collector task panicked: {e}"))?
@@ -935,6 +932,18 @@ pub enum RunCollectorError {
     Disabled(String),
     /// Oxplow's own storage failed.
     Storage(DomainError),
+}
+
+impl std::fmt::Display for RunCollectorError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            RunCollectorError::NotFound => f.write_str("no such collector"),
+            RunCollectorError::Denied(m)
+            | RunCollectorError::Failed(m)
+            | RunCollectorError::Disabled(m) => f.write_str(m),
+            RunCollectorError::Storage(e) => write!(f, "{e}"),
+        }
+    }
 }
 
 impl From<RunCollectorError> for DomainError {
@@ -2127,15 +2136,17 @@ impl CollectorRunner {
     /// write first and without the command's anchors; the model shows the
     /// write when the command returns, and its change events are the
     /// command's turn's (`.context/models.md` "Attribution"). What the
-    /// observers fail at is logged, not raised: the write already happened,
-    /// and the next trigger repairs the model.
-    pub async fn observe_write<T, E>(
+    /// observers fail at isn't raised: the write already happened. The
+    /// write's result (an object) gets `unobserved`, `[{ collector, reason }]`
+    /// for each observer that didn't observe it (disabled, or its run
+    /// failed), so the caller knows the model doesn't show the write yet.
+    pub async fn observe_write<E>(
         &self,
         run: &RunContext,
         extension: Option<&str>,
         wrote: Wrote,
-        write: impl std::future::Future<Output = Result<T, E>>,
-    ) -> Result<T, E> {
+        write: impl std::future::Future<Output = Result<serde_json::Value, E>>,
+    ) -> Result<serde_json::Value, E> {
         use oxplow_config::collectors::ObserverSource;
         let root = self.worktrees.resolve(None).await.into_local_path();
         let ctx = self.collectors(&root);
@@ -2208,13 +2219,20 @@ impl CollectorRunner {
                 }
             }
         }
-        let written = write.await?;
+        let mut written = write.await?;
+        let mut unobserved = Vec::new();
         for (owner, id, trigger) in observers {
             if let Err(e) = run_collector_held(&ctx, run, &owner, &id, trigger).await {
-                tracing::warn!(collector = %format!("{owner}/{id}"), error = ?e, "a store's write wasn't observed at once; its next trigger will");
+                let collector = format!("{owner}/{id}");
+                tracing::warn!(%collector, error = ?e, "a store's write wasn't observed at once");
+                unobserved
+                    .push(serde_json::json!({ "collector": collector, "reason": e.to_string() }));
             }
         }
         drop(held);
+        if let (false, Some(result)) = (unobserved.is_empty(), written.as_object_mut()) {
+            result.insert("unobserved".into(), unobserved.into());
+        }
         Ok(written)
     }
 

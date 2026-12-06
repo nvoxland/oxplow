@@ -501,7 +501,7 @@ pub const SCOPES: &[Scope] = &[
         access: Access::Record,
         host: Host::Daemon,
         spends: false,
-        summary: "Create, rename, mark, close and reopen threads.",
+        summary: "Create, rename, mark, move, close and reopen threads.",
     },
     Scope {
         id: "tree.read",

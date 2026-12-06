@@ -399,15 +399,31 @@ fn a_run_without_the_tree_is_told_its_need() {
     }
 }
 
-/// A missing worker binary is an error the caller sees, not a hang.
+/// A missing worker binary is an error the caller sees, not a hang, and
+/// it is oxplow's own failure, not the script's.
 #[test]
-fn a_missing_worker_is_reported() {
+fn a_missing_worker_is_reported_as_oxplows() {
     let w = ScriptWorkers::new("/nonexistent/oxplow-script-worker".into(), limits());
     let err = w
         .run(&budget(5_000), ScriptRun::jaq(".", json!(1)), None)
         .unwrap_err();
-    assert!(matches!(err, CollectError::WorkerDied(_)), "{err:?}");
+    assert!(matches!(err, CollectError::NoWorker(_)), "{err:?}");
+    assert!(err.is_oxplows(), "{err:?}");
     assert_eq!(w.live(), 0);
+}
+
+/// A script's own failure is not oxplow's.
+#[test]
+fn a_scripts_error_is_not_oxplows() {
+    let w = workers(limits());
+    let err = w
+        .run(
+            &budget(5_000),
+            ScriptRun::starlark("def transform(x):\n    fail(\"no\")\n", json!(1)),
+            None,
+        )
+        .unwrap_err();
+    assert!(!err.is_oxplows(), "{err:?}");
 }
 
 /// A model that takes `delay` to answer, counting what it's asked.

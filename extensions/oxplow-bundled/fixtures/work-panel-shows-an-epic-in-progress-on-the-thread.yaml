@@ -1,0 +1,23 @@
+# An epic the thread has in progress is in In progress itself, as its
+# epic line and this thread's active work, with its open children under
+# it; with none left open it stands alone. It shows once, also when a
+# child of it is in progress on the thread too.
+requires: [oxtask]
+given:
+  - { command: oxtask.task.create, input: { title: Finished epic, stage: in_progress } }
+  - { command: oxplow.tasks.assign, input: { uri: "oxplow:oxplow/task?id=tsk1&provider=oxtask", to: "oxplow:oxplow/thread?id=thr1" } }
+  - { command: oxtask.task.create, input: { title: Its last step, stage: done, parent: tsk1 } }
+  - { command: oxtask.task.create, input: { title: Busy epic, stage: in_progress } }
+  - { command: oxplow.tasks.assign, input: { uri: "oxplow:oxplow/task?id=tsk3&provider=oxtask", to: "oxplow:oxplow/thread?id=thr1" } }
+  - { command: oxtask.task.create, input: { title: Its step, stage: in_progress, parent: tsk3 } }
+  - { command: oxplow.tasks.assign, input: { uri: "oxplow:oxplow/task?id=tsk4&provider=oxtask", to: "oxplow:oxplow/thread?id=thr1" } }
+  - { command: oxtask.task.create, input: { title: Its next step, stage: ready, parent: tsk3 } }
+when: { part: oxplow/work-panel, params: { thread_id: 1 } }
+expect:
+  loaders:
+    work:
+      rows:
+        - { grp: In progress, title: Finished epic, icon: epic, depth: 0, active: 1 }
+        - { grp: In progress, title: Busy epic, icon: epic, depth: 0, active: 1 }
+        - { grp: In progress, title: Its step, depth: 1, active: 1 }
+        - { grp: In progress, title: Its next step, depth: 1, active: 0 }

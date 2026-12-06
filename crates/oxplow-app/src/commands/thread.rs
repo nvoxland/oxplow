@@ -1,12 +1,14 @@
 //! Thread commands (P8.A3, `.context/commands.md`): a thread's lifecycle
-//! — create (or fork), rename, its custom prompt, its mark, close and
-//! reopen — as `Tx` commands, so every surface (the desktop, an agent, a
+//! — create (or fork), rename, its custom prompt, its mark, its place,
+//! close and reopen — as `Tx` commands, so every surface (the desktop, an agent, a
 //! page) goes through the same validation, policy, command run and undo. A
 //! thread is open or closed, nothing more: every open thread of a stream
 //! shares its worktree, and any of them may change it
 //! (`.context/agent-model.md` "Why there is no writer thread").
 //!
 //! - **create** → open, at the end of its stream's order;
+//! - **move** → its place in its stream's order (before another thread, or
+//!   last);
 //! - **close** → closed (its agent sessions close too, and their
 //!   processes stop after commit); **reopen** → open again.
 //!
@@ -34,6 +36,7 @@ pub const SET_PROMPT: &str = "oxplow.thread.set_prompt";
 pub const MARK: &str = "oxplow.thread.mark";
 pub const CLOSE: &str = "oxplow.thread.close";
 pub const REOPEN: &str = "oxplow.thread.reopen";
+pub const MOVE: &str = "oxplow.thread.move";
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -83,6 +86,17 @@ pub struct MarkInput {
 pub struct ThreadInput {
     /// The thread (`thr12`).
     pub thread: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MoveInput {
+    /// The thread (`thr12`).
+    pub thread: String,
+    /// The thread of the same stream it goes just before (`thr7`); absent
+    /// puts it last.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub before: Option<String>,
 }
 
 fn load(ctx: &TxCtx<'_>, id: ThreadId, field: &str) -> Result<Thread, CommandError> {
@@ -458,6 +472,89 @@ pub fn reopen_op() -> Op {
     )
 }
 
+/// `thread.move { thread, before? }`: the thread goes just before
+/// `before` in its stream's order, or last. Every thread of the stream —
+/// closed ones too, in their places — is numbered again in the new order.
+/// Undone by moving it back before the thread that followed it; a move to
+/// where it already shows leaves no record.
+pub fn move_op() -> Op {
+    Op::new(
+        "threads.write",
+        "move",
+        schema::<MoveInput>(),
+        true,
+        Handler::Tx(Arc::new(|ctx: &TxCtx<'_>, input| {
+            let input: MoveInput = parse(input)?;
+            let id = bare_id(
+                &input.thread,
+                oxplow_domain::uri::resources::THREAD,
+                "/thread",
+            )?;
+            let thread = load(ctx, id, "/thread")?;
+            on_own_stream(ctx, thread.stream_id)?;
+            let before = input
+                .before
+                .as_deref()
+                .map(|b| bare_id(b, oxplow_domain::uri::resources::THREAD, "/before"))
+                .transpose()?;
+            let listed = list_for_stream_tx(ctx.conn, thread.stream_id).map_err(sql)?;
+            if let Some(b) = before {
+                if !listed.iter().any(|t| t.id == b) {
+                    return Err(invalid(
+                        "/before",
+                        format!(
+                            "`{}` isn't a thread of `{}`",
+                            thread_uri(b),
+                            stream_uri(thread.stream_id)
+                        ),
+                    ));
+                }
+            }
+            let at = listed
+                .iter()
+                .position(|t| t.id == id)
+                .ok_or_else(|| invalid("/thread", format!("no thread `{}`", thread_uri(id))))?;
+            // The thread right after it, closed or open, is where the undo
+            // puts it back; before that one or before the next open one
+            // (only closed ones between) it stays where it shows.
+            let next = listed.get(at + 1).map(|t| t.id);
+            let next_open = listed[at + 1..].iter().find(|t| t.is_open()).map(|t| t.id);
+            if before == Some(id) || before == next || before == next_open {
+                return Ok(unchanged(&thread));
+            }
+            let mut order: Vec<Thread> = listed.into_iter().filter(|t| t.id != id).collect();
+            let to = before
+                .and_then(|b| order.iter().position(|t| t.id == b))
+                .unwrap_or(order.len());
+            order.insert(to, thread);
+            let now = Timestamp::now();
+            let mut moved = None;
+            for (i, mut t) in order.into_iter().enumerate() {
+                let index = i as i64;
+                if t.sort_index != index || t.id == id {
+                    t.sort_index = index;
+                    t.updated_at = now;
+                    save(ctx, &t)?;
+                }
+                if t.id == id {
+                    moved = Some(t);
+                }
+            }
+            let moved = moved.expect("the moved thread is in the order");
+            Ok(HandlerOutput {
+                inverse: call(
+                    MOVE,
+                    match next {
+                        Some(n) => json!({ "thread": input.thread, "before": n.to_string() }),
+                        None => json!({ "thread": input.thread }),
+                    },
+                ),
+                ..result(&moved)
+            })
+        })),
+    )
+}
+
 /// The thread commands, for the bus.
 pub fn ops(processes: crate::agent_sessions::SessionProcesses) -> Vec<Op> {
     vec![
@@ -467,6 +564,7 @@ pub fn ops(processes: crate::agent_sessions::SessionProcesses) -> Vec<Op> {
         mark_op(),
         close_op(processes),
         reopen_op(),
+        move_op(),
     ]
 }
 
@@ -841,5 +939,123 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(thread(&fx, fx.thread).await.custom_prompt, None);
+    }
+
+    /// The stream's thread ids in their order (closed ones too).
+    async fn order(fx: &ThreadFixture) -> Vec<ThreadId> {
+        let stream = thread(fx, fx.thread).await.stream_id;
+        fx.svc
+            .thread_store
+            .list_for_stream(&stream)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|t| t.id)
+            .collect()
+    }
+
+    /// A move puts a thread just before another of its stream, or last
+    /// with no `before`, and undoes to where it was; a closed thread keeps
+    /// its place among the rest. A move to where it is leaves no record, a
+    /// thread of another stream is refused, and an agent moves threads
+    /// only on its own stream.
+    #[tokio::test]
+    async fn a_move_puts_a_thread_before_another_and_undoes() {
+        let fx = services_with_thread().await;
+        let a = fx.thread;
+        let b = create(&fx, "b").await;
+        let c = create(&fx, "c").await;
+        let d = create(&fx, "d").await;
+        run(
+            &fx,
+            &Actor::Human,
+            CLOSE,
+            json!({ "thread": b.to_string() }),
+        )
+        .await
+        .unwrap();
+
+        let out = run(
+            &fx,
+            &Actor::Human,
+            MOVE,
+            json!({ "thread": d.to_string(), "before": a.to_string() }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(order(&fx).await, [d, a, b, c]);
+        fx.svc
+            .commands
+            .undo(&Actor::Human, out.command_run_id.unwrap(), false)
+            .await
+            .unwrap();
+        assert_eq!(order(&fx).await, [a, b, c, d]);
+
+        let out = run(&fx, &agent(&fx), MOVE, json!({ "thread": a.to_string() }))
+            .await
+            .unwrap();
+        assert_eq!(order(&fx).await, [b, c, d, a]);
+        fx.svc
+            .commands
+            .undo(&Actor::Human, out.command_run_id.unwrap(), false)
+            .await
+            .unwrap();
+        assert_eq!(order(&fx).await, [a, b, c, d]);
+
+        // Where it already is: before the next open thread, or last.
+        for input in [
+            json!({ "thread": a.to_string(), "before": c.to_string() }),
+            json!({ "thread": d.to_string() }),
+            json!({ "thread": c.to_string(), "before": c.to_string() }),
+        ] {
+            let out = run(&fx, &Actor::Human, MOVE, input.clone()).await.unwrap();
+            assert_eq!(out.command_run_id, None, "{input}");
+        }
+        assert_eq!(order(&fx).await, [a, b, c, d]);
+
+        // A thread on another stream.
+        use oxplow_domain::stores::StreamStore as _;
+        let mut other = fx
+            .svc
+            .stream_store
+            .get(&thread(&fx, a).await.stream_id)
+            .await
+            .unwrap()
+            .unwrap();
+        other.id = StreamId::new(99);
+        other.kind = oxplow_domain::StreamKind::Worktree;
+        other.branch = "other".into();
+        other.worktree_path = "/elsewhere".into();
+        fx.svc.stream_store.upsert(&other).await.unwrap();
+        let e = run(
+            &fx,
+            &Actor::Human,
+            CREATE,
+            json!({ "stream": other.id.to_string(), "title": "e" }),
+        )
+        .await
+        .unwrap();
+        let e: Thread = serde_json::from_value(e.result).unwrap();
+        let err = run(
+            &fx,
+            &Actor::Human,
+            MOVE,
+            json!({ "thread": a.to_string(), "before": e.id.to_string() }),
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            matches!(&err, CommandError::Invalid { field: Some(f), .. } if f == "/before"),
+            "{err:?}"
+        );
+        let err = run(
+            &fx,
+            &agent(&fx),
+            MOVE,
+            json!({ "thread": e.id.to_string() }),
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(err, CommandError::Denied { .. }), "{err:?}");
     }
 }

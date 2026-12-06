@@ -299,6 +299,23 @@ test("a list nests a parent's children in its panel; compact and table rows only
   }
 });
 
+// A compact row's head is one line: the fold arrow and the cell side by
+// side, the cell shrinking so its own text is cut. As a nowrap block, the
+// cell (an inline box as wide as the head) ran past the arrow and the
+// browser cut the whole box, icon and title, to "…".
+test("a compact row with a fold keeps its cell in a shrinking box beside the arrow", () => {
+  const view = render(<VizView run={runOf({ ...grouped, group: null })} compact onOpenPage={() => {}} />);
+  const fold = view.getByTestId("viz-row-fold-0");
+  const head = fold.parentElement as HTMLElement;
+  expect(head.style.display).toBe("flex");
+  expect(fold.style.flexShrink).toBe("0");
+  const cell = fold.nextElementSibling as HTMLElement;
+  expect(cell.style.minWidth).toBe("0");
+  expect(cell.style.flex).toContain("1");
+  expect(cell.style.overflow).toBe("hidden");
+  expect(cell.textContent).toContain(view.getByTestId("viz-row-0").textContent?.trim().slice(0, 4) ?? "");
+});
+
 test("a grouped table puts heading rows between its rows", () => {
   const view = render(<VizView run={runOf({ ...grouped, viz: "table" })} onOpenPage={() => {}} />);
   const table = view.getByTestId("viz-table");
