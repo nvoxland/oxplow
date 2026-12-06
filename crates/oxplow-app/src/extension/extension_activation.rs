@@ -275,13 +275,12 @@ impl ExtensionActivation {
     /// The baseline is required bundled code only, with no external instances.
     /// A rejected full candidate keeps this baseline available for repair.
     /// First the live set starts (`extension_deploy::start`) from the
-    /// deployments recorded active; boot deploys nothing.
+    /// deployments recorded active; boot deploys only what turns itself on
+    /// and has no deployment yet.
     pub async fn initialize(&self, svc: Arc<Services>) -> Result<(), DomainError> {
-        // What turns itself on does so before the first activation, so a
-        // pack's `generated` rules hold before the first watch and sweep.
-        if let Err(error) = crate::extension::auto_enable::at_start(&svc).await {
-            tracing::warn!(%error, "turning extensions on by their enabled_when failed");
-        }
+        // The recorded deployments are live before anything deploys: a
+        // deploy activates over the live set, so one made over an empty set
+        // would record only itself as active.
         let missing = match crate::extension::extension_deploy::start(&svc).await {
             Ok(missing) => missing,
             Err(error) => {
@@ -289,6 +288,11 @@ impl ExtensionActivation {
                 VocabularyErrors::new()
             }
         };
+        // What turns itself on does so before the first activation, so a
+        // pack's `generated` rules hold before the first watch and sweep.
+        if let Err(error) = crate::extension::auto_enable::at_start(&svc).await {
+            tracing::warn!(%error, "turning extensions on by their enabled_when failed");
+        }
         // A required extension with nothing to run is the first
         // activation's to list, kept until it runs.
         for (name, why) in &missing {

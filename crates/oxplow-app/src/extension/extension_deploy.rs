@@ -3972,6 +3972,37 @@ mod tests {
         assert_eq!(page_title(svc).as_deref(), Some("One"));
     }
 
+    /// A start that deploys an extension turning itself on (a new source
+    /// whose `enabled_when` holds) adds it to what was deployed: it
+    /// doesn't replace the live set, so `acme`, deployed before, still runs.
+    #[tokio::test]
+    async fn a_restart_that_turns_an_extension_on_keeps_what_was_deployed() {
+        let fx = crate::test_fixtures::services_with_thread().await;
+        let svc = &fx.svc;
+        source(svc, "One");
+        deploy(svc, "acme", true).await.unwrap();
+        write(
+            &svc.layout.project_dir.join(".oxplow/extensions/foos"),
+            "extension.yaml",
+            "manifest: 2\nname: foos\nintent: { purpose: t, origin: null, examples: [] }\nenabled_when: always\n",
+        );
+        svc.extension_catalog.set_live(Default::default());
+        svc.extension_activation
+            .initialize(svc.clone())
+            .await
+            .unwrap();
+        let live = svc.extension_catalog.live();
+        assert!(
+            live.contains_key("foos"),
+            "it turned on and deployed: {live:?}"
+        );
+        assert!(
+            live.contains_key("acme"),
+            "the earlier deployment still runs: {live:?}"
+        );
+        assert_eq!(page_title(svc).as_deref(), Some("One"));
+    }
+
     /// The bundled extensions run their shipped deployments from the store.
     #[tokio::test]
     async fn bundled_extensions_run_from_the_store() {
