@@ -40,7 +40,8 @@ update it in the same commit when behavior changes. The
 - **Run oxplow from source with `bun run run:dev`** (oxplow quit): it
   builds (`bun run build:dev`), deploys the extensions whose source
   changed (`oxplow-dev extension deploy`; boot deploys nothing from
-  source) and starts `./target/debug/oxplow .`. Never `cargo build --bin
+  source) and starts a copy of the build from `target/dev-run/`, which no
+  `cargo build` or `cargo test` touches. Never `cargo build --bin
   oxplow`: building the shell copies the *staged* daemon next to it, so a
   shell built without restaging runs an old backend. `DEV.md` "Run from
   source".
