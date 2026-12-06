@@ -53,6 +53,7 @@ disallowed-methods = [
   { path = "oxplow_db::analytics_stores::SqliteCodeQualityStore::create_scan", reason = "a thin caller's database write is a command on the bus, or a service's own ingest (.context/ipc-and-stores.md)" },
   { path = "oxplow_db::analytics_stores::SqliteCodeQualityStore::finish_scan", reason = "a thin caller's database write is a command on the bus, or a service's own ingest (.context/ipc-and-stores.md)" },
   { path = "oxplow_db::analytics_stores::SqliteCodeQualityStore::finish_scan_with_findings", reason = "a thin caller's database write is a command on the bus, or a service's own ingest (.context/ipc-and-stores.md)" },
+  { path = "oxplow_db::analytics_stores::SqliteCodeQualityStore::restate_finding_edges", reason = "a thin caller's database write is a command on the bus, or a service's own ingest (.context/ipc-and-stores.md)" },
   { path = "oxplow_db::analytics_stores::SqliteSnapshotStore::backdate_for_test", reason = "a thin caller's database write is a command on the bus, or a service's own ingest (.context/ipc-and-stores.md)" },
   { path = "oxplow_db::analytics_stores::SqliteSnapshotStore::capture", reason = "a thin caller's database write is a command on the bus, or a service's own ingest (.context/ipc-and-stores.md)" },
   { path = "oxplow_db::analytics_stores::SqliteSnapshotStore::capture_batch", reason = "a thin caller's database write is a command on the bus, or a service's own ingest (.context/ipc-and-stores.md)" },
