@@ -633,21 +633,16 @@ impl EventPump {
     /// error and one more attempt. Returns the letter's new state.
     pub async fn retry_dead_letter(&self, id: i64) -> Result<DeadLetter, DomainError> {
         let letter = self.find_letter(id).await?;
-        if letter.state != "pending" {
-            // Re-running a resolved or discarded event would run a possibly
-            // non-idempotent handler a second time.
-            return Err(DomainError::Invalid(format!(
-                "dead letter {id} is `{}`, not `pending`; only a pending letter can be retried",
-                letter.state
-            )));
-        }
+        still_pending(id, &letter.state)?;
         if let Some(slot) = self
             .async_slots()
             .into_iter()
             .find(|s| s.consumer.name() == letter.consumer)
         {
-            // Under the consumer's lock: a retry never races its loop.
+            // Under the consumer's lock: a retry never races its loop, nor
+            // another retry, which may have run it while this one waited.
             let _one_run = slot.lock.lock().await;
+            still_pending(id, &self.find_letter(id).await?.state)?;
             return self
                 .retry_async_letter(slot.consumer.clone(), id, letter.event_seq)
                 .await;
@@ -667,6 +662,15 @@ impl EventPump {
         let vocabulary = self.log.vocabulary().clone();
         self.db
             .transaction(move |tx| {
+                // Read in the write: a retry that ran first resolved it.
+                let state: String = tx
+                    .query_row(
+                        "SELECT state FROM event_dead_letter WHERE id = ?1",
+                        [id],
+                        |r| r.get(0),
+                    )
+                    .map_err(|e| DomainError::Storage(e.to_string()))?;
+                still_pending(id, &state)?;
                 let Some(event) = event_by_seq_tx(tx, seq)? else {
                     return Err(DomainError::NotFound);
                 };
@@ -806,6 +810,17 @@ fn delivers(handles: bool, event: &StoredEvent) -> bool {
 }
 
 /// Refuse to re-run a handler on an event whose payload has expired.
+/// Only a pending letter runs again: re-running a resolved or discarded
+/// one would run a possibly non-idempotent handler a second time.
+fn still_pending(id: i64, state: &str) -> Result<(), DomainError> {
+    if state == "pending" {
+        return Ok(());
+    }
+    Err(DomainError::Invalid(format!(
+        "dead letter {id} is `{state}`, not `pending`; only a pending letter can be retried"
+    )))
+}
+
 fn retryable(event: &StoredEvent, id: i64) -> Result<(), DomainError> {
     if event.payload_expired() {
         return Err(DomainError::Invalid(format!(
@@ -1221,6 +1236,35 @@ mod tests {
         assert_eq!(store.checkpoint("rec".into()).await.unwrap(), 2);
         assert_eq!(store.checkpoint("async_rec".into()).await.unwrap(), 2);
         assert!(pump.list_dead_letters(false).await.unwrap().is_empty());
+    }
+
+    /// Two retries of one letter at once (a double click, Retry with Retry
+    /// all) run its handler once: the second finds it no longer pending.
+    #[tokio::test]
+    async fn two_retries_of_one_letter_run_it_once() {
+        let (db, store) = setup().await;
+        store.append(config_changed("bad")).await.unwrap();
+        let rec = AsyncRecorder::new(vec![Err(DomainError::Invariant("no".into()))]);
+        let first = async_pump(&db, &store, rec.clone());
+        first.run_once().await.unwrap();
+        let id = first.list_dead_letters(false).await.unwrap()[0].id;
+        let (a, b) = tokio::join!(first.retry_dead_letter(id), first.retry_dead_letter(id));
+        assert_eq!(rec.seen().len(), 2, "the first run and one retry");
+        assert!(
+            a.is_ok() != b.is_ok(),
+            "one retry runs, the other is refused"
+        );
+
+        let (db, store) = setup().await;
+        store.append(config_changed("bad")).await.unwrap();
+        let recorder = Recorder::new("rec", Some("bad"));
+        let sync = pump(&db, &store, vec![recorder.clone()]);
+        sync.run_once().await.unwrap();
+        let id = sync.list_dead_letters(false).await.unwrap()[0].id;
+        *recorder.poison.lock() = None;
+        let (a, b) = tokio::join!(sync.retry_dead_letter(id), sync.retry_dead_letter(id));
+        assert!(a.is_ok() != b.is_ok(), "{a:?} {b:?}");
+        assert_eq!(seen(&db, "rec").await, vec!["bad"]);
     }
 
     #[tokio::test]
