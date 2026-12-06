@@ -38,6 +38,10 @@ pub struct FileCoverage {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct CoverageReport {
     pub files: BTreeMap<String, FileCoverage>,
+    /// The folders the report's relative paths are relative to (cobertura's
+    /// `<sources>`), in its order; empty when it names none.
+    /// [`CoverageReport::relative_to`] reads them and leaves this empty.
+    pub sources: Vec<String>,
 }
 
 /// Outcome of a single test case.
@@ -75,17 +79,32 @@ pub struct TestSuite {
 
 impl CoverageReport {
     /// The report with every path repo-relative to `root` (the checkout
-    /// the run ran in), files outside it dropped. Two spellings of one
+    /// the run ran in), files outside it dropped. A relative path is read
+    /// under the first of `sources` it is a file in, else as written. Two spellings of one
     /// file merge as [`Self::merge`] does.
     pub fn relative_to(self, root: &Path) -> Self {
         let mut files: BTreeMap<String, FileCoverage> = BTreeMap::new();
         for (path, fc) in self.files {
-            let Some(path) = repo_relative(&path, root) else {
+            let under_source = || {
+                if Path::new(&path).is_absolute() {
+                    return None;
+                }
+                self.sources.iter().find_map(|source| {
+                    let joined = root.join(source).join(&path);
+                    let rel = repo_relative(joined.to_str()?, root)?;
+                    let inside = !rel.split('/').any(|part| part == "..");
+                    (inside && root.join(&rel).is_file()).then_some(rel)
+                })
+            };
+            let Some(path) = under_source().or_else(|| repo_relative(&path, root)) else {
                 continue;
             };
             files.entry(path).or_default().absorb(fc);
         }
-        Self { files }
+        Self {
+            files,
+            sources: Vec::new(),
+        }
     }
 
     /// Fold `other` in: line sets union and the branch/function counters
@@ -211,6 +230,41 @@ impl AnalysisReport {
 mod tests {
     use super::*;
 
+    /// A relative path is read under the report's sources (cobertura's
+    /// `<sources>`): the first under which the file is in the checkout,
+    /// else as written.
+    #[test]
+    fn a_relative_path_is_read_under_the_source_it_is_in() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        for f in ["pkga/__init__.py", "pkgb/mod.py", "src/core.py", "lib/a.c"] {
+            std::fs::create_dir_all(root.join(f).parent().unwrap()).unwrap();
+            std::fs::write(root.join(f), "").unwrap();
+        }
+        let read = |sources: &[String], path: &str| {
+            let report = CoverageReport {
+                files: BTreeMap::from([(path.to_string(), FileCoverage::default())]),
+                sources: sources.to_vec(),
+            }
+            .relative_to(root);
+            report.files.into_keys().collect::<Vec<_>>()
+        };
+        let pkgs = [
+            root.join("pkga").display().to_string(),
+            root.join("pkgb").display().to_string(),
+        ];
+        assert_eq!(
+            read(&pkgs, "mod.py"),
+            vec!["pkgb/mod.py"],
+            "the second source"
+        );
+        assert_eq!(read(&pkgs, "__init__.py"), vec!["pkga/__init__.py"]);
+        // A container's mount, not this checkout: the path as written.
+        assert_eq!(read(&["/app".into()], "src/core.py"), vec!["src/core.py"]);
+        assert_eq!(read(&["..".into()], "lib/a.c"), vec!["lib/a.c"]);
+        assert_eq!(read(&["lib".into()], "a.c"), vec!["lib/a.c"]);
+    }
+
     #[test]
     fn report_paths_become_repo_relative() {
         let dir = tempfile::tempdir().unwrap();
@@ -246,6 +300,7 @@ mod tests {
                 ("src/a.rs".to_string(), file(&[2], 3)),
                 ("/elsewhere/dep.rs".to_string(), file(&[1], 0)),
             ]),
+            sources: Vec::new(),
         }
         .relative_to(root);
         assert_eq!(report.files.keys().collect::<Vec<_>>(), vec!["src/a.rs"]);

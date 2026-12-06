@@ -142,7 +142,7 @@ pub fn lcov_records(content: &str) -> Value {
 /// - a file in two records is both: its lines unioned, its counters added.
 pub fn lcov_coverage(content: &str) -> oxplow_coverage::CoverageReport {
     use oxplow_coverage::{CoverageReport, FileCoverage};
-    use std::collections::{BTreeMap, BTreeSet};
+    use std::collections::BTreeMap;
 
     /// A number the way jq's `tonumber?` reads one that must be a count.
     fn count(text: &str) -> Option<u32> {
@@ -224,7 +224,10 @@ pub fn lcov_coverage(content: &str) -> oxplow_coverage::CoverageReport {
     if cur.any {
         finish(cur, &mut files);
     }
-    CoverageReport { files }
+    CoverageReport {
+        files,
+        sources: Vec::new(),
+    }
 }
 
 /// Find every match of `pattern` in `text`. Returns an array of matches; each

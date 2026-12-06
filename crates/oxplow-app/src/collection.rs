@@ -5567,6 +5567,8 @@ mod tests {
         async fn a_cobertura_filename_is_read_from_its_source() {
             let h = build(None).await;
             let src = h.tmp.path().join("mypkg");
+            std::fs::create_dir_all(&src).unwrap();
+            std::fs::write(src.join("core.py"), "").unwrap();
             let report = format!(
                 r#"<?xml version="1.0"?>
 <coverage><sources><source>{}</source></sources>

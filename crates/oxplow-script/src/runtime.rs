@@ -1011,6 +1011,8 @@ pub fn value_to_output(kind: CollectorKind, value: Value) -> Result<CollectorOut
 struct CoverageJson {
     #[serde(default)]
     files: BTreeMap<String, FileCoverageJson>,
+    #[serde(default)]
+    sources: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -1050,7 +1052,10 @@ impl From<CoverageJson> for CoverageReport {
                 )
             })
             .collect();
-        CoverageReport { files }
+        CoverageReport {
+            files,
+            sources: j.sources,
+        }
     }
 }
 
