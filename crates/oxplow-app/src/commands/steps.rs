@@ -974,6 +974,8 @@ impl CommandBus {
 
         // 2. In order, each landing as it runs; the first failure stops.
         self.claim(&origin).await?;
+        // A cancelled run (its future dropped) lets the claim go.
+        let mut claim = super::undo::ClaimGuard::new(self.db.clone(), origin.clone());
         let executed_id = oxplow_domain::EventId::generate();
         let mut landed: Vec<NestedChild> = Vec::with_capacity(plan.calls.len());
         let mut events = Vec::new();
@@ -1074,6 +1076,7 @@ impl CommandBus {
         // for its command run row (a late confirmation isn't recorded at all).
         if landed.is_empty() {
             if let Some((_, err)) = failure {
+                claim.disarm();
                 self.release(&origin).await;
                 if !matches!(err, CommandError::NeedsConfirmation { .. }) {
                     let recorded = match err {
@@ -1225,6 +1228,7 @@ impl CommandBus {
                 Ok(recorded)
             })
             .await;
+        claim.disarm();
         self.pump.wake();
         let recorded = match recorded {
             Ok(recorded) => Some(recorded),

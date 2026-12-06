@@ -621,7 +621,11 @@ or claimed before an `External` inverse and released if it fails. The
 `UNDO_PENDING = 0` sentinel reserves `undone_by` before the inverse has
 a command run ID. Those IDs start at 1. A concurrent undo that loses the
 claim returns `Invalid` ("command run N was already undone", `lost_race`)
-without recording a run. Approval claims use the same approach.
+without recording a run, for an `External` run as for the Tx path. Approval claims use the same approach.
+A claim is let go when the run's future is dropped (`ClaimGuard`) and for every
+claim at a start (`CommandBus::release_stale_claims`: no run is in flight
+then), so a crash between the claim and the end never leaves a row that can't
+be undone or a proposal approved by nobody.
 
 **Agent rules follow the agent.** An `Actor::Page { on_behalf_of }` —
 or an `Actor::Component { component, on_behalf_of }`, a custom component
@@ -646,7 +650,7 @@ command reacting to a closed thread's event is refused; an effect
 whose event carries no thread — a project-level fact such as a
 contribution's health — acts for no thread and writes into no worktree, so
 the gate doesn't apply to it: `Actor::is_anchorless_effect`, step 3's
-"requires the actor's thread" refusal skips it; its approval and each
+"requires the actor's thread" refusal skips it, for a composite's calls too (`check_tree`); its approval and each
 command's confirmation still hold), and VCS
 commands on that stream only (`Actor::confined_to_own_stream`; an event
 with no stream reaches no worktree). Its source is

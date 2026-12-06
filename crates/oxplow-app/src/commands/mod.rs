@@ -1709,6 +1709,7 @@ impl CommandBus {
                 }
             }
         }
+        let mut guard = undo::ClaimGuard::new(self.db.clone(), origin.clone());
         let outcome = async {
             // The command's own run: what it starts (a collector run,
             // a provider's `host/call`s) is part of the run recorded.
@@ -1736,6 +1737,7 @@ impl CommandBus {
             }
         }
         .await;
+        guard.disarm();
         self.settle(
             outcome,
             Settling {
