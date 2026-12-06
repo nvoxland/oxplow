@@ -1899,7 +1899,10 @@ pub fn unreached_by(
             let Some(r) = run.loaders.get(&decl.name) else {
                 continue;
             };
-            let reached = decl.reads.iter().any(|m| datasets.contains(m))
+            // A loader that failed is run again: its reads say nothing of
+            // what the failure missed, so no change can be said to miss it.
+            let reached = r.error.is_some()
+                || decl.reads.iter().any(|m| datasets.contains(m))
                 || decl.reads_params.iter().any(|p| {
                     context_reads(&run.page, p)
                         .iter()

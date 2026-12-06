@@ -232,7 +232,7 @@ impl PageRuns {
                 }
                 let Some(svc) = weak.upgrade() else { return };
                 let changes = if signals.iter().any(|s| matches!(s, Signal::Everything)) {
-                    runs.all_changed(&svc).await
+                    runs.rerun_all_live(&svc).await
                 } else {
                     let mut datasets = Vec::new();
                     let mut measures = Vec::new();
@@ -245,7 +245,7 @@ impl PageRuns {
                             Signal::Everything => {}
                         }
                     }
-                    runs.changed_keyed(&svc, &datasets, &measures, &keyed).await
+                    runs.rerun_reached(&svc, &datasets, &measures, &keyed).await
                 };
                 for change in changes {
                     svc.events
@@ -327,6 +327,7 @@ impl PageRuns {
         panel: Option<PanelRole>,
     ) -> Result<(String, PageRun), DomainError> {
         let connection = self.connections.lock().get(client).copied();
+        let mut retried = false;
         loop {
             let observed = self.revision.lock().serial;
             let run = PageRunner::of(svc).run(req.clone()).await?;
@@ -339,7 +340,10 @@ impl PageRuns {
                     "the window disconnected while its page opened".into(),
                 ));
             }
-            if revision.reaches(&run, observed) {
+            let reached = revision.reaches(&run, observed);
+            if reached && !retried {
+                // One retry; changes that keep coming don't keep it going.
+                retried = true;
                 continue;
             }
             let id = uuid::Uuid::now_v7().to_string();
@@ -356,9 +360,16 @@ impl PageRuns {
                     reported: false,
                     hidden: false,
                     stale: false,
-                    catching_up: false,
+                    // A change landed during the second read too: the run
+                    // goes in and is run again, every loader, as a change.
+                    catching_up: reached,
                 },
             );
+            if reached {
+                if let Some(tx) = self.signals.lock().as_ref() {
+                    let _ = tx.send(Signal::Everything);
+                }
+            }
             return Ok((id, run));
         }
     }
@@ -499,15 +510,27 @@ impl PageRuns {
         };
         let seed_was_empty = seed.is_empty();
         let runner = PageRunner::of(svc);
-        let fresh = match shared {
-            None => runner.run_seeded(req.clone(), seed).await?,
+        let ran = match shared {
+            None => runner.run_seeded(req.clone(), seed).await,
             Some(shared) => {
                 let slot = shared.slot(&req);
                 let mut memo = seed;
                 memo.extend(slot.iter().map(|(k, v)| (k.clone(), v.clone())));
                 let fresh = runner.run_in(req.clone(), &mut memo).await;
                 *slot = memo;
-                fresh?
+                fresh
+            }
+        };
+        let fresh = match ran {
+            Ok(fresh) => fresh,
+            Err(error) => {
+                // The change that asked for this run is spent: the next one
+                // runs every loader, as the old run missed it.
+                if let Some(open) = self.runs.lock().get_mut(id) {
+                    open.catching_up = true;
+                }
+                tracing::warn!(%error, run = %id, "a page re-run failed; the next one runs every loader");
+                return Err(error);
             }
         };
         let mut runs = self.runs.lock();
@@ -572,6 +595,19 @@ impl PageRuns {
         self.invalidate(&Signal::Datasets(datasets.to_vec()));
         self.invalidate(&Signal::Measures(measures.to_vec()));
         self.invalidate(&Signal::Keyed(keyed.to_vec()));
+        self.rerun_reached(svc, datasets, measures, keyed).await
+    }
+
+    /// [`PageRuns::changed_keyed`] for a change already recorded (the change
+    /// loop's: `signal` recorded it when it came in, and a page opening
+    /// meanwhile read that record once, not twice).
+    async fn rerun_reached(
+        &self,
+        svc: &crate::Services,
+        datasets: &[String],
+        measures: &[String],
+        keyed: &[oxplow_db::KeyedChange],
+    ) -> Vec<RunChange> {
         let ids: Vec<String> = {
             let mut runs = self.runs.lock();
             let mut live = Vec::new();
@@ -603,6 +639,11 @@ impl PageRuns {
     /// missed something).
     pub async fn all_changed(&self, svc: &crate::Services) -> Vec<RunChange> {
         self.invalidate(&Signal::Everything);
+        self.rerun_all_live(svc).await
+    }
+
+    /// [`PageRuns::all_changed`] for a change already recorded.
+    async fn rerun_all_live(&self, svc: &crate::Services) -> Vec<RunChange> {
         let ids: Vec<String> = {
             let mut runs = self.runs.lock();
             let mut live = Vec::new();
@@ -697,23 +738,25 @@ fn reads_any(
     measures: &[String],
     keyed: &[oxplow_db::KeyedChange],
 ) -> bool {
-    let own = run.page.loaders.iter().any(|decl| {
-        decl.reads.iter().any(|m| datasets.contains(m))
-            || decl.reads_params.iter().any(|p| {
-                super::runner::context_reads(&run.page, p)
-                    .iter()
-                    .any(|m| datasets.iter().any(|x| x == m))
-            })
-            || run.loaders.get(&decl.name).is_some_and(|r| {
-                r.result
-                    .reads
-                    .datasets
-                    .iter()
-                    .any(|m| datasets.contains(m) && !r.result.reads.measure_scoped.contains(m))
-                    || r.result.reads.reached_by(datasets, keyed)
-                    || r.result.reads.measures.iter().any(|m| measures.contains(m))
-            })
-    });
+    let own =
+        run.page.loaders.iter().any(|decl| {
+            decl.reads.iter().any(|m| datasets.contains(m))
+                || decl.reads_params.iter().any(|p| {
+                    super::runner::context_reads(&run.page, p)
+                        .iter()
+                        .any(|m| datasets.iter().any(|x| x == m))
+                })
+                || run.loaders.get(&decl.name).is_some_and(|r| {
+                    // A failed loader is tried again by any change: its reads
+                    // say nothing of what it missed.
+                    r.error.is_some()
+                        || r.result.reads.datasets.iter().any(|m| {
+                            datasets.contains(m) && !r.result.reads.measure_scoped.contains(m)
+                        })
+                        || r.result.reads.reached_by(datasets, keyed)
+                        || r.result.reads.measures.iter().any(|m| measures.contains(m))
+                })
+        });
     own || embeds(&run.tree).any(|e| reads_any(e, datasets, measures, keyed))
         || run
             .rail
@@ -938,5 +981,66 @@ mod diff_tests {
         let changed = diff(&old, &new);
         assert_eq!(changed.loaders, ["value"]);
         assert!(changed.tree);
+    }
+}
+
+#[cfg(test)]
+mod rerun_tests {
+    use super::*;
+
+    fn request(page: &str) -> RunRequest {
+        RunRequest {
+            target: super::super::runner::RunTarget::Spec(Arc::new(
+                crate::pages::schema::parse_inline_page(page).unwrap(),
+            )),
+            params: BTreeMap::new(),
+            ctx: ViewContext::default(),
+            viewer: Actor::Human,
+        }
+    }
+
+    const PAGE: &str = "title: T\nloaders:\n  n: { sql: \"SELECT count(*) AS n FROM v_dataset\" }\nview: { viz: table, from: n }\n";
+
+    /// A re-run that fails (its page went) has consumed the change that
+    /// asked for it: the next re-run runs every loader, so nothing the
+    /// change reached is kept as it was.
+    #[tokio::test]
+    async fn a_failed_re_run_keeps_its_change_for_the_next_one() {
+        let fx = crate::test_fixtures::services_with_thread().await;
+        let runs = PageRuns::default();
+        let (id, _) = runs.open(&fx.svc, request(PAGE), "w").await.unwrap();
+        runs.runs.lock().get_mut(&id).unwrap().req.target =
+            super::super::runner::RunTarget::Page("nowhere/gone".into());
+        runs.changed(&fx.svc, &["v_dataset".to_string()], &[]).await;
+        assert!(
+            runs.runs.lock().get(&id).unwrap().catching_up,
+            "the failed re-run left its change unrecorded"
+        );
+    }
+
+    /// Changes that keep arriving while a page opens don't keep its first
+    /// read retrying: it is kept after one retry and run again as a change.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn opening_a_page_stops_retrying_under_a_stream_of_changes() {
+        let fx = crate::test_fixtures::services_with_thread().await;
+        let runs = PageRuns::default();
+        let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let spam = {
+            let (runs, stop) = (runs.clone(), stop.clone());
+            tokio::spawn(async move {
+                while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                    runs.notify_datasets(&["v_dataset".to_string()]);
+                    tokio::task::yield_now().await;
+                }
+            })
+        };
+        let opened = tokio::time::timeout(
+            std::time::Duration::from_secs(10),
+            runs.open(&fx.svc, request(PAGE), "w"),
+        )
+        .await;
+        stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        let _ = spam.await;
+        assert!(opened.is_ok(), "the open kept retrying");
     }
 }
