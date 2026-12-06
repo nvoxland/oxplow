@@ -158,14 +158,43 @@ pub fn append_to_gitignore(repo_path: &Path, entry: &str) -> std::io::Result<()>
     std::fs::write(path, next)
 }
 
-/// Restore a path to its HEAD state — `git restore <path>`. Falls
-/// back to the CLI because libgit2's checkout API is fiddly for a
-/// single path.
+/// Take a path back to its HEAD state, its index entry included: a file
+/// HEAD has gets HEAD's content, one only git's index or the disk has
+/// (added, untracked) goes.
 pub fn restore_path(repo_path: &Path, path: &str) -> std::io::Result<()> {
+    // Only a path inside the repository: what isn't tracked is deleted.
+    if !Path::new(path)
+        .components()
+        .all(|c| matches!(c, std::path::Component::Normal(_)))
+    {
+        return Err(std::io::Error::other(format!(
+            "`{path}` is not a path in the repository"
+        )));
+    }
+    let known = |args: &[&str]| -> std::io::Result<bool> {
+        Ok(Command::new("git")
+            .arg("-C")
+            .arg(repo_path)
+            .args(args)
+            .output()?
+            .status
+            .success())
+    };
+    let tracked = known(&["cat-file", "-e", &format!("HEAD:{path}")])?
+        || known(&["ls-files", "--error-unmatch", "--", path])?;
+    if !tracked {
+        let full = repo_path.join(path);
+        return match std::fs::symlink_metadata(&full) {
+            Ok(meta) if meta.is_dir() => std::fs::remove_dir_all(&full),
+            Ok(_) => std::fs::remove_file(&full),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(e),
+        };
+    }
     let out = Command::new("git")
         .arg("-C")
         .arg(repo_path)
-        .arg("restore")
+        .args(["restore", "--source=HEAD", "--staged", "--worktree", "--"])
         .arg(path)
         .output()?;
     if !out.status.success() {
@@ -202,6 +231,40 @@ mod tests {
         repo.commit(Some("HEAD"), &sig, &sig, "init", &tree, &[])
             .unwrap();
         dir
+    }
+
+    /// Discarding a path takes it back to HEAD whether its change is
+    /// staged or not, and removes a file HEAD doesn't have.
+    #[test]
+    fn restoring_a_path_takes_it_back_to_head() {
+        let dir = init_repo();
+        let d = dir.path();
+        let git = |args: &[&str]| {
+            std::process::Command::new("git")
+                .args(args)
+                .current_dir(d)
+                .output()
+                .unwrap()
+        };
+        std::fs::write(d.join("a"), "staged edit").unwrap();
+        git(&["add", "a"]);
+        std::fs::write(d.join("new"), "added").unwrap();
+        git(&["add", "new"]);
+        std::fs::write(d.join("-u"), "untracked").unwrap();
+        for path in ["a", "new", "-u"] {
+            restore_path(d, path).unwrap();
+        }
+        assert_eq!(std::fs::read_to_string(d.join("a")).unwrap(), "x");
+        assert!(!d.join("new").exists());
+        assert!(!d.join("-u").exists());
+        let status = git(&["status", "--porcelain"]);
+        assert!(
+            status.stdout.is_empty(),
+            "{}",
+            String::from_utf8_lossy(&status.stdout)
+        );
+        assert!(restore_path(d, "../outside").is_err());
+        assert!(restore_path(d, "/etc/hosts").is_err());
     }
 
     #[test]

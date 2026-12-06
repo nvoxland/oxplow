@@ -33,6 +33,17 @@ pub struct GitOpResult {
     pub auto_resolved: u32,
 }
 
+/// A refused op: nothing ran, `why` says so.
+fn refused(why: &str) -> GitOpResult {
+    GitOpResult {
+        success: false,
+        stdout: String::new(),
+        stderr: why.to_string(),
+        status: None,
+        auto_resolved: 0,
+    }
+}
+
 fn run(args: &[&str], cwd: &Path) -> std::io::Result<GitOpResult> {
     let output = Command::new("git").args(args).current_dir(cwd).output()?;
     Ok(GitOpResult {
@@ -95,6 +106,21 @@ pub fn revert(repo: &Path, commit: &str) -> std::io::Result<GitOpResult> {
 /// Stage the workspace's changes — untracked files too when
 /// `include_untracked` — and commit them.
 pub fn commit(repo: &Path, message: &str, include_untracked: bool) -> std::io::Result<GitOpResult> {
+    // Staging a conflicted path marks it resolved, markers and all.
+    let unmerged = run(&["diff", "--name-only", "--diff-filter=U"], repo)?;
+    if !unmerged.success {
+        return Ok(unmerged);
+    }
+    if !unmerged.stdout.trim().is_empty() {
+        return Ok(refused(&format!(
+            "these files still have conflicts; resolve them first: {}",
+            unmerged
+                .stdout
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(", ")
+        )));
+    }
     let staged = run(&["add", if include_untracked { "-A" } else { "-u" }], repo)?;
     if !staged.success {
         return Ok(staged);
@@ -117,6 +143,16 @@ pub fn uncommit(repo: &Path, sha: &str, parent: &str) -> Result<(), String> {
     let head = run(&["rev-parse", "--verify", "HEAD^{commit}"], repo).map_err(io)?;
     if !head.success || head.stdout.trim() != sha {
         return Err("the head is no longer that commit (something was committed after it, or the branch moved)".into());
+    }
+    // A merge commit's reset would keep only its first parent: the merge
+    // would be gone, though its changes stayed.
+    let second = run(
+        &["rev-parse", "--verify", "--quiet", &format!("{sha}^2")],
+        repo,
+    )
+    .map_err(io)?;
+    if second.success {
+        return Err("the commit is a merge; revert it instead".into());
     }
     let actual = run(&["rev-parse", "--verify", &format!("{sha}^")], repo).map_err(io)?;
     if !actual.success || actual.stdout.trim() != parent {
@@ -148,11 +184,16 @@ pub fn uncommit(repo: &Path, sha: &str, parent: &str) -> Result<(), String> {
 
 /// Switch the workspace to branch `name`, creating it at the current
 /// head when `create`.
+/// `switch`, never `checkout`: `checkout <path>` restores that file over
+/// its edits, and a tag or commit would leave HEAD detached.
 pub fn checkout_branch(repo: &Path, name: &str, create: bool) -> std::io::Result<GitOpResult> {
+    if name.starts_with('-') {
+        return Ok(refused(&format!("`{name}` is not a branch name")));
+    }
     if create {
-        run(&["checkout", "-b", name], repo)
+        run(&["switch", "-c", name], repo)
     } else {
-        run(&["checkout", name], repo)
+        run(&["switch", name], repo)
     }
 }
 
@@ -201,6 +242,64 @@ mod tests {
         std::fs::write(dir.path().join("a.txt"), "hello").unwrap();
         let r = commit(dir.path(), "initial", true).unwrap();
         assert!(r.success, "stderr: {}", r.stderr);
+    }
+
+    fn git(dir: &Path, args: &[&str]) -> String {
+        let out = Cmd::new("git")
+            .args(args)
+            .current_dir(dir)
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    }
+
+    /// A name that is a path is no branch: switching to it fails and the
+    /// file keeps its edit (`git checkout <path>` restored it silently).
+    #[test]
+    fn checking_out_a_path_changes_nothing() {
+        let dir = tempdir().unwrap();
+        init_repo(dir.path());
+        std::fs::write(dir.path().join("a.txt"), "one").unwrap();
+        assert!(commit(dir.path(), "initial", true).unwrap().success);
+        std::fs::write(dir.path().join("a.txt"), "edited").unwrap();
+        for name in ["a.txt", "."] {
+            let r = checkout_branch(dir.path(), name, false).unwrap();
+            assert!(!r.success, "{name}");
+            assert_eq!(
+                std::fs::read_to_string(dir.path().join("a.txt")).unwrap(),
+                "edited"
+            );
+        }
+    }
+
+    /// A merge with conflicts in progress is not committed (the markers
+    /// would be), and a merge commit is not uncommitted (its second parent
+    /// would be lost).
+    #[test]
+    fn a_conflicted_merge_is_not_committed_and_a_merge_is_not_uncommitted() {
+        let dir = tempdir().unwrap();
+        let d = dir.path();
+        init_repo(d);
+        std::fs::write(d.join("a.txt"), "base\n").unwrap();
+        assert!(commit(d, "base", true).unwrap().success);
+        git(d, &["switch", "-q", "-c", "side"]);
+        std::fs::write(d.join("a.txt"), "side\n").unwrap();
+        assert!(commit(d, "side", true).unwrap().success);
+        git(d, &["switch", "-q", "main"]);
+        std::fs::write(d.join("a.txt"), "main\n").unwrap();
+        assert!(commit(d, "main", true).unwrap().success);
+        git(d, &["merge", "-q", "side"]);
+        let r = commit(d, "merged", true).unwrap();
+        assert!(!r.success, "committed the conflict");
+        assert!(git(d, &["log", "-1", "--format=%s"]).trim() == "main");
+
+        std::fs::write(d.join("a.txt"), "resolved\n").unwrap();
+        git(d, &["add", "a.txt"]);
+        git(d, &["commit", "-q", "--no-edit"]);
+        let head = git(d, &["rev-parse", "HEAD"]).trim().to_string();
+        let parent = git(d, &["rev-parse", "HEAD^"]).trim().to_string();
+        assert!(uncommit(d, &head, &parent).is_err(), "uncommitted a merge");
+        assert_eq!(git(d, &["rev-parse", "HEAD"]).trim(), head);
     }
 
     #[test]
