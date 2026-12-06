@@ -1410,6 +1410,9 @@ impl SnapshotCaptureService {
             let mut shortcircuit_hits: u64 = 0;
             let mut oversize_new: u64 = 0;
             let phase1_started = Instant::now();
+            // What the walk couldn't read (not one that is gone): what is
+            // recorded under it isn't missing, only unseen.
+            let mut unreadable: Vec<String> = Vec::new();
             for entry in walkdir::WalkDir::new(&walk_from)
                 .into_iter()
                 .filter_entry(|e| {
@@ -1419,7 +1422,20 @@ impl SnapshotCaptureService {
                     let rel = e.path().strip_prefix(&project_dir).unwrap_or(e.path());
                     !filter.ignore(rel, e.file_type().is_dir())
                 })
-                .filter_map(Result::ok)
+                .filter_map(|entry| match entry {
+                    Ok(entry) => Some(entry),
+                    Err(e) => {
+                        let gone = e
+                            .io_error()
+                            .is_some_and(|io| io.kind() == std::io::ErrorKind::NotFound);
+                        if let (false, Some(path)) = (gone, e.path()) {
+                            debug!(?path, error = %e, "snapshot sweep: couldn't read");
+                            let rel = path.strip_prefix(&project_dir).unwrap_or(path);
+                            unreadable.push(rel.to_string_lossy().into_owned());
+                        }
+                        None
+                    }
+                })
             {
                 if !entry.file_type().is_file() {
                     continue;
@@ -1660,6 +1676,15 @@ impl SnapshotCaptureService {
             // Any paths still in `latest` had a snapshot but no
             // file on disk now. Re-record deletions only for
             // those whose latest row wasn't already a deletion.
+            latest.retain(|path, _| {
+                !unreadable.iter().any(|u| {
+                    u.is_empty()
+                        || path == u
+                        || path
+                            .strip_prefix(u.as_str())
+                            .is_some_and(|r| r.starts_with('/'))
+                })
+            });
             for (path, stat) in latest {
                 if !stat.storage.is_deleted() {
                     staged.push((
@@ -3018,6 +3043,31 @@ mod tests {
         let latest = store.latest_stat_per_path(StreamId::new(1)).await.unwrap();
         assert_eq!(latest["a/f.txt"].size_bytes, 7);
         assert_eq!(latest["b/f.txt"].size_bytes, 1, "not rescanned");
+    }
+
+    /// A folder the sweep can't list is not a deleted folder: its files
+    /// stay in the tree.
+    #[tokio::test]
+    async fn a_folder_the_sweep_cannot_list_keeps_its_files() {
+        use std::os::unix::fs::PermissionsExt;
+        let project = tempdir().unwrap();
+        let root = project.path();
+        std::fs::create_dir(root.join("locked")).unwrap();
+        std::fs::write(root.join("locked/f.txt"), "1").unwrap();
+        let (svc, store) = svc_for(root).await;
+        svc.enqueue_startup_diff().await.unwrap();
+        svc.request_snapshot(SnapshotTrigger::Startup)
+            .await
+            .unwrap();
+
+        let locked = root.join("locked");
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
+        svc.enqueue_startup_diff().await.unwrap();
+        svc.request_snapshot(SnapshotTrigger::Quiet).await.unwrap();
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let latest = store.latest_stat_per_path(StreamId::new(1)).await.unwrap();
+        assert!(!latest["locked/f.txt"].storage.is_deleted(), "not deleted");
     }
 
     /// A sweep that HEAD moved under queues what it found without its
