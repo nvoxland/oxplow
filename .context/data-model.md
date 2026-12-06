@@ -1773,7 +1773,9 @@ in log order, so a collector sees what an earlier event's collector wrote.
 **Waking is routed.** `EventPump::wake` wakes only the sync loop. After its
 run the loop reads the new events once (`route`) and wakes the async
 consumers whose `handles` accepts one of their types, and any retrying a
-transient failure. A consumer run that changed something wakes the consumers
+transient failure, and, transitively, the consumers each of those runs
+`after` (one that doesn't handle the types steps past them at once, so the
+one waiting on its checkpoint isn't held to its 5 s timer). A consumer run that changed something wakes the consumers
 ordered `after` it, not all of them; the rest catch up on the 5 s idle
 interval, their checkpoint moving over what they skipped. `log_reads()` counts
 the pump's log and checkpoint reads: one event with 42 consumers cost 1976
@@ -1782,7 +1784,8 @@ before this, 13 after.
 Letters are `pending | retried | discarded`; the
 person's moves are `oxplow.delivery.retry { id }` (re-runs the consumer now;
 `retried` on success, else `pending` with the new error; refused unless
-the letter is `pending`) and `oxplow.delivery.discard { id }` — commands
+the letter is `pending`, checked again under the consumer's lock and in the
+retry's write, so two retries at once run it once) and `oxplow.delivery.discard { id }` — commands
 of a person or a page for one, never an agent's (`commands/delivery.rs`);
 the list is `v_event_dead_letter`. Also
 `v_event`, `v_event_dead_letter`, `v_event_checkpoint` in the semantic

@@ -381,8 +381,37 @@ impl EventPump {
             types.extend(events.iter().map(|e| e.envelope.event_type.clone()));
         }
         self.routed_through.store(through, Relaxed);
-        for slot in self.async_slots() {
-            if slot.retry.load(Relaxed) || types.iter().any(|t| slot.consumer.handles(t)) {
+        let slots = self.async_slots();
+        let mut woken: std::collections::HashSet<&'static str> = slots
+            .iter()
+            .filter(|slot| {
+                slot.retry.load(Relaxed) || types.iter().any(|t| slot.consumer.handles(t))
+            })
+            .map(|slot| slot.consumer.name())
+            .collect();
+        // A woken consumer waits on the ones it runs after: those that don't
+        // handle these types are woken too, to step past them (their
+        // checkpoint moves, and that wakes it), not left to their idle timer.
+        let mut grew = true;
+        while grew {
+            grew = false;
+            for slot in &slots {
+                if !woken.contains(slot.consumer.name()) {
+                    continue;
+                }
+                for before in types
+                    .iter()
+                    .flat_map(|t| slot.consumer.after_for(t))
+                    .collect::<Vec<_>>()
+                {
+                    if let Some(prior) = slots.iter().find(|s| s.consumer.name() == before) {
+                        grew |= woken.insert(prior.consumer.name());
+                    }
+                }
+            }
+        }
+        for slot in &slots {
+            if woken.contains(slot.consumer.name()) {
                 slot.notify.notify_one();
             }
         }
@@ -1304,6 +1333,35 @@ mod tests {
             let key = event.envelope.payload["key"].as_str().unwrap_or("");
             self.log.lock().push(format!("{}:{key}", self.name));
             Ok(())
+        }
+    }
+
+    /// A consumer that runs after one that doesn't handle the event's type
+    /// runs at once: the predecessor is woken to step past it, not left to
+    /// its idle timer.
+    #[tokio::test]
+    async fn a_consumer_after_one_that_ignores_the_type_runs_at_once() {
+        let (db, store) = setup().await;
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let pump = Arc::new(EventPump::new(db.clone(), store.clone(), vec![]));
+        pump.register_async(Arc::new(Deaf("first")));
+        pump.register_async(Arc::new(Ordered {
+            name: "second",
+            after: &["first"],
+            log: log.clone(),
+        }));
+        let _loops = pump.clone().spawn();
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let started = std::time::Instant::now();
+        store.append(config_changed("e1")).await.unwrap();
+        pump.wake();
+        while !log.lock().iter().any(|l| l == "second:e1") {
+            assert!(
+                started.elapsed() < Duration::from_secs(1),
+                "second waited {:?}",
+                started.elapsed()
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
         }
     }
 
