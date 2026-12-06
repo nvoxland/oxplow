@@ -143,6 +143,14 @@ pub fn ensure_worktree(
         return Ok(());
     }
 
+    // A worktree whose directory went still holds its branch in git's
+    // record; pruned, the branch can be checked out here.
+    let _ = Command::new("git")
+        .arg("-C")
+        .arg(repo_root)
+        .args(["worktree", "prune"])
+        .output();
+
     if let Some(parent) = worktree_path.parent() {
         std::fs::create_dir_all(parent).map_err(|e| {
             EnsureWorktreeError::WorktreeAdd(format!(
@@ -332,6 +340,22 @@ mod tests {
         let repo_dir = init_repo();
         let entries = list_existing_worktrees(repo_dir.path());
         assert!(entries.iter().any(|e| e.is_main));
+    }
+
+    /// A worktree whose directory went still holds its branch in git's
+    /// record until pruned: making one for that branch elsewhere prunes first.
+    #[test]
+    fn a_branch_of_a_vanished_worktree_can_be_checked_out_again() {
+        let repo_dir = init_repo();
+        let repo = git2::Repository::open(repo_dir.path()).unwrap();
+        let main = current_branch(&repo);
+        let wt_root = tempdir().unwrap();
+        let first = wt_root.path().join("feat");
+        ensure_worktree(repo_dir.path(), &first, "feat", &main).unwrap();
+        std::fs::remove_dir_all(&first).unwrap();
+        let second = wt_root.path().join("feat-again");
+        ensure_worktree(repo_dir.path(), &second, "feat", &main).unwrap();
+        assert!(second.exists());
     }
 
     #[test]

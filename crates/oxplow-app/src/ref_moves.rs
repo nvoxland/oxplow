@@ -151,6 +151,17 @@ impl Listener {
         }
     }
 
+    /// The next burst: waits for a move, then takes what else is already
+    /// waiting (one commit is heard once per stream watching the
+    /// repository). `false` once the channel closes.
+    pub async fn burst(&mut self) -> bool {
+        if self.recv().await.is_none() {
+            return false;
+        }
+        self.pending();
+        true
+    }
+
     /// The next move; `None` once the channel closes.
     pub async fn recv(&mut self) -> Option<Moved> {
         match self.rx.recv().await {
@@ -200,6 +211,22 @@ mod tests {
             (0..=crate::trees::MAX_PATHS_ASKED).map(|i| i.to_string()),
         );
         assert_eq!(moves.take_working(stream), WorkingMove::Full, "too many");
+    }
+
+    /// One commit is announced by each of N streams' watches: a listener
+    /// that does a full refresh per move would do it N times. A burst takes
+    /// them all.
+    #[tokio::test]
+    async fn a_burst_takes_every_move_already_waiting() {
+        let moves = RefMoves::new(EventBus::new());
+        let mut rx = moves.subscribe();
+        for stream in 1..=3 {
+            moves.moved(StreamId::new(stream));
+        }
+        assert!(rx.burst().await);
+        assert!(rx.pending().is_empty(), "the burst took them all");
+        drop(moves);
+        assert!(!rx.burst().await, "closed");
     }
 
     #[tokio::test]

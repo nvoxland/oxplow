@@ -39,19 +39,50 @@ pub fn link_commit_tx(
 ) -> Result<usize, DomainError> {
     let committed_text = ts_to_string(committed);
     let mut written = 0;
+    // This commit's own history: the previous commit that held a path is
+    // one of these, not whatever commit of any branch came last by time.
+    let ancestors: std::collections::HashSet<String> = {
+        let mut stmt = conn
+            .prepare(
+                "WITH RECURSIVE anc(sha) AS (
+                   SELECT j.value FROM git_commit c, json_each(c.parents_json) j WHERE c.sha = ?1
+                   UNION
+                   SELECT j.value FROM anc a JOIN git_commit c ON c.sha = a.sha,
+                          json_each(c.parents_json) j)
+                 SELECT sha FROM anc",
+            )
+            .map_err(map_sql_err)?;
+        let rows = stmt
+            .query_map([sha], |r| r.get::<_, String>(0))
+            .map_err(map_sql_err)?
+            .collect::<Result<_, _>>()
+            .map_err(map_sql_err)?;
+        rows
+    };
     for p in paths {
         // The previous commit that held the path: the work since is this
         // commit's.
-        let since: String = conn
-            .query_row(
-                "SELECT max(c.committed_at) FROM git_commit c
-                   JOIN git_commit_file f ON f.sha = c.sha
-                  WHERE f.path = ?1 AND c.sha <> ?2 AND c.committed_at <= ?3",
-                params![p.path, sha, committed_text],
-                |r| r.get::<_, Option<String>>(0),
-            )
-            .map_err(map_sql_err)?
-            .unwrap_or_else(|| "0000".to_string());
+        let since: String = {
+            let mut stmt = conn
+                .prepare(
+                    "SELECT c.sha, c.committed_at FROM git_commit c
+                       JOIN git_commit_file f ON f.sha = c.sha
+                      WHERE f.path = ?1 AND c.sha <> ?2",
+                )
+                .map_err(map_sql_err)?;
+            let held = stmt
+                .query_map(params![p.path, sha], |r| {
+                    Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+                })
+                .map_err(map_sql_err)?
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(map_sql_err)?;
+            held.into_iter()
+                .filter(|(held_sha, _)| ancestors.contains(held_sha))
+                .map(|(_, at)| at)
+                .max()
+                .unwrap_or_else(|| "0000".to_string())
+        };
         // The file as the work left it is the commit's content: some row
         // since then holds exactly it.
         let holds: bool = match p.blob {
@@ -262,13 +293,40 @@ mod tests {
             m: u32,
             paths: &'static [(&'static str, &'static str)],
         ) -> usize {
+            // On top of the newest commit so far.
+            let parent: Option<String> = self
+                .db
+                .read(|c| {
+                    c.query_row(
+                        "SELECT sha FROM git_commit ORDER BY committed_at DESC LIMIT 1",
+                        [],
+                        |r| r.get(0),
+                    )
+                    .optional()
+                    .map_err(map_sql_err)
+                })
+                .await
+                .unwrap();
+            let parents: Vec<String> = parent.into_iter().collect();
+            self.commit_on(sha, m, paths, &parents).await
+        }
+
+        /// [`Self::commit`] with these parents.
+        async fn commit_on(
+            &self,
+            sha: &'static str,
+            m: u32,
+            paths: &'static [(&'static str, &'static str)],
+            parents: &[String],
+        ) -> usize {
+            let parents_json = serde_json::to_string(parents).unwrap();
             let committed = Timestamp::parse(&format!("2026-01-01T00:{m:02}:30.000000Z")).unwrap();
             self.db
                 .transaction(move |tx| {
                     tx.execute(
-                        "INSERT INTO git_commit (sha, author, email, committed_at, subject)
-                         VALUES (?1, 'a', 'a@x', ?2, 's')",
-                        params![sha, ts_to_string(committed)],
+                        "INSERT INTO git_commit (sha, author, email, committed_at, subject, parents_json)
+                         VALUES (?1, 'a', 'a@x', ?2, 's', ?3)",
+                        params![sha, ts_to_string(committed), parents_json],
                     )
                     .map_err(map_sql_err)?;
                     for (path, _) in paths {
@@ -370,6 +428,29 @@ mod tests {
                 link("c1", "f.rs", 1, "observed", "shared"),
                 link("c1", "f.rs", 2, "observed", "shared"),
                 link("c2", "f.rs", 3, "observed", "sole"),
+            ]
+        );
+    }
+
+    /// "The previous commit that held the path" is one of this commit's own
+    /// ancestors: a commit on another branch that holds it, made after the
+    /// real previous one, does not cut the work since short.
+    #[tokio::test]
+    async fn the_previous_commit_is_an_ancestor_not_the_newest_by_time() {
+        let rig = Rig::new().await;
+        rig.turn(1, 1, (1, 3, 2), "f.rs", "oid1", false).await;
+        rig.commit("c1", 5, &[("f.rs", "oid1")]).await;
+        rig.turn(2, 2, (5, 8, 6), "f.rs", "oid2", false).await;
+        // Another branch's commit of the file, between the work and its commit.
+        rig.commit_on("s1", 7, &[("f.rs", "other")], &["c1".to_string()])
+            .await;
+        rig.commit_on("c2", 9, &[("f.rs", "oid2")], &["c1".to_string()])
+            .await;
+        assert_eq!(
+            rig.links().await,
+            vec![
+                link("c1", "f.rs", 1, "observed", "sole"),
+                link("c2", "f.rs", 2, "observed", "sole"),
             ]
         );
     }
