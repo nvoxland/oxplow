@@ -234,6 +234,9 @@ async fn reader_task(
     }
 
     debug!("lsp reader exiting");
+    // No answer can come now: fail what waits (dropping the sender reads as
+    // `ServerClosed`), so no caller waits for ever.
+    pending.lock().await.clear();
     let _ = events.send(ServerEvent::Closed);
 }
 
@@ -313,6 +316,25 @@ mod tests {
     use super::*;
     use std::time::Duration;
     use tokio::time::timeout;
+
+    /// A server that exits while a request waits fails it: the caller isn't
+    /// left waiting for ever on an answer that can't come.
+    #[tokio::test]
+    async fn a_request_to_a_server_that_exits_fails() {
+        let proxy = LspProxy::spawn(SpawnConfig {
+            command: "sh".into(),
+            args: vec!["-c".into(), "sleep 0.2".into()],
+            cwd: None,
+        })
+        .unwrap();
+        let answer = timeout(
+            Duration::from_secs(5),
+            proxy.request("initialize", json!({})),
+        )
+        .await
+        .expect("the request must not hang");
+        assert!(answer.is_err());
+    }
 
     /// Spawn a fake LSP server using a one-off shell script. The script
     /// reads framed JSON-RPC, identifies the `initialize` method, and

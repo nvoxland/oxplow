@@ -104,32 +104,51 @@ impl Installer {
             .bytes()
             .await?;
         let dest = self.install_dir_for(&package.name);
+        // Extract beside the install and swap it in, so a download or
+        // extract that fails leaves the working install as it was.
+        let staging = self.root.join(format!(".{}.installing", package.name));
+        if staging.exists() {
+            tokio::fs::remove_dir_all(&staging).await?;
+        }
+        tokio::fs::create_dir_all(&staging).await?;
+        let bytes_vec = bytes.to_vec();
+        let asset_clone = asset.clone();
+        let staging_clone = staging.clone();
+        let pkg_name = package.name.clone();
+        let extracted = tokio::task::spawn_blocking(move || {
+            extract_asset(&bytes_vec, &asset_clone, &staging_clone, &pkg_name)
+        })
+        .await
+        .map_err(|e| InstallError::Io(std::io::Error::other(e.to_string())))
+        .and_then(|r| r);
+        let checked = extracted.and_then(|()| {
+            // Which file inside the extract is the binary.
+            let staged_bin = resolve_bin_path(package, &asset, &staging)?;
+            if !staged_bin.exists() {
+                return Err(InstallError::BinaryMissing(
+                    dest.join(staged_bin.strip_prefix(&staging).unwrap_or(&staged_bin)),
+                ));
+            }
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let mut perms = std::fs::metadata(&staged_bin)?.permissions();
+                perms.set_mode(perms.mode() | 0o111);
+                std::fs::set_permissions(&staged_bin, perms)?;
+            }
+            Ok(dest.join(staged_bin.strip_prefix(&staging).unwrap_or(&staged_bin)))
+        });
+        let bin_path = match checked {
+            Ok(bin_path) => bin_path,
+            Err(e) => {
+                let _ = tokio::fs::remove_dir_all(&staging).await;
+                return Err(e);
+            }
+        };
         if dest.exists() {
             tokio::fs::remove_dir_all(&dest).await?;
         }
-        tokio::fs::create_dir_all(&dest).await?;
-        let bytes_vec = bytes.to_vec();
-        let asset_clone = asset.clone();
-        let dest_clone = dest.clone();
-        let pkg_name = package.name.clone();
-        tokio::task::spawn_blocking(move || {
-            extract_asset(&bytes_vec, &asset_clone, &dest_clone, &pkg_name)
-        })
-        .await
-        .map_err(|e| InstallError::Io(std::io::Error::other(e.to_string())))??;
-
-        // Resolve which file inside `dest` is the binary.
-        let bin_path = resolve_bin_path(package, &asset, &dest)?;
-        if !bin_path.exists() {
-            return Err(InstallError::BinaryMissing(bin_path));
-        }
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let mut perms = std::fs::metadata(&bin_path)?.permissions();
-            perms.set_mode(perms.mode() | 0o111);
-            std::fs::set_permissions(&bin_path, perms)?;
-        }
+        tokio::fs::rename(&staging, &dest).await?;
         Ok(Installed {
             binary: bin_path,
             name: package.name.clone(),

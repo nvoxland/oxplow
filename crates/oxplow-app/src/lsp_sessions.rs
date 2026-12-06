@@ -50,7 +50,71 @@ pub enum LspSessionError {
     Lsp(#[from] LspError),
     #[error("lsp not initialized for language `{0}`")]
     NotInitialized(String),
+    /// The server for `language` keeps dying: not started again until
+    /// `retry_in` has passed (a person's restart starts it at once).
+    #[error("the `{language}` language server keeps stopping; trying again in {}s", .retry_in.as_secs().max(1))]
+    BackingOff {
+        language: String,
+        retry_in: Duration,
+    },
 }
+
+/// How soon a server that died is started again: the first retry at once,
+/// then `base`, twice that, … up to `cap`. It starts afresh once a server has
+/// stayed up for `stable`.
+#[derive(Clone, Copy)]
+struct Backoff {
+    base: Duration,
+    cap: Duration,
+    stable: Duration,
+}
+
+impl Backoff {
+    const DEFAULT: Backoff = Backoff {
+        base: Duration::from_secs(1),
+        cap: Duration::from_secs(60),
+        stable: Duration::from_secs(60),
+    };
+
+    fn delay(&self, failures: u32) -> Duration {
+        match failures {
+            0 | 1 => Duration::ZERO,
+            n => self
+                .base
+                .saturating_mul(1u32.checked_shl(n - 2).unwrap_or(u32::MAX))
+                .min(self.cap),
+        }
+    }
+}
+
+/// A key's run of failed starts and exits.
+struct Failures {
+    count: u32,
+    last: std::time::Instant,
+}
+
+/// Count one failure of `key`'s server, which had been up for `lived`.
+fn record_failure(
+    failures: &std::sync::Mutex<HashMap<SessionKey, Failures>>,
+    backoff: &Backoff,
+    key: &SessionKey,
+    lived: Duration,
+) {
+    let mut map = failures.lock().expect("failures mutex");
+    let entry = map.entry(key.clone()).or_insert(Failures {
+        count: 0,
+        last: std::time::Instant::now(),
+    });
+    entry.count = if lived >= backoff.stable {
+        1
+    } else {
+        entry.count + 1
+    };
+    entry.last = std::time::Instant::now();
+}
+
+/// How long a server killed by `restart` gets to leave on its own.
+const RESTART_GRACE: Duration = Duration::from_secs(1);
 
 fn no_config_message(language: &str, suggestion: Option<&str>) -> String {
     match suggestion {
@@ -233,6 +297,12 @@ pub struct LspSessionManager {
     config: Arc<std::sync::RwLock<OxplowConfig>>,
     installed: InstalledServers,
     sessions: Arc<Mutex<HashMap<SessionKey, SessionEntry>>>,
+    /// One lock per key, held while its server starts: a second caller
+    /// waits for it (and finds it), and ending a stream's servers waits
+    /// for one that is starting, so none outlives the end.
+    starting: Arc<std::sync::Mutex<HashMap<SessionKey, Arc<Mutex<()>>>>>,
+    failures: Arc<std::sync::Mutex<HashMap<SessionKey, Failures>>>,
+    backoff: Backoff,
     docs: Arc<std::sync::Mutex<HashMap<SessionKey, HashMap<String, MirrorDoc>>>>,
     events: broadcast::Sender<LspSessionEvent>,
     next_generation: Arc<std::sync::atomic::AtomicU64>,
@@ -256,6 +326,9 @@ impl LspSessionManager {
             config,
             installed: InstalledServers::default(),
             sessions: Arc::new(Mutex::new(HashMap::new())),
+            starting: Arc::new(std::sync::Mutex::new(HashMap::new())),
+            failures: Arc::new(std::sync::Mutex::new(HashMap::new())),
+            backoff: Backoff::DEFAULT,
             docs: Arc::new(std::sync::Mutex::new(HashMap::new())),
             events,
             next_generation: Arc::new(std::sync::atomic::AtomicU64::new(1)),
@@ -270,6 +343,29 @@ impl LspSessionManager {
     #[doc(hidden)]
     pub fn set_apply_edit_timeout_for_tests(&mut self, timeout: Duration) {
         self.apply_edit_timeout = timeout;
+    }
+
+    /// Test seam: shrink the restart backoff.
+    #[doc(hidden)]
+    pub fn set_backoff_for_tests(&mut self, base: Duration, cap: Duration) {
+        self.backoff.base = base;
+        self.backoff.cap = cap;
+    }
+
+    /// Err when `key`'s server died too often too lately to start again.
+    fn check_backoff(&self, key: &SessionKey) -> Result<(), LspSessionError> {
+        let map = self.failures.lock().expect("failures mutex");
+        let Some(f) = map.get(key) else { return Ok(()) };
+        let wait = self.backoff.delay(f.count);
+        let left = wait.saturating_sub(f.last.elapsed());
+        if left.is_zero() {
+            Ok(())
+        } else {
+            Err(LspSessionError::BackingOff {
+                language: key.language.clone(),
+                retry_in: left,
+            })
+        }
     }
 
     pub fn installed_servers(&self) -> &InstalledServers {
@@ -390,33 +486,28 @@ impl LspSessionManager {
                 return Ok(s.proxy.clone());
             }
         }
+        let starting = self.starting_lock(&key);
+        let _starting = starting.lock().await;
+        {
+            // Another caller may have started it while this one waited.
+            let map = self.sessions.lock().await;
+            if let Some(s) = map.get(&key) {
+                return Ok(s.proxy.clone());
+            }
+        }
         let server_config = self
             .find_server_config(language)
             .ok_or_else(|| self.no_config(language))?;
 
-        let proxy = LspProxy::spawn(SpawnConfig {
-            command: server_config.command,
-            args: server_config.args,
-            cwd: Some(cwd.clone()),
-        })?;
-
-        let init = proxy
-            .request(
-                "initialize",
-                json!({
-                    "processId": std::process::id(),
-                    "rootUri": file_uri(&cwd),
-                    "capabilities": client_capabilities(),
-                    "workspaceFolders": [{
-                        "uri": file_uri(&cwd),
-                        "name": "oxplow",
-                    }],
-                }),
-            )
-            .await?;
-        info!(?language, "lsp initialized");
-        proxy.notify("initialized", json!({})).await?;
-        let server_capabilities = init.get("capabilities").cloned().unwrap_or(Value::Null);
+        self.check_backoff(&key)?;
+        let started = Self::start_server(server_config, &cwd, language).await;
+        let (proxy, server_capabilities) = match started {
+            Ok(started) => started,
+            Err(e) => {
+                record_failure(&self.failures, &self.backoff, &key, Duration::ZERO);
+                return Err(e);
+            }
+        };
 
         let arc = Arc::new(proxy);
         let generation = self
@@ -467,6 +558,46 @@ impl LspSessionManager {
         Ok(arc)
     }
 
+    /// Spawn the server and run the LSP handshake.
+    async fn start_server(
+        server_config: LspServerConfig,
+        cwd: &Path,
+        language: &str,
+    ) -> Result<(LspProxy, Value), LspSessionError> {
+        let proxy = LspProxy::spawn(SpawnConfig {
+            command: server_config.command,
+            args: server_config.args,
+            cwd: Some(cwd.to_path_buf()),
+        })?;
+        let init = proxy
+            .request(
+                "initialize",
+                json!({
+                    "processId": std::process::id(),
+                    "rootUri": file_uri(cwd),
+                    "capabilities": client_capabilities(),
+                    "workspaceFolders": [{
+                        "uri": file_uri(cwd),
+                        "name": "oxplow",
+                    }],
+                }),
+            )
+            .await?;
+        info!(?language, "lsp initialized");
+        proxy.notify("initialized", json!({})).await?;
+        let capabilities = init.get("capabilities").cloned().unwrap_or(Value::Null);
+        Ok((proxy, capabilities))
+    }
+
+    fn starting_lock(&self, key: &SessionKey) -> Arc<Mutex<()>> {
+        self.starting
+            .lock()
+            .expect("starting mutex")
+            .entry(key.clone())
+            .or_default()
+            .clone()
+    }
+
     /// Forward server-originated traffic for one session: notifications
     /// become broadcast events; server→client requests are auto-answered
     /// so the server never stalls waiting on a client we don't fully
@@ -480,6 +611,9 @@ impl LspSessionManager {
         let pending = self.pending_apply_edits.clone();
         let next_token = self.next_apply_edit_token.clone();
         let apply_edit_timeout = self.apply_edit_timeout;
+        let failures = self.failures.clone();
+        let backoff = self.backoff;
+        let up_since = std::time::Instant::now();
         tokio::spawn(async move {
             loop {
                 match rx.recv().await {
@@ -547,6 +681,7 @@ impl LspSessionManager {
                         if still_current {
                             map.remove(&key);
                             drop(map);
+                            record_failure(&failures, &backoff, &key, up_since.elapsed());
                             warn!(
                                 stream_id = key.stream_id,
                                 language = key.language,
@@ -614,17 +749,36 @@ impl LspSessionManager {
             stream_id: stream_id.to_string(),
             language: language.to_string(),
         };
-        self.update_mirror(&key, method, &params);
-        let proxy = self.ensure(stream_id, language, cwd).await?;
-        Ok(proxy.notify(method, params).await?)
+        // The server first: a spawn replays the mirror as it was, and what
+        // this call says follows it (so a file isn't opened twice and a
+        // version never repeats). The mirror is kept even when no server
+        // starts, for the one that does later.
+        let ensured = self.ensure(stream_id, language, cwd).await;
+        let send = self.update_mirror(&key, method, params);
+        let proxy = ensured?;
+        match send {
+            Some((method, params)) => Ok(proxy.notify(&method, params).await?),
+            None => Ok(()),
+        }
     }
 
-    fn update_mirror(&self, key: &SessionKey, method: &str, params: &Value) {
+    /// Keep the mirror current and say what the server is to be sent: the
+    /// call as it came, or `None` for one the server can't take. A change
+    /// or close for a file it was never sent is dropped; opening a file it
+    /// has already open sends its text as a change.
+    fn update_mirror(
+        &self,
+        key: &SessionKey,
+        method: &str,
+        params: Value,
+    ) -> Option<(String, Value)> {
         let uri = params
             .pointer("/textDocument/uri")
             .and_then(|u| u.as_str())
             .map(str::to_string);
-        let Some(uri) = uri else { return };
+        let Some(uri) = uri else {
+            return Some((method.to_string(), params));
+        };
         let mut docs = self.docs.lock().expect("docs mutex");
         match method {
             "textDocument/didOpen" => {
@@ -644,7 +798,19 @@ impl LspSessionManager {
                         .unwrap_or_default()
                         .to_string(),
                 };
-                docs.entry(key.clone()).or_default().insert(uri, doc);
+                let open = docs.entry(key.clone()).or_default();
+                let already = open.contains_key(&uri);
+                let change = already.then(|| {
+                    json!({
+                        "textDocument": {"uri": uri, "version": doc.version},
+                        "contentChanges": [{"text": doc.text}],
+                    })
+                });
+                open.insert(uri, doc);
+                match change {
+                    Some(change) => Some(("textDocument/didChange".to_string(), change)),
+                    None => Some((method.to_string(), params)),
+                }
             }
             "textDocument/didChange" => {
                 // Full-text sync: the last content change wins.
@@ -657,21 +823,20 @@ impl LspSessionManager {
                 let version = params
                     .pointer("/textDocument/version")
                     .and_then(|v| v.as_i64());
-                if let Some(doc) = docs.entry(key.clone()).or_default().get_mut(&uri) {
-                    if let Some(text) = text {
-                        doc.text = text.to_string();
-                    }
-                    if let Some(v) = version {
-                        doc.version = v;
-                    }
+                let doc = docs.get_mut(key)?.get_mut(&uri)?;
+                if let Some(text) = text {
+                    doc.text = text.to_string();
                 }
+                if let Some(v) = version {
+                    doc.version = v;
+                }
+                Some((method.to_string(), params))
             }
             "textDocument/didClose" => {
-                if let Some(m) = docs.get_mut(key) {
-                    m.remove(&uri);
-                }
+                docs.get_mut(key)?.remove(&uri)?;
+                Some((method.to_string(), params))
             }
-            _ => {}
+            _ => Some((method.to_string(), params)),
         }
     }
 
@@ -686,6 +851,8 @@ impl LspSessionManager {
             stream_id: stream_id.to_string(),
             language: language.to_string(),
         };
+        // A person's call: not held to the backoff.
+        self.failures.lock().expect("failures mutex").remove(&key);
         let existing = {
             let mut map = self.sessions.lock().await;
             map.remove(&key)
@@ -699,6 +866,12 @@ impl LspSessionManager {
             )
             .await;
             let _ = entry.proxy.notify("exit", Value::Null).await;
+            // One that ignores both is ended after a short grace.
+            let proxy = entry.proxy.clone();
+            tokio::spawn(async move {
+                tokio::time::sleep(RESTART_GRACE).await;
+                proxy.kill();
+            });
         }
         self.ensure(stream_id, language, cwd).await?;
         let _ = self.events.send(LspSessionEvent::SessionStatus {
@@ -797,6 +970,20 @@ impl LspSessionManager {
     /// `shutdown` — it is our child to end, and nothing it would save is
     /// ours.
     async fn end_where(&self, ends: impl Fn(&SessionKey) -> bool) {
+        // A server that is starting for one of these ends with it: wait
+        // for its start to finish, so it is in the map to be killed.
+        let starting: Vec<Arc<Mutex<()>>> = self
+            .starting
+            .lock()
+            .expect("starting mutex")
+            .iter()
+            .filter(|(k, _)| ends(k))
+            .map(|(_, lock)| lock.clone())
+            .collect();
+        let mut waited = Vec::new();
+        for lock in &starting {
+            waited.push(lock.lock().await);
+        }
         let mut map = self.sessions.lock().await;
         let keys: Vec<_> = map.keys().filter(|k| ends(k)).cloned().collect();
         for key in keys {
@@ -820,6 +1007,11 @@ impl LspSessionManager {
             .lock()
             .expect("docs mutex")
             .retain(|k, _| !ends(k));
+        self.starting
+            .lock()
+            .expect("starting mutex")
+            .retain(|k, _| !ends(k));
+        drop(waited);
     }
 }
 
@@ -1336,6 +1528,262 @@ mod tests {
         assert_eq!(docs[0]["uri"], "file:///a.rs");
         assert_eq!(docs[0]["text"], "v4");
         assert_eq!(docs[0]["version"], 4);
+    }
+
+    /// What the fake server was sent: its `didOpen`s and `didChange`s.
+    async fn opened_and_changed(
+        mgr: &LspSessionManager,
+        rx: &mut broadcast::Receiver<LspSessionEvent>,
+    ) -> (Vec<Value>, Vec<Value>) {
+        mgr.notify_session("s-1", "fake", std::env::temp_dir(), "listOpened", json!({}))
+            .await
+            .unwrap();
+        let params = next_notification(rx, "openedDocs").await;
+        (
+            params["docs"].as_array().unwrap().clone(),
+            params["changes"].as_array().unwrap().clone(),
+        )
+    }
+
+    fn did_open(uri: &str, version: i64, text: &str) -> Value {
+        json!({"textDocument": {"uri": uri, "languageId": "fake", "version": version, "text": text}})
+    }
+
+    fn did_change(uri: &str, version: i64, text: &str) -> Value {
+        json!({"textDocument": {"uri": uri, "version": version}, "contentChanges": [{"text": text}]})
+    }
+
+    /// The first `didOpen` starts the server, which replays the mirror: the
+    /// file must not reach the server a second time.
+    #[tokio::test]
+    async fn a_first_did_open_reaches_the_server_once() {
+        let mgr = manager_with_fake("fake");
+        let mut rx = mgr.subscribe();
+        mgr.notify_session(
+            "s-1",
+            "fake",
+            std::env::temp_dir(),
+            "textDocument/didOpen",
+            did_open("file:///a.rs", 1, "x"),
+        )
+        .await
+        .unwrap();
+        let (docs, _) = opened_and_changed(&mgr, &mut rx).await;
+        assert_eq!(docs.len(), 1, "{docs:?}");
+    }
+
+    /// A change for a file the server was never sent is not sent: a server
+    /// ignores or rejects a change to a document it doesn't have open.
+    #[tokio::test]
+    async fn a_change_for_a_file_never_opened_is_not_sent() {
+        let mgr = manager_with_fake("fake");
+        let mut rx = mgr.subscribe();
+        mgr.notify_session(
+            "s-1",
+            "fake",
+            std::env::temp_dir(),
+            "textDocument/didChange",
+            did_change("file:///ghost.rs", 3, "x"),
+        )
+        .await
+        .unwrap();
+        let (docs, changes) = opened_and_changed(&mgr, &mut rx).await;
+        assert!(
+            docs.is_empty() && changes.is_empty(),
+            "{docs:?} {changes:?}"
+        );
+    }
+
+    /// After a crash the next change reaches the respawned server after the
+    /// replayed open, with a version above it.
+    #[tokio::test]
+    async fn a_change_after_a_crash_follows_the_replayed_open_in_version_order() {
+        let mgr = manager_with_fake("fake");
+        let mut rx = mgr.subscribe();
+        let cwd = std::env::temp_dir();
+        mgr.notify_session(
+            "s-1",
+            "fake",
+            cwd.clone(),
+            "textDocument/didOpen",
+            did_open("file:///a.rs", 1, "x"),
+        )
+        .await
+        .unwrap();
+        mgr.notify_session("s-1", "fake", cwd.clone(), "die", json!({}))
+            .await
+            .unwrap();
+        loop {
+            if let LspSessionEvent::SessionStatus {
+                status: LspSessionStatus::Crashed,
+                ..
+            } = timeout(Duration::from_secs(5), rx.recv())
+                .await
+                .unwrap()
+                .unwrap()
+            {
+                break;
+            }
+        }
+        mgr.notify_session(
+            "s-1",
+            "fake",
+            cwd,
+            "textDocument/didChange",
+            did_change("file:///a.rs", 2, "y"),
+        )
+        .await
+        .unwrap();
+        let (docs, changes) = opened_and_changed(&mgr, &mut rx).await;
+        assert_eq!(docs.len(), 1, "{docs:?}");
+        assert_eq!(
+            docs[0]["version"], 1,
+            "the replay is the state before the change"
+        );
+        assert_eq!(changes.len(), 1, "{changes:?}");
+        assert_eq!(changes[0]["version"], 2);
+    }
+
+    /// Edits sent at once reach the server in the order they were made.
+    #[tokio::test]
+    async fn concurrent_changes_reach_the_server_in_version_order() {
+        let mgr = manager_with_fake("fake");
+        let mut rx = mgr.subscribe();
+        let cwd = std::env::temp_dir();
+        mgr.notify_session(
+            "s-1",
+            "fake",
+            cwd.clone(),
+            "textDocument/didOpen",
+            did_open("file:///a.rs", 1, "x"),
+        )
+        .await
+        .unwrap();
+        let mut tasks = Vec::new();
+        for v in 2..=30 {
+            let (mgr, cwd) = (mgr.clone(), cwd.clone());
+            tasks.push(tokio::spawn(async move {
+                mgr.notify_session(
+                    "s-1",
+                    "fake",
+                    cwd,
+                    "textDocument/didChange",
+                    did_change("file:///a.rs", v, &format!("v{v}")),
+                )
+                .await
+                .unwrap();
+            }));
+            tokio::task::yield_now().await;
+        }
+        for t in tasks {
+            t.await.unwrap();
+        }
+        let (_, changes) = opened_and_changed(&mgr, &mut rx).await;
+        let versions: Vec<i64> = changes
+            .iter()
+            .map(|c| c["version"].as_i64().unwrap())
+            .collect();
+        let mut sorted = versions.clone();
+        sorted.sort();
+        assert_eq!(versions, sorted, "out of order: {versions:?}");
+    }
+
+    /// Two callers wanting one server get the one: the second waits for the
+    /// first's spawn, it doesn't start another.
+    #[tokio::test]
+    async fn concurrent_ensures_share_one_server() {
+        let mgr = manager_with_fake("fake");
+        let cwd = std::env::temp_dir();
+        let (a, b) = tokio::join!(
+            mgr.ensure("s-1", "fake", cwd.clone()),
+            mgr.ensure("s-1", "fake", cwd)
+        );
+        assert!(Arc::ptr_eq(&a.unwrap(), &b.unwrap()));
+    }
+
+    /// A server that is starting when its stream is dropped doesn't outlive
+    /// the drop.
+    #[tokio::test]
+    async fn a_server_starting_as_its_stream_is_dropped_is_not_left_running() {
+        let mgr = manager_with_fake("fake");
+        let cwd = std::env::temp_dir();
+        let starting = {
+            let mgr = mgr.clone();
+            tokio::spawn(async move { mgr.ensure("s-1", "fake", cwd).await.map(|_| ()) })
+        };
+        tokio::time::sleep(Duration::from_millis(15)).await;
+        mgr.drop_for_stream("s-1").await;
+        let _ = starting.await;
+        assert!(!mgr.is_running("s-1", "fake").await);
+    }
+
+    /// A server that dies as it starts isn't started again at once, over
+    /// and over: the first retry is free, then each waits longer (a small
+    /// exponential, capped); a restart by a person starts afresh.
+    #[tokio::test]
+    async fn a_server_that_keeps_dying_is_started_less_and_less_often() {
+        let cfg = empty_config();
+        cfg.write().unwrap().lsp_servers.push(LspServerConfig {
+            language_id: "dies".into(),
+            extensions: vec![],
+            command: "false".into(),
+            args: vec![],
+        });
+        let mut mgr = LspSessionManager::new(
+            cfg,
+            crate::extension::language_set::LanguagesHandle::shipped(),
+        );
+        mgr.set_backoff_for_tests(Duration::from_millis(300), Duration::from_millis(600));
+        let cwd = std::env::temp_dir();
+        let is_backing_off = |r: Result<Arc<LspProxy>, LspSessionError>| {
+            matches!(r, Err(LspSessionError::BackingOff { .. }))
+        };
+        // The first failure: the retry is free. The second: it waits.
+        assert!(!is_backing_off(
+            mgr.ensure("s-1", "dies", cwd.clone()).await
+        ));
+        assert!(!is_backing_off(
+            mgr.ensure("s-1", "dies", cwd.clone()).await
+        ));
+        assert!(is_backing_off(mgr.ensure("s-1", "dies", cwd.clone()).await));
+        tokio::time::sleep(Duration::from_millis(350)).await;
+        assert!(!is_backing_off(
+            mgr.ensure("s-1", "dies", cwd.clone()).await
+        ));
+        // A person's restart is not held to it.
+        assert!(!matches!(
+            mgr.restart("s-1", "dies", cwd).await,
+            Err(LspSessionError::BackingOff { .. })
+        ));
+    }
+
+    /// A server that ignores `shutdown` and `exit` is killed after a short
+    /// grace by a restart.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_restart_ends_a_server_that_ignores_exit() {
+        let alive = |pid: u32| {
+            std::process::Command::new("kill")
+                .args(["-0", &pid.to_string()])
+                .stderr(std::process::Stdio::null())
+                .status()
+                .map(|s| s.success())
+                .unwrap_or(false)
+        };
+        let mgr = manager_with_fake("fake");
+        let cwd = std::env::temp_dir();
+        let proxy = mgr.ensure("s-1", "fake", cwd.clone()).await.unwrap();
+        let pid = proxy.pid().expect("a pid");
+        drop(proxy);
+        mgr.notify_session("s-1", "fake", cwd.clone(), "wedge", json!({}))
+            .await
+            .unwrap();
+        mgr.restart("s-1", "fake", cwd).await.unwrap();
+        let until = std::time::Instant::now() + Duration::from_secs(6);
+        while alive(pid) && std::time::Instant::now() < until {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        assert!(!alive(pid), "the wedged server was left running");
     }
 
     #[tokio::test]
