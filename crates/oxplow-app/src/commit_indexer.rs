@@ -119,6 +119,9 @@ pub async fn index_recent(
 ) -> Vec<(String, oxplow_domain::Timestamp)> {
     let mut this_pass: std::collections::HashSet<String> = std::collections::HashSet::new();
     let mut indexed = Vec::new();
+    // Parents of what this pass indexed: history the window may not reach
+    // (a merged branch dated before everything in it).
+    let mut unreached: Vec<String> = Vec::new();
     let mut limit = depth.window.min(depth.max);
     loop {
         let log = vcs
@@ -143,15 +146,35 @@ pub async fn index_recent(
             if git.has_commit(&info.id).await.unwrap_or(false) {
                 continue;
             }
-            if let Some(committed) = index_one(kinds, vcs, ws, page_refs, git, &info.id).await {
+            if let Some((committed, parents)) =
+                index_one(kinds, vcs, ws, page_refs, git, &info.id).await
+            {
                 this_pass.insert(info.id.clone());
                 indexed.push((info.id, committed));
+                unreached.extend(parents);
             }
         }
         // The walk goes on below the window only while its oldest
         // revision was new: new history is longer than the window.
         let oldest_was_new = oldest.is_some_and(|o| this_pass.contains(&o));
         if !oldest_was_new || exhausted || limit >= depth.max {
+            // Walk parents until a stored commit is reached: what the
+            // window's date order left out is still new history.
+            while let Some(sha) = unreached.pop() {
+                if indexed.len() >= depth.max {
+                    break;
+                }
+                if this_pass.contains(&sha) || git.has_commit(&sha).await.unwrap_or(false) {
+                    continue;
+                }
+                if let Some((committed, parents)) =
+                    index_one(kinds, vcs, ws, page_refs, git, &sha).await
+                {
+                    this_pass.insert(sha.clone());
+                    indexed.push((sha, committed));
+                    unreached.extend(parents);
+                }
+            }
             return indexed;
         }
         limit = (limit * 2).min(depth.max);
@@ -193,7 +216,7 @@ pub async fn ensure_commit(
         return Ok(true);
     }
     let vocabulary = svc.vocabulary.current();
-    let Some(committed) = index_one(
+    let Some((committed, _)) = index_one(
         &vocabulary.resources,
         &*svc.vcs,
         &ws,
@@ -209,8 +232,8 @@ pub async fn ensure_commit(
     Ok(true)
 }
 
-/// Store and project one revision; when it was committed, if it was
-/// stored.
+/// Store and project one revision; when it was committed and its parents,
+/// if it was stored.
 async fn index_one(
     kinds: &ResourceRegistry,
     vcs: &dyn Vcs,
@@ -218,7 +241,7 @@ async fn index_one(
     page_refs: &SqlitePageRefStore,
     git: &oxplow_db::SqliteGitStore,
     sha: &str,
-) -> Option<oxplow_domain::Timestamp> {
+) -> Option<(oxplow_domain::Timestamp, Vec<String>)> {
     let Ok(Some(detail)) = vcs.revision(ws, sha).await else {
         return None;
     };
@@ -234,8 +257,9 @@ async fn index_one(
         tracing::warn!(?e, %sha, "commit indexer: storing the commit failed");
         return None;
     }
-    Some(oxplow_domain::Timestamp::from_unix_ms(
-        detail.info.time * 1000,
+    Some((
+        oxplow_domain::Timestamp::from_unix_ms(detail.info.time * 1000),
+        detail.info.parents.clone(),
     ))
 }
 
@@ -869,6 +893,76 @@ mod tests {
         // The cap bounds a pass: 4 more new ones, a cap of 2.
         commit_n(12, 16);
         assert_eq!(pass(2).await, 2);
+    }
+
+    /// A merge brings in commits older than everything in the window: the
+    /// walk goes on through the new commits' parents until it meets stored
+    /// ones, so the merged branch is not left out.
+    #[tokio::test]
+    async fn a_merged_branch_older_than_the_window_leaves_no_gap() {
+        let dir = tempfile::tempdir().unwrap();
+        crate::test_fixtures::init_git_repo(dir.path());
+        let repo = git2::Repository::open(dir.path()).unwrap();
+        let base = repo
+            .head()
+            .unwrap()
+            .peel_to_commit()
+            .unwrap()
+            .time()
+            .seconds();
+        let tree = repo
+            .head()
+            .unwrap()
+            .peel_to_commit()
+            .unwrap()
+            .tree()
+            .unwrap();
+        let make = |message: &str, at: i64, parents: &[git2::Oid]| {
+            let sig =
+                git2::Signature::new("t", "t@example.com", &git2::Time::new(base + at, 0)).unwrap();
+            let parents: Vec<git2::Commit<'_>> = parents
+                .iter()
+                .map(|p| repo.find_commit(*p).unwrap())
+                .collect();
+            let refs: Vec<&git2::Commit<'_>> = parents.iter().collect();
+            repo.commit(None, &sig, &sig, message, &tree, &refs)
+                .unwrap()
+        };
+        let init = repo.head().unwrap().target().unwrap();
+        let m1 = make("m1", 100, &[init]);
+        let m2 = make("m2", 110, &[m1]);
+        let m3 = make("m3", 111, &[m2]);
+        repo.reference("refs/heads/main", m3, true, "").unwrap();
+        let db = oxplow_db::Database::in_memory();
+        let page_refs = SqlitePageRefStore::new(db.clone());
+        let git = oxplow_db::SqliteGitStore::new(db.clone());
+        let pass = || {
+            let (page_refs, git) = (page_refs.clone(), git.clone());
+            let ws = dir.path().to_path_buf();
+            async move {
+                index_recent(
+                    &tasks_kinds(),
+                    &crate::vcs::GitProvider::default(),
+                    &ws,
+                    &page_refs,
+                    &git,
+                    IndexDepth {
+                        window: 3,
+                        max: 100,
+                    },
+                )
+                .await
+                .len()
+            }
+        };
+        assert_eq!(pass().await, 4);
+        // A branch cut from m1 long ago (its commits dated before m2), merged.
+        let s1 = make("s1", 10, &[m1]);
+        let s2 = make("s2", 12, &[s1]);
+        let merge = make("merge", 120, &[m3, s2]);
+        repo.reference("refs/heads/main", merge, true, "").unwrap();
+        assert_eq!(pass().await, 3, "the merge and the branch it brought");
+        assert!(git.has_commit(&s1.to_string()).await.unwrap());
     }
 
     /// The refs scan restates where each stream's workspace is and how far
