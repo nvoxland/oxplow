@@ -43,6 +43,20 @@ manager owns:
   `didOpen`. Crash detection: pump sees `Closed`, removes the session
   (generation-checked so intentional restarts don't double-report) and
   emits `SessionStatus crashed`; the next request respawns.
+  The server starts first, then the mirror is updated, then the call is
+  forwarded: a spawn replays the mirror as it was, so a file is never
+  opened twice and versions only rise. A change or close for a file the
+  server was never sent is dropped; an open of a file already open goes
+  out as a full-text change.
+- **One start per key, backoff.** A per-`(stream, language)` lock is held
+  while a server starts: a second caller finds the first's server, and
+  `drop_for_stream` / `shutdown_all` wait for a start in flight, so none
+  outlives its stream. A server that dies at start or soon after is retried
+  at once the first time, then after 1 s, 2 s, 4 s … (cap 60 s); `ensure`
+  returns `BackingOff` meanwhile. A server up for 60 s starts the count
+  afresh, and a person's restart skips it. `restart` kills a server that
+  ignores `shutdown`/`exit` after 1 s. A request in flight fails when the
+  server's pipe closes.
 - **Ending servers**: a stream's delete (`drop_for_stream`) and the
   daemon's exit (`shutdown_all`, from `Services::shutdown`, whose
   `process::exit` runs no destructors) remove the sessions and **kill**
@@ -74,7 +88,7 @@ manager owns:
 Wraps `crates/oxplow-lsp-installer/` (mason-org/mason-registry;
 github-release sources only). Installs land in `.oxplow/lsp/<name>/`,
 manifest at `.oxplow/lsp/installed.json` replays into the session
-manager on boot. `remove()` reverses install (dir + manifest +
+manager on boot. The manifest is written beside and renamed over; an install extracts to a staging folder and swaps in on success; a package name must be one folder name. `remove()` reverses install (dir + manifest +
 registrations). Install/remove emit `OxplowEvent::LspServersChanged`.
 
 ## Surface

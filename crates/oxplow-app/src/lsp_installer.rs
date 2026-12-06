@@ -43,6 +43,8 @@ pub enum LspInstallerError {
     Io(#[from] std::io::Error),
     #[error("manifest: {0}")]
     Manifest(#[from] serde_json::Error),
+    #[error("`{0}` isn't a package name: a name is one folder name")]
+    BadName(String),
     #[error("package `{0}` declares no languages — cannot register an lsp client")]
     NoLanguages(String),
 }
@@ -60,6 +62,20 @@ pub struct InstalledManifestEntry {
 struct Manifest {
     #[serde(default)]
     entries: HashMap<String, InstalledManifestEntry>,
+}
+
+/// A package name names one folder under the install root: it is joined
+/// into a path that `remove` deletes.
+fn valid_name(name: &str) -> Result<(), LspInstallerError> {
+    let one_folder = !name.is_empty()
+        && !name.starts_with('.')
+        && !name.contains(['/', '\\', '\0'])
+        && Path::new(name).components().count() == 1;
+    if one_folder {
+        Ok(())
+    } else {
+        Err(LspInstallerError::BadName(name.to_string()))
+    }
 }
 
 #[derive(Clone)]
@@ -125,6 +141,7 @@ impl LspInstallerService {
         &self,
         package_name: &str,
     ) -> Result<InstalledManifestEntry, LspInstallerError> {
+        valid_name(package_name)?;
         let _guard = self.inner.lock().await;
         let registry = Registry::new(self.cache_root.clone());
         let installer = MasonInstaller::new(self.install_root.clone());
@@ -152,6 +169,7 @@ impl LspInstallerService {
     /// it from the manifest, and unregister its language servers. A
     /// package that isn't installed is a no-op (idempotent).
     pub async fn remove(&self, package_name: &str) -> Result<(), LspInstallerError> {
+        valid_name(package_name)?;
         let _guard = self.inner.lock().await;
         let mut manifest = self.read_manifest().await?;
         manifest.entries.remove(package_name);
@@ -221,7 +239,11 @@ impl LspInstallerService {
             tokio::fs::create_dir_all(parent).await?;
         }
         let json = serde_json::to_vec_pretty(manifest)?;
-        tokio::fs::write(&self.manifest_path, json).await?;
+        // Beside it, then renamed over it: a crash mid-write leaves the old
+        // manifest, not a torn one that reads as empty.
+        let tmp = self.manifest_path.with_extension("json.tmp");
+        tokio::fs::write(&tmp, json).await?;
+        tokio::fs::rename(&tmp, &self.manifest_path).await?;
         Ok(())
     }
 }
@@ -298,6 +320,38 @@ mod tests {
         // code intelligence and the symbol collector find it.
         assert_eq!(mgr.language_for_path("src/lib.rs").as_deref(), Some("rust"));
         assert_eq!(mgr.language_for_path("notes.md"), None);
+    }
+
+    /// A package name is one folder name: `..` doesn't reach outside the
+    /// install root.
+    #[tokio::test]
+    async fn a_name_that_leaves_the_install_root_removes_nothing() {
+        let tmp = tempdir().unwrap();
+        let svc = LspInstallerService::new(tmp.path(), empty_session_mgr());
+        let outside = tmp.path().join("precious");
+        tokio::fs::create_dir_all(&outside).await.unwrap();
+        for name in ["../precious", "..", "a/b", "", ".hidden"] {
+            assert!(
+                matches!(svc.remove(name).await, Err(LspInstallerError::BadName(_))),
+                "{name}"
+            );
+        }
+        assert!(outside.exists());
+    }
+
+    /// Writing the manifest leaves no half-written file beside it. (A crash
+    /// mid-write can't be shown by a test: the rename is what protects it.)
+    #[tokio::test]
+    async fn writing_the_manifest_leaves_only_the_manifest() {
+        let tmp = tempdir().unwrap();
+        let svc = LspInstallerService::new(tmp.path(), empty_session_mgr());
+        svc.write_manifest(&Manifest::default()).await.unwrap();
+        svc.write_manifest(&Manifest::default()).await.unwrap();
+        let names: Vec<_> = std::fs::read_dir(tmp.path().join("lsp"))
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().to_string())
+            .collect();
+        assert_eq!(names, ["installed.json"]);
     }
 
     #[tokio::test]

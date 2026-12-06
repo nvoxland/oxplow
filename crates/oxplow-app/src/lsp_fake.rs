@@ -1,6 +1,6 @@
 //! A scripted language server for tests (`python3`): answers initialize,
 //! echoes `ping`, asks `workspace/configuration` / `workspace/applyEdit`
-//! when poked, records `didOpen`s, dies on `die`, publishes whatever
+//! when poked, records `didOpen`s and `didChange`s (`listOpened`), dies on `die`, publishes whatever
 //! diagnostics a `publish` notification carries, and gives fixed answers
 //! to definition, references, hover, document/workspace symbols, the call
 //! hierarchy and rename (0-based LSP positions around line 3).
@@ -32,6 +32,7 @@ def write_message(payload):
     sys.stdout.buffer.flush()
 
 opened = []
+changes = []
 root = ""
 
 def rng(l1, c1, l2, c2):
@@ -51,6 +52,10 @@ while True:
         write_message({"jsonrpc": "2.0", "id": msg["id"], "result": None})
     elif method == "exit":
         break
+    elif method == "wedge":
+        import time
+        while True:
+            time.sleep(3600)
     elif method == "die":
         sys.exit(1)
     elif method == "ping":
@@ -63,8 +68,10 @@ while True:
                        "params": {"label": "do it", "edit": {"changes": {}}}})
     elif method == "textDocument/didOpen":
         opened.append(msg["params"]["textDocument"])
+    elif method == "textDocument/didChange":
+        changes.append({"uri": msg["params"]["textDocument"]["uri"], "version": msg["params"]["textDocument"].get("version")})
     elif method == "listOpened":
-        write_message({"jsonrpc": "2.0", "method": "openedDocs", "params": {"docs": opened}})
+        write_message({"jsonrpc": "2.0", "method": "openedDocs", "params": {"docs": opened, "changes": changes}})
     elif "id" in msg and method == "textDocument/definition":
         uri = msg["params"]["textDocument"]["uri"]
         write_message({"jsonrpc": "2.0", "id": msg["id"], "result": [
