@@ -875,6 +875,13 @@ pub async fn cube_series(
         // plotted, it would read as 0. The next read has it.
         .filter(|c| covered(&watermarks, c.stream_id, (c.captured_at, c.id)))
         .collect();
+    // A capture placed in the past moves a watermark back: one recorded
+    // since the check may sit under it with no cells read for it.
+    for (stream_id, checked) in &watermarks {
+        if facts.cube_watermark(measure.id, *stream_id).await? != Some(*checked) {
+            return Ok(None);
+        }
+    }
 
     // Ungrouped merges ALL matching buckets, the null-dim one included.
     let mut by_capture: HashMap<i64, BTreeMap<Option<String>, Cell>> = HashMap::new();

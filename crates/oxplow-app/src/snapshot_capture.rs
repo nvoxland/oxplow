@@ -932,6 +932,13 @@ impl SnapshotCaptureService {
             }
             self.mark_dirty(path, kind);
         }
+        // A removal reports the folders inside first: one rescan of the
+        // top-most covers them.
+        let all = rescans.clone();
+        rescans.retain(|dir| {
+            !all.iter()
+                .any(|other| other != dir && dir.starts_with(other))
+        });
         let mut found = 0;
         for dir in rescans {
             let under = self.relative_dir(&dir);
@@ -964,11 +971,9 @@ impl SnapshotCaptureService {
     /// a missing path the tree has live files under (removed, or renamed or
     /// moved away). Its files change with it, so it is rescanned.
     async fn is_folder_change(&self, path: &Path) -> bool {
-        if path.is_dir() {
-            return true;
-        }
-        if path.exists() {
-            return false;
+        // A symlink is no folder of the stream's, wherever it points.
+        if let Ok(meta) = path.symlink_metadata() {
+            return meta.is_dir();
         }
         let Some(rel) = self.inside(path) else {
             return false;
@@ -1140,7 +1145,8 @@ impl SnapshotCaptureService {
     /// staging fields and skip the file-read / blob-write — the
     /// caller must have already written the blob (when applicable).
     /// If the path already has a staging entry from a prior call,
-    /// the newer staging wins.
+    /// the newer staging wins; a change heard with no row staged stays
+    /// as it is, so the take reads the disk.
     ///
     /// Staged entries set `first_seen` far enough in the past that
     /// the settle gate always lets them through — the startup sweep
@@ -1158,6 +1164,11 @@ impl SnapshotCaptureService {
         let bypass = Instant::now()
             .checked_sub(Duration::from_secs(3600))
             .unwrap_or_else(Instant::now);
+        // A change the watcher heard while no row was staged may be newer
+        // than what the sweep read: the take reads the disk.
+        if set.get(&path).is_some_and(|e| e.staging.is_none()) {
+            return;
+        }
         // A change the watcher already heard keeps its times; the sweep
         // itself heard nothing.
         let changed = set.get(&path).and_then(|e| e.changed);
@@ -3106,6 +3117,64 @@ mod tests {
             latest["a.rs"].size_bytes,
             "on disk".len() as i64,
             "HEAD moved: read again"
+        );
+    }
+
+    /// A change heard while a sweep runs, before it stages the file, is
+    /// what the take stores: the sweep's row may be the file before it.
+    #[tokio::test]
+    async fn a_change_heard_before_the_sweep_stages_the_file_is_what_the_take_stores() {
+        let project = tempdir().unwrap();
+        let root = project.path();
+        std::fs::write(root.join("a.rs"), "on disk").unwrap();
+        let (svc, store) = svc_for(root).await;
+        let seen = svc.head_moves();
+        svc.mark_dirty(root.join("a.rs"), WatchEventKind::Other);
+        svc.stage_swept(
+            vec![(
+                root.join("a.rs"),
+                CaptureStaging {
+                    size_bytes: 999,
+                    mtime_ms: None,
+                    blob_hash: Some("deadbeef".repeat(4)),
+                    storage: SnapshotStorage::Oxplow,
+                    content_hash: None,
+                },
+            )],
+            seen,
+        );
+        svc.request_snapshot(SnapshotTrigger::Quiet).await.unwrap();
+        let latest = store.latest_stat_per_path(StreamId::new(1)).await.unwrap();
+        assert_eq!(latest["a.rs"].size_bytes, "on disk".len() as i64);
+    }
+
+    /// A symlink to a folder is no folder of the stream's: a heard one is
+    /// not walked, so nothing under its target is recorded.
+    #[tokio::test]
+    async fn a_heard_symlink_to_a_folder_records_nothing_under_it() {
+        let project = tempdir().unwrap();
+        let elsewhere = tempdir().unwrap();
+        std::fs::write(elsewhere.path().join("f.txt"), "x").unwrap();
+        let root = project.path();
+        std::fs::write(root.join("keep.txt"), "k").unwrap();
+        let (svc, store) = svc_for(root).await;
+        svc.enqueue_startup_diff().await.unwrap();
+        svc.request_snapshot(SnapshotTrigger::Startup)
+            .await
+            .unwrap();
+
+        std::os::unix::fs::symlink(elsewhere.path(), root.join("link")).unwrap();
+        svc.on_batch(oxplow_fs_watch::Batch {
+            paths: vec![(root.join("link"), WatchEventKind::Other)],
+            rescans: Vec::new(),
+        })
+        .await;
+        svc.request_snapshot(SnapshotTrigger::Quiet).await.unwrap();
+        let latest = store.latest_stat_per_path(StreamId::new(1)).await.unwrap();
+        assert!(
+            !latest.contains_key("link/f.txt"),
+            "{:?}",
+            latest.keys().collect::<Vec<_>>()
         );
     }
 
