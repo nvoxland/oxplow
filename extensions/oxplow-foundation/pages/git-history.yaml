@@ -94,7 +94,7 @@ loaders:
         SELECT c.sha, c.subject, c.author, c.committed_at FROM v_commit c JOIN reach USING (sha)
         WHERE (:branch IS NULL OR :branch = '' OR c.sha IN (SELECT sha FROM on_branch))
           AND (:author = '' OR c.author = :author)
-          AND (:q IS NULL OR :q = '' OR c.sha LIKE :q || '%' OR instr(lower(c.subject), lower(:q)) > 0
+          AND (:q IS NULL OR :q = '' OR substr(c.sha, 1, length(:q)) = lower(:q) OR instr(lower(c.subject), lower(:q)) > 0
                OR instr(lower(c.author), lower(:q)) > 0 OR instr(lower(c.email), lower(:q)) > 0)
           AND (:path = '' OR EXISTS (SELECT 1 FROM v_commit_file f WHERE f.sha = c.sha
                AND (f.path = :path OR substr(f.path, 1, length(:path) + 1) = :path || '/')))

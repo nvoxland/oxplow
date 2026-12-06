@@ -1,0 +1,18 @@
+# The Find text matches a commit's sha by its start (any case), a subject by
+# a piece of it; the middle of a sha is no match, and `%` or `_` in the text
+# stand for themselves, not for anything.
+given:
+  - observe: { commit: { sha: aaa111, at: "2023-11-14T22:13:20Z", author: ann, email: ann@x, subject: First } }
+  - observe: { commit: { sha: bbb222, at: "2023-11-14T22:15:00Z", author: bob, email: bob@x, subject: Second fix, parents: [aaa111] } }
+  - observe: { commit: { sha: ccc333, at: "2023-11-14T22:16:40Z", author: ann, email: ann@x, subject: Third, parents: [bbb222] } }
+  - observe: { refs: { branches: [{ name: main, head: ccc333, stream: 1 }], heads: [{ stream: 1, sha: ccc333 }] } }
+when: { page: oxplow/git-history, params: { stream_id: 1, q: BBB2 } }
+expect:
+  loaders: { history: { rows: [{ subject: Second fix }] } }
+steps:
+  - params: { stream_id: 1, q: b22 }
+    expect: { loaders: { history: { rows: 0 } } }
+  - params: { stream_id: 1, q: "%" }
+    expect: { loaders: { history: { rows: 0 } } }
+  - params: { stream_id: 1, q: "_b" }
+    expect: { loaders: { history: { rows: 0 } } }
