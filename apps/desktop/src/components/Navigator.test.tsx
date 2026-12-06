@@ -645,7 +645,7 @@ test("dragging a thread shows the line it will go in, and a drop moves it there"
   dragAt("dragOver", target, dt, 104);
   dragAt("drop", target, dt, 104);
   expect(moves).toEqual([["thr2", "thr1"]]);
-  await waitFor(() => expect(queryByTestId("navigator-thread-drop-line-thr1-before")).toBeNull());
+  await waitFor(() => expect(queryByTestId("navigator-thread-drop-line-thr1-before") === null).toBe(true));
 });
 
 test("a drop where the thread already is moves nothing", () => {
