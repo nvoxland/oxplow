@@ -1024,6 +1024,47 @@ mod tests {
         );
     }
 
+    /// A message whose block lines fall in two reads is counted once: the
+    /// cursor remembers the last message it counted.
+    #[tokio::test]
+    async fn a_message_split_across_two_reads_is_counted_once() {
+        let (svc, _dir, thread) = service_fixture().await;
+        let tdir = tempfile::tempdir().unwrap();
+        let path = tdir.path().join("session.jsonl");
+        let payload = format!(
+            "{{\"transcript_path\":{:?},\"session_id\":\"sess-split\"}}",
+            path.to_string_lossy()
+        );
+        let block = r#"{"type":"assistant","message":{"id":"msg_split","model":"claude-opus-4-8","usage":{"input_tokens":100,"output_tokens":20,"cache_creation_input_tokens":0,"cache_read_input_tokens":0}}}"#;
+        std::fs::write(&path, "").unwrap();
+        svc.token_usage_store
+            .set_cursor("sess-split", 0)
+            .await
+            .unwrap();
+        let rec = TurnRecord {
+            agent_session: Some(oxplow_domain::AgentSessionId::new(1)),
+            ..TurnRecord::default()
+        };
+        for _ in 0..2 {
+            // One block line of the one message per read.
+            let mut f = std::fs::OpenOptions::new()
+                .append(true)
+                .open(&path)
+                .unwrap();
+            f.write_all(format!("{block}\n").as_bytes()).unwrap();
+            svc.token_usage
+                .on_stop(&thread, Some("sess-split"), &payload, &rec)
+                .await
+                .unwrap();
+        }
+        let totals = svc
+            .token_usage_store
+            .totals_for_thread(&thread.to_string())
+            .await
+            .unwrap();
+        assert_eq!((totals.input_tokens, totals.message_count), (100, 1));
+    }
+
     #[tokio::test]
     async fn first_capture_seeds_cursor_without_ingesting_history() {
         // on a fresh daemon attaching to an already-long session,
