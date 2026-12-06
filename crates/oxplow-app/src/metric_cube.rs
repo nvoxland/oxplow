@@ -825,51 +825,34 @@ pub async fn cube_series(
     }
 
     // --- serve ---
-    let rows = facts.cube_rows_for_measure(measure.id, stream).await?;
-    // Many rows share a bucket's dims: each distinct `dims_key` is parsed
-    // once per read, not once per row.
-    let mut parsed: HashMap<&str, BTreeMap<String, String>> = HashMap::new();
-    for r in rows.iter() {
-        parsed
-            .entry(r.dims_key.as_str())
-            .or_insert_with(|| serde_json::from_str(&r.dims_key).unwrap_or_default());
-    }
     // Buckets that pass the FILTER. The group dim is deliberately NOT part of
     // this cut — the fact path derives its capture list from filter-matching
     // facts alone, so a producer whose matching facts carry no group dim must
     // still keep its captures on the axis (its points then plot the OTHER
     // producers' grouped live state, exactly as `tree_state_series` does).
-    // Group placement is decided per bucket below, at emit time.
-    let mut kept: Vec<&oxplow_db::CubeReadRow> = Vec::new();
-    'rows: for r in rows.iter() {
-        let dims = &parsed[r.dims_key.as_str()];
-        let hit = |key: &str, want: &str| dims.get(key).map(String::as_str) == Some(want);
-        for bound in &bounds {
-            match dims.get(&bound.key()).map(String::as_str) {
-                // The rows weren't built to this bound: only the facts know.
-                None => return Ok(None),
-                Some("1") => {}
-                Some(_) => continue 'rows,
-            }
-        }
-        if let Some(sev) = &filter.severity {
-            if !hit("oxplow.severity", sev) {
-                continue;
-            }
-        }
-        if let Some((key, val)) = &filter.dim_eq {
-            if !hit(key, val) {
-                continue;
-            }
-        }
-        kept.push(r);
+    // A bucket missing the slice dim can't be placed on the axis —
+    // `tree_state_series` drops it from the buckets, so the read does too.
+    let query = oxplow_db::CubeCellQuery {
+        eq: filter
+            .severity
+            .iter()
+            .map(|sev| ("oxplow.severity".to_string(), sev.clone()))
+            .chain(filter.dim_eq.iter().cloned())
+            .collect(),
+        bounds: bounds.iter().map(ValueBound::key).collect(),
+        group_by: group_by.map(str::to_string),
+        from: window.and_then(|w| w.from),
+        to: window.and_then(|w| w.to),
+    };
+    let cells = facts.cube_cells(measure.id, stream, &query).await?;
+    if cells.unbounded {
+        // The rows weren't built to a bound: only the facts know.
+        return Ok(None);
     }
-
     // The producers the FILTER narrows to — the fact path derives these from
     // filter-matching facts, and a fact is live at its own capture, so "ever
     // emitted a matching fact" ≡ "ever had a matching bucket".
-    let narrowed: BTreeSet<&str> = kept.iter().map(|r| r.producer.as_str()).collect();
-    if narrowed.is_empty() {
+    if cells.narrowed.is_empty() {
         return Ok(None);
     }
     // The capture list, built exactly as the fact path builds it — but from
@@ -879,35 +862,20 @@ pub async fn cube_series(
     // theirs are read.
     let captures: Vec<MetricCapture> = facts
         .captures_for_producers_between(
-            narrowed.iter().map(|p| p.to_string()).collect(),
+            cells.narrowed.iter().cloned().collect(),
             stream,
-            window.and_then(|w| w.from),
-            window.and_then(|w| w.to),
+            query.from,
+            query.to,
         )
         .await?;
 
-    // Only in-window captures are plotted, so only their buckets are
-    // folded; `narrowed` above still comes from every row.
+    // Ungrouped merges ALL matching buckets, the null-dim one included.
     let mut by_capture: HashMap<i64, BTreeMap<Option<String>, Cell>> = HashMap::new();
-    for r in kept
-        .iter()
-        .filter(|r| window.is_none_or(|w| w.contains(r.captured_at)))
-    {
-        let group = match group_by {
-            // A bucket missing the slice dim can't be placed on the axis —
-            // `tree_state_series` drops it from the buckets, so this must too
-            // (the row still counted for `narrowed` above).
-            Some(dim) => match parsed[r.dims_key.as_str()].get(dim) {
-                Some(g) => Some(g.clone()),
-                None => continue,
-            },
-            // Ungrouped merges ALL matching buckets, the null-dim one included.
-            None => None,
-        };
+    for r in &cells.rows {
         by_capture
             .entry(r.capture_id)
             .or_default()
-            .entry(group)
+            .entry(r.group.clone())
             .or_default()
             .merge(&Cell {
                 count: r.fact_count,

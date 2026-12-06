@@ -1309,6 +1309,46 @@ pub struct CubeReadRow {
     pub closest_vcs_rev: Option<String>,
 }
 
+/// What a cube read asks of a measure's buckets: those whose dims equal
+/// `eq`, whose value bounds (`ValueBound` keys, `value>=11`) read `"1"`,
+/// captured in `[from, to]`, with the `group_by` dim pulled out.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CubeCellQuery {
+    pub eq: Vec<(String, String)>,
+    pub bounds: Vec<String>,
+    pub group_by: Option<String>,
+    pub from: Option<Timestamp>,
+    pub to: Option<Timestamp>,
+}
+
+/// One bucket a cube read plots.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CubeCellRow {
+    pub capture_id: i64,
+    /// The bucket's `group_by` dim; `None` for an ungrouped read.
+    pub group: Option<String>,
+    pub fact_count: i64,
+    pub value_sum: f64,
+    pub value_min: Option<f64>,
+    pub value_max: Option<f64>,
+    pub numerator: f64,
+    pub denominator: f64,
+}
+
+/// A cube read's answer ([`SqliteFactStore::cube_cells`]).
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct CubeCells {
+    /// Some bucket lacks one of the asked bounds: the buckets weren't built
+    /// to it, so only the facts can answer.
+    pub unbounded: bool,
+    /// The producers with any bucket passing the filter and bounds, over all
+    /// time — the window doesn't narrow them.
+    pub narrowed: std::collections::BTreeSet<String>,
+    /// The passing buckets in the window (holding the group dim, when
+    /// grouped), oldest capture first, then by `dims_key`.
+    pub rows: Vec<CubeCellRow>,
+}
+
 /// One metric's roll-up over a window of work (a request's, on one
 /// stream) — what `request_metric_delta` stores (built by
 /// `CollectionService::metric_deltas`). Derived from the substrate using the
@@ -1704,43 +1744,173 @@ fn interned(
     Ok(Some(conn.last_insert_rowid()))
 }
 
+/// A JSON path naming one key of a cube bucket's `dims_key` object (keys
+/// hold dots: `oxplow.severity`).
+fn dims_path(key: &str) -> String {
+    format!("$.\"{}\"", key.replace('\\', "\\\\").replace('"', "\\\""))
+}
+
+/// [`SqliteFactStore::cube_cells`]' reads: whether a bucket lacks a bound,
+/// the narrowed producers, and the plotted buckets.
+/// The `WITH` of a cube cells read: the measure's distinct `dims_key`s
+/// (`k`) and those that pass `pass`, with their `group` (`p`). Both are
+/// `MATERIALIZED`: worked out once, not per bucket row (a co-routine `k`
+/// re-ran its DISTINCT for every row).
+fn cube_cells_keys(group: &str, pass: &str) -> String {
+    format!(
+        "WITH k AS MATERIALIZED (SELECT DISTINCT mc.dims_key FROM metric_cube mc
+                      JOIN metric_capture c ON c.id = mc.capture_id
+                     WHERE mc.measure_id = ?1 AND (?2 IS NULL OR c.stream_id = ?2)),
+              p AS MATERIALIZED (SELECT k.dims_key, {group} AS grp FROM k WHERE {pass})"
+    )
+}
+
+fn cube_cells_sql(
+    conn: &rusqlite::Connection,
+    measure_id: i64,
+    stream: Option<i64>,
+    query: &CubeCellQuery,
+) -> rusqlite::Result<CubeCells> {
+    use rusqlite::types::Value;
+    // Many buckets share a `dims_key`: the filter, bounds and group dim are
+    // read once per distinct key (`k`), and the buckets join the keys that
+    // pass (`p`), so `json_extract` runs per key, not per row.
+    /// The parameters, numbered as they are added: `?1` the measure, `?2`
+    /// the stream.
+    struct Params(Vec<Value>);
+    impl Params {
+        fn add(&mut self, v: impl Into<Value>) -> String {
+            self.0.push(v.into());
+            format!("?{}", self.0.len())
+        }
+        fn dim(&mut self, key: &str) -> String {
+            format!("json_extract(k.dims_key, {})", self.add(dims_path(key)))
+        }
+    }
+    let mut params = Params(vec![measure_id.into(), stream.into()]);
+    let missing: Vec<String> = query
+        .bounds
+        .iter()
+        .map(|b| format!("{} IS NULL", params.dim(b)))
+        .collect();
+    let mut passes: Vec<String> = query
+        .bounds
+        .iter()
+        .map(|b| format!("{} = '1'", params.dim(b)))
+        .collect();
+    for (k, v) in &query.eq {
+        let d = params.dim(k);
+        passes.push(format!("{d} = {}", params.add(v.clone())));
+    }
+    let group = match &query.group_by {
+        Some(g) => params.dim(g),
+        None => "NULL".into(),
+    };
+    let from = params.add(query.from.map(ts_to_string));
+    let to = params.add(query.to.map(ts_to_string));
+    let unbounded_flag = if missing.is_empty() {
+        "0".to_string()
+    } else {
+        missing.join(" OR ")
+    };
+    let pass = if passes.is_empty() {
+        "1".to_string()
+    } else {
+        passes.join(" AND ")
+    };
+    let keys = cube_cells_keys(&group, &pass);
+    let scope = "FROM metric_cube mc JOIN p ON p.dims_key = mc.dims_key
+                 JOIN metric_capture c ON c.id = mc.capture_id
+                WHERE mc.measure_id = ?1 AND (?2 IS NULL OR c.stream_id = ?2)";
+    // The window's parameters come last: a statement without them binds
+    // the ones before.
+    let prepare = |sql: String| -> rusqlite::Result<(rusqlite::Statement<'_>, Vec<Value>)> {
+        let stmt = conn.prepare(&sql)?;
+        let bound = params.0[..stmt.parameter_count()].to_vec();
+        Ok((stmt, bound))
+    };
+
+    let unbounded = !missing.is_empty() && {
+        let (mut stmt, bound) = prepare(format!(
+            "{keys} SELECT 1 FROM k WHERE {unbounded_flag} LIMIT 1"
+        ))?;
+        stmt.exists(rusqlite::params_from_iter(bound))?
+    };
+    if unbounded {
+        return Ok(CubeCells {
+            unbounded,
+            ..Default::default()
+        });
+    }
+    let narrowed = {
+        let (mut stmt, bound) = prepare(format!(
+            "{keys} SELECT DISTINCT mc.producer {scope} ORDER BY mc.producer"
+        ))?;
+        let producers = stmt
+            .query_map(rusqlite::params_from_iter(bound), |r| r.get::<_, String>(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        producers
+    };
+    let grouped = if query.group_by.is_some() {
+        " AND p.grp IS NOT NULL"
+    } else {
+        ""
+    };
+    let (mut stmt, bound) = prepare(format!(
+        "{keys} SELECT c.id, p.grp, mc.fact_count, mc.value_sum, mc.value_min, mc.value_max,
+                    mc.numerator, mc.denominator
+               {scope}{grouped}
+                AND ({from} IS NULL OR c.captured_at >= {from})
+                AND ({to} IS NULL OR c.captured_at <= {to})
+              ORDER BY c.captured_at ASC, c.id ASC, mc.dims_key ASC"
+    ))?;
+    let rows = stmt
+        .query_map(rusqlite::params_from_iter(bound), |r| {
+            Ok(CubeCellRow {
+                capture_id: r.get(0)?,
+                group: r.get(1)?,
+                fact_count: r.get(2)?,
+                value_sum: r.get(3)?,
+                value_min: r.get(4)?,
+                value_max: r.get(5)?,
+                numerator: r.get(6)?,
+                denominator: r.get(7)?,
+            })
+        })?
+        .collect::<rusqlite::Result<_>>()?;
+    Ok(CubeCells {
+        unbounded: false,
+        narrowed,
+        rows,
+    })
+}
+
 // ---------------------------------------------------------------------------
 // Store
 // ---------------------------------------------------------------------------
 
-/// The cube read cache: the rows served for one `cube_version`.
+/// The cube read cache: the answers served for one `cube_version`.
 ///
-/// Keyed by `(measure_id, stream)` because `cube_rows_for_measure` filters on
-/// `c.stream_id` — the same measure read for two streams is two answers. The
-/// whole map is dropped when the version moves rather than evicted per entry:
-/// a version change means every measure's rows may have shifted, and it bounds
-/// the map to the measures actually read within a single version.
+/// Keyed by `(measure_id, stream, query)`: the same measure read for two
+/// streams or two filters is two answers. The whole map is dropped when the
+/// version moves rather than evicted per entry: a version change means every
+/// measure's buckets may have shifted, and it bounds the map to the reads
+/// made within a single version. An answer holds only the buckets one read
+/// plots, never a measure's whole history.
 #[derive(Default)]
-struct CubeRowsCache {
+struct CubeCellsCache {
     version: i64,
-    entries: HashMap<(i64, Option<i64>), Arc<Vec<CubeReadRow>>>,
+    entries: HashMap<(i64, Option<i64>, String), Arc<CubeCells>>,
 }
 
-impl CubeRowsCache {
-    fn get(
-        &self,
-        version: i64,
-        measure_id: i64,
-        stream: Option<i64>,
-    ) -> Option<&Arc<Vec<CubeReadRow>>> {
-        if self.version != version {
-            return None;
-        }
-        self.entries.get(&(measure_id, stream))
+impl CubeCellsCache {
+    fn get(&self, version: i64, key: &(i64, Option<i64>, String)) -> Option<Arc<CubeCells>> {
+        (self.version == version)
+            .then(|| self.entries.get(key).cloned())
+            .flatten()
     }
 
-    fn put(
-        &mut self,
-        version: i64,
-        measure_id: i64,
-        stream: Option<i64>,
-        rows: Arc<Vec<CubeReadRow>>,
-    ) {
+    fn put(&mut self, version: i64, key: (i64, Option<i64>, String), cells: Arc<CubeCells>) {
         // A moved version invalidates EVERY measure, not just this one — the
         // trigger fires for any cube row, and we can't tell which measure it
         // belonged to. Dropping the map is both correct and what bounds it.
@@ -1748,7 +1918,7 @@ impl CubeRowsCache {
             self.version = version;
             self.entries.clear();
         }
-        self.entries.insert((measure_id, stream), rows);
+        self.entries.insert(key, cells);
     }
 }
 
@@ -1895,7 +2065,7 @@ fn scanned_paths_sql(n: usize) -> String {
 #[derive(Clone)]
 pub struct SqliteFactStore {
     db: Database,
-    cube_rows: Arc<Mutex<CubeRowsCache>>,
+    cube_cells: Arc<Mutex<CubeCellsCache>>,
 }
 
 impl SqliteFactStore {
@@ -1927,7 +2097,7 @@ impl SqliteFactStore {
     pub fn new(db: Database) -> Self {
         Self {
             db,
-            cube_rows: Arc::new(Mutex::new(CubeRowsCache::default())),
+            cube_cells: Arc::new(Mutex::new(CubeCellsCache::default())),
         }
     }
 
@@ -3185,48 +3355,11 @@ impl SqliteFactStore {
     }
 
     /// Every cube bucket for a measure, oldest capture first, joined to its
-    /// capture's spine — the read's replacement for decoding the raw facts.
-    /// `stream` bounds it to one worktree; `None` reads every stream (each row
-    /// still carries its own, so an unscoped read is a UNION, never a merge).
-    ///
-    /// Cached on [`Self::cube_version`]. The read is a full scan of the
-    /// measure's cube rows joined to `metric_capture` with a timestamp parse per
-    /// row, and the UI fires it once per mounted tile on every
-    /// `metricSamplesChanged` — so N tiles meant N identical scans. The version
-    /// is trigger-maintained, so a hit is only ever served while the cube is
-    /// provably unchanged; this trades memory for CPU, never freshness. A hit
-    /// shares the cached rows: a reader never copies them.
+    /// capture's spine. `stream` bounds it to one worktree; `None` reads every
+    /// stream (each row still carries its own, so an unscoped read is a
+    /// UNION, never a merge). A whole measure's history: for checks and
+    /// tools; a read serves from [`Self::cube_cells`].
     pub async fn cube_rows_for_measure(
-        &self,
-        measure_id: i64,
-        stream: Option<i64>,
-    ) -> Result<Arc<Vec<CubeReadRow>>, DomainError> {
-        // Read the version FIRST: the query then observes a cube at least as
-        // new as `version`. Caching newer rows under an older key is harmless
-        // (the next reader sees the moved version and misses); the reverse —
-        // caching older rows under a newer key — is what this ordering rules
-        // out.
-        let version = self.cube_version().await?;
-        let hit = {
-            let cache = self.cube_rows.lock().unwrap_or_else(|e| e.into_inner());
-            cache.get(version, measure_id, stream).cloned()
-        };
-        if let Some(rows) = hit {
-            return Ok(rows);
-        }
-
-        let rows = Arc::new(
-            self.cube_rows_for_measure_uncached(measure_id, stream)
-                .await?,
-        );
-        self.cube_rows
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .put(version, measure_id, stream, rows.clone());
-        Ok(rows)
-    }
-
-    async fn cube_rows_for_measure_uncached(
         &self,
         measure_id: i64,
         stream: Option<i64>,
@@ -3267,6 +3400,47 @@ impl SqliteFactStore {
                 rows.collect::<rusqlite::Result<Vec<_>>>()
             })
             .await
+    }
+
+    /// The buckets one cube read plots ([`CubeCellQuery`]), filtered,
+    /// windowed and grouped in SQL, so a read holds its own buckets rather
+    /// than the measure's every row.
+    ///
+    /// Cached on [`Self::cube_version`]: the UI fires the same read once per
+    /// mounted tile on every `metricSamplesChanged`. The version is
+    /// trigger-maintained, so a hit is only ever served while the cube is
+    /// provably unchanged. A hit shares the cached answer.
+    pub async fn cube_cells(
+        &self,
+        measure_id: i64,
+        stream: Option<i64>,
+        query: &CubeCellQuery,
+    ) -> Result<Arc<CubeCells>, DomainError> {
+        // Read the version FIRST: the query then observes a cube at least as
+        // new as `version`. Caching newer rows under an older key is harmless
+        // (the next reader sees the moved version and misses); the reverse is
+        // what this ordering rules out.
+        let version = self.cube_version().await?;
+        let key = (measure_id, stream, format!("{query:?}"));
+        let hit = self
+            .cube_cells
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(version, &key);
+        if let Some(cells) = hit {
+            return Ok(cells);
+        }
+        let query = query.clone();
+        let cells = Arc::new(
+            self.db
+                .call(move |conn| cube_cells_sql(conn, measure_id, stream, &query))
+                .await?,
+        );
+        self.cube_cells
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .put(version, key, cells.clone());
+        Ok(cells)
     }
 
     /// The PATH-LESS, SUBJECT-LESS facts of a measure — agent-asserted repo
@@ -8040,17 +8214,46 @@ mod tests {
         );
     }
 
-    /// . The point of the cache: repeated identical reads inside one
-    /// version agree, but a fold is visible on the very next read. Staleness
-    /// is not a permitted trade here — that's why this keys on a version
-    /// rather than a TTL.
+    /// The distinct keys are worked out once per read: SQLite ran them as a
+    /// co-routine, again for every bucket row, which made one read of a
+    /// 190k-bucket measure take longer than an hour.
     #[tokio::test]
-    async fn cube_rows_are_cached_within_a_version_and_refresh_after_a_fold() {
+    async fn cube_cells_work_out_the_keys_once() {
+        let db = Database::in_memory();
+        let plan: Vec<String> = db
+            .call(|c| {
+                let sql = format!(
+                    "EXPLAIN QUERY PLAN {} SELECT p.grp FROM metric_cube mc
+                       JOIN p ON p.dims_key = mc.dims_key
+                      WHERE mc.measure_id = ?1",
+                    super::cube_cells_keys("NULL", "1")
+                );
+                let mut stmt = c.prepare(&sql)?;
+                let rows = stmt.query_map(rusqlite::params![1_i64, None::<i64>], |r| {
+                    r.get::<_, String>(3)
+                })?;
+                rows.collect::<rusqlite::Result<Vec<_>>>()
+            })
+            .await
+            .unwrap();
+        assert!(
+            !plan.iter().any(|l| l.starts_with("CO-ROUTINE")),
+            "{plan:#?}"
+        );
+    }
+
+    /// A cube read gets back only the buckets it plots: those passing its
+    /// dim filter and value bounds, in its window, with the group dim pulled
+    /// out — and the producers with any passing bucket, over all time. A
+    /// bucket built without a bound the read asks for says so. A repeat
+    /// read inside a version shares the answer; a fold is seen next read.
+    #[tokio::test]
+    async fn cube_cells_are_the_filtered_windowed_buckets_cached_per_version() {
         let store = fixture().await;
         let m = measure(&store, "oxplow.tokens").await;
-        let row = |v: f64| NewCubeRow {
-            producer: "otel-tokens".into(),
-            dims_key: "{}".into(),
+        let row = |producer: &str, dims: &str, v: f64| NewCubeRow {
+            producer: producer.into(),
+            dims_key: dims.into(),
             fact_count: 1,
             value_sum: v,
             value_min: Some(v),
@@ -8058,60 +8261,121 @@ mod tests {
             numerator: 0.0,
             denominator: 0.0,
         };
-        let c1 = store
-            .record_facts(
-                NewMetricCapture::done(1, "otel-tokens", "otel"),
-                vec![NewFact::new(m, 1.0)],
-            )
+        let cube = |at_s: &'static str, rows: Vec<NewCubeRow>| {
+            let store = &store;
+            async move {
+                let c = store
+                    .record_facts(
+                        NewMetricCapture {
+                            captured_at: Some(at(at_s)),
+                            ..NewMetricCapture::done(1, "otel-tokens", "otel")
+                        },
+                        vec![NewFact::new(m, 1.0)],
+                    )
+                    .await
+                    .unwrap();
+                store
+                    .write_cube_rows(
+                        m,
+                        1,
+                        None,
+                        c,
+                        at(at_s),
+                        rows,
+                        store.cube_epoch().await.unwrap(),
+                    )
+                    .await
+                    .unwrap();
+                c
+            }
+        };
+        let old = cube(
+            "2026-06-30T09:00:00.000000Z",
+            vec![row("old", r#"{"k":"a","value>=2":"1"}"#, 5.0)],
+        )
+        .await;
+        let mid = cube(
+            "2026-06-30T10:00:00.000000Z",
+            vec![
+                row("p", r#"{"g":"x","k":"a","value>=2":"1"}"#, 3.0),
+                row("p", r#"{"k":"a","value>=2":"1"}"#, 4.0),
+                row("q", r#"{"g":"y","k":"b","value>=2":"1"}"#, 7.0),
+                row("p", r#"{"g":"x","k":"a","value>=2":"0"}"#, 1.0),
+            ],
+        )
+        .await;
+        let query = CubeCellQuery {
+            eq: vec![("k".into(), "a".into())],
+            bounds: vec!["value>=2".into()],
+            group_by: Some("g".into()),
+            from: Some(at("2026-06-30T09:30:00.000000Z")),
+            to: None,
+        };
+        let cells = store.cube_cells(m, Some(1), &query).await.unwrap();
+        assert!(!cells.unbounded);
+        assert_eq!(
+            cells
+                .narrowed
+                .iter()
+                .map(String::as_str)
+                .collect::<Vec<_>>(),
+            ["old", "p"],
+            "the producers with a passing bucket, out of the window too"
+        );
+        let got: Vec<_> = cells
+            .rows
+            .iter()
+            .map(|r| (r.capture_id, r.group.as_deref(), r.value_sum))
+            .collect();
+        assert_eq!(
+            got,
+            [(mid, Some("x"), 3.0)],
+            "in the window, past the filter and bound, and holding the group dim"
+        );
+        let ungrouped = CubeCellQuery {
+            group_by: None,
+            ..query.clone()
+        };
+        let got: Vec<_> = store
+            .cube_cells(m, Some(1), &ungrouped)
             .await
-            .unwrap();
-        store
-            .write_cube_rows(
-                m,
-                1,
-                None,
-                c1,
-                at("2026-06-30T10:00:00.000000Z"),
-                vec![row(1.0)],
-                store.cube_epoch().await.unwrap(),
-            )
-            .await
-            .unwrap();
+            .unwrap()
+            .rows
+            .iter()
+            .map(|r| (r.capture_id, r.group.clone(), r.value_sum))
+            .collect();
+        assert_eq!(got, [(mid, None, 3.0), (mid, None, 4.0)]);
+        let _ = old;
 
-        let first = store.cube_rows_for_measure(m, Some(1)).await.unwrap();
-        let cached = store.cube_rows_for_measure(m, Some(1)).await.unwrap();
-        assert_eq!(first.len(), 1);
-        assert_eq!(cached.len(), 1, "a repeat read inside the version agrees");
+        let other_bound = CubeCellQuery {
+            bounds: vec!["value>=9".into()],
+            ..query.clone()
+        };
         assert!(
-            Arc::ptr_eq(&first, &cached),
-            "a repeat read shares the cached rows instead of copying every one"
+            store
+                .cube_cells(m, Some(1), &other_bound)
+                .await
+                .unwrap()
+                .unbounded,
+            "the buckets weren't built to that bound: only the facts know"
         );
 
-        // A second capture folds in — the next read must see it.
-        let c2 = store
-            .record_facts(
-                NewMetricCapture::done(1, "otel-tokens", "otel"),
-                vec![NewFact::new(m, 2.0)],
-            )
-            .await
-            .unwrap();
-        store
-            .write_cube_rows(
-                m,
-                1,
-                None,
-                c2,
-                at("2026-06-30T11:00:00.000000Z"),
-                vec![row(2.0)],
-                store.cube_epoch().await.unwrap(),
-            )
-            .await
-            .unwrap();
-
+        let first = store.cube_cells(m, Some(1), &query).await.unwrap();
+        let again = store.cube_cells(m, Some(1), &query).await.unwrap();
+        assert!(
+            Arc::ptr_eq(&first, &again),
+            "a repeat read shares the answer"
+        );
+        let new = cube(
+            "2026-06-30T11:00:00.000000Z",
+            vec![row("p", r#"{"g":"x","k":"a","value>=2":"1"}"#, 6.0)],
+        )
+        .await;
+        let after = store.cube_cells(m, Some(1), &query).await.unwrap();
         assert_eq!(
-            store.cube_rows_for_measure(m, Some(1)).await.unwrap().len(),
-            2,
-            "the fold must be visible on the next read, not after a TTL"
+            after.rows.iter().map(|r| r.capture_id).collect::<Vec<_>>(),
+            [mid, new],
+            "a fold is visible on the very next read"
         );
     }
 

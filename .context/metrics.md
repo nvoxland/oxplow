@@ -197,7 +197,9 @@ welded to collection.
 >   `datasetsChanged` for `v_metric_catalog` / `v_metric_spec`. The Metrics
 >   page reads every metric's points in one live dataset, `v_metric_point`,
 >   which follows `MetricSamplesChanged` (below).
-> - **Cube read cache** (`cube_rows_for_measure`). The read is memoized on
+> - **Cube read cache** (`cube_cells`). A read asks for only the buckets it
+>   plots (`CubeCellQuery`: dim filter, value bounds, window, group dim), cut
+>   in SQL, never a measure's whole history. The answer is memoized on
 >   a new **`metric_cube_epoch.version`** counter — distinct from the `epoch`
 >   fence below, which deliberately does NOT move on a fold. `version` is bumped
 >   by AFTER INSERT/UPDATE/DELETE **triggers** on `metric_cube` (so FK cascades
@@ -685,7 +687,7 @@ welded to collection.
 > also carries a `version` counter, but it is a DIFFERENT tool. `epoch` fences
 > WRITERS and moves only on wipes — a fold reads it and must NOT bump it, or
 > concurrent folds would abort each other. `version` invalidates the
-> `cube_rows_for_measure` read CACHE and must move on EVERY cube mutation, so
+> `cube_cells` read CACHE and must move on EVERY cube mutation, so
 > it's maintained by triggers (fold, wipe, and FK cascade alike). Reusing `epoch`
 > as the cache key would freeze the metrics UI — folds land, epoch stays put,
 > cache serves pre-fold rows forever. Two counters, opposite jobs.

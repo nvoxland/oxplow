@@ -469,9 +469,16 @@ still loaded whole capture lists:
 - **`cube_series`** reads the narrowed producers' captures inside its
   window (`captures_for_producers_between`), not the whole history.
 
-Left as it is: the cube row cache refills a whole measure after every cube
-version move, and the version moves on every fold. A request analysis pays
-about 40 MB for it.
+Then the last whole-measure read: the cube row cache refilled a whole
+measure (205k rows for `oxplow.tokens`, each with seven strings) after
+every cube version move, and the version moves on every fold. A request
+analysis paid about 40 MB for it. `cube_series` now asks `cube_cells` for
+only the buckets it plots: the dim filter, value bounds, window and group
+dim are cut in SQL, and the narrowed producers are one `DISTINCT`. The
+cells are still merged in Rust, in the old row order, so a sum is
+bit-identical to the rows' merge (SQLite's `SUM` adds in another order).
+The cache keeps the small answers per query. `cube_rows_for_measure` stays,
+uncached, for checks and tools.
 
 ## The renderer is not the problem (at idle)
 
