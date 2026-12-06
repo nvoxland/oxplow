@@ -80,23 +80,37 @@ pub struct TestSuite {
 impl CoverageReport {
     /// The report with every path repo-relative to `root` (the checkout
     /// the run ran in), files outside it dropped. A relative path is read
-    /// under the first of `sources` it is a file in, else as written. Two spellings of one
-    /// file merge as [`Self::merge`] does.
+    /// under the first of `sources` it is a file in (dropped when that
+    /// source is outside the checkout), else as written. Two spellings of
+    /// one file merge as [`Self::merge`] does.
     pub fn relative_to(self, root: &Path) -> Self {
         let mut files: BTreeMap<String, FileCoverage> = BTreeMap::new();
         for (path, fc) in self.files {
-            let under_source = || {
+            // The first source that holds the file: `Some(None)` when it is
+            // outside the checkout, so not this project's file.
+            let in_source = || -> Option<Option<String>> {
                 if Path::new(&path).is_absolute() {
                     return None;
                 }
                 self.sources.iter().find_map(|source| {
                     let joined = root.join(source).join(&path);
-                    let rel = repo_relative(joined.to_str()?, root)?;
-                    let inside = !rel.split('/').any(|part| part == "..");
-                    (inside && root.join(&rel).is_file()).then_some(rel)
+                    if !joined.is_file() {
+                        return None;
+                    }
+                    let rel = joined
+                        .to_str()
+                        .and_then(|j| repo_relative(j, root))
+                        .filter(|rel| !rel.split('/').any(|part| part == ".."));
+                    Some(rel)
                 })
             };
-            let Some(path) = under_source().or_else(|| repo_relative(&path, root)) else {
+            let path = match in_source() {
+                Some(rel) => rel,
+                // No source on this machine holds it (a container's mount):
+                // the path as written.
+                None => repo_relative(&path, root),
+            };
+            let Some(path) = path else {
                 continue;
             };
             files.entry(path).or_default().absorb(fc);
@@ -263,6 +277,26 @@ mod tests {
         assert_eq!(read(&["/app".into()], "src/core.py"), vec!["src/core.py"]);
         assert_eq!(read(&["..".into()], "lib/a.c"), vec!["lib/a.c"]);
         assert_eq!(read(&["lib".into()], "a.c"), vec!["lib/a.c"]);
+    }
+
+    /// A file a source outside the checkout holds (a sibling checkout, an
+    /// editable install) is that source's, not the checkout's file of the
+    /// same name.
+    #[test]
+    fn a_file_a_source_outside_the_checkout_holds_is_dropped() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("repo");
+        let sibling = dir.path().join("sibling");
+        for d in [&root, &sibling] {
+            std::fs::create_dir_all(d).unwrap();
+            std::fs::write(d.join("utils.py"), "").unwrap();
+        }
+        let report = CoverageReport {
+            files: BTreeMap::from([("utils.py".to_string(), FileCoverage::default())]),
+            sources: vec![sibling.display().to_string()],
+        }
+        .relative_to(&root);
+        assert!(report.files.is_empty(), "{:?}", report.files.keys());
     }
 
     #[test]
