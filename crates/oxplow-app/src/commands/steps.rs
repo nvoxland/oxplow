@@ -517,6 +517,14 @@ fn check_tree(
             return Err(err);
         }
         if let Some(thread_id) = actor.gated_thread() {
+            // The rule a command run alone meets (`mod.rs`): one that changes
+            // the workspace needs the actor's thread.
+            if spec.access.needs_thread() && thread_id.is_none() && !actor.is_anchorless_effect() {
+                return Err(CommandError::Denied {
+                    reason: "a command that changes the workspace requires the actor's thread"
+                        .into(),
+                });
+            }
             let gated = may_write.filter(|_| spec.access.needs_thread());
             if let PolicyDecision::Deny { reason, .. } =
                 policy.check_command(thread_id.as_ref(), spec, gated)
