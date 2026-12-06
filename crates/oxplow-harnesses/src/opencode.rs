@@ -944,6 +944,33 @@ console.log(JSON.stringify(posts));
         assert_eq!(left[0].id, "ses_b");
     }
 
+    /// With the raw recording on, a slow raw post doesn't reorder the
+    /// session's turn edges: a prompt, then an idle, are posted in the
+    /// order the hooks were called.
+    #[test]
+    fn a_slow_raw_recording_does_not_reorder_a_sessions_turn_edges() {
+        let run = bridge_run_with(
+            r#"process.env.OXPLOW_OPENCODE_RAW = "1";
+const base = globalThis.fetch;
+let slowed = false;
+globalThis.fetch = async (u, i) => {
+  if (u.endsWith("opencode.raw") && !slowed) { slowed = true; await new Promise((r) => setTimeout(r, 150)); }
+  return base(u, i);
+};"#,
+            r#"
+const chat = hooks["chat.message"]({ sessionID: "ses1" }, { message: { sessionID: "ses1" }, parts: [{ type: "text", text: "go" }] });
+const idle = ev("session.idle", { sessionID: "ses1" });
+await Promise.all([chat, idle]);
+"#,
+        );
+        let events: Vec<&str> = run
+            .iter()
+            .map(|p| p["event"].as_str().unwrap())
+            .filter(|e| *e != "opencode.raw")
+            .collect();
+        assert_eq!(events, ["UserPromptSubmit", "Stop"]);
+    }
+
     /// The fact table in agent-model.md says what the bridge reports and
     /// oxplow reads, row for row as the code's.
     #[test]
@@ -1052,6 +1079,11 @@ await hooks["tool.execute.after"]({after_input}, {after_output});
     /// event) run in order, and what the bridge posted comes back as
     /// `{event, payload}` pairs, its raw recording excluded.
     fn bridge_run(steps: &str) -> Vec<serde_json::Value> {
+        bridge_run_with("", steps)
+    }
+
+    /// `bridge_run` with `prelude` run before the bridge starts.
+    fn bridge_run_with(prelude: &str, steps: &str) -> Vec<serde_json::Value> {
         let dir = tempfile::tempdir().unwrap();
         let driver = dir.path().join("drive.mjs");
         let bridge =
@@ -1066,6 +1098,7 @@ globalThis.fetch = async (url, init) => {{
   return {{ json: async () => ({{}}) }};
 }};
 process.env.OXPLOW_HOOK_BASE_URL = "http://hook.invalid";
+{prelude}
 const hooks = await OxplowHooks({{ client: {{ session: {{ get: async () => ({{ data: {{}} }}), messages: async () => ({{ data: [] }}) }} }} }});
 const ev = (type, properties) => hooks.event({{ event: {{ type, properties }} }});
 {steps}

@@ -1235,8 +1235,8 @@ thread are told apart.
 events the bridge doesn't forward leave no trace. While the variable is
 set, oxplow also launches opencode with `OXPLOW_OPENCODE_RAW=1`
 (`raw_recording_env`; `OXPLOW_HOOK_DEBUG` itself is never in an agent's
-environment) and the bridge first posts every plugin hook input/output and
-every event untouched to `/hook/opencode.raw`; the route appends each as a
+environment) and the bridge posts every plugin hook input/output and
+every event untouched to `/hook/opencode.raw` (not awaited: a slow recording never delays a hook or reorders a session's turn edges); the route appends each as a
 line `{event: "opencode.raw", thread, at, payload: {kind: "hook" | "event",
 …}}`, in order among the translated hooks, and does nothing else with it.
 The replay (`replayed_harnesses.rs`) reads only the hook lines: trim the
@@ -2092,7 +2092,7 @@ documented hooks, not recorded).
   nothing reopens it. A background subagent's call reopens nothing either
   (its work is anchored to the turn that spawned it). When the agent
   answers with text only, the Stop that follows names the Escape-ended
-  turn by Claude's `prompt_id`: that turn opens again and ends with the
+  turn by Claude's `prompt_id` (or, when the turn has no id or the Stop names an id no other turn of the session has, as the last turn the Escape ended; a Stop naming another turn is that turn's, late): that turn opens again and ends with the
   Stop's answer, model and tokens (`escaped_turn_tx`). Pinned by
   `a_call_after_a_recorded_escape_reopens_a_turn`,
   `a_call_after_a_reported_interrupt_opens_no_turn`,
