@@ -51,8 +51,14 @@ alone:
 ```
 bun run build:dev                                # stage sidecars, build the frontend, build the shell
 cargo run -q -p oxplow-dev -- extension deploy   # deploy what changed (oxplow quit)
-./target/debug/oxplow .                          # run it
+./target/debug/oxplow .                          # run it (run:dev runs a copy)
 ```
+
+`run:dev` copies the shell and its sidecars to `target/dev-run/` and runs
+that copy. The running app starts each script worker from beside itself;
+run from `target/debug/`, any `cargo build` or `cargo test` in the checkout
+swapped the worker under it (an older or newer one), or left it missing
+while it was relinked, and every collector failed until it was back.
 
 ### Sign dev builds (macOS)
 

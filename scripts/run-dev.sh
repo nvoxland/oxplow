@@ -17,8 +17,12 @@
 #    nothing by itself, so a core change that foundation's source changed
 #    with needs this before oxplow starts. Nothing changed: each already
 #    runs, and it says so.
-# 4. Runs `target/debug/oxplow <project>` in the foreground, with this
-#    shell's environment (`OXPLOW_HOME` and the rest pass through).
+# 4. Copies the shell and its sidecars to `target/dev-run/` and runs
+#    `target/dev-run/oxplow <project>` from there, in the foreground, with
+#    this shell's environment (`OXPLOW_HOME` and the rest pass through).
+#    The running app starts a script worker (and a daemon) from beside
+#    itself: from `target/debug/` every `cargo build` or `cargo test` would
+#    swap them under it, or leave them missing mid-link.
 #
 # An extension change alone needs none of this: deploy it in the running
 # app (`oxplow.extension.deploy`, or Settings → Extensions).
@@ -77,6 +81,16 @@ if [ "$deploy" = 1 ]; then
   cargo run -q -p oxplow-dev -- --project "$project" extension deploy
 fi
 
+run="$repo/target/dev-run"
+mkdir -p "$run"
+for name in oxplow oxplow-daemon oxplow-script-worker oxplow-host; do
+  # A clone where the filesystem has them (APFS), a copy elsewhere; in
+  # place by rename, so a half-written file is never there.
+  cp -c "$repo/target/debug/$name" "$run/.$name.new" 2>/dev/null ||
+    cp "$repo/target/debug/$name" "$run/.$name.new"
+  mv -f "$run/.$name.new" "$run/$name"
+done
+
 echo "run-dev: starting oxplow on $project" >&2
 # shellcheck disable=SC2086 # the flags are words
-exec "$repo/target/debug/oxplow" $app_flags "$project"
+exec "$run/oxplow" $app_flags "$project"
