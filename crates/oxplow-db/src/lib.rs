@@ -105,7 +105,7 @@ pub use event_log_store::{anchors_for_thread_tx, DeadLetter, EventCtx, SqliteEve
 pub use fact_store::{
     BatchApply, BatchRows, CaptureAt, CaptureGroup, CaptureWindow, CubeReadRow, Dimension, FactRow,
     FactSliceKey, Measure, Members, MetricCapture, MetricDelta, MetricSpec, NewCubeRow,
-    NewDimension, NewFact, NewMeasure, NewMetricCapture, NewMetricSpec, SqliteFactStore,
+    NewDimension, NewFact, NewMeasure, NewMetricCapture, NewMetricSpec, NewestPer, SqliteFactStore,
     TestCaseResult, TestCaseStat,
 };
 pub use git_store::{GitBranchRow, GitCommitFileRow, GitCommitRow, GitTagRow, SqliteGitStore};

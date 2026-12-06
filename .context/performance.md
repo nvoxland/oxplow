@@ -454,11 +454,24 @@ What it found, in order of bytes:
   baseline to its current capture as the read's window, and `cube_series`
   folds only in-window rows (`narrowed` still comes from every row).
 
-Left as they are: `facts_for_captures` of the two captures (inherent), the
-narrowed producers' capture list over the whole history (about 20 MB a
-request; a window in SQL would cut it), the cube row cache refilling a whole
-measure after every cube version move, and `MetricCubeBuilder::build_measure_from`
-reading every capture of a measure on each burst to pick the un-cubed ones.
+Then, once the daemon with these changes ran and still swung between
+0.5 and 1.7 GB about once a minute, a 20 s `sample` of it (demangled) put
+`captures_for_producers` first among the database reads. Three readers
+still loaded whole capture lists:
+
+- **The cube build** read every capture of a measure's producers on each
+  burst (a token report every ~10 s) to keep the ones past the watermark:
+  it reads `uncubed_captures` (past each stream's watermark, in SQL), and
+  the whole list only to seed a new branch. `cube_burst`'s peak RSS went
+  from 358 MB to 134 MB on the same copy.
+- **`partial_state_facts`** and **`current_captures`** wanted the newest
+  capture per stream (and per producer): `newest_captures` reads just those.
+- **`cube_series`** reads the narrowed producers' captures inside its
+  window (`captures_for_producers_between`), not the whole history.
+
+Left as it is: the cube row cache refills a whole measure after every cube
+version move, and the version moves on every fold. A request analysis pays
+about 40 MB for it.
 
 ## The renderer is not the problem (at idle)
 

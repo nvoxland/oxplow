@@ -298,23 +298,28 @@ impl MetricCubeBuilder {
         producers: Vec<String>,
         grain: &Grain,
     ) -> Result<usize, DomainError> {
-        let captures = self.facts.captures_for_producers(producers, None).await?;
+        // Only the captures past each stream's watermark: a burst after one
+        // new capture reads one capture, not the producers' whole history.
+        let uncubed = self
+            .facts
+            .uncubed_captures(measure.id, producers.clone())
+            .await?;
 
         // One fold per stream — a stream is a WORKTREE and the fold reconstructs
         // one worktree's state.
         let mut by_stream: BTreeMap<i64, Vec<MetricCapture>> = BTreeMap::new();
-        for c in captures {
+        for c in uncubed {
             by_stream.entry(c.stream_id).or_default().push(c);
         }
         let mut folded = 0;
-        for (stream, caps) in by_stream {
+        for (stream, todo) in by_stream {
             folded += match scope {
                 CaptureScope::Complete => {
-                    self.build_stream_complete(measure, stream, &caps, grain)
+                    self.build_stream_complete(measure, stream, &todo, grain)
                         .await?
                 }
                 _ => {
-                    self.build_stream(measure, scope, stream, &caps, grain)
+                    self.build_stream(measure, scope, stream, &todo, &producers, grain)
                         .await?
                 }
             };
@@ -337,10 +342,9 @@ impl MetricCubeBuilder {
         &self,
         measure: &Measure,
         stream: i64,
-        caps: &[MetricCapture],
+        todo: &[MetricCapture],
         grain: &Grain,
     ) -> Result<usize, DomainError> {
-        let todo = self.uncubed(measure, stream, caps).await?;
         if todo.is_empty() {
             return Ok(0);
         }
@@ -385,31 +389,6 @@ impl MetricCubeBuilder {
         Ok(folded)
     }
 
-    /// The captures of `caps` this stream has not cubed yet — strictly after the
-    /// watermark, on the same `(captured_at, id)` key the capture list is ordered
-    /// by.
-    ///
-    /// Assumes captures arrive in time order within a (measure, stream) —
-    /// `captured_at` defaults to now() at record time. A capture recorded at a
-    /// time it was given (a request's outcome, placed at the request's start)
-    /// or replacing others moves the watermark back in the same transaction
-    /// (`fact_store::recube_from_tx`), so it is folded again from there. A
-    /// backwards clock jump would still leave a capture un-folded and silently
-    /// absent from a cube-served series; the escape hatch is a rebuild, and
-    /// the cube is disposable by design.
-    async fn uncubed<'a>(
-        &self,
-        measure: &Measure,
-        stream: i64,
-        caps: &'a [MetricCapture],
-    ) -> Result<Vec<&'a MetricCapture>, DomainError> {
-        let watermark = self.facts.cube_watermark(measure.id, stream).await?;
-        Ok(caps
-            .iter()
-            .filter(|c| watermark.is_none_or(|w| (c.captured_at, c.id) > w))
-            .collect())
-    }
-
     /// Build every partial-scope measure, returning the captures folded.
     ///
     /// **Failures are logged, never propagated.** An unbuilt cube is a slow read,
@@ -437,8 +416,9 @@ impl MetricCubeBuilder {
         folded
     }
 
-    /// Fold one stream's un-cubed captures. `caps` is that stream's captures
-    /// oldest-first (as `captures_for_producers` returns them).
+    /// Fold one stream's un-cubed captures, `todo`, oldest first. A branch's
+    /// first capture seeds from the stream's earlier captures, which are
+    /// read only then.
     ///
     /// BATCHED: captures fold in chunks — each touched branch
     /// partition is loaded ONCE, the fold's evict/insert runs in memory
@@ -455,13 +435,16 @@ impl MetricCubeBuilder {
         measure: &Measure,
         scope: CaptureScope,
         stream: i64,
-        caps: &[MetricCapture],
+        todo: &[MetricCapture],
+        producers: &[String],
         grain: &Grain,
     ) -> Result<usize, DomainError> {
-        let todo = self.uncubed(measure, stream, caps).await?;
         if todo.is_empty() {
             return Ok(0);
         }
+        // The stream's whole capture list, for a seed's history: loaded at
+        // most once, and only when a branch needs seeding.
+        let mut history: Option<Vec<MetricCapture>> = None;
         let epoch = self.facts.cube_epoch().await?;
         let mut folded = 0;
         // Branches this pass already seeded: the DB's seeded marker (the
@@ -484,6 +467,14 @@ impl MetricCubeBuilder {
                     .cube_branch_seeded(measure.id, stream, c.branch.clone())
                     .await?
                 {
+                    if history.is_none() {
+                        history = Some(
+                            self.facts
+                                .captures_for_producers(producers.to_vec(), Some(stream))
+                                .await?,
+                        );
+                    }
+                    let caps = history.as_deref().unwrap_or_default();
                     let visibility = match &self.visibility {
                         Some(resolver) => resolver.for_captures(caps).await,
                         None => Visibility::blind(),
@@ -818,15 +809,17 @@ pub async fn cube_series(
     // reports 0 instead of admitting it doesn't know. Captures are ordered by
     // `(captured_at, id)` within a stream, so each stream's newest one at or
     // under its watermark means all of them are.
-    let newest = facts.newest_captures_per_stream(producers, stream).await?;
+    let newest = facts
+        .newest_captures(producers, stream, oxplow_db::NewestPer::Stream)
+        .await?;
     if newest.is_empty() {
         return Ok(None);
     }
-    for (stream_id, captured_at, id) in newest {
-        let Some(w) = facts.cube_watermark(measure.id, stream_id).await? else {
+    for c in newest {
+        let Some(w) = facts.cube_watermark(measure.id, c.stream_id).await? else {
             return Ok(None);
         };
-        if (captured_at, id) > w {
+        if (c.captured_at, c.id) > w {
             return Ok(None);
         }
     }
@@ -882,10 +875,15 @@ pub async fn cube_series(
     // The capture list, built exactly as the fact path builds it — but from
     // CAPTURES, never from facts. Deriving it by scanning facts is the 374k-row
     // decode the cube exists to remove, so doing it here would fix nothing.
-    // Only the narrowed producers' captures are plotted, so only theirs are
-    // read.
+    // Only the narrowed producers' in-window captures are plotted, so only
+    // theirs are read.
     let captures: Vec<MetricCapture> = facts
-        .captures_for_producers(narrowed.iter().map(|p| p.to_string()).collect(), stream)
+        .captures_for_producers_between(
+            narrowed.iter().map(|p| p.to_string()).collect(),
+            stream,
+            window.and_then(|w| w.from),
+            window.and_then(|w| w.to),
+        )
         .await?;
 
     // Only in-window captures are plotted, so only their buckets are
@@ -927,10 +925,7 @@ pub async fn cube_series(
     // dropping out-of-window captures never changes an in-window point — and the
     // per-capture zero-fill below then only fills in-window captures, matching the
     // renderer's old client-side range filter exactly.
-    let used: Vec<&MetricCapture> = captures
-        .iter()
-        .filter(|c| window.is_none_or(|w| w.contains(c.captured_at)))
-        .collect();
+    let used: Vec<&MetricCapture> = captures.iter().collect();
     let mut out: Vec<SeriesPoint> = Vec::new();
     for c in &used {
         let point = |value: f64, numerator, denominator, group| SeriesPoint {

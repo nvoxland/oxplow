@@ -424,6 +424,15 @@ impl Members {
 /// A capture's id and when it was captured.
 pub type CaptureAt = (i64, Timestamp);
 
+/// What [`SqliteFactStore::newest_captures`] keeps the newest capture of.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NewestPer {
+    /// Each stream.
+    Stream,
+    /// Each stream and producer.
+    StreamAndProducer,
+}
+
 /// The span a window's baseline and current captures are read for
 /// ([`SqliteFactStore::window_captures`]). A capture that names a snapshot
 /// is placed by it when the edge names one too; any other by its time. The
@@ -2359,6 +2368,19 @@ impl SqliteFactStore {
         producers: Vec<String>,
         stream: Option<i64>,
     ) -> Result<Vec<MetricCapture>, DomainError> {
+        self.captures_for_producers_between(producers, stream, None, None)
+            .await
+    }
+
+    /// [`Self::captures_for_producers`] captured from `from` to `to`, both
+    /// inclusive; an absent bound is open.
+    pub async fn captures_for_producers_between(
+        &self,
+        producers: Vec<String>,
+        stream: Option<i64>,
+        from: Option<Timestamp>,
+        to: Option<Timestamp>,
+    ) -> Result<Vec<MetricCapture>, DomainError> {
         if producers.is_empty() {
             return Ok(Vec::new());
         }
@@ -2374,17 +2396,71 @@ impl SqliteFactStore {
                 // capture is a recorded event, never a data point — folded in,
                 // it emits a phantom repeat of prior state, and a complete-
                 // scope count/sum would zero-splice it.
+                let n = producers.len();
                 let sql = format!(
                     "SELECT {CAPTURE_COLS} FROM metric_capture
                       WHERE producer IN ({placeholders}) AND status = 'done'
-                        AND (?{n} IS NULL OR stream_id = ?{n})
+                        AND (?{s} IS NULL OR stream_id = ?{s})
+                        AND (?{f} IS NULL OR captured_at >= ?{f})
+                        AND (?{t} IS NULL OR captured_at <= ?{t})
                       ORDER BY captured_at ASC, id ASC",
-                    n = producers.len() + 1
+                    s = n + 1,
+                    f = n + 2,
+                    t = n + 3,
                 );
                 let mut stmt = conn.prepare_cached(&sql)?;
                 let mut params: Vec<rusqlite::types::Value> =
                     producers.iter().cloned().map(Into::into).collect();
                 params.push(stream.into());
+                params.push(from.map(ts_to_string).into());
+                params.push(to.map(ts_to_string).into());
+                let rows = stmt.query_map(rusqlite::params_from_iter(params), row_to_capture)?;
+                rows.collect::<rusqlite::Result<Vec<_>>>()
+            })
+            .await
+    }
+
+    /// The done captures of `producers` that `measure_id`'s cube hasn't
+    /// folded: past their stream's watermark on `(captured_at, id)`, or every
+    /// capture of a stream with no watermark. Oldest first, as
+    /// [`Self::captures_for_producers`] lists them. A cube build reads these
+    /// instead of every capture its producers ever made.
+    ///
+    /// This assumes captures arrive in time order within a stream. A capture
+    /// recorded at a time it was given (placed in the past) moves the
+    /// watermark back in its own transaction ([`recube_from_tx`]), so it is
+    /// read here again. A backwards clock jump would still leave one out;
+    /// the escape hatch is a rebuild.
+    pub async fn uncubed_captures(
+        &self,
+        measure_id: i64,
+        producers: Vec<String>,
+    ) -> Result<Vec<MetricCapture>, DomainError> {
+        if producers.is_empty() {
+            return Ok(Vec::new());
+        }
+        self.db
+            .call(move |conn| {
+                let placeholders = (2..=producers.len() + 1)
+                    .map(|i| format!("?{i}"))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                let sql = format!(
+                    "SELECT {CAPTURE_COLS} FROM metric_capture c
+                      LEFT JOIN (SELECT stream_id AS w_stream, last_captured_at AS w_at,
+                                        last_capture_id AS w_id,
+                                        row_number() OVER (
+                                          PARTITION BY stream_id
+                                          ORDER BY last_captured_at DESC, last_capture_id DESC) AS w_rn
+                                   FROM metric_cube_state WHERE measure_id = ?1) w
+                        ON w.w_stream = c.stream_id AND w.w_rn = 1
+                      WHERE c.producer IN ({placeholders}) AND c.status = 'done'
+                        AND (w.w_stream IS NULL OR (c.captured_at, c.id) > (w.w_at, w.w_id))
+                      ORDER BY c.captured_at ASC, c.id ASC"
+                );
+                let mut stmt = conn.prepare_cached(&sql)?;
+                let mut params: Vec<rusqlite::types::Value> = vec![measure_id.into()];
+                params.extend(producers.iter().cloned().map(Into::into));
                 let rows = stmt.query_map(rusqlite::params_from_iter(params), row_to_capture)?;
                 rows.collect::<rusqlite::Result<Vec<_>>>()
             })
@@ -2392,14 +2468,15 @@ impl SqliteFactStore {
     }
 
     /// The newest done capture of `producers` in each stream (or in `stream`
-    /// alone), as `(stream, captured_at, id)` ordered by stream: newest by
+    /// alone), or in each stream for each producer ([`NewestPer`]): newest by
     /// `(captured_at, id)`, the order [`Self::captures_for_producers`] lists
-    /// them in.
-    pub async fn newest_captures_per_stream(
+    /// them in. Ordered by stream, then producer.
+    pub async fn newest_captures(
         &self,
         producers: Vec<String>,
         stream: Option<i64>,
-    ) -> Result<Vec<(i64, Timestamp, i64)>, DomainError> {
+        per: NewestPer,
+    ) -> Result<Vec<MetricCapture>, DomainError> {
         if producers.is_empty() {
             return Ok(Vec::new());
         }
@@ -2409,29 +2486,25 @@ impl SqliteFactStore {
                     .map(|i| format!("?{i}"))
                     .collect::<Vec<_>>()
                     .join(", ");
+                let partition = match per {
+                    NewestPer::Stream => "stream_id",
+                    NewestPer::StreamAndProducer => "stream_id, producer",
+                };
                 let sql = format!(
-                    "SELECT stream_id, captured_at, id FROM (
-                       SELECT stream_id, captured_at, id,
-                              row_number() OVER (PARTITION BY stream_id
-                                                 ORDER BY captured_at DESC, id DESC) AS n
+                    "SELECT {CAPTURE_COLS} FROM (
+                       SELECT *, row_number() OVER (PARTITION BY {partition}
+                                                    ORDER BY captured_at DESC, id DESC) AS n
                          FROM metric_capture
                         WHERE producer IN ({placeholders}) AND status = 'done'
                           AND (?{s} IS NULL OR stream_id = ?{s}))
-                      WHERE n = 1 ORDER BY stream_id",
+                      WHERE n = 1 ORDER BY stream_id, producer",
                     s = producers.len() + 1
                 );
                 let mut stmt = conn.prepare_cached(&sql)?;
                 let mut params: Vec<rusqlite::types::Value> =
                     producers.iter().cloned().map(Into::into).collect();
                 params.push(stream.into());
-                let rows = stmt.query_map(rusqlite::params_from_iter(params), |r| {
-                    let at: String = r.get(1)?;
-                    Ok((
-                        r.get(0)?,
-                        string_to_ts(&at).map_err(ts_conv_err)?,
-                        r.get(2)?,
-                    ))
-                })?;
+                let rows = stmt.query_map(rusqlite::params_from_iter(params), row_to_capture)?;
                 rows.collect::<rusqlite::Result<Vec<_>>>()
             })
             .await
@@ -6209,7 +6282,7 @@ mod tests {
     /// `(captured_at, id)`: what a cube read checks against each stream's
     /// watermark without reading every capture.
     #[tokio::test]
-    async fn newest_captures_per_stream_are_read_by_time_then_id() {
+    async fn newest_captures_are_read_by_time_then_id() {
         let store = fixture().await;
         let record = |producer: &str, when: &str, status: &str| {
             let mut c = NewMetricCapture::done(1, producer, "oxplow:oxplow/metric?metric=g");
@@ -6234,16 +6307,134 @@ mod tests {
             .await
             .unwrap();
 
+        let ids = |caps: Vec<MetricCapture>| caps.into_iter().map(|c| c.id).collect::<Vec<_>>();
         let read = store
-            .newest_captures_per_stream(vec!["g".into(), "h".into()], None)
+            .newest_captures(vec!["g".into(), "h".into()], None, NewestPer::Stream)
             .await
             .unwrap();
-        assert_eq!(read, vec![(1, at("2026-06-30T09:00:00.000000Z"), newest)]);
+        assert_eq!(ids(read), vec![newest]);
         assert!(store
-            .newest_captures_per_stream(vec!["g".into()], Some(2))
+            .newest_captures(vec!["g".into()], Some(2), NewestPer::Stream)
             .await
             .unwrap()
             .is_empty());
+        // Per producer: each producer's own newest, ordered by stream then
+        // producer.
+        let read = store
+            .newest_captures(
+                vec!["g".into(), "h".into()],
+                Some(1),
+                NewestPer::StreamAndProducer,
+            )
+            .await
+            .unwrap();
+        assert_eq!(ids(read), vec![newest, tied_first]);
+    }
+
+    /// A capture read can be bounded by time, both ends inclusive.
+    #[tokio::test]
+    async fn captures_for_producers_between_keeps_the_captures_in_its_bounds() {
+        let store = fixture().await;
+        let mut ids = Vec::new();
+        for when in [
+            "2026-06-30T08:00:00.000000Z",
+            "2026-06-30T09:00:00.000000Z",
+            "2026-06-30T10:00:00.000000Z",
+        ] {
+            let mut c = NewMetricCapture::done(1, "g", "builtin");
+            c.captured_at = Some(at(when));
+            ids.push(store.record_facts(c, Vec::new()).await.unwrap());
+        }
+        let read = |from: Option<&str>, to: Option<&str>| {
+            let store = store.clone();
+            let (from, to) = (from.map(at), to.map(at));
+            async move {
+                store
+                    .captures_for_producers_between(vec!["g".into()], None, from, to)
+                    .await
+                    .unwrap()
+                    .into_iter()
+                    .map(|c| c.id)
+                    .collect::<Vec<_>>()
+            }
+        };
+        assert_eq!(
+            read(Some("2026-06-30T09:00:00.000000Z"), None).await,
+            vec![ids[1], ids[2]]
+        );
+        assert_eq!(
+            read(None, Some("2026-06-30T09:00:00.000000Z")).await,
+            vec![ids[0], ids[1]]
+        );
+        assert_eq!(read(None, None).await, ids);
+    }
+
+    /// A measure's un-cubed captures are the done captures of its producers
+    /// past their stream's watermark, oldest first; a stream with no
+    /// watermark has all of its captures un-cubed.
+    #[tokio::test]
+    async fn uncubed_captures_are_the_ones_past_each_streams_watermark() {
+        let store = fixture().await;
+        let m = measure(&store, "acme.hits").await;
+        let db = store.db.clone();
+        tokio::task::spawn_blocking(move || {
+            db.with_conn(|conn| {
+                conn.execute(
+                    "INSERT INTO streams (id, kind, title, branch, branch_ref, branch_source, worktree_path, created_at, updated_at)
+                     VALUES (2, 'worktree', 'w', 'w', 'refs/heads/w', 'main', '/w', ?1, ?1)",
+                    ["2026-06-30T00:00:00Z"],
+                )?;
+                Ok(())
+            })
+        })
+        .await
+        .unwrap()
+        .unwrap();
+        let record = |stream: i64, producer: &str, when: &str, status: &str| {
+            let mut c = NewMetricCapture::done(stream, producer, "builtin");
+            c.captured_at = Some(at(when));
+            c.status = status.into();
+            store.record_facts(c, vec![NewFact::new(m, 1.0)])
+        };
+        let cubed = record(1, "g", "2026-06-30T08:00:00.000000Z", "done")
+            .await
+            .unwrap();
+        let tied = record(1, "g", "2026-06-30T08:00:00.000000Z", "done")
+            .await
+            .unwrap();
+        let later = record(1, "g", "2026-06-30T09:00:00.000000Z", "done")
+            .await
+            .unwrap();
+        record(1, "g", "2026-06-30T10:00:00.000000Z", "failed")
+            .await
+            .unwrap();
+        record(1, "other", "2026-06-30T10:00:00.000000Z", "done")
+            .await
+            .unwrap();
+        let elsewhere = record(2, "g", "2026-06-30T07:00:00.000000Z", "done")
+            .await
+            .unwrap();
+        store
+            .write_cube_rows(
+                m,
+                1,
+                None,
+                cubed,
+                at("2026-06-30T08:00:00.000000Z"),
+                Vec::new(),
+                store.cube_epoch().await.unwrap(),
+            )
+            .await
+            .unwrap();
+
+        let read: Vec<i64> = store
+            .uncubed_captures(m, vec!["g".into()])
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|c| c.id)
+            .collect();
+        assert_eq!(read, vec![elsewhere, tied, later]);
     }
 
     /// A window's baseline is the latest done capture placed at or before

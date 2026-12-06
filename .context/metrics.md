@@ -2299,7 +2299,9 @@ The cube builder skips a measure whose producers recorded no capture
 since its last complete pass and whose cube epoch hasn't moved
 (`capture_token_for_producers` + `cube_epoch`, remembered in memory): a
 pass on every write burst used to load all of every measure's captures to
-find nothing past the watermark. Every cube wipe bumps the epoch, so a
+find nothing past the watermark. A measure that does have new captures reads
+only those (`uncubed_captures`: past each stream's watermark, in SQL); the
+stream's whole capture list is read only to seed a new branch. Every cube wipe bumps the epoch, so a
 wipe always rebuilds.
 
 If you add another path that inserts into `fact`, it must call
