@@ -1262,7 +1262,7 @@ datasets:
     - { not_null: resource }
     - { unique: resource }
 - name: contribution_health
-  version: 7
+  version: 8
   description: "Each extension contribution's health on this machine: a provider instance, a collector or an effect, under one failure policy — three failures in a row disable it until a person runs `oxplow.contribution.enable`."
   fields:
     - { name: "uri", type: "TEXT", doc: "The contribution's URI (`effect:tracker/fake`): the same as its `v_contribution.uri`." }
@@ -1273,7 +1273,7 @@ datasets:
     - { name: "reason", type: "TEXT", doc: "Why it's disabled." }
     - { name: "consecutive_failures", type: "INTEGER", doc: "Failures since its last success." }
     - { name: "last_ok_at", type: "TEXT", doc: "When it last succeeded (RFC 3339)." }
-    - { name: "last_error", type: "TEXT", doc: "Its last failure." }
+    - { name: "last_error", type: "TEXT", doc: "Its last failure, kept until one succeeds (empty after a success); a disabled one keeps it." }
     - { name: "mean_ms", type: "REAL", doc: "A moving average of its successful runs or calls, in milliseconds." }
     - { name: "next_due_at", type: "TEXT", doc: "When it should next run (a schedule's next slot), if it runs on one." }
     - { name: "updated_at", type: "TEXT", doc: "When this row last changed." }

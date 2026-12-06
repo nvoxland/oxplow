@@ -2329,7 +2329,7 @@ moves to a sibling) + `kind` (`provider` | `collector` | `effect`) +
 the key, since a provider and a collector may share an id:
 `state` (`ok` / `failing` /
 `disabled`), `reason`, `consecutive_failures`, `last_ok_at`,
-`last_error`, `mean_ms` (a moving average), `next_due_at`, `updated_at`.
+`last_error` (cleared by a success; a disabled one keeps it), `mean_ms` (a moving average), `next_due_at`, `updated_at`.
 `next_due_at` is when a scheduled contribution should have run again by
 — written each minute by the schedulers (`run_due_collectors` for an
 enabled `every:` collector; `ProviderRegistry::sync_due` for a

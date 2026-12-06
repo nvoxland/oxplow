@@ -196,7 +196,8 @@ pub fn failed_tx(
     .map_err(map_sql_err)
 }
 
-/// A success: the failure count starts over, and `took_ms` (a timed run
+/// A success: the failure count starts over, the last error is cleared
+/// (a disabled contribution keeps it: it says why), and `took_ms` (a timed run
 /// or call; `None` for one that wasn't, like a start) joins the moving
 /// average.
 pub fn succeeded_tx(
@@ -212,6 +213,7 @@ pub fn succeeded_tx(
                consecutive_failures = 0,
                state = CASE WHEN state = 'disabled' THEN 'disabled' ELSE 'ok' END,
                last_ok_at = :now,
+               last_error = CASE WHEN state = 'disabled' THEN last_error ELSE NULL END,
                mean_ms = CASE WHEN :took IS NULL THEN mean_ms
                               WHEN mean_ms IS NULL THEN :took
                               ELSE mean_ms + (:took - mean_ms) / 10.0 END,
@@ -381,6 +383,8 @@ mod tests {
             (r.state.as_str(), r.consecutive_failures, r.mean_ms),
             ("ok", 0, Some(40.0))
         );
+        // A success ends the failure: no error is kept past it.
+        assert_eq!(r.last_error, None);
 
         db.transaction({
             let k = k.clone();
