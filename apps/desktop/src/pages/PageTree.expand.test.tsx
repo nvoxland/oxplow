@@ -153,7 +153,7 @@ test("a lazy branch runs the node's page with the lazy param set to its id; its 
 // each folder above it. Each revealed folder opens of itself, one level
 // at a time, and the deepest revealed row is marked and brought into view.
 // A folder the tree opened stays closed once the person closes it.
-function revealPage(folder: string, rows: (string | number)[][]): PageRun {
+function revealPage(folder: string, rows: (string | number)[][], reveal = ""): PageRun {
   const page = fakePage(
     node.viz("tree", "tree", {
       viz: "tree",
@@ -167,7 +167,7 @@ function revealPage(folder: string, rows: (string | number)[][]): PageRun {
       loaders: [decl("tree")],
     },
   );
-  return fakeRun(page, { params: { folder }, loaders: { tree: loader(["id", "parent", "name", "opens", "revealed"], rows) } });
+  return fakeRun(page, { params: reveal === "" ? { folder } : { folder, reveal }, loaders: { tree: loader(["id", "parent", "name", "opens", "revealed"], rows) } });
 }
 
 test("a lazy tree opens its revealed folders and marks the deepest revealed row", async () => {
@@ -205,6 +205,41 @@ test("a lazy tree opens its revealed folders and marks the deepest revealed row"
     await waitFor(() => expect(view.queryByText("x.rs") === null).toBe(true));
     await new Promise((r) => setTimeout(r, 20));
     expect(view.queryByText("x.rs")).toBeNull();
+  } finally {
+    HTMLElement.prototype.scrollIntoView = scroll;
+  }
+});
+
+// The Files tab is reused: another reveal opens its folders again, even ones
+// the person closed for the one before.
+test("a lazy tree reopens a folder the person closed when it is asked to reveal another row", async () => {
+  const root = (target: string) =>
+    revealPage("", [["src", "", "src", 1, 1], ["a.rs", "", "a.rs", 0, 0]], target);
+  let revealB = false;
+  const { runs } = fakePageRunsBy((key) =>
+    revealPage(String(key.params.folder), key.params.folder === "src" ? [["src/x.rs", "src", "x.rs", 0, revealB ? 0 : 1], ["src/b.rs", "src", "b.rs", 0, revealB ? 1 : 0]] : []),
+  );
+  const scroll = HTMLElement.prototype.scrollIntoView;
+  HTMLElement.prototype.scrollIntoView = () => {};
+  try {
+    const view = render(
+      <PageRunsContext.Provider value={runs}>
+        <PageTree run={root("x")} runId="run-0" streamId="str1" />
+      </PageRunsContext.Provider>,
+    );
+    await view.findByText("x.rs");
+    fireEvent.click(within(view.getAllByTestId("viz-tree-row").find((r) => r.textContent?.startsWith("src"))!).getByLabelText("Collapse"));
+    await waitFor(() => expect(view.queryByText("x.rs") === null).toBe(true));
+    // Open in Files again, for another row under the same folder.
+    revealB = true;
+    view.rerender(
+      <PageRunsContext.Provider value={runs}>
+        <PageTree run={root("b")} runId="run-1" streamId="str1" />
+      </PageRunsContext.Provider>,
+    );
+    await view.findByText("b.rs");
+    const marked = view.getAllByTestId("viz-tree-row").filter((r) => r.getAttribute("data-reveal") === "true");
+    expect(marked.map((r) => r.textContent)).toEqual(["b.rs"]);
   } finally {
     HTMLElement.prototype.scrollIntoView = scroll;
   }

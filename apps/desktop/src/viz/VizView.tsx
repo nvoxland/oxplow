@@ -1416,6 +1416,7 @@ function Viz({
           rowMenu={rowMenu}
           rowLook={rowsView.rowLook}
           revealed={viz.reveal ? (row: SqlCell[]) => rowRevealed(viz, result.columns, row) : undefined}
+          revealKey={viz.reveal ? JSON.stringify(run.params) : undefined}
         />
       );
     case "spans":
@@ -1915,6 +1916,8 @@ interface TreeVizProps {
   rowLook: RowLook;
   /** The rows `reveal` names: the row to show and the folders above it. */
   revealed?: ((row: SqlCell[]) => boolean) | undefined;
+  /** What asked for the reveal (the run's params): another asks again. */
+  revealKey?: string | undefined;
 }
 
 /** `tree`: nested rows, each branch collapsible. A branch the result
@@ -1940,6 +1943,14 @@ function TreeViz({
   const revealedNodes = rest.revealed ? revealedTreeNodes(nodes, rest.revealed) : [];
   const target = revealedNodes.at(-1) ?? null;
   const opened = useRef<Set<string>>(new Set());
+  // The tab is reused for another reveal (Open in Files for another row):
+  // the run's params then differ, and its folders open anew, even ones the
+  // person closed since.
+  const revealKey = useRef(rest.revealKey);
+  if (revealKey.current !== rest.revealKey) {
+    revealKey.current = rest.revealKey;
+    opened.current = new Set();
+  }
   const toOpen = lazyOpen ? revealedNodes.filter((r) => r.node.lazy && r.node.id !== null && !opened.current.has(r.node.id)).map((r) => r.node.id!) : [];
   useEffect(() => {
     if (!lazyOpen || toOpen.length === 0) return;
