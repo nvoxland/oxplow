@@ -197,6 +197,9 @@ pub struct PageRunner<'a> {
     pub replacements: BTreeMap<String, String>,
     /// Which extension brings a provider, for a target bound to one.
     pub capabilities: Option<std::sync::Arc<crate::capabilities::CapabilityRegistry>>,
+    /// The declarations, read once for this runner: reading them reads
+    /// the settings files.
+    extensions: std::sync::OnceLock<Arc<Vec<crate::extension::extensions::Extension>>>,
 }
 
 /// An extension's draft: its source in a checkout other than the one that
@@ -247,7 +250,18 @@ impl<'a> PageRunner<'a> {
                 .map(|c| c.replacements.clone())
                 .unwrap_or_default(),
             capabilities: Some(svc.capabilities.clone()),
+            extensions: std::sync::OnceLock::new(),
         }
+    }
+
+    /// The catalog's declarations as one snapshot for the whole run.
+    fn extensions(
+        &self,
+        reason: &'static str,
+    ) -> Arc<Vec<crate::extension::extensions::Extension>> {
+        self.extensions
+            .get_or_init(|| self.catalog.unpinned(self.root, reason))
+            .clone()
     }
 
     /// The runner over `svc`'s data with `extension`'s draft in `checkout`:
@@ -386,7 +400,7 @@ impl<'a> PageRunner<'a> {
     fn sized(&self, mut page: Page) -> Page {
         crate::extension::extensions::custom_components::size_components(
             &mut page,
-            &self.catalog.unpinned(self.root, "a page's component sizes"),
+            &self.extensions("a page's component sizes"),
         );
         page
     }
@@ -1184,8 +1198,7 @@ impl PageRunner<'_> {
     fn page_uri(&self, page: &Page, values: Vec<(String, String)>) -> String {
         use crate::pages::spec::ParamRole;
         let core = self
-            .catalog
-            .unpinned(self.root, "a page link names a page by its extension")
+            .extensions("a page link names a page by its extension")
             .iter()
             .any(|e| {
                 e.name == page.extension
@@ -1301,9 +1314,7 @@ impl PageRunner<'_> {
     /// The pages enabled extensions mount at `host`'s slot `slot`, by
     /// extension name.
     fn mounts(&self, host: &str, slot: &str) -> Vec<PageSlot> {
-        let extensions = self
-            .catalog
-            .unpinned(self.root, "a page's slots read one snapshot");
+        let extensions = self.extensions("a page's slots read one snapshot");
         let mut out: Vec<(String, PageSlot)> = extensions
             .iter()
             .filter(|e| e.enabled)
@@ -1327,9 +1338,7 @@ impl PageRunner<'_> {
         target: &str,
         params: &BTreeMap<String, SqlCell>,
     ) -> Option<crate::extension::extensions::replacements::UiReplacement> {
-        let extensions = self
-            .catalog
-            .unpinned(self.root, "a replaceable node reads one snapshot");
+        let extensions = self.extensions("a replaceable node reads one snapshot");
         let candidates: Vec<&crate::extension::extensions::replacements::UiReplacement> =
             extensions
                 .iter()

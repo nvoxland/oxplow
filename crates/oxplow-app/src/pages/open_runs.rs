@@ -70,13 +70,46 @@ struct Invalidations {
     everything: u64,
     datasets: HashMap<String, u64>,
     measures: HashMap<String, u64>,
-    /// `(dataset, column)` to each key changed and when. Bounded by the
-    /// distinct keys the dataset has.
+    /// `(dataset, column)` to each key changed and when. Kept only while an
+    /// open that began before it is still reading (`opening`).
     keyed: HashMap<(String, String), HashMap<String, u64>>,
+    /// The serial each open in flight began at: only changes after the
+    /// oldest can concern one of them.
+    opening: Vec<u64>,
 }
 
 impl Invalidations {
+    /// An open begins reading: the serial it asks `reaches` since.
+    fn begin(&mut self) -> u64 {
+        self.opening.push(self.serial);
+        self.serial
+    }
+
+    /// The open that began at `observed` is over.
+    fn end(&mut self, observed: u64) {
+        if let Some(at) = self.opening.iter().position(|o| *o == observed) {
+            self.opening.swap_remove(at);
+        }
+        self.forget_seen();
+    }
+
+    /// Drop what no open in flight can still ask about.
+    fn forget_seen(&mut self) {
+        let horizon = self.opening.iter().copied().min().unwrap_or(self.serial);
+        self.datasets.retain(|_, serial| *serial > horizon);
+        self.measures.retain(|_, serial| *serial > horizon);
+        self.keyed.retain(|_, keys| {
+            keys.retain(|_, serial| *serial > horizon);
+            !keys.is_empty()
+        });
+    }
+
     fn record(&mut self, signal: &Signal) {
+        self.record_one(signal);
+        self.forget_seen();
+    }
+
+    fn record_one(&mut self, signal: &Signal) {
         self.serial += 1;
         match signal {
             Signal::Everything => self.everything = self.serial,
@@ -160,6 +193,9 @@ struct OpenRun {
     catching_up: bool,
 }
 
+/// Where a pass sends each run's change as soon as it is ready.
+type Sink<'a> = dyn Fn(RunChange) + Send + Sync + 'a;
+
 /// What a change reached: datasets changed whole, measures whose facts
 /// landed, and datasets changed at named keys.
 #[derive(Clone, Copy)]
@@ -179,6 +215,29 @@ pub struct PageRuns {
     /// Register interest before the first read. Publishing a new run and
     /// invalidation use this same fence, so neither can miss the other.
     revision: Arc<Mutex<Invalidations>>,
+}
+
+/// An open reading the invalidation record: the changes since it began are
+/// kept until it ends.
+struct OpenWatch {
+    revision: Arc<Mutex<Invalidations>>,
+    observed: u64,
+}
+
+impl OpenWatch {
+    fn begin(revision: &Arc<Mutex<Invalidations>>) -> Self {
+        let observed = revision.lock().begin();
+        Self {
+            revision: revision.clone(),
+            observed,
+        }
+    }
+}
+
+impl Drop for OpenWatch {
+    fn drop(&mut self) {
+        self.revision.lock().end(self.observed);
+    }
 }
 
 /// One event socket's ownership of a window. A late drop from a socket
@@ -235,8 +294,14 @@ impl PageRuns {
                     signals.push(more);
                 }
                 let Some(svc) = weak.upgrade() else { return };
-                let changes = if signals.iter().any(|s| matches!(s, Signal::Everything)) {
-                    runs.rerun_all_live(&svc).await
+                // Each run's change goes out as soon as it is ready, not
+                // when the whole pass is done.
+                let emit = |change: RunChange| {
+                    svc.events
+                        .emit(crate::events::OxplowEvent::PageRunChanged(change));
+                };
+                if signals.iter().any(|s| matches!(s, Signal::Everything)) {
+                    runs.rerun_all_live(&svc, Some(&emit)).await;
                 } else {
                     let mut datasets = Vec::new();
                     let mut measures = Vec::new();
@@ -249,11 +314,8 @@ impl PageRuns {
                             Signal::Everything => {}
                         }
                     }
-                    runs.rerun_reached(&svc, &datasets, &measures, &keyed).await
-                };
-                for change in changes {
-                    svc.events
-                        .emit(crate::events::OxplowEvent::PageRunChanged(change));
+                    runs.rerun_reached(&svc, &datasets, &measures, &keyed, Some(&emit))
+                        .await;
                 }
             }
         });
@@ -333,7 +395,10 @@ impl PageRuns {
         let connection = self.connections.lock().get(client).copied();
         let mut retried = false;
         loop {
-            let observed = self.revision.lock().serial;
+            // Ends the open's claim on the record, after the lock below
+            // is let go (it drops first).
+            let watch = OpenWatch::begin(&self.revision);
+            let observed = watch.observed;
             let run = PageRunner::of(svc).run(req.clone()).await?;
             // Keep the invalidation fence until insertion: a notification
             // either forces another read here or finds the published run.
@@ -607,7 +672,8 @@ impl PageRuns {
         self.invalidate(&Signal::Datasets(datasets.to_vec()));
         self.invalidate(&Signal::Measures(measures.to_vec()));
         self.invalidate(&Signal::Keyed(keyed.to_vec()));
-        self.rerun_reached(svc, datasets, measures, keyed).await
+        self.rerun_reached(svc, datasets, measures, keyed, None)
+            .await
     }
 
     /// [`PageRuns::changed_keyed`] for a change already recorded (the change
@@ -619,6 +685,7 @@ impl PageRuns {
         datasets: &[String],
         measures: &[String],
         keyed: &[oxplow_db::KeyedChange],
+        sink: Option<&Sink<'_>>,
     ) -> Vec<RunChange> {
         let ids: Vec<String> = {
             let mut runs = self.runs.lock();
@@ -643,6 +710,7 @@ impl PageRuns {
                 measures,
                 keyed,
             }),
+            sink,
         )
         .await
     }
@@ -651,11 +719,15 @@ impl PageRuns {
     /// missed something).
     pub async fn all_changed(&self, svc: &crate::Services) -> Vec<RunChange> {
         self.invalidate(&Signal::Everything);
-        self.rerun_all_live(svc).await
+        self.rerun_all_live(svc, None).await
     }
 
     /// [`PageRuns::all_changed`] for a change already recorded.
-    async fn rerun_all_live(&self, svc: &crate::Services) -> Vec<RunChange> {
+    async fn rerun_all_live(
+        &self,
+        svc: &crate::Services,
+        sink: Option<&Sink<'_>>,
+    ) -> Vec<RunChange> {
         let ids: Vec<String> = {
             let mut runs = self.runs.lock();
             let mut live = Vec::new();
@@ -668,20 +740,18 @@ impl PageRuns {
             }
             live
         };
-        self.rerun_all(svc, ids).await
-    }
-
-    async fn rerun_all(&self, svc: &crate::Services, ids: Vec<String>) -> Vec<RunChange> {
-        self.rerun_changed(svc, ids, None).await
+        self.rerun_changed(svc, ids, None, sink).await
     }
 
     /// Re-run `ids`; with `changed`, keeping the loaders the change didn't
-    /// reach.
+    /// reach. Each change goes to `sink` as its run finishes, and is also
+    /// in the answer.
     async fn rerun_changed(
         &self,
         svc: &crate::Services,
         ids: Vec<String>,
         changed: Option<Changed<'_>>,
+        sink: Option<&Sink<'_>>,
     ) -> Vec<RunChange> {
         let mut out = Vec::new();
         // One change: runs of one viewer and view context run a loader they
@@ -708,6 +778,9 @@ impl PageRuns {
             }
             match outcome {
                 Ok((_, change)) if !change.loaders.is_empty() || change.tree || change.params => {
+                    if let Some(sink) = sink {
+                        sink(change.clone());
+                    }
                     out.push(change)
                 }
                 Ok(_) => {}
@@ -1091,5 +1164,58 @@ mod rerun_tests {
         stop.store(true, std::sync::atomic::Ordering::Relaxed);
         let _ = spam.await;
         assert!(opened.is_ok(), "the open kept retrying");
+    }
+
+    /// A pass tells the windows of a run's change before it re-runs the
+    /// next one, not after all of them.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_pass_sends_each_change_as_its_run_finishes() {
+        let fx = crate::test_fixtures::services_with_thread().await;
+        let runs = PageRuns::default();
+        for client in ["a", "b"] {
+            runs.open(&fx.svc, request(PAGE), client).await.unwrap();
+        }
+        // Make the next re-run change something.
+        let ahead = |runs: &PageRuns| runs.runs.lock().values().filter(|r| r.seq > 0).count();
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let sink = {
+            let (runs, seen) = (runs.clone(), seen.clone());
+            move |_: RunChange| seen.lock().push(ahead(&runs))
+        };
+        for open in runs.runs.lock().values_mut() {
+            for loader in open.run.loaders.values_mut() {
+                loader.result.rows.clear();
+            }
+        }
+        runs.rerun_reached(&fx.svc, &["v_dataset".to_string()], &[], &[], Some(&sink))
+            .await;
+        assert_eq!(
+            *seen.lock(),
+            [1, 2],
+            "the first change went out before the second run finished"
+        );
+    }
+
+    /// What every open has already seen is not kept: the record doesn't
+    /// grow with the changes of a long session.
+    #[test]
+    fn the_invalidation_record_forgets_what_no_open_can_ask_about() {
+        let change = |key: &str| {
+            Signal::Keyed(vec![oxplow_db::KeyedChange {
+                dataset: "v_task".into(),
+                column: "id".into(),
+                keys: vec![key.into()],
+            }])
+        };
+        let mut record = Invalidations::default();
+        record.record(&change("a"));
+        assert!(record.keyed.is_empty(), "no open was reading");
+        let observed = record.begin();
+        record.record(&change("b"));
+        record.record(&Signal::Datasets(vec!["v_task".into()]));
+        assert_eq!(record.keyed.len(), 1, "an open in flight may ask");
+        assert_eq!(record.datasets.len(), 1);
+        record.end(observed);
+        assert!(record.keyed.is_empty() && record.datasets.is_empty());
     }
 }

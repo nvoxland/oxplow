@@ -641,7 +641,7 @@ before the first loader read: an invalidation revision is captured before execut
 and checked under the same fence as insertion. Dataset/measure invalidations which
 reach the run's actual reads retry its initial execution; catalog-wide changes also
 retry. Unrelated writes (including records from its own command loaders) do not
-starve opening. A later change finds the published run. This closes the query/registration gap without a timed missed-event cache.
+starve opening. The record keeps a change only while an open that began before it is still reading. A later change finds the published run. This closes the query/registration gap without a timed missed-event cache.
 A window opens
 a run (`open_page { page | specYaml, params, streamId, threadId }`
 → `{ runId, run }`; a left-nav panel's part is `open_panel_part { panel,
@@ -656,7 +656,7 @@ everything (it lagged); the bus signals the live datasets an event changed
 100 ms and re-runs each open run one of whose loaders (embeds included)
 read a changed dataset or measure — a command loader's are its `reads` —
 then emits `OxplowEvent::PageRunChanged { runId, seq, loaders, tree }`
-for each that changed: the loaders whose rows differ (an embed's as
+for each that changed, as soon as that run is re-run (not after the whole pass): the loaders whose rows differ (an embed's as
 `<embed>/<loader>`), never the rows. A re-run of one run that takes 250 ms or
 more logs `slow page re-run` (run, page, loaders, `took_ms`): the place
 to look when a page, or the window around it, lags. The window fetches what changed in
