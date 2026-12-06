@@ -1,6 +1,7 @@
 import { afterEach, expect, test } from "bun:test";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { shellStorage } from "../shellStorage.js";
+import { HostRefusal } from "./hostApi.js";
 import { PairScreen } from "./PairScreen.js";
 
 afterEach(() => {
@@ -41,12 +42,37 @@ test("asking shows the code to type on the computer, then keeps the token once a
 
 // An ask the owner did not answer in time says so; asking again is one
 // press away, with the name kept.
+test("a failed fetch while waiting is tried again, and the approved code is still collected", async () => {
+  let reloaded = false;
+  const answers: Array<Error | { device: typeof DEVICE; token: string }> = [
+    new TypeError("Load failed"),
+    new HostRefusal("the host answered 503", 503),
+    { device: DEVICE, token: "tok" },
+  ];
+  render(
+    <PairScreen
+      ask={async () => ({ request: "secret", code: "ABCD-EFGH", expires_in: 600 })}
+      collect={async () => {
+        const next = answers.shift()!;
+        if (next instanceof Error) throw next;
+        return next;
+      }}
+      pause={0}
+      done={() => (reloaded = true)}
+    />,
+  );
+  fireEvent.change(screen.getByTestId("pair-name"), { target: { value: "Kitchen" } });
+  fireEvent.submit(screen.getByTestId("pair-name").closest("form")!);
+  await waitFor(() => expect(reloaded).toBe(true));
+  expect(shellStorage.getItem("oxplow.hostToken")).toBe("tok");
+});
+
 test("an ask that ended says why and offers asking again", async () => {
   render(
     <PairScreen
       ask={async () => ({ request: "secret", code: "ABCD-EFGH", expires_in: 600 })}
       collect={async () => {
-        throw new Error("this ask to pair ended (after ten minutes); ask again");
+        throw new HostRefusal("this ask to pair ended (after ten minutes); ask again", 404);
       }}
       pause={0}
       done={() => {}}

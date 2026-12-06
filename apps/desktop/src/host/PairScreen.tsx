@@ -3,7 +3,7 @@ import { useEffect, useState } from "react";
 import { getDevice } from "../device.js";
 import { shellStorage } from "../shellStorage.js";
 import { hostOrigin, keepHostToken } from "../tauri-bridge/transport.js";
-import { askToPair, collectPairing, type DeviceKind, type PairAsk } from "./hostApi.js";
+import { askToPair, collectPairing, HostRefusal, type DeviceKind, type PairAsk } from "./hostApi.js";
 import {
   cardStyle,
   errorStyle,
@@ -65,7 +65,19 @@ export function PairScreen({
     void (async () => {
       try {
         for (;;) {
-          const paired = await collect(host, asked.request);
+          let paired: Awaited<ReturnType<typeof collect>>;
+          try {
+            paired = await collect(host, asked.request);
+          } catch (e) {
+            // The host answered no: the ask ended. A fetch that failed
+            // (a network blip, a 5xx) leaves the host's ask in place, and
+            // an approved code is still waiting there: try again.
+            if (e instanceof HostRefusal && e.status < 500) throw e;
+            if (!live) return;
+            await new Promise((r) => setTimeout(r, pause));
+            if (!live) return;
+            continue;
+          }
           if (!live) return;
           if (paired) {
             keepHostToken(paired.token);

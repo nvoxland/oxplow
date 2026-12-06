@@ -227,14 +227,20 @@ impl Host {
                 [&hold.device, &hold.project],
             )?;
         }
-        inner.holds.insert(hold);
+        let new_hold = inner.holds.insert(hold);
         let rt = inner.runtime.entry(project.to_string()).or_insert(Runtime {
             path: known.path.clone(),
             state: DaemonState::Stopped,
         });
-        // A crashed daemon starts again: a new hold is a person opening the
-        // project again (after quitting the other Oxplow, say).
-        let startable = matches!(rt.state, DaemonState::Stopped | DaemonState::Crashed { .. });
+        // A crashed daemon starts again for a new hold: a person opening the
+        // project again (after quitting the other Oxplow, say). A hold held
+        // already is a page holding again at a reconnect, which would make
+        // a daemon that keeps crashing start in a loop.
+        let startable = match rt.state {
+            DaemonState::Stopped => true,
+            DaemonState::Crashed { .. } => new_hold,
+            _ => false,
+        };
         if startable {
             rt.path = known.path.clone();
             rt.state = DaemonState::Starting;
@@ -734,6 +740,29 @@ pub(crate) mod tests {
         };
         assert_eq!(code, None);
         assert!(message.unwrap().contains("exited"));
+    }
+
+    /// A page holds again at each reconnect (`checkHost`): that is the same
+    /// hold, not a person opening the project, so a crashed daemon stays
+    /// crashed. A hold of a device that held nothing starts it again.
+    #[test]
+    fn holding_again_does_not_restart_a_crashed_daemon() {
+        let fx = Fixture::new("exit 1");
+        let id = fx.project("alpha");
+        fx.host.add_hold("dev", &id).unwrap();
+        fx.wait_for(&id, |s| matches!(s, DaemonState::Crashed { .. }));
+        let again = fx.host.add_hold("dev", &id).unwrap();
+        assert!(
+            matches!(again.state, DaemonState::Crashed { .. }),
+            "{:?}",
+            again.state
+        );
+        let other = fx.host.add_hold("dev-b", &id).unwrap();
+        assert!(
+            matches!(other.state, DaemonState::Starting),
+            "{:?}",
+            other.state
+        );
     }
 
     #[test]

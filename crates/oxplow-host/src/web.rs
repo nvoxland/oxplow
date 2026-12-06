@@ -165,7 +165,22 @@ fn host_name(host: &str) -> Option<String> {
 /// loopback (the same names the daemon serves component frames to) or a name
 /// the person allowed.
 pub(crate) fn host_allowed(host: &str, allow: &[String]) -> bool {
-    loopback_host(host).is_some() || host_name(host).is_some_and(|name| allow.contains(&name))
+    loopback_host(host).is_some()
+        || host_name(host).is_some_and(|name| {
+            allow.contains(&name)
+                // A listener bound to every address is reached by any of them.
+                || (is_ip_literal(&name)
+                    && allow.iter().any(|a| a == "0.0.0.0" || a == "[::]"))
+        })
+}
+
+/// Whether a `Host` name is an IP address (an IPv6 one in brackets).
+fn is_ip_literal(name: &str) -> bool {
+    name.parse::<std::net::Ipv4Addr>().is_ok()
+        || name
+            .strip_prefix('[')
+            .and_then(|n| n.strip_suffix(']'))
+            .is_some_and(|n| n.parse::<std::net::Ipv6Addr>().is_ok())
 }
 
 async fn check_host(State(web): State<Web>, req: Request, next: Next) -> Response {
@@ -959,6 +974,21 @@ mod tests {
         ] {
             assert!(!host_allowed(bad, &allow), "{bad}");
         }
+    }
+
+    /// A listener bound to every address is reached by whichever address the
+    /// device has: any IP literal is served (a name is what a rebinding
+    /// attack needs, and a name still has to be allowed).
+    #[test]
+    fn an_unspecified_bind_serves_any_address_but_not_other_names() {
+        for bind in ["0.0.0.0", "[::]"] {
+            let allow = vec![bind.to_string()];
+            for ok in ["192.168.1.20:7400", "[fd00::9]:7400", "10.0.0.5"] {
+                assert!(host_allowed(ok, &allow), "{bind}: {ok}");
+            }
+            assert!(!host_allowed("evil.example:7400", &allow), "{bind}");
+        }
+        assert!(!host_allowed("192.168.1.20", &["192.168.1.21".to_string()]));
     }
 
     #[tokio::test]
