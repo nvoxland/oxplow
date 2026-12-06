@@ -112,8 +112,10 @@ The id rules each kind used to restate are the domain's: `valid_local`
 `valid_extension_name`, `extension_namespace` (the `-`→`_` rule, used by
 command namespaces, dataset and entity views, entity tables, event types
 and the SDK). Rules that stay their own on purpose:
-`refuse_shared_namespaces` refuses *both* extensions whose commands map
-to one namespace (a namespace is one extension's);
+`refuse_shared_namespaces` refuses *both* enabled extensions that map
+to one namespace, whether they declare commands or not (a namespace is one
+extension's: its settings, secrets and private state are keyed by it, so a
+second one with no commands would still read them);
 `capability::instance_id_problem` keeps provider ids to snake_case (the
 id is also a command namespace); a dataset can't take a core dataset's name
 or be declared twice in one extension; the event-type "two extensions

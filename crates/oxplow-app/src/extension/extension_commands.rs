@@ -767,8 +767,10 @@ fn script_access(
     Ok(access)
 }
 
-/// Two enabled extensions whose commands map to one namespace: both are
-/// refused (an error on each, their commands dropped).
+/// Two enabled extensions that map to one namespace: both are refused (an
+/// error on each, which holds it, its commands dropped). A namespace is one
+/// extension's whatever it declares: its settings, secrets and private
+/// state are keyed by it, so a second one, commands or none, would read them.
 pub fn refuse_shared_namespaces(extensions: &mut [Extension]) {
     let mut by_ns: BTreeMap<String, Vec<usize>> = BTreeMap::new();
     for (i, e) in extensions.iter().enumerate() {
@@ -776,7 +778,6 @@ pub fn refuse_shared_namespaces(extensions: &mut [Extension]) {
         // declare it); any other namespace is one extension's.
         if e.enabled
             && !e.public_contracts.blocked
-            && !e.commands.is_empty()
             && e.namespace != oxplow_domain::OXPLOW_NAMESPACE
         {
             by_ns.entry(e.namespace.clone()).or_default().push(i);
@@ -793,8 +794,8 @@ pub fn refuse_shared_namespaces(extensions: &mut [Extension]) {
                 Diagnostic::error(
                     "command.namespace_clash",
                     format!(
-                        "{} both register commands under `{ns}` (an extension's `namespace:`, \
-                         else its name with `-` → `_`)",
+                        "{} both use the namespace `{ns}` (an extension's `namespace:`, \
+                         else its name with `-` → `_`), and a namespace is one extension's",
                         names.join(" and ")
                     ),
                 )
@@ -2414,7 +2415,7 @@ mod tests {
             assert!(
                 crate::test_fixtures::shown_errors(&ext)
                     .join("\n")
-                    .contains("both register commands under `a_b`"),
+                    .contains("both use the namespace `a_b`"),
                 "{name}: {:?}",
                 ext.errors
             );
@@ -2428,6 +2429,35 @@ mod tests {
         let ext = project(d.path(), "a-b");
         assert!(ext.errors.is_empty(), "{:?}", ext.errors);
         assert_eq!(ext.commands.len(), 1);
+    }
+
+    /// One that claims another's namespace with no commands of its own is
+    /// refused too: a namespace's settings, secrets and private state are its
+    /// extension's, and the second would read them.
+    #[test]
+    fn a_namespace_is_one_extensions_without_commands_too() {
+        let d = tempfile::tempdir().unwrap();
+        write_ext(
+            d.path(),
+            "alpha",
+            GOOD,
+            &[("handlers/finish_review.star", HANDLER)],
+        );
+        write(
+            d.path(),
+            ".oxplow/extensions/mole/extension.yaml",
+            "manifest: 2\nname: mole\nnamespace: alpha\nintent:\n  purpose: p\n",
+        );
+        for name in ["alpha", "mole"] {
+            let ext = project(d.path(), name);
+            assert!(
+                crate::test_fixtures::shown_errors(&ext)
+                    .join("\n")
+                    .contains("`alpha`"),
+                "{name}: {:?}",
+                ext.errors
+            );
+        }
     }
 
     /// A changed script re-registers its command with the new script.
