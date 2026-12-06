@@ -342,6 +342,227 @@ pub fn parse_xml(content: &str) -> Result<Value, HelperError> {
     root.ok_or_else(|| HelperError::Xml("no root element".into()))
 }
 
+/// A JUnit report as typed test results, in one streaming pass: what the
+/// bundled `junit` collector runs. It reads exactly as `oxplow-config`'s
+/// `parsers/junit.jq` program does over [`parse_xml`]'s tree (a test holds
+/// them together) without building that tree and a JSON copy of it, which
+/// held about twenty times the report's size:
+///
+/// - every `testsuite` is a suite, in document order (a nested one is its
+///   own suite, after its parent), named by its `name`;
+/// - a suite's cases are its direct `testcase` children; one anywhere else
+///   is not read;
+/// - a case is failed when a `failure` or `error` is anywhere under it,
+///   else skipped when a `skipped` is, else passed;
+/// - a failed case's message is the first such element's `message` and its
+///   own text (trimmed), joined by a newline, none when both are empty;
+/// - `time` is seconds, kept as whole milliseconds (rounded).
+pub fn junit_tests(content: &str) -> Result<oxplow_coverage::TestReport, HelperError> {
+    use crate::runtime::{TestCaseJson, TestReportJson, TestStatusJson, TestSuiteJson};
+
+    /// What an open element is.
+    enum Open {
+        Suite(usize),
+        Case(Case),
+        /// Inside a case: the first failure or error (collecting its text).
+        FirstFailure,
+        Other,
+    }
+    struct Case {
+        suite: usize,
+        classname: String,
+        name: String,
+        time_ms: Option<u64>,
+        failed: bool,
+        skipped: bool,
+        message: Option<String>,
+        text: String,
+    }
+
+    fn attr(e: &BytesStart, key: &str) -> Result<Option<String>, HelperError> {
+        for a in e.attributes() {
+            let a = a.map_err(|er| HelperError::Xml(er.to_string()))?;
+            if a.key.as_ref() == key {
+                let v = a
+                    .normalized_value(XmlVersion::Implicit1_0)
+                    .map_err(|er| HelperError::Xml(er.to_string()))?;
+                return Ok(Some(v.into_owned()));
+            }
+        }
+        Ok(None)
+    }
+
+    let mut suites: Vec<TestSuiteJson> = Vec::new();
+    let mut stack: Vec<Open> = Vec::new();
+    let mut reader = Reader::from_str(content);
+
+    // An element opens (`Start`) or opens and closes (`Empty`).
+    let open = |e: &BytesStart,
+                stack: &mut Vec<Open>,
+                suites: &mut Vec<TestSuiteJson>|
+     -> Result<(), HelperError> {
+        let tag = e.name();
+        let tag = tag.as_ref();
+        let in_case = stack.iter().rev().find_map(|o| match o {
+            Open::Case(_) => Some(()),
+            _ => None,
+        });
+        if in_case.is_some() {
+            let kind = match tag {
+                "failure" | "error" => Some(true),
+                "skipped" => Some(false),
+                _ => None,
+            };
+            let mut first_failure = false;
+            if let Some(Open::Case(case)) =
+                stack.iter_mut().rev().find(|o| matches!(o, Open::Case(_)))
+            {
+                match kind {
+                    Some(true) => {
+                        if !case.failed {
+                            case.message = attr(e, "message")?;
+                            first_failure = true;
+                        }
+                        case.failed = true;
+                    }
+                    Some(false) => case.skipped = true,
+                    None => {}
+                }
+            }
+            stack.push(if first_failure {
+                Open::FirstFailure
+            } else {
+                Open::Other
+            });
+            return Ok(());
+        }
+        match tag {
+            "testsuite" => {
+                suites.push(TestSuiteJson {
+                    name: attr(e, "name")?.unwrap_or_default(),
+                    cases: Vec::new(),
+                });
+                stack.push(Open::Suite(suites.len() - 1));
+            }
+            "testcase" => match stack.last() {
+                Some(Open::Suite(suite)) => {
+                    let time_ms = attr(e, "time")?
+                        .and_then(|t| t.trim().parse::<f64>().ok())
+                        .map(|s| (s * 1000.0).round())
+                        .filter(|ms| ms.is_finite() && *ms >= 0.0)
+                        .map(|ms| ms as u64);
+                    stack.push(Open::Case(Case {
+                        suite: *suite,
+                        classname: attr(e, "classname")?.unwrap_or_default(),
+                        name: attr(e, "name")?.unwrap_or_default(),
+                        time_ms,
+                        failed: false,
+                        skipped: false,
+                        message: None,
+                        text: String::new(),
+                    }));
+                }
+                _ => stack.push(Open::Other),
+            },
+            _ => stack.push(Open::Other),
+        }
+        Ok(())
+    };
+    let close = |stack: &mut Vec<Open>, suites: &mut Vec<TestSuiteJson>| {
+        if let Some(Open::Case(case)) = stack.pop() {
+            let message = case.failed.then(|| {
+                let text = case.text.trim();
+                [case.message.unwrap_or_default().as_str(), text]
+                    .iter()
+                    .filter(|part| !part.is_empty())
+                    .copied()
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            });
+            suites[case.suite].cases.push(TestCaseJson {
+                classname: case.classname,
+                name: case.name,
+                status: if case.failed {
+                    TestStatusJson::Failed
+                } else if case.skipped {
+                    TestStatusJson::Skipped
+                } else {
+                    TestStatusJson::Passed
+                },
+                time_ms: case.time_ms,
+                message: message.filter(|m| !m.is_empty()),
+            });
+        }
+    };
+    // The text of the case's first failure: its own, up to what a message
+    // keeps (the rest is never read).
+    let text_of = |stack: &mut [Open], add: &dyn Fn(&mut String)| {
+        if matches!(stack.last(), Some(Open::FirstFailure)) {
+            if let Some(Open::Case(case)) =
+                stack.iter_mut().rev().find(|o| matches!(o, Open::Case(_)))
+            {
+                if case.text.len() < crate::runtime::MAX_MESSAGE_BYTES {
+                    add(&mut case.text);
+                }
+            }
+        }
+    };
+
+    let mut seen_root = false;
+    loop {
+        match reader
+            .read_event()
+            .map_err(|e| HelperError::Xml(e.to_string()))?
+        {
+            Event::Start(e) => {
+                seen_root = true;
+                open(&e, &mut stack, &mut suites)?;
+            }
+            Event::Empty(e) => {
+                seen_root = true;
+                open(&e, &mut stack, &mut suites)?;
+                close(&mut stack, &mut suites);
+            }
+            Event::Text(e) => text_of(&mut stack, &|t| t.push_str(&e)),
+            Event::CData(e) => text_of(&mut stack, &|t| t.push_str(&e)),
+            Event::GeneralRef(e) => {
+                let ch = e
+                    .resolve_char_ref()
+                    .map_err(|er| HelperError::Xml(er.to_string()))?;
+                text_of(&mut stack, &|t| push_reference(t, ch, &e));
+            }
+            Event::End(_) => close(&mut stack, &mut suites),
+            Event::Eof => break,
+            _ => {}
+        }
+    }
+    if !seen_root {
+        return Err(HelperError::Xml("no root element".into()));
+    }
+    Ok(TestReportJson { suites }.into())
+}
+
+/// A `&…;` reference in text: a numeric one as its character, a predefined
+/// name as what it stands for, any other kept as written.
+fn push_reference(text: &mut String, resolved: Option<char>, name: &str) {
+    if let Some(ch) = resolved {
+        text.push(ch);
+        return;
+    }
+    match name {
+        "lt" => text.push('<'),
+        "gt" => text.push('>'),
+        "amp" => text.push('&'),
+        "quot" => text.push('"'),
+        "apos" => text.push('\''),
+        other => {
+            text.push('&');
+            text.push_str(other);
+            text.push(';');
+        }
+    }
+}
+
 /// An element under construction while streaming XML events.
 struct Frame {
     tag: String,

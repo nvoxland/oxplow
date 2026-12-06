@@ -364,7 +364,7 @@ enum Runner {
     Exec { argv: Vec<String> },
     /// A bundled parser written in Rust, run in this process: pure and
     /// linear, with no script worker to spawn and no JSON to round-trip.
-    Native(fn(&str) -> CollectorOutput),
+    Native(fn(&str) -> Result<CollectorOutput, CollectError>),
 }
 
 /// An executable report parser: its name, kind and a way to run it.
@@ -417,8 +417,18 @@ impl Collector {
                 kind,
                 CollectorRuntime::Jaq,
                 Runner::Native(|content| {
-                    CollectorOutput::Coverage(helpers::lcov_coverage(content))
+                    Ok(CollectorOutput::Coverage(helpers::lcov_coverage(content)))
                 }),
+            ));
+        }
+        // `junit` likewise: the jq program held about twenty times the
+        // report's size (a 25 MB report ran out of a worker's 512 MB).
+        if p.name == "junit" {
+            return Some(Self::new(
+                format!("oxplow.{}", p.name),
+                kind,
+                CollectorRuntime::Jaq,
+                Runner::Native(|content| Ok(CollectorOutput::Test(helpers::junit_tests(content)?))),
             ));
         }
         let input = CollectorInput::named(p.format)?;
@@ -544,7 +554,7 @@ impl Collector {
                 )?;
                 runtime::value_to_output(kind, raw)
             }
-            Runner::Native(parse) => Ok(parse(content)),
+            Runner::Native(parse) => parse(content),
         }
     }
 }

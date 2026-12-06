@@ -115,11 +115,14 @@ section for the column.
   BUNDLED_PARSERS`): each one's name, what it records, how its
   report is pre-parsed and its jq program (`oxplow-config/src/parsers/
   *.jq`). The config check and the runtime (`Collector::bundled`, which
-  reads it) can't disagree. `lcov` is the exception in *how* it runs: its jq
-  program is the reference, and the collector runs a native parser
-  (`helpers::lcov_coverage`, in process, one linear pass) that a test holds
-  to the program's reading, because the program took seconds on a 12 MB
-  report ([performance.md](./performance.md) "Reading a big lcov"). Any other `entry` is the extension's `jaq` / `starlark` (or, the own extension's, `exec`)
+  reads it) can't disagree. `lcov` and `junit` are the exceptions in *how*
+  they run: the jq program is the reference, and the collector runs a native
+  parser (`helpers::lcov_coverage`, `helpers::junit_tests`: in process, one
+  linear pass) that a test holds to the program's reading. The `lcov`
+  program took seconds on a 12 MB report ([performance.md](./performance.md)
+  "Reading a big lcov"); the `junit` one held about twenty times its report
+  (explicit tree, then JSON, then jq values), so a 25 MB report ran out of a
+  worker's 512 MB cap. Any other `entry` is the extension's `jaq` / `starlark` (or, the own extension's, `exec`)
   parser (its path relative to the extension folder) (`runtime:`, `report.format` = the host pre-parse). There
   is no format registry: a collector names its parser. A parser writes
   paths as the report has them (`cargo llvm-cov` and eslint write absolute

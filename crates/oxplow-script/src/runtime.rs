@@ -1055,36 +1055,36 @@ impl From<CoverageJson> for CoverageReport {
 }
 
 #[derive(Deserialize)]
-struct TestReportJson {
+pub(crate) struct TestReportJson {
     #[serde(default)]
-    suites: Vec<TestSuiteJson>,
+    pub(crate) suites: Vec<TestSuiteJson>,
 }
 
 #[derive(Deserialize)]
-struct TestSuiteJson {
+pub(crate) struct TestSuiteJson {
     #[serde(default)]
-    name: String,
+    pub(crate) name: String,
     #[serde(default)]
-    cases: Vec<TestCaseJson>,
+    pub(crate) cases: Vec<TestCaseJson>,
 }
 
 #[derive(Deserialize)]
-struct TestCaseJson {
+pub(crate) struct TestCaseJson {
     #[serde(default)]
-    classname: String,
+    pub(crate) classname: String,
     #[serde(default)]
-    name: String,
-    status: TestStatusJson,
+    pub(crate) name: String,
+    pub(crate) status: TestStatusJson,
     #[serde(default, rename = "timeMs")]
-    time_ms: Option<u64>,
+    pub(crate) time_ms: Option<u64>,
     /// A failed case's message and location, as the parser read them.
     #[serde(default)]
-    message: Option<String>,
+    pub(crate) message: Option<String>,
 }
 
 #[derive(Deserialize)]
 #[serde(rename_all = "lowercase")]
-enum TestStatusJson {
+pub(crate) enum TestStatusJson {
     Passed,
     Failed,
     Skipped,
