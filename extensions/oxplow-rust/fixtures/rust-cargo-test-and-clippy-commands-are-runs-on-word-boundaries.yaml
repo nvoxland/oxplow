@@ -1,0 +1,17 @@
+# A shell call is a test run when its command holds `cargo test` (or
+# `cargo nextest`) as a whole command; `cargo vet`, `cargo testing` and
+# `mycargo test` are not.
+given:
+  - observe:
+      turn:
+        prompt: Run the checks
+        tools:
+          - { name: Bash, kind: shell, command: "cargo test -p a", ok: true }
+          - { name: Bash, kind: shell, command: "cd x && cargo nextest run", ok: true }
+          - { name: Bash, kind: shell, command: "cargo vet", ok: true }
+          - { name: Bash, kind: shell, command: "cargo testing --list", ok: true }
+          - { name: Bash, kind: shell, command: "mycargo test", ok: true }
+when: { sql: "SELECT count(*) AS runs FROM v_test_run" }
+expect:
+  rows:
+    - { runs: 2 }

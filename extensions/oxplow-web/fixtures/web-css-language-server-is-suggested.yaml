@@ -1,0 +1,7 @@
+# CSS's language server is suggested, by the pack that declares it: the
+# language is declared by this pack, with no grammar.
+given: []
+when: { sql: "SELECT id, enabled, analyzable, lsp_package FROM v_language WHERE extension = 'oxplow-web' AND id = 'css'" }
+expect:
+  rows:
+    - { id: css, enabled: 1, analyzable: 0, lsp_package: css-lsp }

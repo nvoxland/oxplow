@@ -12,9 +12,12 @@ intent:
     names no language and a project that doesn't use one sees none of it.
   origin: null
   examples:
-    - name: web-the-language-server-is-suggested
+    - name: web-html-language-server-is-suggested
       input: { sql: v_language }
-      expect: the Mason package of the language server
+      expect: html-lsp, the Mason package of HTML's language server
+    - name: web-css-language-server-is-suggested
+      input: { sql: v_language }
+      expect: css-lsp, the Mason package of CSS's language server
 languages:
   - { id: html, title: HTML, extensions: [html, htm], lsp: { package: html-lsp }, comments: { block: [["<!--", "-->"]] }, editor: { monaco: html } }
   - { id: css, title: CSS, extensions: [css], lsp: { package: css-lsp }, comments: { block: [["/*", "*/"]] }, editor: { monaco: css } }
