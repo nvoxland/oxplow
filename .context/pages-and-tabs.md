@@ -1831,7 +1831,7 @@ listed as stale.
   (default the caller's), its stream's threads or every thread, on every
   device that has tabs stored for them, connected or not, the device used
   last first: `tab` (a ref), kind, title, thread, stream, agent session for a
-  session tab, `selected` (the device's active tab in that thread),
+  session tab, `selected` (the tab the device shows in that thread: its active tab, else its home tab, as `StoredThread::selected` reads it),
   `visible` (selected, and the device's window shows that thread and is
   visible), `device`, `deviceName` (null when the device is away) and
   `connected`. A connected device adds `client` (its connection, the page

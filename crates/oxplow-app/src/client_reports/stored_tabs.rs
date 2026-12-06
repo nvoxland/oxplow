@@ -39,10 +39,22 @@ pub struct StoredThread {
 }
 
 impl StoredThread {
-    /// The tab selected in the thread.
+    /// The tab the window shows in the thread: the active one, else the
+    /// thread's home tab (`homeTabOf` in `window/useWindowTabs.ts`) — its
+    /// first agent session's, else the session picker, else its first tab.
     pub fn selected(&self) -> Option<&StoredTab> {
-        let active = self.active.as_deref()?;
-        self.tabs.iter().find(|t| t.slot == active)
+        if let Some(tab) = self
+            .active
+            .as_deref()
+            .and_then(|active| self.tabs.iter().find(|t| t.slot == active))
+        {
+            return Some(tab);
+        }
+        self.tabs
+            .iter()
+            .find(|t| t.kind == res::AGENT_SESSION)
+            .or_else(|| self.tabs.iter().find(|t| t.kind == "new-session"))
+            .or_else(|| self.tabs.first())
     }
 }
 
@@ -217,6 +229,29 @@ mod tests {
         assert_eq!(t1.origin.as_deref(), Some("Pages"));
         assert_eq!(s.tabs[1].title, "oxplow/file", "no title: the kind");
         assert_eq!(s.selected().unwrap().slot, "t2");
+    }
+
+    /// No tab is active: the window shows the thread's home tab, so that is
+    /// the selected one — an agent session's, else the picker, else the first.
+    #[test]
+    fn with_no_active_tab_the_home_tab_is_the_selected_one() {
+        let tab =
+            |slot: &str, id: &str| json!({ "slot": slot, "entries": [ { "ref": { "id": id } } ] });
+        let picker = tab("t1", "oxplow:oxplow/page?page=new-session");
+        let file = tab("t2", "oxplow:oxplow/file?path=a.rs");
+        let session = tab("t3", "oxplow:oxplow/agent_session?id=ses1");
+        let slot = |tabs: Vec<serde_json::Value>| {
+            parsed(json!({ "tabs": tabs }))
+                .selected()
+                .map(|t| t.slot.clone())
+        };
+        assert_eq!(
+            slot(vec![file.clone(), picker.clone(), session]).as_deref(),
+            Some("t3")
+        );
+        assert_eq!(slot(vec![file.clone(), picker]).as_deref(), Some("t1"));
+        assert_eq!(slot(vec![file]).as_deref(), Some("t2"));
+        assert_eq!(slot(vec![]), None);
     }
 
     /// The window drops one bad tab and keeps the others, and an origin

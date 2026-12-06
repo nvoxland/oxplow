@@ -274,7 +274,7 @@ async fn open(svc: &Services, input: OpenPageInput) -> Result<Value, CommandErro
         let reason = if !stored {
             "no device has tabs stored for this thread (none is open on it, or none has told oxplow since it started); `shown` lists the threads the person's windows are looking at"
         } else {
-            "a device has this thread's tabs stored but none is selected in it"
+            "a device has this thread stored with no tab in it"
         };
         return Ok(json!({ "open": null, "others": [], "reason": reason, "shown": shown }));
     };

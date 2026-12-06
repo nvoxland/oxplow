@@ -176,7 +176,7 @@ test("a page's visit is recorded once, with the strip's label, and a view change
 // The window reports its tabs to the daemon after a short debounce, so each
 // read waits for the report to say what the window now shows. A person can
 // read it with the agent's commands by naming the thread.
-test("the tab report lists the strip's labels and its open page is the shown tab, none while no tab is chosen", async ({ page, daemon }) => {
+test("the tab report lists the strip's labels and its open page is the shown tab, the home tab while no tab is chosen", async ({ page, daemon }) => {
   type Tab = { tab: string; kind: string; title: string; selected: boolean };
   const listed = async () =>
     (await run<{ result: { tabs: Tab[] } }>(daemon, "oxplow.page.list_tabs", { thread: daemon.thread })).result.tabs;
@@ -186,12 +186,11 @@ test("the tab report lists the strip's labels and its open page is the shown tab
   const newSession = "oxplow:oxplow/page?page=new-session";
 
   await load(page);
-  // Nothing chosen: the thread's own New Session tab is the open page.
+  // Nothing chosen: the window shows the thread's home tab, its own New
+  // Session tab, and that is the open page.
   await until("report of the first tab", 15_000, async () => (await listed()).length > 0);
-  // The thread's own New Session tab is reported, but no tab is selected
-  // yet, so no page is open (today's behavior, not a promise).
-  expect((await listed()).map((t) => [t.tab, t.selected])).toEqual([[newSession, false]]);
-  expect(await openPage()).toBeNull();
+  expect((await listed()).map((t) => [t.tab, t.selected])).toEqual([[newSession, true]]);
+  expect(await openPage()).toMatchObject({ pageId: newSession });
 
   await open(page, daemon, second, { new_tab: true });
   await open(page, daemon, home, { new_tab: true });
