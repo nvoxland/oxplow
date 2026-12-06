@@ -293,15 +293,25 @@ async fn move_head(
     // A moved path whose file on disk is already the new HEAD's (what a
     // merge, pull or checkout brought) is HEAD's, though this worktree has a
     // row for it: that row stops counting, so no take records it as an edit.
-    let yielded: Vec<String> = moved
+    // A pull moves thousands of files: each is read and hashed off the
+    // async workers.
+    let wanted: Vec<(String, String)> = moved
         .iter()
-        .filter_map(|(path, object)| {
-            let (_, hash) = object.as_ref()?;
-            let hash = hash.as_ref()?;
-            let bytes = std::fs::read(ws.join(path)).ok()?;
-            (&crate::blob_store::BlobStore::hash(&bytes) == hash).then(|| path.clone())
-        })
+        .filter_map(|(path, object)| Some((path.clone(), object.as_ref()?.1.clone()?)))
         .collect();
+    let root = ws.clone();
+    let yielded: Vec<String> = tokio::task::spawn_blocking(move || {
+        wanted
+            .into_iter()
+            .filter(|(path, hash)| {
+                std::fs::read(root.join(path))
+                    .is_ok_and(|bytes| &crate::blob_store::BlobStore::hash(&bytes) == hash)
+            })
+            .map(|(path, _)| path)
+            .collect()
+    })
+    .await
+    .map_err(|e| DomainError::Storage(format!("comparing moved files with HEAD: {e}")))?;
     store.set_head_tree(stream, commit, moved, yielded).await?;
     Ok(Some(if moved_from.is_some() {
         paths
