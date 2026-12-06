@@ -388,7 +388,7 @@ re-checks `worktree_path.exists()`. If the root is gone, it runs the same archiv
 + emit path and the watch ends. The check is on every batch, not just a removal,
 because macOS FSEvents surfaces a directory's own deletion as an `Updated` event
 of its parent. An archive ends the stream's watch before its worktree is
-deleted, so it toasts nothing.
+deleted, so it toasts nothing. An orphan is archived with its worktree removed (`archive_stream(id, true)`), which for a directory already gone only runs `git worktree prune`; `ensure_worktree` prunes first too, so a branch held by a vanished worktree can be checked out again.
 
 ## The git provider
 
@@ -418,7 +418,7 @@ What left the old `GitService` facade (P5.B1–B7), and where it went:
 - **Worktrees** — `Vcs::create_workspace` / `remove_workspace` /
   `detect` (primary or secondary checkout), which `StreamService`
   (`oxplow-session`) calls.
-- **Co-change** — `crate::co_change`, over the commit index (below).
+- **Co-change** — `crate::change_analysis`, over the commit index (below).
 - **Ancestry for metric visibility** — `Vcs::revision_graph`, a
   synchronous `RevisionGraph` the visibility oracle caches over.
 
@@ -698,7 +698,7 @@ commit into the unified `page_ref` graph (see
   `oxplow_db::commit_request_store`, `commit_request`). As a commit is
   indexed, for each path it changed: the requests on the commit's stream
   (the stream whose worktree it was indexed from) that changed the path
-  since the previous commit that held it, where the file as the work left
+  since the previous commit that held it (the latest of the commit's own ancestors, by `parents_json`, that touched the path; not the newest commit of any branch), where the file as the work left
   it is the commit's content. A snapshot's file row keeps the git blob id of
   the bytes it captured (`file_snapshot.git_oid`: a git-backed row's address
   already is one; an oxplow-stored row gets it at capture, read back from
@@ -727,7 +727,7 @@ Idempotent. Each commit is keyed by its full sha, and a one-row
 existence probe before re-diffing skips already-indexed commits, so
 repeated scans are cheap. No separate cursor table.
 
-The index also feeds **co-change** (`crate::co_change`): change analysis
+The index also feeds **co-change** (`crate::change_analysis`): change analysis
 aggregates the last 180 days of `git_commit_file`
 (`SqliteGitStore::changesets_since`) into which files usually move
 together and when each was last touched, and flags a change's files
@@ -747,7 +747,7 @@ function is re-run on every ref move (`Services.ref_moves`, the VCS
 watcher's own channel — not the in-memory event bus, P7.B6; debounced
 by the refs watch upstream), which catches new commits whether
 they came from the in-app commit affordance or an external
-`git commit` in the user's terminal.
+`git commit` in the user's terminal. A commit is heard once per stream watching the repository, so the loop takes the whole burst of moves already waiting (`Listener::burst`) and refreshes once.
 
 ## Snapshot capture reacts to HEAD moves
 

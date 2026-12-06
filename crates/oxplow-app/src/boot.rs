@@ -524,7 +524,9 @@ pub async fn run_boot_orchestration(
             let n = crate::commit_indexer::refresh(&state).await;
             tracing::info!(indexed = n, "commit indexer initial scan done");
             // Any move, a missed one included: the refresh is idempotent.
-            while rx.recv().await.is_some() {
+            // A commit is heard once per stream watching the repository:
+            // the refresh runs once for the burst.
+            while rx.burst().await {
                 crate::commit_indexer::refresh(&state).await;
             }
         });

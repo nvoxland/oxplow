@@ -206,7 +206,8 @@ impl StreamWatchRegistry {
 /// from under us. Best-effort: archive failures are logged and the
 /// orphan event is still emitted (so the user at least sees the
 /// notification) — the alternative is silently leaving a dead row in
-/// the rail.
+/// the rail. Its directory is gone, so archiving only prunes git's record
+/// of the worktree.
 async fn auto_archive_orphan(streams: &StreamService, events: &EventBus, stream: &Stream) {
     warn!(
         stream_id = %stream.id,
@@ -214,7 +215,7 @@ async fn auto_archive_orphan(streams: &StreamService, events: &EventBus, stream:
         worktree = %stream.worktree_path,
         "stream worktree missing on disk; auto-archiving",
     );
-    if let Err(e) = streams.archive_stream(&stream.id, false).await {
+    if let Err(e) = streams.archive_stream(&stream.id, true).await {
         warn!(error = %e, stream_id = %stream.id, "failed to archive orphaned stream");
     }
     events.emit(OxplowEvent::StreamOrphaned {
@@ -451,6 +452,32 @@ mod tests {
         assert!(left.iter().all(|s| s.id != orphan.id));
         assert!(!rig.watched(&orphan.id));
         assert!(rig.project.exists());
+    }
+
+    /// Archiving an orphan also drops git's record of its worktree: left, it
+    /// keeps its branch checked out as far as git knows, and the stream's
+    /// path could not be made again.
+    #[tokio::test]
+    async fn archiving_an_orphan_prunes_gits_record_of_its_worktree() {
+        let rig = rig().await;
+        let orphan = rig
+            .svc
+            .create_worktree("ghost-p", "GhostP", "ghost-p", "main")
+            .await
+            .unwrap();
+        let listed = |rig: &Rig| {
+            let out = std::process::Command::new("git")
+                .arg("-C")
+                .arg(&rig.project)
+                .args(["worktree", "list", "--porcelain"])
+                .output()
+                .unwrap();
+            String::from_utf8_lossy(&out.stdout).into_owned()
+        };
+        assert!(listed(&rig).contains("ghost-p"));
+        std::fs::remove_dir_all(&orphan.worktree_path).unwrap();
+        rig.registry.register_all().await;
+        assert!(!listed(&rig).contains("ghost-p"), "{}", listed(&rig));
     }
 
     /// A worktree deleted while watched archives its stream, on whatever
