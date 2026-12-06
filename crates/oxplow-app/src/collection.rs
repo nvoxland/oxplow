@@ -1370,8 +1370,15 @@ impl CollectionService {
                                     Skipped => "skipped",
                                 };
                                 results.push(oxplow_db::TestCaseResult {
+                                    // A case with no classname (bun's
+                                    // top-level test) is told apart by
+                                    // its suite, the file.
                                     subject: oxplow_domain::uri::build::test_uri(
-                                        &case.classname,
+                                        if case.classname.is_empty() {
+                                            &suite.name
+                                        } else {
+                                            &case.classname
+                                        },
                                         &case.name,
                                     ),
                                     status: status.into(),
@@ -7307,6 +7314,53 @@ mod tests {
             assert_eq!(foo["instrumented"], serde_json::json!([1, 2, 4]));
             assert_eq!(foo["covered"], serde_json::json!([1, 2]));
             assert!((payload["absPct"].as_f64().unwrap() - 66.666).abs() < 0.01);
+        }
+
+        /// bun gives a top-level test an empty classname: two files' `works`
+        /// are two tests, told apart by their suite (the file).
+        #[tokio::test]
+        async fn top_level_tests_of_one_name_in_two_files_are_two_tests() {
+            let h = build(None).await;
+            let junit = match Collector::bundled("junit")
+                .unwrap()
+                .run(
+                    r#"<testsuites>
+                  <testsuite name="a.test.ts"><testcase classname="" name="works"/></testsuite>
+                  <testsuite name="b.test.ts"><testcase classname="" name="works"><failure/></testcase></testsuite>
+                </testsuites>"#,
+                )
+                .unwrap()
+            {
+                CollectorOutput::Test(r) => r,
+                other => panic!("expected test output, got {other:?}"),
+            };
+            h.service
+                .record_test_run(
+                    &h.thread,
+                    "bun test",
+                    Some(1),
+                    None,
+                    None,
+                    None,
+                    None,
+                    "observed",
+                    "post-tool-bash",
+                    Some(&junit),
+                    Some(TURN),
+                )
+                .await
+                .unwrap();
+            let stream = h.service.stream_id_for(&h.thread).await.unwrap().unwrap();
+            let stream = oxplow_domain::StreamId::try_from_str(&stream)
+                .unwrap()
+                .value();
+            let stats = h
+                .service
+                .facts
+                .test_case_stats(stream, None, "tests")
+                .await
+                .unwrap();
+            assert_eq!(stats.len(), 2, "{stats:?}");
         }
 
         #[tokio::test]

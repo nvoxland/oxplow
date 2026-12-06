@@ -134,7 +134,11 @@ section for the column.
   a worktree stream's report paths, parser entries,
   branch and commits are read there, never in the primary
   checkout.
-  The UI builds the test tree from `classname`+`name`.
+  The UI builds the test tree from `classname`+`name`. A test's identity
+  (its `oxplow:oxplow/test` subject, what its history and flips are kept
+  under) is `classname`+`name`, and a case with no classname (bun's
+  top-level `test()`) takes its suite's name, the file, as class: one
+  name in two files is two tests.
 - **Registered testing settings** (`TestingConfig` is their typed projection):
   `oxplow.testing.command`, `oxplow.testing.fastCommand`,
   `oxplow.testing.runPatterns`, `oxplow.testing.analysisPatterns`,
