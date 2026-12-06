@@ -79,6 +79,10 @@ pub struct ScriptRun<'a> {
     pub engine: Engine,
     pub script: String,
     pub input: Value,
+    /// The report format the worker parses `input` (the raw text, a JSON
+    /// string) in before it runs, under its memory cap: a parsed report is
+    /// many times its text, and parsed here it was outside any cap.
+    pub parse: Option<crate::CollectorInput>,
     pub hosts: Hosts<'a>,
 }
 
@@ -94,6 +98,7 @@ impl<'a> ScriptRun<'a> {
             engine: Engine::Starlark { func: func.into() },
             script: script.into(),
             input,
+            parse: None,
             hosts: Hosts::default(),
         }
     }
@@ -104,8 +109,15 @@ impl<'a> ScriptRun<'a> {
             engine: Engine::Jaq,
             script: program.into(),
             input,
+            parse: None,
             hosts: Hosts::default(),
         }
+    }
+
+    /// `input` is a report's raw text, parsed in the worker as `format`.
+    pub fn parsed_as(mut self, format: crate::CollectorInput) -> Self {
+        self.parse = Some(format);
+        self
     }
 
     /// Given the tree (`tree.read`).
@@ -334,6 +346,7 @@ impl ScriptWorkers {
             engine,
             script,
             input,
+            parse,
             hosts,
         } = run;
         let given = Given {
@@ -360,6 +373,7 @@ impl ScriptWorkers {
             engine,
             script,
             input,
+            parse,
             given,
         });
         let clock = RunClock::default();

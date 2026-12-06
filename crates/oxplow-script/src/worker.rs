@@ -92,6 +92,9 @@ pub enum ToWorker {
         engine: Engine,
         script: String,
         input: Value,
+        /// Parse `input`, a report's raw text, in this format first.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        parse: Option<crate::CollectorInput>,
         #[serde(default)]
         given: Given,
     },
@@ -439,12 +442,13 @@ pub fn main() -> ! {
                 engine,
                 script,
                 input,
+                parse,
                 given,
-            } => break (engine, script, input, given),
+            } => break (engine, script, parsed(input, parse), given),
             ToWorker::Answer { .. } => fail_hard("an answer before any call"),
         }
     };
-    let out = run(&line, engine, &script, &input, given, tree, languages);
+    let out = input.and_then(|input| run(&line, engine, &script, &input, given, tree, languages));
     let (ok, err) = match out {
         Ok(v) => (Some(v), None),
         Err(e) => (None, Some(Failure::of(&e))),
@@ -457,6 +461,23 @@ pub fn main() -> ! {
     };
     line.lock().unwrap_or_else(|e| e.into_inner()).send(&done);
     std::process::exit(0)
+}
+
+/// The run's input: as sent, or a report's raw text parsed in `format`
+/// here, under the cap.
+fn parsed(input: Value, format: Option<crate::CollectorInput>) -> Result<Value, CollectError> {
+    match (format, input) {
+        (None, input) => Ok(input),
+        (Some(format), Value::String(text)) => format.parse(&text),
+        (Some(_), other) => Err(CollectError::Container(format!(
+            "a report to parse is its text, not {}",
+            if other.is_object() {
+                "an object"
+            } else {
+                "a non-string value"
+            }
+        ))),
+    }
 }
 
 fn run(

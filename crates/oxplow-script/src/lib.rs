@@ -292,7 +292,7 @@ impl From<HelperError> for CollectError {
     }
 }
 
-/// How the host pre-parses a raw report into the JSON value a transform
+/// How a raw report is pre-parsed (in the script worker, under its cap) into the JSON value a transform
 /// receives. Builtin-rust collectors ignore this (they take raw content);
 /// external-exec also receives raw content on stdin.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -335,7 +335,7 @@ impl CollectorInput {
     }
 
     /// Apply this container parser to raw report `content`.
-    fn parse(self, content: &str) -> Result<serde_json::Value, CollectError> {
+    pub(crate) fn parse(self, content: &str) -> Result<serde_json::Value, CollectError> {
         Ok(match self {
             CollectorInput::Text => serde_json::Value::String(content.to_string()),
             CollectorInput::Json => helpers::parse_json(content)?,
@@ -349,7 +349,7 @@ impl CollectorInput {
 /// How a collector runs.
 #[derive(Clone)]
 enum Runner {
-    /// A jq program (jaq). The host pre-parses content via `input`, runs the
+    /// A jq program (jaq). The worker pre-parses content via `input`, runs the
     /// program, then deserializes the result into the collector's kind.
     Jaq {
         input: CollectorInput,
@@ -440,7 +440,7 @@ impl Collector {
         ))
     }
 
-    /// Construct a jaq (jq) collector: the host pre-parses content via `input`,
+    /// Construct a jaq (jq) collector: the worker pre-parses content via `input`,
     /// then runs `program` and deserializes the result into `kind`.
     pub fn jaq(
         name: impl Into<String>,
@@ -523,22 +523,34 @@ impl Collector {
         self.runtime
     }
 
+    /// What a script runner sends its worker for `content`; `None` for the
+    /// others.
+    fn script_run(&self, content: &str) -> Option<crate::workers::ScriptRun<'static>> {
+        use crate::workers::ScriptRun;
+        match &self.runner {
+            Runner::Jaq { input, program } => Some(
+                ScriptRun::jaq(program, serde_json::Value::String(content.into()))
+                    .parsed_as(*input),
+            ),
+            Runner::Starlark { input, script } => Some(
+                ScriptRun::starlark(script, serde_json::Value::String(content.into()))
+                    .parsed_as(*input),
+            ),
+            _ => None,
+        }
+    }
+
     /// Run the collector against raw report `content`, producing typed output.
     /// The script tiers run in a script worker within the budget (stopped
     /// past it); exec is its own child process and is tagged lower-trust by
     /// the caller.
     pub fn run(&self, content: &str) -> Result<CollectorOutput, CollectError> {
-        use crate::workers::{shared, ScriptRun};
+        use crate::workers::shared;
         let kind = self.kind;
         match &self.runner {
-            Runner::Jaq { input, program } => {
-                let value = input.parse(content)?;
-                let raw = shared().run(&self.budget, ScriptRun::jaq(program, value), None)?;
-                runtime::value_to_output(kind, raw.value)
-            }
-            Runner::Starlark { input, script } => {
-                let value = input.parse(content)?;
-                let raw = shared().run(&self.budget, ScriptRun::starlark(script, value), None)?;
+            Runner::Jaq { .. } | Runner::Starlark { .. } => {
+                let run = self.script_run(content).expect("a script runner");
+                let raw = shared().run(&self.budget, run, None)?;
                 runtime::value_to_output(kind, raw.value)
             }
             Runner::Exec { argv } => {
@@ -572,6 +584,32 @@ impl std::fmt::Debug for Collector {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A script collector's report goes to its worker as text, with the
+    /// format to parse it in there, under the worker's memory cap: parsed
+    /// here, a large report's tree (many times its text) grew the daemon
+    /// past gigabytes.
+    #[test]
+    fn a_report_is_parsed_in_the_worker() {
+        for (input, report) in [(CollectorInput::Xml, "<a/>"), (CollectorInput::Json, "[1]")] {
+            let c = Collector::jaq("t", CollectorKind::Analysis, input, ".");
+            let run = c.script_run(report).unwrap();
+            assert_eq!(run.input, serde_json::Value::String(report.into()));
+            assert_eq!(run.parse, Some(input));
+        }
+    }
+
+    /// A report that doesn't parse fails as a container error, its
+    /// message the parser's, from the worker as it was from here.
+    #[test]
+    fn a_report_that_does_not_parse_fails_as_a_container_error() {
+        let c = Collector::jaq("t", CollectorKind::Analysis, CollectorInput::Json, ".");
+        let got = c.run("{not json");
+        assert!(
+            matches!(&got, Err(CollectError::Container(m)) if m.contains("key must be a string")),
+            "{got:?}"
+        );
+    }
 
     /// Run the bundled parser `name` over `content`.
     fn bundled(name: &str, content: &str) -> Result<CollectorOutput, CollectError> {
@@ -751,7 +789,7 @@ mod tests {
 
     #[test]
     fn jaq_collector_runs_end_to_end_with_xml_input() {
-        // Host pre-parses XML → tree, jaq maps it to coverage output.
+        // The worker pre-parses XML → tree, jaq maps it to coverage output.
         let program = r#"{ files: { (.attrs.file): { instrumented: [1, 2], covered: [1] } } }"#;
         let c = Collector::jaq(
             "xcov",
