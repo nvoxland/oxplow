@@ -1,0 +1,20 @@
+# A case with no classname (bun's top-level test) is told apart by its suite,
+# the file: `works` failing in two files is two distinct failures.
+given:
+  - observe:
+      turn:
+        prompt: Fix the failing tests
+        runs:
+          - at: "2026-01-01T00:00:00.100Z"
+            cases:
+              - { suite: a.test.ts, classname: "", name: works, status: failed }
+              - { suite: b.test.ts, classname: "", name: works, status: failed }
+          - at: "2026-01-01T00:00:00.200Z"
+            cases:
+              - { suite: a.test.ts, classname: "", name: works, status: passed }
+              - { suite: b.test.ts, classname: "", name: works, status: passed }
+when:
+  sql: SELECT dims_json, value FROM v_fact WHERE measure_key = 'oxplow.request_test_outcome' AND dims_json LIKE '%distinct_failed%'
+expect:
+  rows:
+    - { dims_json: '{"oxplow.tests_stat":"distinct_failed"}', value: 2.0 }

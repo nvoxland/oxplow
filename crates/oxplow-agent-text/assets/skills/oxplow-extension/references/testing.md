@@ -238,8 +238,9 @@ dataset the SQL reads and the command it runs. Prefer `answers:` on pages.
      analysis read, all by default; the datasets over a change read it, and the
      materialized datasets that read the commit index need a step of their
      own to fill), `{ observe: { test_run: { at?, cases?: [{ name,
-     status }], asserted_failed? } } }` (a test run: a
-     capture with a fact per case) and `{ observe: { snapshot: { trigger?,
+     status, suite?, classname? }], asserted_failed? } } }` (a test run: a
+     capture with a fact per case; a case's suite defaults to `suite`, its
+     classname to `mod`, and one with an empty classname is its suite's) and `{ observe: { snapshot: { trigger?,
      elapsed_ms?, budget_ms?, files?: [{ path, hash, blob?, body? }] } } }` (one take in
      the stream's snapshot log; a file with a `body` is read by the symbol
      index as at boot, so `v_symbol` and a loader's `anchors:` see its

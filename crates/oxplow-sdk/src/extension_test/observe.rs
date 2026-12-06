@@ -9,7 +9,7 @@ use super::*;
 ///   (a file's `blob` links it to the requests that left the file so).
 /// - `change: { kind?, target, files?, functions? }`: a change's analysis,
 ///   as the change analysis stores it (`kind` is `commit` by default).
-/// - `test_run: { turn, at?, cases?: [{ name, status }], asserted_failed? }`:
+/// - `test_run: { turn, at?, cases?: [{ name, status, suite?, classname? }], asserted_failed? }`:
 ///   a test run a turn made, as a run recorder writes it.
 /// - `snapshot: { trigger?, elapsed_ms?, budget_ms?, revision?, branch?, files?: [{ path, hash, blob? }] }` (a `turn_end` take is the latest turn's):
 ///   one take in the stream's snapshot log.
@@ -215,8 +215,10 @@ pub(super) async fn observe_change(host: &Host, body: &Value) -> Result<(), Stri
         .map_err(|e| e.to_string())
 }
 
-/// `test_run: { turn, at?, producer?, branch?, cases?: [{ name, status }],
-/// asserted_failed? }`: a run a turn made, as a run recorder writes it:
+/// `test_run: { turn, at?, producer?, branch?, cases?: [{ name, status,
+/// suite?, classname? }], asserted_failed? }`: a run a turn made, as a run
+/// recorder writes it (a case's suite defaults to `suite`, its classname to
+/// `mod`):
 /// a `tests` capture with its detail and an `oxplow.test_case` fact per
 /// case (or per failure asserted as a count with no report), through the
 /// fact store. A `producer` other than `tests` is a record without
@@ -312,6 +314,14 @@ pub(super) async fn observe_analysis(host: &Host, body: &Value) -> Result<(), St
 
 /// One test run, as a run recorder writes it, owned by `thread` and the
 /// turn it ran in.
+/// A fixture run's test case.
+struct Case {
+    suite: String,
+    classname: String,
+    name: String,
+    status: String,
+}
+
 async fn record_test_run(
     host: &Host,
     body: &Value,
@@ -340,32 +350,29 @@ async fn record_test_run(
         .flatten()
     {
         let text = |key: &str| c.get(key).and_then(Value::as_str).map(str::to_string);
-        cases.push((
-            text("name").ok_or("a test case names its `name`")?,
-            text("status").ok_or("a test case names its `status`")?,
-        ));
+        cases.push(Case {
+            suite: text("suite").unwrap_or_else(|| "suite".into()),
+            classname: text("classname").unwrap_or_else(|| "mod".into()),
+            name: text("name").ok_or("a test case names its `name`")?,
+            status: text("status").ok_or("a test case names its `status`")?,
+        });
     }
-    let failed = cases
-        .iter()
-        .filter(|(_, status)| status == "failed")
-        .count() as i64
-        + asserted_failed;
-    let suites: Vec<Value> = if cases.is_empty() {
-        Vec::new()
-    } else {
-        vec![json!({
-            "name": "suite",
-            "cases": cases.iter().map(|(name, status)| json!({
-                "classname": "mod", "name": name, "status": status
-            })).collect::<Vec<_>>()
-        })]
-    };
+    let failed = cases.iter().filter(|c| c.status == "failed").count() as i64 + asserted_failed;
+    // Its cases' suites, in the order they first appear.
+    let mut suites: Vec<Value> = Vec::new();
+    for c in &cases {
+        let case = json!({ "classname": c.classname, "name": c.name, "status": c.status });
+        match suites.iter_mut().find(|s| s["name"] == c.suite.as_str()) {
+            Some(suite) => suite["cases"].as_array_mut().unwrap().push(case),
+            None => suites.push(json!({ "name": c.suite, "cases": [case] })),
+        }
+    }
     // The counts a run recorder writes beside a report's suites: a run
     // with cases has its passed and total (a report-less one only what it
     // asserted).
     let mut payload = json!({ "command": "cargo test", "failed": failed, "suites": suites });
     if !cases.is_empty() {
-        let count = |s: &str| cases.iter().filter(|(_, status)| status == s).count() as i64;
+        let count = |s: &str| cases.iter().filter(|c| c.status == s).count() as i64;
         payload["passed"] = json!(count("passed"));
         payload["skipped"] = json!(count("skipped"));
         payload["total"] = json!(cases.len() as i64 + asserted_failed);
@@ -394,9 +401,13 @@ async fn record_test_run(
     );
     let mut rows: Vec<oxplow_db::NewFact> = cases
         .iter()
-        .map(|(name, status)| oxplow_db::NewFact {
-            subject: Some(oxplow_domain::uri::build::test_uri("mod", name)),
-            dims_json: Some(json!({ "oxplow.status": status }).to_string()),
+        .map(|c| oxplow_db::NewFact {
+            subject: Some(oxplow_domain::uri::build::test_case_uri(
+                &c.suite,
+                &c.classname,
+                &c.name,
+            )),
+            dims_json: Some(json!({ "oxplow.status": c.status }).to_string()),
             ..oxplow_db::NewFact::new(case.id, 1.0)
         })
         .collect();

@@ -570,7 +570,8 @@ collectors:
         JOIN v_test_run tr ON tr.id = cap.id
         -- The run's failed cases, read from its own capture: joined to the
         -- v_test_case view itself, SQLite reads every test case ever recorded first.
-        LEFT JOIN json_each((SELECT json_group_array(uri('oxplow/test', 'class', c.classname, 'name', c.name))
+        -- A case with no classname is its suite's (test_case_uri's rule).
+        LEFT JOIN json_each((SELECT json_group_array(uri('oxplow/test', 'class', COALESCE(NULLIF(c.classname, ''), c.suite), 'name', c.name))
                                FROM v_test_case c WHERE c.run_id = tr.id AND c.status = 'failed')) f
         WHERE cap.producer = 'tests'
           AND cap.turn_id IN (SELECT t.id FROM v_agent_turn t JOIN req ON t.request_id = req.id)

@@ -434,6 +434,20 @@ pub fn test_uri(class: &str, name: &str) -> String {
     of(r::TEST, &[("class", class), ("name", name)])
 }
 
+/// A report's test case, by its suite, classname and name: a case with no
+/// classname (bun's top-level `test()`) takes its suite's name, the file,
+/// as class, so one name in two files is two tests.
+pub fn test_case_uri(suite: &str, classname: &str, name: &str) -> String {
+    test_uri(
+        if classname.is_empty() {
+            suite
+        } else {
+            classname
+        },
+        name,
+    )
+}
+
 /// The `source` of an event a system component emits on its own behalf
 /// (`system:snapshot_capture`); an actor's runs use `Actor::source()`.
 ///

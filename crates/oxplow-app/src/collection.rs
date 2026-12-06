@@ -912,6 +912,16 @@ impl CollectionService {
         if window.is_some_and(|w| !w.holds(&abs)) {
             return ReportRead::NotFresh;
         }
+        // The version read, kept for a run with no known start: one it
+        // already read is an earlier run's.
+        let version = mtime_ms(&abs).zip(abs.to_str().map(str::to_string));
+        if window.is_some_and(|w| w.unstarted) {
+            if let Some((mtime, at)) = &version {
+                if self.facts.report_read(at).await.ok().flatten() == Some(*mtime) {
+                    return ReportRead::NotFresh;
+                }
+            }
+        }
         let bytes = match std::fs::read(&abs) {
             Ok(bytes) => bytes,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return ReportRead::Missing(path),
@@ -982,6 +992,13 @@ impl CollectionService {
         let error = parsed.as_ref().err().cloned();
         self.record_report_run(&run, how, &key, elapsed, error)
             .await;
+        if parsed.is_ok() {
+            if let Some((mtime, at)) = &version {
+                if let Err(e) = self.facts.record_report_read(at, *mtime).await {
+                    tracing::warn!(report = %at, error = %e, "recording its read failed");
+                }
+            }
+        }
         match parsed {
             Ok((output, exec, label)) => ReportRead::Parsed {
                 output,
@@ -1199,12 +1216,7 @@ impl CollectionService {
         };
         let origin = RunOrigin::Event(&cause);
         let root = self.worktree(&thread).await;
-        // Its start unknown, the window reaches back 10 minutes: never past
-        // the thread's last coverage read, whose report is an earlier run's.
-        let mut window = FreshWindow::around(event.envelope.at);
-        if let Ok(Some(last)) = self.facts.last_capture_at("coverage", thread.value()).await {
-            window = window.not_before(last);
-        }
+        let window = FreshWindow::around(event.envelope.at);
         let reads = self
             .read_run_reports_of(
                 RunKind::Test,
@@ -1389,15 +1401,9 @@ impl CollectionService {
                                     Skipped => "skipped",
                                 };
                                 results.push(oxplow_db::TestCaseResult {
-                                    // A case with no classname (bun's
-                                    // top-level test) is told apart by
-                                    // its suite, the file.
-                                    subject: oxplow_domain::uri::build::test_uri(
-                                        if case.classname.is_empty() {
-                                            &suite.name
-                                        } else {
-                                            &case.classname
-                                        },
+                                    subject: oxplow_domain::uri::build::test_case_uri(
+                                        &suite.name,
+                                        &case.classname,
                                         &case.name,
                                     ),
                                     status: status.into(),
@@ -4056,6 +4062,10 @@ fn trust(observed: &str, exec: &[String]) -> String {
 pub(crate) struct FreshWindow {
     from_ms: i64,
     to_ms: i64,
+    /// The run's start is unknown, so the window reaches back further than
+    /// the run: a version of a report a run already read is an earlier
+    /// run's, not this one's.
+    unstarted: bool,
 }
 
 impl FreshWindow {
@@ -4068,14 +4078,7 @@ impl FreshWindow {
                 s.unix_ms() - MTIME_GRANULARITY_MS
             }),
             to_ms: ended.unix_ms() + REPORT_FRESH_SLACK_MS,
-        }
-    }
-
-    /// Only what was written after `at`.
-    fn not_before(self, at: oxplow_domain::Timestamp) -> Self {
-        Self {
-            from_ms: self.from_ms.max(at.unix_ms()),
-            ..self
+            unstarted: started.is_none(),
         }
     }
 
@@ -4092,15 +4095,16 @@ impl FreshWindow {
     /// Whether `path` was written inside the window. An unreadable mtime
     /// counts as fresh: the parse decides.
     fn holds(&self, path: &std::path::Path) -> bool {
-        let Ok(mtime) = std::fs::metadata(path).and_then(|m| m.modified()) else {
-            return true;
-        };
-        let Ok(since) = mtime.duration_since(std::time::UNIX_EPOCH) else {
-            return true;
-        };
-        let ms = since.as_millis() as i64;
-        ms > self.from_ms && ms <= self.to_ms
+        mtime_ms(path).is_none_or(|ms| ms > self.from_ms && ms <= self.to_ms)
     }
+}
+
+/// When `path` was last written, in Unix milliseconds; `None` when its
+/// mtime can't be read.
+fn mtime_ms(path: &std::path::Path) -> Option<i64> {
+    let mtime = std::fs::metadata(path).and_then(|m| m.modified()).ok()?;
+    let since = mtime.duration_since(std::time::UNIX_EPOCH).ok()?;
+    i64::try_from(since.as_millis()).ok()
 }
 
 /// 1-based line numbers on the NEW side that were inserted or replaced.
@@ -5917,6 +5921,71 @@ mod tests {
             std::fs::write(&report, COBERTURA_50PCT).unwrap();
             record().await;
             assert_eq!(coverage_captures(&h).await.len(), 2);
+        }
+
+        /// What a run with no start has read is kept per report: another
+        /// collector's capture since doesn't make a report it never read
+        /// stale.
+        #[tokio::test]
+        async fn a_report_no_run_read_is_read_after_another_collectors_capture() {
+            let h = build(None).await;
+            declare(
+                &h,
+                vec![
+                    report_collector("ra", "coverage", "oxplow:cobertura", "a.xml", "test"),
+                    report_collector("rb", "coverage", "oxplow:cobertura", "b.xml", "test"),
+                ],
+            );
+            std::fs::write(h.tmp.path().join("b.xml"), COBERTURA_50PCT).unwrap();
+            let cause = RunCause {
+                event_id: "evt-tool".into(),
+                seq: 1,
+                anchors: in_turn(),
+                at: Timestamp::now(),
+                started: None,
+            };
+            h.service
+                .on_shell_run(
+                    &h.thread,
+                    bash_payload("bun test", 0),
+                    crate::collection::RunOrigin::Event(&cause),
+                )
+                .await
+                .unwrap();
+            assert_eq!(coverage_captures(&h).await.len(), 1);
+            // A run the reactor didn't see wrote a.xml a minute before (its
+            // own numbers: the same ones at the same take are one capture).
+            let a = h.tmp.path().join("a.xml");
+            std::fs::write(
+                &a,
+                COBERTURA_50PCT.replace(r#"number="4" hits="0""#, r#"number="4" hits="2""#),
+            )
+            .unwrap();
+            std::fs::File::options()
+                .write(true)
+                .open(&a)
+                .unwrap()
+                .set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(60))
+                .unwrap();
+            h.service
+                .record_test_run(
+                    &h.thread,
+                    "make test-ts",
+                    Some(0),
+                    Some(1200),
+                    Some(5),
+                    Some(0),
+                    Some(5),
+                    "asserted",
+                    "mcp",
+                    None,
+                    Some(TURN),
+                )
+                .await
+                .unwrap();
+            let event = run_events(&h).await.pop().unwrap();
+            h.service.on_test_run_recorded(&event).await.unwrap();
+            assert_eq!(coverage_captures(&h).await.len(), 2, "a.xml is read");
         }
 
         #[tokio::test]

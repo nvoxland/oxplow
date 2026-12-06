@@ -4407,30 +4407,41 @@ impl SqliteFactStore {
             .await
     }
 
+    /// The mtime of the version of report file `path` last read.
+    pub async fn report_read(&self, path: &str) -> Result<Option<i64>, DomainError> {
+        let path = path.to_string();
+        self.db
+            .call(move |conn| {
+                conn.query_row(
+                    "SELECT mtime_ms FROM report_read WHERE path = ?1",
+                    [&path],
+                    |r| r.get(0),
+                )
+                .optional()
+            })
+            .await
+    }
+
+    /// Report file `path` was read at its version `mtime_ms`.
+    pub async fn record_report_read(&self, path: &str, mtime_ms: i64) -> Result<(), DomainError> {
+        let path = path.to_string();
+        let at = ts_to_string(Timestamp::now());
+        self.db
+            .call(move |conn| {
+                conn.execute(
+                    "INSERT INTO report_read (path, mtime_ms, read_at) VALUES (?1, ?2, ?3)
+                     ON CONFLICT(path) DO UPDATE SET mtime_ms = excluded.mtime_ms,
+                                                     read_at = excluded.read_at",
+                    params![path, mtime_ms, at],
+                )
+                .map(|_| ())
+            })
+            .await
+    }
+
     /// The `status` of a producer's LATEST capture (`done` | `failed` | `running`),
     /// or `None` when it has never captured. Lets the runner tell "the gauge found
     /// nothing" apart from "the gauge blew up".
-    /// When `producer` last recorded a capture for thread `thread_id`.
-    pub async fn last_capture_at(
-        &self,
-        producer: &str,
-        thread_id: i64,
-    ) -> Result<Option<Timestamp>, DomainError> {
-        let producer = producer.to_string();
-        let at: Option<String> = self
-            .db
-            .call(move |conn| {
-                conn.query_row(
-                    "SELECT max(captured_at) FROM metric_capture
-                      WHERE producer = ?1 AND thread_id = ?2",
-                    params![producer, thread_id],
-                    |r| r.get(0),
-                )
-            })
-            .await?;
-        at.map(|at| crate::database::string_to_ts(&at)).transpose()
-    }
-
     pub async fn latest_capture_status(
         &self,
         producer: &str,
