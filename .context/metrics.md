@@ -2297,6 +2297,12 @@ per request, per recompute). A **deletion** of facts (a capture prune; facts
 cascade) can't cheaply say which measures it touched, so it bumps the
 memo's epoch (`invalidate_all`) and every entry is forgotten.
 
+A value-bounded spec (`min_value`/`max_value`) asks "any fact in bounds", never
+the slice's lowest-id fact: `CollectionService::producers_with_fact_in_bounds`
+reads the producers with a fact in bounds (one query, kept per the measure's
+newest capture). A filter that also reads a non-slice dimension still takes
+the representative-fact path.
+
 The cube builder skips a measure whose producers recorded no capture
 since its last complete pass and whose cube epoch hasn't moved
 (`capture_token_for_producers` + `cube_epoch`, remembered in memory): a

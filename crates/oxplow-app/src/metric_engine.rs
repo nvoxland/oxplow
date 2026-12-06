@@ -333,6 +333,14 @@ impl FactFilter {
                 .is_none_or(|(key, _)| dim_is_slice_key(db, key))
     }
 
+    /// [`slice_key_only`](Self::slice_key_only) for everything but the value
+    /// bounds: the severity and dimension predicates ride the slice key.
+    pub fn slice_key_only_besides_value(&self, db: &oxplow_db::Database) -> bool {
+        self.dim_eq
+            .as_ref()
+            .is_none_or(|(key, _)| dim_is_slice_key(db, key))
+    }
+
     /// [`Self::matches`] against a slice key instead of a fact. Only meaningful
     /// when [`Self::slice_key_only`] holds — the caller must check first; this
     /// silently ignores the value bounds it cannot evaluate.
