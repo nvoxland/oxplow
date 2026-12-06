@@ -252,7 +252,6 @@ impl HookIngestService {
     }
 
     async fn ingest_now(&self, env: HookEnvelope) -> Result<IngestOutcome, HookIngestError> {
-        let now = Timestamp::now();
         let mut outcome = IngestOutcome::default();
         let kind = env.kind;
         let Some(thread) = env.thread_id else {
@@ -261,6 +260,9 @@ impl HookIngestService {
 
         let order_lock = self.order_of(thread);
         let order = order_lock.lock().await;
+        // Read under the thread's lock, so hooks commit in time order: a
+        // turn never ends before it started.
+        let now = Timestamp::now();
         let vocabulary = self.vocabulary.clone();
         let project_dir = self.project_dir.clone();
         let applied = self
