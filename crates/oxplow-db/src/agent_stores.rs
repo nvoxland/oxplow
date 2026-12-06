@@ -29,6 +29,27 @@ fn map_err_text(e: DomainError) -> rusqlite::Error {
 
 // -- AgentTurn ---------------------------------------------------------
 
+/// When turn `id` last did anything: its newest logged event, never
+/// before it started.
+fn last_activity_tx(
+    conn: &rusqlite::Connection,
+    id: AgentTurnId,
+) -> Result<Timestamp, DomainError> {
+    let (started, last): (String, Option<String>) = conn
+        .query_row(
+            "SELECT t.started_at, (SELECT max(at) FROM event_log WHERE turn_id = t.id)
+               FROM agent_turn t WHERE t.id = ?1",
+            params![id.value()],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .map_err(map_sql_err)?;
+    let started = string_to_ts(&started)?;
+    Ok(match last.map(|l| string_to_ts(&l)).transpose()? {
+        Some(last) if last > started => last,
+        _ => started,
+    })
+}
+
 fn row_to_turn(row: &rusqlite::Row<'_>) -> rusqlite::Result<AgentTurn> {
     let id: i64 = row.get("id")?;
     let thread_id: i64 = row.get("thread_id")?;
@@ -778,9 +799,15 @@ impl AgentTurnStore for SqliteAgentTurnStore {
                 };
                 let vocabulary = vocabulary.current();
                 let ev = EventCtx::system(&vocabulary, component);
+                // A turn recovery closes died with its process: it ended at
+                // its last logged activity, not when oxplow started again.
+                let at = match outcome {
+                    TurnOutcome::Restart => last_activity_tx(tx, id)?,
+                    _ => Timestamp::now(),
+                };
                 let end = TurnEnd {
                     answer: answer.as_deref(),
-                    ..TurnEnd::new(Timestamp::now(), outcome)
+                    ..TurnEnd::new(at, outcome)
                 };
                 Ok(close_turn_tx(tx, &ev, id, &end)?.is_some())
             })
@@ -1400,5 +1427,59 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(source, "system:recovery");
+    }
+
+    /// A turn recovery closes ended when its last activity was, not when
+    /// the app started again: it was dead since then.
+    #[tokio::test]
+    async fn a_restart_close_is_at_the_turns_last_activity() {
+        let db = Database::in_memory();
+        let now = "2026-09-29T00:00:00.000000Z";
+        let seed = format!(
+            "INSERT INTO streams (id, kind, title, branch, branch_ref, branch_source, worktree_path, created_at, updated_at)
+               VALUES (1, 'primary', 'a', 'main', 'r', 'r', '/r', '{now}', '{now}');
+             INSERT INTO threads (id, stream_id, title, created_at, updated_at)
+               VALUES (1, 1, 't', '{now}', '{now}');"
+        );
+        db.transaction(move |tx| tx.execute_batch(&seed).map_err(map_sql_err))
+            .await
+            .unwrap();
+        let store = SqliteAgentTurnStore::new(db.clone());
+        let started = string_to_ts(now).unwrap();
+        let id = store
+            .open(&AgentTurn {
+                id: AgentTurnId::placeholder(),
+                thread_id: ThreadId::new(1),
+                agent_session_id: None,
+                prompt: "p".into(),
+                answer: None,
+                session_id: None,
+                started_at: started,
+                ended_at: None,
+                source: Some(oxplow_domain::hook::TurnSource::Person),
+            })
+            .await
+            .unwrap();
+        let last = "2026-09-29T00:10:00.000000Z";
+        let turn = id.value();
+        db.transaction(move |tx| {
+            // Opening logged its event at the wall clock; place it at the start.
+            tx.execute(
+                "UPDATE event_log SET at = ?1 WHERE turn_id = ?2",
+                params![now, turn],
+            )
+            .map_err(map_sql_err)?;
+            tx.execute(
+                "INSERT INTO event_log (id, type, v, at, source, turn_id, subject, payload)
+                 VALUES ('last-activity', 'agent.tool.finished', 1, ?1, 'test', ?2, '[]', '{}')",
+                params![last, turn],
+            )
+            .map_err(map_sql_err)
+        })
+        .await
+        .unwrap();
+        assert!(store.close(&id, None, TurnOutcome::Restart).await.unwrap());
+        let ended = store.get(&id).await.unwrap().unwrap().ended_at;
+        assert_eq!(ended, Some(string_to_ts(last).unwrap()));
     }
 }

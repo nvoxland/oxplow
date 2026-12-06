@@ -835,6 +835,29 @@ fn record_tx(
             // hook route maps the body by the bearer's harness, the Codex
             // observer by the protocol's item kinds).
             let tool = env.tool.clone();
+            // A call that starts after the person's Escape ended the turn
+            // (the UI's synthetic interrupt, the status it left, with no
+            // prompt since) is the agent going on: Claude Code's Escape
+            // can't be told from a cancel. A call's late finish is not
+            // that (Codex's background command failing after its turn was
+            // interrupted), and a harness's own reported interrupt leaves
+            // the status idle.
+            if env.kind == HookKind::PreToolUse
+                && tool.is_some()
+                && applied.turn.is_none()
+                && last_status_tx(conn, ev.vocabulary, thread, slot)?.is_some_and(|s| {
+                    s.state == AgentStatusState::Stopped && s.detail.as_deref() == Some("interrupt")
+                })
+            {
+                let interrupted = last_turn_tx(conn, thread, slot)?;
+                let opening = TurnOpening {
+                    harness_turn: env.harness_turn.as_deref(),
+                    ..TurnOpening::new(TurnSource::Unknown, "")
+                        .caused_by(interrupted, CauseBasis::Matched)
+                };
+                open_if_none(&mut applied, &opening)?;
+                status = Some((AgentStatusState::Running, None));
+            }
             // A body that names no tool records nothing.
             if let Some(tool) = &tool {
                 let seq = log_tool_tx(conn, ev, thread, &row, env, tool, session)?;
@@ -1417,7 +1440,27 @@ fn subagent_ref(s: &Subagent) -> SubagentRef {
     }
 }
 
-/// Whether a subagent of the session started and hasn't finished.
+/// The session's newest turn, open or not: what a turn that reopens
+/// continues.
+fn last_turn_tx(
+    conn: &rusqlite::Connection,
+    thread: ThreadId,
+    slot: Option<oxplow_domain::AgentSessionId>,
+) -> Result<Option<AgentTurnId>, DomainError> {
+    use rusqlite::OptionalExtension as _;
+    conn.query_row(
+        "SELECT id FROM agent_turn WHERE thread_id = ?1 AND agent_session_id IS ?2
+          ORDER BY id DESC LIMIT 1",
+        rusqlite::params![thread.value(), slot.map(|s| s.value())],
+        |r| r.get::<_, i64>(0),
+    )
+    .optional()
+    .map(|t| t.map(AgentTurnId::new))
+    .map_err(oxplow_db::map_sql_err)
+}
+
+/// Whether a subagent of the session started and hasn't finished: its job
+/// is neither reported nor lost.
 fn subagents_running_tx(
     conn: &rusqlite::Connection,
     thread: ThreadId,
@@ -1425,13 +1468,10 @@ fn subagents_running_tx(
 ) -> Result<bool, DomainError> {
     conn.query_row(
         "SELECT EXISTS (
-           SELECT 1 FROM event_log s
-            WHERE s.type = 'agent.subagent.started' AND s.thread_id = ?1
-              AND s.agent_session_id IS ?2 AND s.dedupe_key IS NOT NULL
-              AND NOT EXISTS (SELECT 1 FROM event_log f
-                               WHERE f.dedupe_key = substr(s.dedupe_key, 1,
-                                     length(s.dedupe_key) - length('started')) || 'finished'))",
-        rusqlite::params![thread.value(), slot.map(|s| s.value())],
+           SELECT 1 FROM agent_job
+            WHERE thread_id = ?1 AND agent_session_id IS ?2 AND kind = ?3
+              AND reported_at IS NULL AND lost_at IS NULL)",
+        rusqlite::params![thread.value(), slot.map(|s| s.value()), SUBAGENT_JOB],
         |r| r.get::<_, bool>(0),
     )
     .map_err(|e| DomainError::Storage(e.to_string()))
@@ -2133,6 +2173,109 @@ mod tests {
             .await
             .unwrap();
         assert!(seen.is_some());
+    }
+
+    /// A subagent whose job was lost (its process went) no longer keeps the
+    /// session working at a Stop.
+    #[tokio::test]
+    async fn a_lost_subagent_does_not_keep_the_session_running() {
+        let (svc, tid) = fixture().await;
+        svc.ingest(hook(
+            HookKind::UserPromptSubmit,
+            tid,
+            Some("h1"),
+            json!({"prompt": "go"}),
+        ))
+        .await
+        .unwrap();
+        svc.ingest(subagent_hook(HookKind::SubagentStart, tid, "h1", "afd"))
+            .await
+            .unwrap();
+        svc.db
+            .transaction(|tx| {
+                agent_job_store::lose_all_unreported_tx(tx, Timestamp::now()).map(|_| ())
+            })
+            .await
+            .unwrap();
+        svc.ingest(hook(
+            HookKind::Stop,
+            tid,
+            Some("h1"),
+            json!({"last_assistant_message": "done"}),
+        ))
+        .await
+        .unwrap();
+        assert_eq!(
+            status(&svc, tid).await.map(|s| s.state),
+            Some(AgentStatusState::Idle),
+            "its subagent was lost"
+        );
+    }
+
+    /// An Escape the UI recorded as an interrupt ended the turn, but the
+    /// agent went on: its next call to start (a `PreToolUse`) reopens a
+    /// turn and the session runs again. A call's late finish (Codex's
+    /// background command failing after its turn was interrupted) does not.
+    #[tokio::test]
+    async fn a_call_after_a_recorded_escape_reopens_a_turn() {
+        let (svc, tid) = fixture().await;
+        let bash =
+            json!({"tool_name": "Bash", "tool_input": {"command": "ls"}, "tool_use_id": "toolu_a"});
+        svc.ingest(hook(
+            HookKind::UserPromptSubmit,
+            tid,
+            Some("h1"),
+            json!({"prompt": "go"}),
+        ))
+        .await
+        .unwrap();
+        svc.ingest(hook(HookKind::Interrupt, tid, Some("h1"), json!({})))
+            .await
+            .unwrap();
+        assert!(turns(&svc).list_open(&tid).await.unwrap().is_empty());
+        // A late finish is no sign the agent goes on.
+        svc.ingest(hook(HookKind::PostToolUse, tid, Some("h1"), bash.clone()))
+            .await
+            .unwrap();
+        assert!(turns(&svc).list_open(&tid).await.unwrap().is_empty());
+        svc.ingest(hook(HookKind::PreToolUse, tid, Some("h1"), bash))
+            .await
+            .unwrap();
+        assert_eq!(turns(&svc).list_open(&tid).await.unwrap().len(), 1);
+        assert_eq!(
+            status(&svc, tid).await.map(|s| s.state),
+            Some(AgentStatusState::Running)
+        );
+    }
+
+    /// A turn a harness itself reported interrupted (a Stop) is over: a call
+    /// after it opens no turn.
+    #[tokio::test]
+    async fn a_call_after_a_reported_interrupt_opens_no_turn() {
+        let (svc, tid) = fixture().await;
+        svc.ingest(hook(
+            HookKind::UserPromptSubmit,
+            tid,
+            Some("h1"),
+            json!({"prompt": "go"}),
+        ))
+        .await
+        .unwrap();
+        svc.ingest(HookEnvelope {
+            turn_run: Some(TurnRun {
+                outcome: Some(TurnOutcome::Interrupted),
+                ..TurnRun::default()
+            }),
+            ..hook(HookKind::Stop, tid, Some("h1"), json!({}))
+        })
+        .await
+        .unwrap();
+        let bash =
+            json!({"tool_name": "Bash", "tool_input": {"command": "ls"}, "tool_use_id": "toolu_a"});
+        svc.ingest(hook(HookKind::PreToolUse, tid, Some("h1"), bash))
+            .await
+            .unwrap();
+        assert!(turns(&svc).list_open(&tid).await.unwrap().is_empty());
     }
 
     /// A background subagent outlives its parent's turn: the Stop leaves

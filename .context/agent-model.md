@@ -1363,7 +1363,8 @@ more than the stream would even when it's sometimes wrong.
   `TurnRun.error`, never in `answer`), `session_ended` (its harness session ended
   with it open), `session_restarted` (a new harness process started with
   it open), `session_closed` (oxplow closed the agent session), `restart`
-  (oxplow's recovery). A Stop whose harness names no outcome is `completed`. `answer` is only ever the agent's own words: NULL
+  (oxplow's recovery: it ends at the turn's last logged activity, not at
+  boot). A Stop whose harness names no outcome is `completed`. `answer` is only ever the agent's own words: NULL
   when it said nothing (an old turn whose end left no trace is
   `unknown`). A Stop also reports **what the turn left running**
   (`TurnRun.left_running`: Claude Code's Stop `background_tasks`, the
@@ -2065,7 +2066,10 @@ documented hooks, not recorded).
 
 - **Subagents in flight.** Unreturned `subagent` calls (and the reducer's
   `running_subagents`) keep a Stop from flipping the session to idle
-  while a subagent works.
+  while a subagent works. At the Stop itself the ingest asks `agent_job`:
+  a `subagent` job neither reported nor lost keeps the status running (a
+  lost one, from a gone process, no longer does, and the read is an index
+  lookup, not a scan of the thread's log).
 - **Waiting on the person.** Unreturned `ask` / `plan` calls
   (`ToolKind::waits_on_person`: `AskUserQuestion`, `ExitPlanMode`) make
   the derived state `AwaitingUser`, exempt from the stall thresholds:
@@ -2078,8 +2082,15 @@ documented hooks, not recorded).
   closes `interrupted` and the status is Stopped, which clears open
   tools and subagents. Only while a turn is open: an Escape that closes a
   menu with no turn running changes nothing, so a thread waiting on the
-  person still is. One during a turn can't be told from a cancel; the
-  agent's next hook reopens a turn.
+  person still is. One during a turn can't be told from a cancel: when the
+  agent's next call to *start* (a `PreToolUse`) comes with the status still
+  `stopped`/`interrupt` and no prompt since, a turn opens again (source
+  unknown, caused by the interrupted one) and the session runs. A call's
+  late finish reopens nothing (Codex's background command failing after its
+  interrupted turn), and a turn the harness itself reported interrupted (a
+  Stop with that outcome: Codex, opencode) leaves the status idle, so
+  nothing reopens it. Pinned by `a_call_after_a_recorded_escape_reopens_a_turn`
+  and `a_call_after_a_reported_interrupt_opens_no_turn`.
 - **Stalls.** Claude Code emits no hook when a turn dies on a transient
   API error or an unavailable model, and drops back to its prompt.
   `derive_session_status(events, now)` degrades a derived Running whose
