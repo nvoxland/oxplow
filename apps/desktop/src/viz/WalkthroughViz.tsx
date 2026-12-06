@@ -9,6 +9,7 @@
  * opens it. The view itself holds focus, so the arrow keys work after a
  * click on any of its buttons (WebKit focuses no clicked button).
  */
+import { usePendingStep } from "./usePendingStep.js";
 import { useRef, useState } from "react";
 
 import { Markdown } from "../components/Markdown/Markdown.js";
@@ -73,13 +74,18 @@ export function WalkthroughViz({
   const box = useRef<HTMLDivElement | null>(null);
   const held = param ? Number(run.params[param] ?? 0) : local;
   const at = Number.isFinite(held) ? Math.max(0, Math.min(steps.length - 1, Math.floor(held))) : 0;
+  // Only a step set by a param answers late (after the page re-runs).
+  const asked = usePendingStep(at);
   const go = (i: number) => {
+    const now = param && onSetParam ? asked.current() : at;
     // The view keeps focus, so the arrows go on working after a click.
     if (!box.current?.contains(document.activeElement) || document.activeElement instanceof HTMLButtonElement) box.current?.focus();
     const next = Math.max(0, Math.min(steps.length - 1, i));
-    if (next === at) return;
-    if (param && onSetParam) onSetParam(param, String(next));
-    else setLocal(next);
+    if (next === now) return;
+    if (param && onSetParam) {
+      asked.ask(next);
+      onSetParam(param, String(next));
+    } else setLocal(next);
   };
   const step = steps[at];
   if (!step) return <div data-testid="viz-walkthrough" />;
@@ -96,10 +102,10 @@ export function WalkthroughViz({
         if (e.defaultPrevented || e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
         if (e.key === "ArrowRight" || e.key === "ArrowDown") {
           e.preventDefault();
-          go(at + 1);
+          go((param && onSetParam ? asked.current() : at) + 1);
         } else if (e.key === "ArrowLeft" || e.key === "ArrowUp") {
           e.preventDefault();
-          go(at - 1);
+          go((param && onSetParam ? asked.current() : at) - 1);
         }
       }}
       style={{ display: "grid", gridTemplateColumns: "minmax(140px, 200px) 1fr", gap: 16, alignItems: "start", outline: "none" }}
@@ -137,10 +143,10 @@ export function WalkthroughViz({
             {step.path ? ` · ${step.path}${lines ? `:${lines}` : ""}` : ""}
           </span>
           <span style={{ marginLeft: "auto", display: "flex", gap: 4 }}>
-            <button type="button" className="ox-button ox-button-small" onClick={() => go(at - 1)} disabled={at === 0}>
+            <button type="button" className="ox-button ox-button-small" onClick={() => go((param && onSetParam ? asked.current() : at) - 1)} disabled={at === 0}>
               Previous
             </button>
-            <button type="button" className="ox-button ox-button-small" onClick={() => go(at + 1)} disabled={at === steps.length - 1}>
+            <button type="button" className="ox-button ox-button-small" onClick={() => go((param && onSetParam ? asked.current() : at) + 1)} disabled={at === steps.length - 1}>
               Next
             </button>
           </span>

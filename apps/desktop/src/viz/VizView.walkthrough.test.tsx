@@ -93,3 +93,13 @@ test("a mark whose select value is null picks nothing: the walk keeps its step",
   fireEvent.click(marks[2]!);
   expect(set).toEqual([]);
 });
+
+// The param answers after a re-run: a second press before then goes on from
+// the step the first asked for, not from the one still shown.
+test("two arrow presses before the re-run answers go two steps", () => {
+  const set: [string, unknown][] = [];
+  const { getByTestId } = render(<VizView run={run({ step: "at" }, { at: "0" })} onOpenPage={() => {}} onSetParam={(n, v) => set.push([n, v])} />);
+  fireEvent.keyDown(getByTestId("viz-walkthrough"), { key: "ArrowRight" });
+  fireEvent.keyDown(getByTestId("viz-walkthrough"), { key: "ArrowRight" });
+  expect(set).toEqual([["at", "1"], ["at", "2"]]);
+});

@@ -892,7 +892,8 @@ at the panel's row cap. A page and an agent's read show every row
 scrolls it into view (nearest) when first drawn (`rowRevealed`). In a
 `tree` the column is truthy on the row to show and on each branch above
 it: those branches open (a lazy one is added to the open set once, so a
-person can close it again), and only the deepest revealed row is marked
+person can close it again; another run of the page with other params, the
+tab reused for another Open in Files, opens them anew), and only the deepest revealed row is marked
 (`ox-selected`, `data-reveal`) and scrolled to the middle
 (`revealedTreeNodes`; the Directory page's `reveal` param, which Open in
 Files sets);

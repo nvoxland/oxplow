@@ -20,7 +20,8 @@ test("Back, the numbers and Next set the page; the page shown is marked", () => 
   fireEvent.click(getByTestId("viz-pager-page-12"));
   fireEvent.click(getByTestId("viz-pager-next"));
   fireEvent.click(getByTestId("viz-pager-page-10"));
-  expect(set).toEqual([["at", "9"], ["at", "12"], ["at", "11"]]);
+  // Next goes on from the page last asked for (12), not the one still shown.
+  expect(set).toEqual([["at", "9"], ["at", "12"], ["at", "13"]]);
   expect(queryByTestId("viz-pager")).not.toBeNull();
 });
 
@@ -41,4 +42,12 @@ test("past the last page, Back goes to the last and every number to its page", (
   fireEvent.click(getByTestId("viz-pager-page-3"));
   expect(set).toEqual(["3", "3"]);
   expect((getByTestId("viz-pager-next") as HTMLButtonElement).disabled).toBe(true);
+});
+
+test("two presses of Next before the page answers go two pages", () => {
+  const set: string[] = [];
+  const { getByTestId } = render(<PagerViz state={{ param: "at", at: 1, pages: 5, total: 90 }} onSetParam={(_n, v) => set.push(String(v))} />);
+  fireEvent.click(getByTestId("viz-pager-next"));
+  fireEvent.click(getByTestId("viz-pager-next"));
+  expect(set).toEqual(["2", "3"]);
 });

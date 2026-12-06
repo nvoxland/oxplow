@@ -7,6 +7,7 @@
  * for one page.
  */
 import type { SqlCell } from "../tauri-bridge/generated/bindings.js";
+import { usePendingStep } from "./usePendingStep.js";
 import { pagerItems, type pagerState } from "./vizModel.js";
 
 export function PagerViz({
@@ -17,15 +18,28 @@ export function PagerViz({
   onSetParam?(name: string, value: SqlCell): void;
 }) {
   const { param, at, pages } = state;
+  const asked = usePendingStep(at);
   if (pages <= 1) return null;
   const go = (n: number) => {
-    if (n !== at && n >= 1 && n <= pages) onSetParam?.(param, String(n));
+    if (n !== at && n >= 1 && n <= pages) {
+      asked.ask(n);
+      onSetParam?.(param, String(n));
+    }
+  };
+  // Next and Back go on from the page last asked for, as the page may not
+  // have answered yet.
+  const step = (by: number) => {
+    const n = asked.current() + by;
+    if (n >= 1 && n <= pages) {
+      asked.ask(n);
+      onSetParam?.(param, String(n));
+    }
   };
   // Past the last page (the result shrank), Back goes to the last.
-  const back = Math.min(at - 1, pages);
+  const back = Math.min(asked.current() - 1, pages);
   return (
     <nav data-testid="viz-pager" aria-label="Pages" className="ox-pager" style={navStyle}>
-      <button type="button" data-testid="viz-pager-back" disabled={back < 1} onClick={() => go(back)} style={stepStyle}>
+      <button type="button" data-testid="viz-pager-back" disabled={back < 1} onClick={() => (asked.current() > pages ? go(back) : step(-1))} style={stepStyle}>
         ‹ Back
       </button>
       {pagerItems(at, pages).map((item, i) =>
@@ -46,7 +60,7 @@ export function PagerViz({
           </button>
         ),
       )}
-      <button type="button" data-testid="viz-pager-next" disabled={at >= pages} onClick={() => go(at + 1)} style={stepStyle}>
+      <button type="button" data-testid="viz-pager-next" disabled={asked.current() >= pages} onClick={() => step(1)} style={stepStyle}>
         Next ›
       </button>
     </nav>
