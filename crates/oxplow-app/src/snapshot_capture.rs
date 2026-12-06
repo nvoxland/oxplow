@@ -263,6 +263,10 @@ struct Inner {
     /// The markers on their way, by file name.
     markers: Mutex<HashMap<String, tokio::sync::oneshot::Sender<()>>>,
     next_marker: AtomicU64,
+    /// How many times HEAD has moved under this stream's paths, bumped with
+    /// the dirty set held: a sweep that compared with an older HEAD stages
+    /// nothing ([`SnapshotCaptureService::stage_swept`]).
+    head_moves: AtomicU64,
     /// What this stream's watch could not cover.
     uncovered: Mutex<oxplow_fs_watch::Uncovered>,
     /// A handle shared with this stream's watches: one filter, rooted at
@@ -380,6 +384,7 @@ impl SnapshotCaptureService {
                 marker_wait: DEFAULT_MARKER_WAIT,
                 markers: Mutex::default(),
                 next_marker: AtomicU64::new(0),
+                head_moves: AtomicU64::new(0),
                 uncovered: Mutex::default(),
                 content_policy: RwLock::new(ContentPolicy::default()),
                 head_sync: RwLock::new(None),
@@ -1057,16 +1062,39 @@ impl SnapshotCaptureService {
     /// compared it with the HEAD before, so it goes, and the take compares
     /// again.
     pub fn mark_head_moved(&self, path: PathBuf) {
-        if let Some(entry) = self
-            .inner
-            .dirty
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .get_mut(&path)
         {
-            entry.staging = None;
+            let mut set = self.inner.dirty.lock().unwrap_or_else(|e| e.into_inner());
+            self.inner.head_moves.fetch_add(1, Ordering::SeqCst);
+            if let Some(entry) = set.get_mut(&path) {
+                entry.staging = None;
+            }
         }
         self.mark_dirty(path, WatchEventKind::Other);
+    }
+
+    /// The count of HEAD moves (see `Inner::head_moves`).
+    fn head_moves(&self) -> u64 {
+        self.inner.head_moves.load(Ordering::SeqCst)
+    }
+
+    /// Queue what a sweep found: with its staged rows when HEAD hasn't
+    /// moved since the sweep read it (`seen`), else as plain dirty paths,
+    /// which the take compares with the new HEAD.
+    fn stage_swept(&self, queued: Vec<(PathBuf, CaptureStaging)>, seen: u64) {
+        let unstaged = {
+            let mut set = self.inner.dirty.lock().unwrap_or_else(|e| e.into_inner());
+            let moved = self.inner.head_moves.load(Ordering::SeqCst) != seen;
+            if !moved {
+                for (path, staging) in queued {
+                    Self::stage_in(&mut set, path, staging);
+                }
+                return;
+            }
+            queued
+        };
+        for (path, _) in unstaged {
+            self.mark_dirty(path, WatchEventKind::Other);
+        }
     }
 
     pub fn mark_dirty(&self, path: PathBuf, kind: WatchEventKind) {
@@ -1120,6 +1148,11 @@ impl SnapshotCaptureService {
     /// there's no transient-file concern.
     pub fn mark_dirty_with_staging(&self, path: PathBuf, staging: CaptureStaging) {
         let mut set = self.inner.dirty.lock().unwrap_or_else(|e| e.into_inner());
+        Self::stage_in(&mut set, path, staging);
+    }
+
+    /// [`Self::mark_dirty_with_staging`] into the held dirty set.
+    fn stage_in(set: &mut HashMap<PathBuf, DirtyEntry>, path: PathBuf, staging: CaptureStaging) {
         // Anchor `first_seen` to a point comfortably before any
         // realistic settle window so staged entries are never gated.
         let bypass = Instant::now()
@@ -1261,6 +1294,8 @@ impl SnapshotCaptureService {
         // leave this pass reading a prior without them.
         drop(self.inner.take_lock.lock().await);
         self.sync_head(true).await;
+        // What this pass compares with is HEAD as of now.
+        let head_seen = self.head_moves();
         let sweep_started = Instant::now();
         let db_started = Instant::now();
         // What was last recorded of what this pass looks at. A path elsewhere
@@ -1644,9 +1679,7 @@ impl SnapshotCaptureService {
         .await?;
 
         let count = queued.len();
-        for (path, staging) in queued {
-            self.mark_dirty_with_staging(path, staging);
-        }
+        self.stage_swept(queued, head_seen);
         info!(
             queued = count,
             elapsed_ms = sweep_started.elapsed().as_millis() as u64,
@@ -2985,6 +3018,45 @@ mod tests {
         let latest = store.latest_stat_per_path(StreamId::new(1)).await.unwrap();
         assert_eq!(latest["a/f.txt"].size_bytes, 7);
         assert_eq!(latest["b/f.txt"].size_bytes, 1, "not rescanned");
+    }
+
+    /// A sweep that HEAD moved under queues what it found without its
+    /// staged rows: they compared with the old HEAD, so the take compares
+    /// again. A sweep HEAD stayed still under keeps them.
+    #[tokio::test]
+    async fn a_sweep_head_moved_under_stages_nothing() {
+        let project = tempdir().unwrap();
+        let root = project.path();
+        std::fs::write(root.join("a.rs"), "on disk").unwrap();
+        let (svc, store) = svc_for(root).await;
+        let staged = |size| CaptureStaging {
+            size_bytes: size,
+            mtime_ms: None,
+            blob_hash: Some("deadbeef".repeat(4)),
+            storage: SnapshotStorage::Oxplow,
+            content_hash: None,
+        };
+        let seen = svc.head_moves();
+        svc.stage_swept(vec![(root.join("a.rs"), staged(999))], seen);
+        svc.request_snapshot(SnapshotTrigger::Startup)
+            .await
+            .unwrap();
+        let latest = store.latest_stat_per_path(StreamId::new(1)).await.unwrap();
+        assert_eq!(
+            latest["a.rs"].size_bytes, 999,
+            "HEAD stayed: the staged row"
+        );
+
+        let seen = svc.head_moves();
+        svc.mark_head_moved(root.join("other.rs"));
+        svc.stage_swept(vec![(root.join("a.rs"), staged(555))], seen);
+        svc.request_snapshot(SnapshotTrigger::Quiet).await.unwrap();
+        let latest = store.latest_stat_per_path(StreamId::new(1)).await.unwrap();
+        assert_eq!(
+            latest["a.rs"].size_bytes,
+            "on disk".len() as i64,
+            "HEAD moved: read again"
+        );
     }
 
     /// A change heard after a sweep staged a file is what the take stores:
