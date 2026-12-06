@@ -431,6 +431,7 @@ pub(super) fn route_inverse(
     name: &str,
     at: &str,
 ) -> Result<CommandCall, CommandError> {
+    let calls = unsequenced(calls);
     let several = calls.len() > 1;
     for (i, call) in calls.iter().enumerate() {
         let place = format!("{at}/inverse/commands/{i}");
@@ -498,6 +499,26 @@ pub(super) fn route_inverse(
             input: json!({ "calls": calls }),
         },
     })
+}
+
+/// `calls` with every `oxplow.command.sequence` among them, at any depth,
+/// replaced by its calls: a sequence is no way around the checks each call
+/// of an inverse passes. One whose input isn't a list of calls stays, for
+/// its own input check to refuse.
+fn unsequenced(calls: Vec<CommandCall>) -> Vec<CommandCall> {
+    calls
+        .into_iter()
+        .flat_map(|call| {
+            let inner = (call.name == SEQUENCE)
+                .then(|| call.input.get("calls").cloned())
+                .flatten()
+                .and_then(|c| serde_json::from_value::<Vec<CommandCall>>(c).ok());
+            match inner {
+                Some(inner) => unsequenced(inner),
+                None => vec![call],
+            }
+        })
+        .collect()
 }
 
 /// Every call of `calls`, and of the composites among them, as `actor`
@@ -1316,6 +1337,40 @@ mod tests {
             input: json!({}),
             result,
             inverse: None,
+        }
+    }
+
+    /// A script's inverse of one `oxplow.command.sequence` call is checked
+    /// like its calls named one by one: the sequence is no way around them.
+    #[test]
+    fn an_inverse_wrapped_in_a_sequence_is_checked_call_by_call() {
+        let mut registry = BTreeMap::new();
+        registry.insert(
+            SEQUENCE.to_string(),
+            Arc::new(super::super::compose::sequence_command()),
+        );
+        let parent = RunContext::core(Actor::Human, oxplow_domain::run::Mode::External);
+        let unknown = || {
+            vec![CommandCall {
+                name: "oxplow.nope.missing".into(),
+                input: json!({}),
+            }]
+        };
+        assert!(route_inverse(&registry, None, &parent, unknown(), "x.make", "").is_err());
+        let wrapped = vec![CommandCall {
+            name: SEQUENCE.into(),
+            input: json!({ "calls": unknown() }),
+        }];
+        let nested = vec![CommandCall {
+            name: SEQUENCE.into(),
+            input: json!({ "calls": wrapped.clone() }),
+        }];
+        for calls in [wrapped, nested] {
+            let routed = route_inverse(&registry, None, &parent, calls, "x.make", "");
+            assert!(
+                matches!(routed, Err(CommandError::Unknown { .. })),
+                "{routed:?}"
+            );
         }
     }
 

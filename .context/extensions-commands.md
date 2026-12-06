@@ -220,7 +220,9 @@ oxplow's records undoes itself, so `inverse` beside it is **refused when the
 run is routed** (before anything runs), naming the command; `composed`
 checks the shape (`inverse` is `{ commands: [{ name, input }] }`, at least
 one call, each input an object), routing checks the rest (known command,
-permission, input fits, writes, not an own-script-only write); the `check`
+permission, input fits, writes, not an own-script-only write) for each
+call, a `oxplow.command.sequence` call's calls at any depth too (they are
+taken out of it and checked one by one); the `check`
 dry run shows `inverse` to an example's `expect` (`expect: { inverse: {
 commands: [...] } }`) but cannot know the routing, so a contradiction is
 found when the command runs. A script can't do I/O of its own: `files()` sees
