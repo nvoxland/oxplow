@@ -381,6 +381,12 @@ the user guide is `docs/guide/pages.md`.
       loader's one row. `oxplow_validate_extension` checks `{{row.x}}` and
       `when` against the loader's columns; the command name must be
       well-formed. Any other shape is a field error.
+    - **A row press names its row** by its columns (`row`): the server
+      takes the one row of the run that matches them (`held_row`), a cell
+      by value and a whole-number REAL as the integer it is (a window's
+      JSON writes `2.0` as `2`). An empty `row` names none, and one that
+      matches different rows is ambiguous: both are refused, as is a row
+      the run no longer holds.
     - **An action over a one-row result** (`PageAction::one_row`) is
       derived at load, not declared: an action without `row: true` that
       names `when:` or `{{row.*}}`, on a page or node that holds one row. The
