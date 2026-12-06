@@ -35,6 +35,11 @@ mock.module("../api.js", () => ({
     threadsOf[streamId] = { ...threadsOf[streamId]!, threads: [...threadsOf[streamId]!.threads, made] };
     return { state: threadsOf[streamId] };
   },
+  renameStream: async (id: string, title: string) => {
+    calls.push(`rename ${id} ${title}`);
+    if (title === "boom") throw new Error("rename refused");
+    return { ...stream(id, id === "s1" ? "1" : "2"), title } as never;
+  },
   onRemoteReconnect: (handler: () => void) => {
     reconnect = handler;
     return () => {
@@ -104,4 +109,21 @@ test("a new thread is made in the stream named, not the one shown", async () => 
   expect(calls).toContain("create s2 Plan");
   expect(hook.result.current.threadStates.s2?.threads).toHaveLength(3);
   expect(hook.result.current.stream?.id).toBe("s1");
+});
+
+// A failed stream rename is a person's command that failed: it is recorded
+// and shown, never thrown at the Navigator.
+test("a stream rename that fails does not throw and changes nothing", async () => {
+  const { hook } = setup();
+  await waitFor(() => expect(hook.result.current.stream?.id).toBe("s1"));
+  await act(async () => void (await hook.result.current.renameStream("s1", "boom")));
+  expect(calls).toContain("rename s1 boom");
+  expect(hook.result.current.stream?.title).toBe("s1");
+});
+
+test("a stream rename that works updates the stream", async () => {
+  const { hook } = setup();
+  await waitFor(() => expect(hook.result.current.stream?.id).toBe("s1"));
+  await act(async () => void (await hook.result.current.renameStream("s1", "Fresh")));
+  expect(hook.result.current.stream?.title).toBe("Fresh");
 });

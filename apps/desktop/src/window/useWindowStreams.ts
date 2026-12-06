@@ -120,14 +120,17 @@ export function useWindowStreams({ setError, setDaemonUnavailable }: WindowStrea
   }
 
   async function handleRenameStreamById(streamId: string, newTitle: string) {
-    const updated = await renameStream(streamId, newTitle);
-    if (stream?.id === updated.id) setStream(updated);
-    setStreams((prev) =>
-      prev
-        .map((candidate) => (candidate.id === updated.id ? updated : candidate))
-        .sort((a, b) => a.created_at.localeCompare(b.created_at)),
-    );
-    setError(null);
+    // The person's command: a failure is recorded, and the toast's.
+    await runForPerson("Rename stream", async () => {
+      const updated = await renameStream(streamId, newTitle);
+      if (stream?.id === updated.id) setStream(updated);
+      setStreams((prev) =>
+        prev
+          .map((candidate) => (candidate.id === updated.id ? updated : candidate))
+          .sort((a, b) => a.created_at.localeCompare(b.created_at)),
+      );
+      setError(null);
+    });
   }
 
   async function handleRenameThreadById(threadId: string, newTitle: string) {
