@@ -33,8 +33,9 @@ pub trait StreamStore: Send + Sync {
     /// Soft-delete: stamp `archived_at` so the row drops out of
     /// `list()` but stays referenced from history (turns, snapshots,
     /// page_visit). Idempotent — re-archiving an already-archived row
-    /// is a no-op.
-    async fn archive(&self, id: &StreamId) -> Result<(), DomainError>;
+    /// keeps its first time. Whether this call archived it: of two at once,
+    /// one is told yes.
+    async fn archive(&self, id: &StreamId) -> Result<bool, DomainError>;
     async fn primary(&self) -> Result<Option<Stream>, DomainError>;
     /// The stream `device` shows, if it chose one. Survives restarts;
     /// null until set.

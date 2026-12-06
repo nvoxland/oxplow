@@ -119,6 +119,7 @@ fn session(e: oxplow_session::SessionError) -> CommandError {
     use oxplow_session::SessionError as E;
     match e {
         E::DuplicateWorktreeSlug(_) => invalid("/title", e.to_string()),
+        E::AlreadyArchived(_) | E::UncommittedWork(_) => invalid("/stream", e.to_string()),
         E::NoSuchBranch(_) | E::BranchInUse { .. } => invalid("/existing_branch", e.to_string()),
         E::BranchExists(_) | E::BadBranchName(_) => invalid("/new_branch", e.to_string()),
         E::UnknownRevision(_) => invalid("/start_point", e.to_string()),
@@ -292,7 +293,10 @@ pub fn archive_op(deps: StreamDeps) -> Op {
                 let id = bare_id(&input.stream, oxplow_domain::uri::resources::STREAM, "/stream")?;
                 // Refused before anything changes: nothing below runs for a
                 // stream that can't be archived.
-                deps.streams.archivable(&id).await.map_err(session)?;
+                let stream = deps.streams.archivable(&id).await.map_err(session)?;
+                if input.delete_worktree {
+                    deps.streams.removable(&stream).await.map_err(session)?;
+                }
                 // Running as the rail shows it: derived from the logged
                 // activity, so an agent that died mid-turn doesn't pin it.
                 let threads = deps.threads.list_for_stream(&id).await?;
@@ -985,6 +989,84 @@ mod tests {
         .await
         .ok()
         .flatten()));
+    }
+
+    async fn made_stream(fx: &ThreadFixture, name: &str) -> oxplow_domain::Stream {
+        let main = main_branch(fx).await;
+        create(
+            fx,
+            json!({ "title": name, "source": "new", "new_branch": name, "start_point": main }),
+        )
+        .await
+        .unwrap()
+    }
+
+    async fn archive(
+        fx: &ThreadFixture,
+        stream: &oxplow_domain::Stream,
+        delete_worktree: bool,
+    ) -> Result<oxplow_domain::CommandOutcome, CommandError> {
+        fx.svc
+            .commands
+            .run(
+                &Actor::Human,
+                ARCHIVE,
+                json!({ "stream": stream.id.to_string(), "delete_worktree": delete_worktree }),
+                true,
+            )
+            .await
+    }
+
+    /// A stream archived once is archived: asking again is refused, and
+    /// logs no second `stream.archived`.
+    #[tokio::test]
+    async fn a_stream_is_archived_once() {
+        let fx = services_with_thread().await;
+        let made = made_stream(&fx, "twice").await;
+        archive(&fx, &made, false).await.unwrap();
+        let err = archive(&fx, &made, false).await.unwrap_err();
+        assert!(err.to_string().contains("already archived"), "{err}");
+    }
+
+    /// Two archives of one stream at once: one wins.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn two_archives_at_once_run_one() {
+        let fx = services_with_thread().await;
+        let made = made_stream(&fx, "race").await;
+        let (a, b) = tokio::join!(archive(&fx, &made, true), archive(&fx, &made, true));
+        assert_eq!(
+            [a.is_ok(), b.is_ok()].iter().filter(|ok| **ok).count(),
+            1,
+            "{a:?} {b:?}"
+        );
+    }
+
+    /// Removing a working copy that holds uncommitted work is refused; its
+    /// files stay, and so does the stream.
+    #[tokio::test]
+    async fn a_working_copy_with_uncommitted_work_is_not_removed() {
+        let fx = services_with_thread().await;
+        let made = made_stream(&fx, "dirty").await;
+        let file = std::path::Path::new(&made.worktree_path).join("work.txt");
+        std::fs::write(&file, "mine").unwrap();
+        let err = archive(&fx, &made, true).await.unwrap_err();
+        assert!(err.to_string().contains("uncommitted"), "{err}");
+        assert!(file.exists());
+        // Archiving without removing it is fine.
+        archive(&fx, &made, false).await.unwrap();
+        assert!(file.exists());
+    }
+
+    /// Archiving never deletes the stream's branch, with its working copy
+    /// removed or not.
+    #[tokio::test]
+    async fn archiving_keeps_the_streams_branch() {
+        let fx = services_with_thread().await;
+        let made = made_stream(&fx, "keeps").await;
+        archive(&fx, &made, true).await.unwrap();
+        let repo = git2::Repository::open(&fx.svc.layout.project_dir).unwrap();
+        assert!(repo.find_branch("keeps", git2::BranchType::Local).is_ok());
+        assert!(!std::path::Path::new(&made.worktree_path).exists());
     }
 
     /// A stream given no name is named for what it starts from: its branch

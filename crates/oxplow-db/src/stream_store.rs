@@ -194,18 +194,17 @@ impl StreamStore for SqliteStreamStore {
             .await
     }
 
-    async fn archive(&self, id: &StreamId) -> Result<(), DomainError> {
+    async fn archive(&self, id: &StreamId) -> Result<bool, DomainError> {
         let id = *id;
         self.db
             .call(move |conn| {
                 let now = ts_to_string(Timestamp::now());
-                conn.execute(
-                    "UPDATE streams SET archived_at = COALESCE(archived_at, ?2),
-                                          updated_at = ?2
-                     WHERE id = ?1",
+                let changed = conn.execute(
+                    "UPDATE streams SET archived_at = ?2, updated_at = ?2
+                     WHERE id = ?1 AND archived_at IS NULL",
                     params![id.value(), now],
                 )?;
-                Ok(())
+                Ok(changed > 0)
             })
             .await
     }

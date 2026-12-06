@@ -244,6 +244,8 @@ impl From<SessionError> for IpcError {
             | SessionError::BranchInUse { .. }
             | SessionError::BranchExists(_)
             | SessionError::BadBranchName(_)
+            | SessionError::AlreadyArchived(_)
+            | SessionError::UncommittedWork(_)
             | SessionError::UnknownRevision(_) => Self {
                 code: "INVALID".into(),
                 message: value.to_string(),
@@ -254,6 +256,9 @@ impl From<SessionError> for IpcError {
                             "/new_branch"
                         }
                         SessionError::UnknownRevision(_) => "/start_point",
+                        SessionError::AlreadyArchived(_) | SessionError::UncommittedWork(_) => {
+                            "/stream"
+                        }
                         _ => "/existing_branch",
                     }
                     .into(),
