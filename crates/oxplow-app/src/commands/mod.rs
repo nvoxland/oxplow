@@ -492,8 +492,9 @@ impl Command {
     }
 
     fn confirm(&self, input: &Value) -> oxplow_domain::Confirm {
+        // The input may raise what the command declares, never lower it.
         match &self.confirm_for {
-            Some(f) => f(input),
+            Some(f) => f(input).max(self.spec.confirm),
             None => self.spec.confirm,
         }
     }
@@ -1435,10 +1436,7 @@ impl CommandBus {
                         (resolved, prechecks, private_children)
                     }
                     Err(err) => {
-                        let recorded = match err {
-                            CommandError::Denied { .. } => Outcome::Denied,
-                            _ => Outcome::Error,
-                        };
+                        let recorded = outcome_of(&err);
                         self.record_unapplied(run, spec, &input, recorded, Some(err.to_string()))
                             .await;
                         return Err(err);
@@ -1793,11 +1791,7 @@ impl CommandBus {
             Err(err) => {
                 // A handler's refusal (a claim the actor may not take) is a
                 // denial, not an error.
-                let recorded = match err {
-                    CommandError::Denied { .. } => Outcome::Denied,
-                    CommandError::Invalid { .. } => Outcome::Invalid,
-                    _ => Outcome::Error,
-                };
+                let recorded = outcome_of(&err);
                 self.record_unapplied(run, spec, &input, recorded, Some(err.to_string()))
                     .await;
                 Err(err)
@@ -1983,6 +1977,15 @@ pub(crate) fn job_refusal(spec: &CommandSpec, actor: &Actor) -> Option<CommandEr
             spec.id
         ),
     })
+}
+
+/// How an unapplied run that failed with `err` is recorded.
+pub(crate) fn outcome_of(err: &CommandError) -> Outcome {
+    match err {
+        CommandError::Denied { .. } => Outcome::Denied,
+        CommandError::Invalid { .. } => Outcome::Invalid,
+        _ => Outcome::Error,
+    }
 }
 
 /// What a run of `command` by `actor` asks: the command's confirmation,

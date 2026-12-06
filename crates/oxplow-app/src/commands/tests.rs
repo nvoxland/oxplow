@@ -132,6 +132,12 @@ fn kv_set() -> Handler {
                 message: "refused value".into(),
             });
         }
+        if v == "invalid" {
+            return Err(CommandError::Invalid {
+                field: Some("/v".into()),
+                message: "refused value".into(),
+            });
+        }
         let before: Option<String> = conn
             .query_row("SELECT v FROM kv WHERE k = ?1", [&k], |r| r.get(0))
             .ok();
@@ -1282,6 +1288,12 @@ fn composing_bus_on(db: Database, bus: CommandBus) -> (Database, Arc<CommandBus>
                 Box::pin(async move {
                     let k = input["k"].as_str().unwrap_or_default().to_string();
                     let v = input["v"].as_str().unwrap_or_default().to_string();
+                    if v == "invalid" {
+                        return Err(CommandError::Invalid {
+                            field: Some("/v".into()),
+                            message: "the system refused the value".into(),
+                        });
+                    }
                     if v == "fail" {
                         return Err(CommandError::Failed {
                             message: "the system refused it".into(),
@@ -2917,6 +2929,78 @@ async fn a_command_says_what_it_does_when_it_asks() {
         panic!("{err:?}");
     };
     assert_eq!(preview.details, ["Set a to 1."]);
+}
+
+/// `confirm_for` may ask more than the command declares, never less: a
+/// command that declares `Always` is asked about whatever its input says.
+#[tokio::test(flavor = "multi_thread")]
+async fn confirm_for_raises_the_declared_confirmation_but_never_lowers_it() {
+    let (_db, bus) = bus();
+    bus.register(
+        Command::new(kv_spec("oxplow.kv.set", Confirm::Always), kv_set())
+            .unwrap()
+            .with_confirm_for(Arc::new(|_| Confirm::Never))
+            .unwrap(),
+    )
+    .unwrap();
+    bus.register(
+        Command::new(kv_spec("oxplow.kv.raise", Confirm::Never), kv_set())
+            .unwrap()
+            .with_confirm_for(Arc::new(|_| Confirm::Destructive))
+            .unwrap(),
+    )
+    .unwrap();
+    for (name, asked) in [("oxplow.kv.set", true), ("oxplow.kv.raise", true)] {
+        let err = bus
+            .run(&Actor::Human, name, json!({"k": "a", "v": "1"}), false)
+            .await;
+        assert_eq!(
+            matches!(err, Err(CommandError::NeedsConfirmation { .. })),
+            asked,
+            "{name}: {err:?}"
+        );
+    }
+}
+
+/// A composite that fails on an invalid child is recorded `invalid`, as a
+/// plain command is, wherever it is found: routing the steps, the first step
+/// of a run in steps, or the one transaction.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_composite_with_an_invalid_child_is_recorded_invalid() {
+    let (_db, bus) = composing_bus();
+    let sequence = "oxplow.command.sequence";
+    let cases = [
+        (
+            "a child that fails the schema",
+            json!({ "calls": [
+                { "name": "oxplow.kv.set", "input": { "k": "a", "v": "1" } },
+                { "name": "oxplow.kv.set", "input": { "k": "b" } },
+            ] }),
+        ),
+        (
+            "an external first step that refuses its input",
+            calls(&[("oxplow.kv.external", "a", "invalid")]),
+        ),
+        (
+            "a child in the transaction that refuses its input",
+            calls(&[("oxplow.kv.set", "a", "invalid")]),
+        ),
+    ];
+    for (why, input) in cases {
+        let err = bus
+            .run(&Actor::Human, sequence, input, false)
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(err, CommandError::Invalid { .. }),
+            "{why}: {err:?}"
+        );
+        assert_eq!(
+            bus.command_run_store().list_recent(1).await.unwrap()[0].outcome,
+            Outcome::Invalid,
+            "{why}"
+        );
+    }
 }
 
 /// What foundation declares reaches the bus: a rebase and a merge say what

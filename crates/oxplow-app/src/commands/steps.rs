@@ -1077,13 +1077,7 @@ impl CommandBus {
                             &step.run,
                             &step.command.spec,
                             &step.call.input,
-                            if matches!(&err, CommandError::Denied { .. }) {
-                                Outcome::Denied
-                            } else if matches!(&err, CommandError::Invalid { .. }) {
-                                Outcome::Invalid
-                            } else {
-                                Outcome::Error
-                            },
+                            super::outcome_of(&err),
                             Some(err.to_string()),
                         )
                         .await;
@@ -1100,10 +1094,7 @@ impl CommandBus {
                 claim.disarm();
                 self.release(&origin).await;
                 if !matches!(err, CommandError::NeedsConfirmation { .. }) {
-                    let recorded = match err {
-                        CommandError::Denied { .. } => Outcome::Denied,
-                        _ => Outcome::Error,
-                    };
+                    let recorded = super::outcome_of(&err);
                     self.record_unapplied(run, spec, input, recorded, Some(err.to_string()))
                         .await;
                 }
