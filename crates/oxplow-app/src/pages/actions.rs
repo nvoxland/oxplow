@@ -187,52 +187,40 @@ pub async fn run_page_action(
             let as_map = |row: &Vec<SqlCell>| -> BTreeMap<String, SqlCell> {
                 columns.iter().cloned().zip(row.iter().cloned()).collect()
             };
-            let row = if action.one_row {
-                if call.row.is_some() {
-                    return Err(invalid(
-                        "/row",
-                        format!(
-                            "`{}` runs on the node's one row, which the server reads",
-                            call.action
-                        ),
-                    ));
-                }
-                match viz_run.result.rows.as_slice() {
-                    [only] => Some(as_map(only)),
-                    rows => {
-                        return Err(invalid(
-                            "/node",
-                            format!(
-                                "node `{path}` has {} rows; `{}` needs one",
-                                rows.len(),
-                                call.action
-                            ),
-                        ))
-                    }
-                }
-            } else if let Some(given) = &call.row {
-                // The row must be one the run holds, matched on the
-                // columns the presser named.
-                let held = viz_run
-                    .result
-                    .rows
-                    .iter()
-                    .map(as_map)
-                    .find(|r| given.iter().all(|(k, v)| r.get(k) == Some(v)));
-                match held {
-                    Some(r) => Some(r),
-                    None => {
+            let row =
+                if action.one_row {
+                    if call.row.is_some() {
                         return Err(invalid(
                             "/row",
                             format!(
-                                "that row isn't one of node `{path}`'s rows now: the page changed"
+                                "`{}` runs on the node's one row, which the server reads",
+                                call.action
                             ),
-                        ))
+                        ));
                     }
-                }
-            } else {
-                None
-            };
+                    match viz_run.result.rows.as_slice() {
+                        [only] => Some(as_map(only)),
+                        rows => {
+                            return Err(invalid(
+                                "/node",
+                                format!(
+                                    "node `{path}` has {} rows; `{}` needs one",
+                                    rows.len(),
+                                    call.action
+                                ),
+                            ))
+                        }
+                    }
+                } else if let Some(given) = &call.row {
+                    // The row must be one the run holds, matched on the
+                    // columns the presser named.
+                    let rows: Vec<_> = viz_run.result.rows.iter().map(as_map).collect();
+                    Some(held_row(rows, given).map_err(|why| {
+                        invalid("/row", format!("{why} of node `{path}`'s rows now"))
+                    })?)
+                } else {
+                    None
+                };
             let option = pressed_option(holder, action, call.option.as_deref())?;
             let actor = format!("{}#{id}", holder.page.id);
             prepare_resolved(
@@ -641,23 +629,20 @@ pub async fn page_action_form(
     }
     // A row the presser names must be one the run holds.
     let row = match (row, rows) {
-        (Some(given), Some(result)) => Some(
-            result
-                .rows
-                .iter()
-                .map(|r| {
-                    result
-                        .columns
-                        .iter()
-                        .cloned()
-                        .zip(r.iter().cloned())
-                        .collect::<BTreeMap<_, _>>()
-                })
-                .find(|r| given.iter().all(|(k, v)| r.get(k) == Some(v)))
-                .ok_or_else(|| {
-                    invalid("/row", "that row isn't one the page holds now".to_string())
-                })?,
-        ),
+        (Some(given), Some(result)) => {
+            let rows = result.rows.iter().map(|r| {
+                result
+                    .columns
+                    .iter()
+                    .cloned()
+                    .zip(r.iter().cloned())
+                    .collect::<BTreeMap<_, _>>()
+            });
+            Some(
+                held_row(rows.collect(), &given)
+                    .map_err(|why| invalid("/row", format!("{why} the page holds now")))?,
+            )
+        }
         (Some(_), None) => {
             return Err(invalid(
                 "/row",
@@ -707,4 +692,35 @@ async fn form_start(
         subfields: BTreeMap::new(),
         reads: oxplow_db::Reads::default(),
     })
+}
+
+/// The one row of `rows` a press names by `given`'s columns. A cell matches
+/// by value, a whole-number REAL as the integer it is (a window's JSON
+/// writes `2.0` as `2`). An empty `given` names no row; one that matches
+/// different rows is ambiguous. Err is why, to finish "… of the rows".
+fn held_row(
+    rows: Vec<BTreeMap<String, SqlCell>>,
+    given: &BTreeMap<String, SqlCell>,
+) -> Result<BTreeMap<String, SqlCell>, String> {
+    if given.is_empty() {
+        return Err("the press names no row: give the row's columns, not one".into());
+    }
+    let same = |a: &SqlCell, b: &SqlCell| match (a, b) {
+        (SqlCell::Int(i), SqlCell::Real(f)) | (SqlCell::Real(f), SqlCell::Int(i)) => {
+            *f == *i as f64
+        }
+        _ => a == b,
+    };
+    let mut held = rows.into_iter().filter(|r| {
+        given
+            .iter()
+            .all(|(k, v)| r.get(k).is_some_and(|c| same(c, v)))
+    });
+    let Some(first) = held.next() else {
+        return Err("that row isn't one".into());
+    };
+    if held.any(|other| other != first) {
+        return Err("that row matches more than one".into());
+    }
+    Ok(first)
 }

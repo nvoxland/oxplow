@@ -279,3 +279,87 @@ async fn a_form_node_starts_from_its_defaults_and_submits() {
         vec![vec![SqlCell::Text(caller.device.to_string())]]
     );
 }
+
+fn page_of(slug: &str, yaml: &str) -> RunTarget {
+    RunTarget::Spec(std::sync::Arc::new(
+        crate::pages::schema::parse_page(
+            "acme",
+            "acme",
+            slug,
+            &format!("pages/{slug}.yaml"),
+            yaml,
+            crate::pages::schema::PageKind::Page,
+        )
+        .unwrap(),
+    ))
+}
+
+async fn open_target(
+    svc: &std::sync::Arc<crate::Services>,
+    runs: &PageRuns,
+    target: RunTarget,
+    params: &[(&str, &str)],
+    ctx: ViewContext,
+) -> (String, super::runner::PageRun) {
+    runs.open(
+        svc,
+        RunRequest {
+            target,
+            params: params
+                .iter()
+                .map(|(k, v)| (k.to_string(), SqlCell::Text(v.to_string())))
+                .collect(),
+            ctx,
+            viewer: Actor::Human,
+        },
+        "w",
+    )
+    .await
+    .unwrap()
+}
+
+/// T1: a row with a whole-number REAL cell, sent back as a window sends it
+/// (JS writes 2.0 as `2`), is one of the node's rows.
+/// FAILS: Invalid { field: "/row", "that row isn't one of node `scores`'s rows now: the page changed" }
+/// A row with a whole-number REAL cell, sent back as a window sends it (JS
+/// writes 2.0 as `2`), is still one of the node's rows.
+#[tokio::test]
+async fn a_row_with_a_whole_real_cell_is_still_its_row() {
+    let (_dir, svc) = fixture().await;
+    let runs = PageRuns::default();
+    let page = page_of(
+        "scores",
+        r#"
+title: Scores
+loaders:
+  scores: { sql: "SELECT 'beta' AS name, round(2.4) AS score" }
+view:
+  viz: table
+  from: scores
+  actions:
+    - { id: add-row, label: Add this, command: oxplow.thread.create, input: { stream: str1, title: "{{row.name}}" }, row: true }
+"#,
+    );
+    let (id, run) = open_target(&svc, &runs, page, &[], ViewContext::default()).await;
+    let cell = &run.loaders["scores"].result.rows[0][1];
+    assert_eq!(cell, &SqlCell::Real(2.0));
+    // The daemon's wire text for the cell, and what `JSON.stringify(JSON.parse(..))` makes of it.
+    assert_eq!(serde_json::to_string(cell).unwrap(), "2.0");
+    let from_window: BTreeMap<String, SqlCell> =
+        serde_json::from_str(r#"{"name":"beta","score":2}"#).unwrap();
+    let mut press = call(&id, Some("scores"), "add-row", None);
+    press.row = Some(from_window);
+    run_page_action(&svc, &runs, press).await.unwrap();
+    assert_eq!(titles(&svc).await, ["beta"]);
+}
+
+/// An empty `row` names no row: it doesn't take the first.
+#[tokio::test]
+async fn an_empty_row_names_no_row() {
+    let (_dir, svc) = fixture().await;
+    let runs = PageRuns::default();
+    let id = open(&svc, &runs, "acme/acts").await;
+    let outcome =
+        run_page_action(&svc, &runs, call(&id, Some("names"), "add-row", Some(&[]))).await;
+    assert!(outcome.is_err(), "ran on a row: {:?}", titles(&svc).await);
+}
