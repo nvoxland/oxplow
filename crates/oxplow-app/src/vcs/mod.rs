@@ -46,9 +46,14 @@ mod tests {
             }
         }
         callers.sort();
+        // The SDK's grammar build clones a grammar's own repository (not
+        // the project's) through oxplow-git's bounded subprocess runner.
         assert_eq!(
             callers,
-            vec!["oxplow-app/src/vcs/git.rs".to_string()],
+            vec![
+                "oxplow-app/src/vcs/git.rs".to_string(),
+                "oxplow-sdk/src/grammar.rs".to_string()
+            ],
             "git touched outside the git provider"
         );
     }
