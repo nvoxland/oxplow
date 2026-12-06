@@ -508,6 +508,13 @@ impl PageRuns {
             };
             (open.revision, open.req.clone(), seed)
         };
+        // What is active now, not at open: a capability turned on since
+        // lets a page that needs it run.
+        let mut req = req;
+        req.ctx.active = req.ctx.active.as_ref().map(|_| {
+            svc.capabilities
+                .snapshot(&crate::config_service::read_config(&svc.config))
+        });
         let seed_was_empty = seed.is_empty();
         let runner = PageRunner::of(svc);
         let ran = match shared {
@@ -1000,6 +1007,28 @@ mod rerun_tests {
     }
 
     const PAGE: &str = "title: T\nloaders:\n  n: { sql: \"SELECT count(*) AS n FROM v_dataset\" }\nview: { viz: table, from: n }\n";
+
+    /// What is active is read again for each re-run: a page opened while
+    /// a capability it needs was off runs once it is on.
+    #[tokio::test]
+    async fn a_re_run_sees_what_is_active_now() {
+        let fx = crate::test_fixtures::services_with_thread().await;
+        let now = fx
+            .svc
+            .capabilities
+            .snapshot(&crate::config_service::read_config(&fx.svc.config));
+        assert!(
+            now.unmet(&["snapshots".to_string()]).is_empty(),
+            "the fixture has snapshots"
+        );
+        let runs = PageRuns::default();
+        let mut req = request(&format!("needs: [snapshots]\n{PAGE}"));
+        req.ctx.active = Some(crate::capabilities::Active::default());
+        let (id, run) = runs.open(&fx.svc, req, "w").await.unwrap();
+        assert!(run.inactive.is_some(), "opened while it was off");
+        let (run, _) = runs.rerun(&fx.svc, &id).await.unwrap();
+        assert!(run.inactive.is_none(), "{:?}", run.inactive);
+    }
 
     /// A re-run that fails (its page went) has consumed the change that
     /// asked for it: the next re-run runs every loader, so nothing the
