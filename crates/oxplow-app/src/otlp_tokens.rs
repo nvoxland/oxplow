@@ -104,6 +104,12 @@ fn metric_records(req: &ExportMetricsServiceRequest) -> Vec<OtlpRecord> {
                 })
             };
             match &m.data {
+                // A running total, not an increment: read as facts it would
+                // count everything before it again (the launch asks for delta).
+                Some(metric::Data::Sum(sum))
+                    if sum.aggregation_temporality
+                        == opentelemetry_proto::tonic::metrics::v1::AggregationTemporality::Cumulative
+                            as i32 => {}
                 Some(metric::Data::Sum(Sum { data_points, .. }))
                 | Some(metric::Data::Gauge(Gauge { data_points, .. })) => {
                     for dp in data_points {
@@ -429,6 +435,36 @@ pub(crate) mod tests {
                 })
                 .collect()
         }
+    }
+
+    /// A cumulative sum is the running total, not what happened since the
+    /// last export: summed as facts it would count the session again on
+    /// each export, so it is left out.
+    #[test]
+    fn a_cumulative_sum_is_not_read_as_increments() {
+        let sum = |temporality: i32| ExportMetricsServiceRequest {
+            resource_metrics: vec![ResourceMetrics {
+                scope_metrics: vec![ScopeMetrics {
+                    metrics: vec![Metric {
+                        name: "claude_code.token.usage".into(),
+                        data: Some(metric::Data::Sum(Sum {
+                            data_points: vec![NumberDataPoint {
+                                value: Some(number_data_point::Value::AsInt(5)),
+                                ..Default::default()
+                            }],
+                            aggregation_temporality: temporality,
+                            ..Default::default()
+                        })),
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                }],
+                ..Default::default()
+            }],
+        };
+        assert_eq!(metric_records(&sum(1)).len(), 1, "delta");
+        assert_eq!(metric_records(&sum(0)).len(), 1, "unspecified");
+        assert!(metric_records(&sum(2)).is_empty(), "cumulative");
     }
 
     /// Each harness is asked once per export, with all its records: a

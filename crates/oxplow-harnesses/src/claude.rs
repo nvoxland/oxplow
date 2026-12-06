@@ -774,7 +774,8 @@ fn command(c: Command<'_>) -> String {
 /// OTEL env that points Claude Code's OTLP metrics exporter at oxplow's
 /// receiver. Only metrics are exported. The session's bearer rides the
 /// OTLP headers, so the receiver attributes token facts to the session's
-/// turn. Temporality is the SDK default (delta): each export is the
+/// turn. Temporality is delta, said outright so a preference in the
+/// person's environment can't make it cumulative: each export is the
 /// per-interval increment, additive as `oxplow.tokens` facts.
 fn otel_env(ep: &Endpoints) -> Vec<(String, String)> {
     vec![
@@ -792,6 +793,10 @@ fn otel_env(ep: &Endpoints) -> Vec<(String, String)> {
         ),
         // 10s (default is 60s) — snappier token updates in the UI.
         ("OTEL_METRIC_EXPORT_INTERVAL".into(), "10000".into()),
+        (
+            "OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE".into(),
+            "delta".into(),
+        ),
     ]
 }
 
@@ -1590,6 +1595,10 @@ mod tests {
             "Authorization=Bearer tok123"
         );
         assert_eq!(env["OTEL_METRIC_EXPORT_INTERVAL"], "10000");
+        assert_eq!(
+            env["OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE"],
+            "delta"
+        );
     }
 
     fn run(resume: Resume) -> String {
