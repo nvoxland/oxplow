@@ -109,11 +109,19 @@ pub(crate) async fn resolve_anchors(
     // A capture of the worktree is when its code may have changed, so the
     // run reads the captured files, only at the paths its anchors name: a
     // capture that changed other files leaves it alone.
+    // A loader whose own SQL already reads the captured files whole stays
+    // whole: a read of the dataset that names no keys re-runs on any change.
+    let read_whole = result.reads.datasets.iter().any(|d| d == ANCHOR_DATASET)
+        && !result
+            .reads
+            .keyed
+            .iter()
+            .any(|k| k.dataset == ANCHOR_DATASET);
     if !result.reads.datasets.iter().any(|d| d == ANCHOR_DATASET) {
         result.reads.datasets.push(ANCHOR_DATASET.to_string());
         result.reads.datasets.sort();
     }
-    if !whole {
+    if !whole && !read_whole {
         result.reads.keyed.push(oxplow_db::KeyedRead {
             dataset: ANCHOR_DATASET.to_string(),
             column: "path".to_string(),

@@ -31,6 +31,21 @@ pub fn parse_text(format: ParseFormat, text: &str) -> Result<SqlQueryResult, Str
     }
 }
 
+/// What reading the file `path` reads: its path, so a capture that changes it
+/// runs the loader again. A loader that failed on it keeps them too: the next
+/// capture may fix it.
+pub(crate) fn path_reads(path: &str) -> oxplow_db::Reads {
+    let mut reads = oxplow_db::Reads::default();
+    reads.datasets = vec![super::grep::GREP_READS.to_string()];
+    reads.keyed = vec![oxplow_db::KeyedRead {
+        dataset: super::grep::GREP_READS.to_string(),
+        column: "path".to_string(),
+        keys: vec![path.to_string()],
+        globs: Vec::new(),
+    }];
+    reads
+}
+
 /// `path` of `stream`'s latest snapshot as rows, read as `format`: no rows
 /// before the first capture, an error when the capture lacks the file or it
 /// isn't text. Reads the file's path, so a capture that changes it runs the
@@ -43,13 +58,7 @@ pub(crate) async fn parse_file(
 ) -> Result<SqlQueryResult, String> {
     use oxplow_domain::vcs::Revision;
     let reads = |mut out: SqlQueryResult| {
-        out.reads.datasets = vec![super::grep::GREP_READS.to_string()];
-        out.reads.keyed = vec![oxplow_db::KeyedRead {
-            dataset: super::grep::GREP_READS.to_string(),
-            column: "path".to_string(),
-            keys: vec![path.to_string()],
-            globs: Vec::new(),
-        }];
+        out.reads = path_reads(path);
         out
     };
     let Some((root, _, snapshot)) = super::grep::latest_snapshot(svc, stream).await? else {

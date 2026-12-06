@@ -195,7 +195,12 @@ the user guide is `docs/guide/pages.md`.
     `useTabVisible()` and tells the daemon (`set_page_visible`) when none
     of a run's hosts is on screen. A change then marks the run stale and
     re-runs nothing; shown again, a stale run re-runs once and the
-    window fetches it. A host that opens onto a paused run (a page drawn
+    window fetches it. A change's re-run that lands before that full run
+    publishes runs every loader too (`catching_up`), as the old run still
+    holds what the hidden-time change reached. A file loader (`parse` file,
+    `grep`) that fails keeps its reads, so a capture that fixes the file runs
+    the page again; `anchors:` keep a loader's own whole read of the captured
+    files whole. A host that opens onto a paused run (a page drawn
     again by a new host while its run stays open) tells the daemon too,
     as a host shown again does. Rail panels and the selected tab stay live.
   - A window that goes quiet for `FORGET_AFTER_MS` (a background window's
