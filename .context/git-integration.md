@@ -185,7 +185,11 @@ from a snapshot to the working tree (a running request) has every file.
 - **One recursive watch on the root** (macOS, Windows). FSEvents reports
   everything under a path it is given, so pruning at registration saves nothing
   (a non-recursive root in the list still delivered all of `target/`, thrown
-  away per event), and a folder that appears needs nothing from us.
+  away per event), and a folder that appears needs no new watch. Its files
+  still need a look: a folder renamed or moved is reported as its two paths
+  only, none of the files under them, so the capture rescans a heard path
+  that is a folder now, or that is gone with live files recorded under it
+  (`SnapshotCaptureService::is_folder_change`), on every platform.
 - **One watch per kept directory, at any depth** (Linux). inotify has no recursive
   watch and a limit on how many it holds, so what is ignored costs nothing. A
   follower thread (registering from the OS callback thread can deadlock a

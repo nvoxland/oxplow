@@ -918,11 +918,17 @@ impl SnapshotCaptureService {
                 .is_some_and(|name| name.starts_with(MARKER_NAME))
         });
         let heard = !paths.is_empty();
+        let mut rescans = batch.rescans;
         for (path, kind) in paths {
+            if !rescans.iter().any(|dir| path.starts_with(dir))
+                && self.is_folder_change(&path).await
+            {
+                rescans.push(path.clone());
+            }
             self.mark_dirty(path, kind);
         }
         let mut found = 0;
-        for dir in batch.rescans {
+        for dir in rescans {
             let under = self.relative_dir(&dir);
             match self.enqueue_tree_diff(&under).await {
                 Ok(n) => found += n,
@@ -944,6 +950,38 @@ impl SnapshotCaptureService {
             });
             if let Some(waiter) = waiter {
                 let _ = waiter.send(());
+            }
+        }
+    }
+
+    /// Whether a heard `path` is a folder's change, which the OS reports as
+    /// that one path: a folder there now (made, or renamed or moved in), or
+    /// a missing path the tree has live files under (removed, or renamed or
+    /// moved away). Its files change with it, so it is rescanned.
+    async fn is_folder_change(&self, path: &Path) -> bool {
+        if path.is_dir() {
+            return true;
+        }
+        if path.exists() {
+            return false;
+        }
+        let Some(rel) = self.inside(path) else {
+            return false;
+        };
+        let rel = rel.to_string_lossy();
+        if rel.is_empty() {
+            return false;
+        }
+        match self
+            .inner
+            .store
+            .latest_stat_under(self.inner.stream_id, &rel)
+            .await
+        {
+            Ok(under) => under.values().any(|row| !row.storage.is_deleted()),
+            Err(e) => {
+                warn!(error = %e, ?path, "snapshot capture: reading what is under a gone path failed");
+                false
             }
         }
     }
@@ -991,13 +1029,18 @@ impl SnapshotCaptureService {
     /// it. The OS may report the root's other spelling (macOS reports
     /// `/private/var` for `/var`).
     fn relative_dir(&self, dir: &Path) -> PathBuf {
+        self.inside(dir).unwrap_or_default()
+    }
+
+    /// `path` from the worktree root, in either spelling of the root; `None`
+    /// outside it.
+    fn inside(&self, path: &Path) -> Option<PathBuf> {
         let root = &self.inner.project_dir;
         let canonical = root.canonicalize().ok();
-        dir.strip_prefix(root)
+        path.strip_prefix(root)
             .ok()
-            .or_else(|| dir.strip_prefix(canonical.as_ref()?).ok())
-            .unwrap_or(Path::new(""))
-            .to_path_buf()
+            .or_else(|| path.strip_prefix(canonical.as_ref()?).ok())
+            .map(Path::to_path_buf)
     }
 
     /// Add a path to the dirty set. The next `request_snapshot` will
@@ -2941,6 +2984,47 @@ mod tests {
         let latest = store.latest_stat_per_path(StreamId::new(1)).await.unwrap();
         assert_eq!(latest["a/f.txt"].size_bytes, 7);
         assert_eq!(latest["b/f.txt"].size_bytes, 1, "not rescanned");
+    }
+
+    /// A directory renamed: the OS reports only the two directory paths.
+    /// The files under the old one are gone from the tree and those under
+    /// the new one are in it, without waiting for a root sweep.
+    #[tokio::test]
+    async fn a_renamed_directory_moves_its_files_in_the_tree() {
+        let project = tempdir().unwrap();
+        let root = project.path();
+        std::fs::create_dir_all(root.join("a/deep")).unwrap();
+        std::fs::write(root.join("a/f.txt"), "1").unwrap();
+        std::fs::write(root.join("a/deep/g.txt"), "22").unwrap();
+        std::fs::write(root.join("keep.txt"), "k").unwrap();
+        let (svc, store) = svc_for(root).await;
+        svc.enqueue_startup_diff().await.unwrap();
+        svc.request_snapshot(SnapshotTrigger::Startup)
+            .await
+            .unwrap();
+
+        std::fs::rename(root.join("a"), root.join("b")).unwrap();
+        svc.on_batch(oxplow_fs_watch::Batch {
+            paths: vec![
+                (root.join("a"), WatchEventKind::Other),
+                (root.join("b"), WatchEventKind::Other),
+            ],
+            rescans: Vec::new(),
+        })
+        .await;
+        svc.request_snapshot(SnapshotTrigger::Quiet).await.unwrap();
+
+        let latest = store.latest_stat_per_path(StreamId::new(1)).await.unwrap();
+        let live = |p: &str| latest.get(p).is_some_and(|r| !r.storage.is_deleted());
+        assert!(
+            !live("a/f.txt") && !live("a/deep/g.txt"),
+            "the old paths are gone"
+        );
+        assert!(
+            live("b/f.txt") && live("b/deep/g.txt"),
+            "the new paths are there"
+        );
+        assert!(live("keep.txt"));
     }
 
     #[tokio::test]
