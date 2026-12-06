@@ -57,11 +57,25 @@ pub struct NewAgentTokenUsage {
     pub cache_creation_input_tokens: i64,
     pub cache_read_input_tokens: i64,
     pub message_count: i64,
-    /// The turn it was spent in (`agent_turn.id`).
+    /// The turn it was spent in (`agent_turn.id`): the fallback when
+    /// `written` places it on none.
     pub turn_id: Option<i64>,
+    /// When its transcript lines were written (first, last), with the
+    /// thread and agent session they were written in: the row goes to the
+    /// turn that window overlaps most, read in the write's transaction.
+    pub written: Option<Written>,
     /// The `agent.turn.ended` event whose own report these counts came
     /// from (the Codex observer); a second row for the same cause is not written.
     pub cause: Option<String>,
+}
+
+/// Where a usage row's lines were written: see [`NewAgentTokenUsage::written`].
+#[derive(Debug, Clone, Copy)]
+pub struct Written {
+    pub thread: ThreadId,
+    pub session: Option<oxplow_domain::AgentSessionId>,
+    pub from: Timestamp,
+    pub to: Timestamp,
 }
 
 /// Aggregated totals across a set of usage rows (per thread).
@@ -134,7 +148,14 @@ impl SqliteTokenUsageStore {
             .transaction(move |tx| {
                 let mut ids = Vec::new();
                 for row in &rows {
-                    ids.extend(insert_tx(tx, row)?);
+                    let mut row = row.clone();
+                    if let Some(w) = row.written {
+                        let placed = crate::agent_stores::turn_for_window_tx(
+                            tx, w.thread, w.session, w.from, w.to,
+                        )?;
+                        row.turn_id = placed.map(|t| t.value()).or(row.turn_id);
+                    }
+                    ids.extend(insert_tx(tx, &row)?);
                 }
                 if let Some((session, offset)) = &cursor {
                     set_cursor_tx(tx, session, *offset)?;
@@ -369,6 +390,7 @@ mod tests {
         assert_eq!(store.cursor("sess-9").await.unwrap(), Some(4096));
         let caused = NewAgentTokenUsage {
             cause: Some("evt-7".into()),
+            written: None,
             ..sample()
         };
         let first = store

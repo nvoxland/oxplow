@@ -153,6 +153,13 @@ pub struct Turn {
     pub prompt: Option<String>,
     #[serde(default)]
     pub usage: UsageDelta,
+    /// When its first and last lines were written, when the transcript
+    /// says: what places it on oxplow's turn, which a chunk read at one
+    /// Stop need not be.
+    #[serde(default)]
+    pub first_at: Option<crate::Timestamp>,
+    #[serde(default)]
+    pub last_at: Option<crate::Timestamp>,
 }
 
 impl Turn {

@@ -519,12 +519,17 @@ fn transcript_turns(content: &str) -> Vec<Turn> {
         let Some(msg) = v.get("message") else {
             continue;
         };
+        let at = v
+            .get("timestamp")
+            .and_then(|t| serde_json::from_value::<oxplow_domain::Timestamp>(t.clone()).ok());
         match v.get("type").and_then(|t| t.as_str()) {
             Some("user") => {
                 if let Some(prompt) = user_prompt(msg) {
                     turns.push(Turn {
                         prompt: Some(prompt),
-                        usage: UsageDelta::default(),
+                        first_at: at,
+                        last_at: at,
+                        ..Turn::default()
                     });
                 }
             }
@@ -544,7 +549,12 @@ fn transcript_turns(content: &str) -> Vec<Turn> {
                 if turns.is_empty() {
                     turns.push(Turn::default());
                 }
-                let d = &mut turns.last_mut().expect("just pushed").usage;
+                let turn = turns.last_mut().expect("just pushed");
+                if at.is_some() {
+                    turn.first_at = turn.first_at.or(at);
+                    turn.last_at = at;
+                }
+                let d = &mut turn.usage;
                 let get = |k: &str| usage.get(k).and_then(|x| x.as_i64()).unwrap_or(0);
                 d.input_tokens += get("input_tokens");
                 d.output_tokens += get("output_tokens");

@@ -2207,12 +2207,19 @@ lines past it, and the harness's `turns(tail)` splits them into one
 usage and `model` of the assistant messages answering it (tool-result
 user messages fold into the current turn; a message counts once by its
 id). Each turn becomes one `agent_token_usage` row (provenance
-`observed`) on the oxplow turn it ran in (so on its request), and the cursor advances in the same transaction
-(`record_batch`), so a redelivered turn never reads the same bytes twice.
+`observed`) on the oxplow turn it ran in (so on its request): a `Turn`
+says when its first and last lines were written (`first_at`, `last_at`,
+from the lines' `timestamp`), and the row goes to the turn that window
+overlaps most (`turn_for_window_tx`, in the write's transaction), else to
+the Stop's turn. A chunk read at one Stop can hold an earlier turn (one an
+Escape ended, a last line written after the previous Stop's read). The
+cursor advances in the same transaction (`record_batch`), so a redelivered
+turn never reads the same bytes twice.
 **Bootstrap:** with no cursor yet (a fresh daemon, or the first Stop on a
-long transcript) it seeds the cursor at the last complete line and
-records nothing, rather than lumping the whole history into one row; the
-turn in flight at that first Stop goes uncounted. The Codex observer's counts
+long transcript) the cursor starts at the first line written since the
+session's first oxplow turn began, so the turn in flight counts and the
+history before oxplow doesn't lump into one row; a transcript whose lines
+say no time starts at its last complete line. The Codex observer's counts
 come on the Stop body instead (`TURN_USAGE_KEY`) and are recorded as one
 row keyed by the event (`agent_token_usage.cause`).
 

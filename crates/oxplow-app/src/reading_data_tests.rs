@@ -151,6 +151,7 @@ async fn token_usage_per_thread_and_agent() {
             message_count: 1,
             turn_id: None,
             cause: None,
+            written: None,
         }
     };
     for u in [

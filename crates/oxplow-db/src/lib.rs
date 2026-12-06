@@ -128,7 +128,7 @@ pub use symbol_store::{
 pub use terminal_store::{SqliteTerminalStore, Terminal};
 pub use thread_store::SqliteThreadStore;
 pub use token_usage_store::{
-    AgentTokenUsage, NewAgentTokenUsage, SqliteTokenUsageStore, TokenUsageTotals,
+    AgentTokenUsage, NewAgentTokenUsage, SqliteTokenUsageStore, TokenUsageTotals, Written,
 };
 pub use tool_call_store::{NewToolCall, SqliteToolCallStore};
 pub use ui_preference_store::{SqliteUiPreferenceStore, UiPreference};

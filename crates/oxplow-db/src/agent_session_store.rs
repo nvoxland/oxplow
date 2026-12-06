@@ -547,6 +547,26 @@ impl SqliteAgentSessionStore {
         Self { db, vocabulary }
     }
 
+    /// When `session`'s first oxplow turn began: what its transcript is
+    /// counted from.
+    pub async fn first_turn_started_at(
+        &self,
+        session: AgentSessionId,
+    ) -> Result<Option<Timestamp>, DomainError> {
+        let at: Option<String> = self
+            .db
+            .read(move |tx| {
+                tx.query_row(
+                    "SELECT min(started_at) FROM agent_turn WHERE agent_session_id = ?1",
+                    [session.value()],
+                    |r| r.get(0),
+                )
+                .map_err(map_sql_err)
+            })
+            .await?;
+        at.map(|at| string_to_ts(&at)).transpose()
+    }
+
     /// Close every open session of `thread` (`reason`) in one transaction —
     /// their open turns end and each logs `stopped` — and return them: their
     /// processes are the caller's to stop.

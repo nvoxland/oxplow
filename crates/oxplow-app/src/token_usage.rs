@@ -49,6 +49,7 @@ use oxplow_db::{
 use oxplow_domain::agent::observe::{Turn, UsageDelta};
 use oxplow_domain::agent::registry::HarnessRegistry;
 use oxplow_domain::stores::ThreadStore;
+use oxplow_domain::Timestamp;
 use oxplow_domain::{DomainError, StreamId, ThreadId};
 
 /// Pull `transcript_path` out of a raw hook payload body, expanding a
@@ -105,6 +106,25 @@ fn complete_offset(path: &Path) -> u64 {
         Some(pos) => pos as u64 + 1,
         None => 0,
     }
+}
+
+/// The offset of the first complete line of `path` whose `timestamp` is at
+/// or after `since`; `None` when no line says a time that late.
+fn offset_written_since(path: &Path, since: Timestamp) -> Option<u64> {
+    let bytes = std::fs::read(path).ok()?;
+    let mut at = 0usize;
+    while let Some(end) = bytes[at..].iter().position(|&b| b == b'\n') {
+        let line = &bytes[at..at + end];
+        let written = serde_json::from_slice::<serde_json::Value>(line)
+            .ok()
+            .and_then(|v| v.get("timestamp").cloned())
+            .and_then(|t| serde_json::from_value::<Timestamp>(t).ok());
+        if written.is_some_and(|w| w >= since) {
+            return Some(at as u64);
+        }
+        at += end + 1;
+    }
+    None
 }
 
 /// Per-(stop, model) turn count, accumulated across the turns in one Stop so
@@ -231,9 +251,18 @@ impl TokenUsageService {
         let offset = match self.usage.cursor(&session_key).await? {
             Some(offset) => offset,
             None => {
-                let seed = complete_offset(&transcript_path);
+                // From the first line written since the session's first
+                // turn began, so the turn in flight counts; a transcript
+                // whose lines say no time starts at its end.
+                let since = match rec.agent_session {
+                    Some(s) => self.sessions.first_turn_started_at(s).await?,
+                    None => None,
+                };
+                let seed = since
+                    .and_then(|since| offset_written_since(&transcript_path, since))
+                    .unwrap_or_else(|| complete_offset(&transcript_path));
                 self.usage.set_cursor(&session_key, seed).await?;
-                return Ok(None);
+                seed
             }
         };
         let Some((tail, new_offset)) = read_complete_tail(&transcript_path, offset) else {
@@ -347,6 +376,15 @@ impl TokenUsageService {
                 cache_read_input_tokens: cr,
                 message_count: turn.usage.message_count,
                 turn_id: rec.turn_id,
+                written: match (counted, turn.first_at, turn.last_at) {
+                    (Counted::Transcript, Some(from), Some(to)) => Some(oxplow_db::Written {
+                        thread: *thread,
+                        session: rec.agent_session,
+                        from,
+                        to,
+                    }),
+                    _ => None,
+                },
                 cause: match counted {
                     Counted::Reported => rec.cause.clone(),
                     Counted::Transcript => None,
@@ -650,6 +688,7 @@ impl crate::event_pump::AsyncEventConsumer for TurnTokensConsumer {
                     message_count: 1,
                     model: u.model,
                 },
+                ..Turn::default()
             };
             self.tokens
                 .record_turn(&thread, session, reported, &rec)
@@ -1058,6 +1097,165 @@ mod tests {
         assert_eq!(t.turns, 1, "only the new turn counts");
         assert_eq!(t.input_tokens, 100);
         assert_eq!(t.message_count, 1);
+    }
+
+    /// A session's first capture counts what was written since its first
+    /// oxplow turn began (the turn in flight included), and nothing before.
+    #[tokio::test]
+    async fn the_first_capture_counts_from_the_sessions_first_turn() {
+        let (svc, _dir, thread) = service_fixture().await;
+        let session = crate::test_fixtures::open_session(&svc, thread).await;
+        let tdir = tempfile::tempdir().unwrap();
+        let path = tdir.path().join("session.jsonl");
+        let payload = format!(
+            "{{\"transcript_path\":{:?},\"session_id\":\"sess-first\"}}",
+            path.to_string_lossy()
+        );
+        let turn = svc
+            .db
+            .transaction(move |tx| {
+                tx.execute(
+                    "INSERT INTO agent_turn (thread_id, agent_session_id, prompt, started_at)
+                     VALUES (?1, ?2, '', '2026-12-06T10:00:00.000000Z')",
+                    rusqlite::params![thread.value(), session.value()],
+                )
+                .map_err(oxplow_db::map_sql_err)?;
+                Ok(tx.last_insert_rowid())
+            })
+            .await
+            .unwrap();
+        let line = |kind: &str, at: &str, text: &str| {
+            if kind == "user" {
+                serde_json::json!({"type":"user","timestamp":at,"message":{"content":text}})
+            } else {
+                serde_json::json!({"type":"assistant","timestamp":at,"message":{"id":text,"model":"m","usage":{"input_tokens":1,"output_tokens":1}}})
+            }
+            .to_string()
+        };
+        let transcript = [
+            line("user", "2026-12-05T09:00:00Z", "before oxplow"),
+            line("assistant", "2026-12-05T09:00:05Z", "old"),
+            line("user", "2026-12-06T10:00:01Z", "now"),
+            line("assistant", "2026-12-06T10:00:30Z", "new"),
+        ]
+        .join("\n");
+        std::fs::write(&path, format!("{transcript}\n")).unwrap();
+        let rec = TurnRecord {
+            turn_id: Some(turn),
+            agent_session: Some(session),
+            cause: None,
+        };
+        svc.token_usage
+            .on_stop(&thread, Some("sess-first"), &payload, &rec)
+            .await
+            .unwrap();
+        let prompts: Vec<Option<String>> = svc
+            .db
+            .read(|tx| {
+                let mut st = tx
+                    .prepare("SELECT prompt FROM agent_token_usage WHERE session_id = 'sess-first' ORDER BY id")
+                    .map_err(oxplow_db::map_sql_err)?;
+                let rows = st
+                    .query_map([], |r| r.get(0))
+                    .map_err(oxplow_db::map_sql_err)?
+                    .collect::<rusqlite::Result<Vec<_>>>()
+                    .map_err(oxplow_db::map_sql_err)?;
+                Ok(rows)
+            })
+            .await
+            .unwrap();
+        assert_eq!(prompts, vec![Some("now".to_string())]);
+    }
+
+    /// A chunk read at one Stop can hold turns oxplow saw end before it (an
+    /// interrupted one, a final line written after the last Stop's read):
+    /// each lands on the turn its lines were written in, not the Stop's.
+    #[tokio::test]
+    async fn each_transcript_turn_lands_on_the_turn_it_was_written_in() {
+        let (svc, _dir, thread) = service_fixture().await;
+        let session = crate::test_fixtures::open_session(&svc, thread).await;
+        let tdir = tempfile::tempdir().unwrap();
+        let path = tdir.path().join("session.jsonl");
+        let payload = format!(
+            "{{\"transcript_path\":{:?},\"session_id\":\"sess-at\"}}",
+            path.to_string_lossy()
+        );
+        let turn = |start: &'static str, end: Option<&'static str>| {
+            let db = svc.db.clone();
+            async move {
+                db.transaction(move |tx| {
+                    tx.execute(
+                        "INSERT INTO agent_turn (thread_id, agent_session_id, prompt, started_at, ended_at)
+                         VALUES (?1, ?2, '', ?3, ?4)",
+                        rusqlite::params![thread.value(), session.value(), start, end],
+                    )
+                    .map_err(oxplow_db::map_sql_err)?;
+                    Ok(tx.last_insert_rowid())
+                })
+                .await
+                .unwrap()
+            }
+        };
+        let first = turn(
+            "2026-12-06T10:00:00.000000Z",
+            Some("2026-12-06T10:05:00.000000Z"),
+        )
+        .await;
+        let second = turn("2026-12-06T10:06:00.000000Z", None).await;
+        let rec = TurnRecord {
+            turn_id: Some(second),
+            agent_session: Some(session),
+            cause: None,
+        };
+        std::fs::write(&path, format!("{ASSISTANT_LINE}\n")).unwrap();
+        svc.token_usage
+            .on_stop(&thread, Some("sess-at"), &payload, &rec)
+            .await
+            .unwrap();
+        let line = |kind: &str, at: &str, prompt: &str| {
+            if kind == "user" {
+                serde_json::json!({"type":"user","timestamp":at,"message":{"content":prompt}})
+            } else {
+                serde_json::json!({"type":"assistant","timestamp":at,"message":{"id":prompt,"model":"m","usage":{"input_tokens":1,"output_tokens":1}}})
+            }
+            .to_string()
+        };
+        let chunk = [
+            line("user", "2026-12-06T10:00:01Z", "A"),
+            line("assistant", "2026-12-06T10:04:00Z", "msg-a"),
+            line("user", "2026-12-06T10:06:01Z", "B"),
+            line("assistant", "2026-12-06T10:06:30Z", "msg-b"),
+        ]
+        .join("\n");
+        std::fs::OpenOptions::new()
+            .append(true)
+            .open(&path)
+            .unwrap()
+            .write_all(format!("{chunk}\n").as_bytes())
+            .unwrap();
+        svc.token_usage
+            .on_stop(&thread, Some("sess-at"), &payload, &rec)
+            .await
+            .unwrap();
+        let placed: Vec<(String, i64)> = svc
+            .db
+            .read(|tx| {
+                let mut st = tx
+                    .prepare("SELECT prompt, turn_id FROM agent_token_usage WHERE session_id = 'sess-at' ORDER BY id")
+                    .map_err(oxplow_db::map_sql_err)?;
+                let rows = st
+                    .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+                    .map_err(oxplow_db::map_sql_err)?
+                    .collect::<rusqlite::Result<Vec<_>>>()
+                    .map_err(oxplow_db::map_sql_err)?;
+                Ok(rows)
+            })
+            .await
+            .unwrap();
+        assert_eq!(
+            placed,
+            vec![("A".to_string(), first), ("B".to_string(), second)]
+        );
     }
 
     #[tokio::test]

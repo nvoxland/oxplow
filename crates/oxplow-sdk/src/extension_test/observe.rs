@@ -896,6 +896,7 @@ pub(super) async fn observe_token_usage(host: &Host, body: &Value) -> Result<(),
                 .unwrap_or(1),
             turn_id: body.get("turn").and_then(Value::as_i64),
             cause: None,
+            written: None,
         })
         .await
         .map(|_| ())
