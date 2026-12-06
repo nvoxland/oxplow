@@ -1341,6 +1341,47 @@ mod tests {
         );
     }
 
+    /// A producer whose first fact lands after the stream's watermark has
+    /// passed its captures' times is folded all the same: the cube plots
+    /// what the facts plot.
+    #[tokio::test]
+    async fn a_producer_whose_first_fact_comes_late_is_folded_from_its_first_capture() {
+        let (engine, facts, builder) = fixture().await;
+        let m = per_subject_measure(&facts, "acme.test_case").await;
+        let by = |producer: &str, at: &str| NewMetricCapture {
+            captured_at: Some(ts(at)),
+            ..NewMetricCapture::done(1, producer, "builtin")
+        };
+        // `b` reports nothing at 09:00 (no facts: no producer of the measure
+        // yet), `a` reports at 11:00 and is folded; then `b`'s first fact
+        // lands, in a capture stamped before `a`'s.
+        facts
+            .record_facts(by("b", "2026-06-30T09:00:00Z"), vec![])
+            .await
+            .unwrap();
+        facts
+            .record_facts(by("a", "2026-06-30T11:00:00Z"), vec![case(m, "t1", 1.0)])
+            .await
+            .unwrap();
+        builder.build_measure("acme.test_case").await.unwrap();
+        facts
+            .record_facts(by("b", "2026-06-30T10:00:00Z"), vec![case(m, "t2", 4.0)])
+            .await
+            .unwrap();
+        let spec = spec(&facts, "acme.cases", "acme.test_case", "sum").await;
+        let first = oracle(&engine, &spec).await;
+        builder.build_measure("acme.test_case").await.unwrap();
+        assert_cube_answers(&engine, &facts, "acme.test_case", &spec, &first).await;
+        // Then `b` reports again later, as `a` does: still the facts' series.
+        facts
+            .record_facts(by("b", "2026-06-30T12:00:00Z"), vec![case(m, "t2", 6.0)])
+            .await
+            .unwrap();
+        let before_build = oracle(&engine, &spec).await;
+        builder.build_measure("acme.test_case").await.unwrap();
+        assert_cube_answers(&engine, &facts, "acme.test_case", &spec, &before_build).await;
+    }
+
     #[tokio::test]
     async fn a_value_threshold_no_spec_uses_never_touches_the_cube() {
         // `oxplow.high_complexity_fns` (min_value 11) and `oxplow.long_functions`

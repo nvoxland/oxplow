@@ -471,6 +471,13 @@ pub struct CollectionService {
     /// far, so a new report adds to it instead of the window's whole
     /// history being read again.
     sum_folds: Arc<std::sync::Mutex<std::collections::HashMap<(String, String), SumFold>>>,
+    /// Per (measure, value-bounded filter): the producers with a fact in
+    /// bounds, as of the measure's newest capture (`producers_of_slice`).
+    slice_producers: Arc<
+        std::sync::Mutex<
+            std::collections::HashMap<(i64, String), (i64, std::collections::BTreeSet<String>)>,
+        >,
+    >,
     /// Captures and facts read to compute deltas (tests).
     #[cfg(test)]
     reads: Arc<(
@@ -628,6 +635,7 @@ impl CollectionService {
             metric_engine,
             delta_memo: Default::default(),
             sum_folds: Default::default(),
+            slice_producers: Default::default(),
             #[cfg(test)]
             reads: Default::default(),
             #[cfg(test)]
@@ -3158,6 +3166,92 @@ impl CollectionService {
         ))
     }
 
+    /// The producers with ANY fact of `measure_id` inside the filter's value
+    /// bounds (and its slice-key predicates): a slice's lowest-id fact says
+    /// nothing of its other facts' values, so a threshold is asked of every
+    /// fact. `None` when the filter has no value bound, or also reads a
+    /// column outside the slice key. Kept per newest capture of the measure,
+    /// so a producer's later facts are one query and nothing between.
+    async fn producers_with_fact_in_bounds(
+        &self,
+        measure_id: i64,
+        filter: &crate::metric_engine::FactFilter,
+    ) -> Option<std::collections::BTreeSet<String>> {
+        if filter.min_value.is_none() && filter.max_value.is_none() {
+            return None;
+        }
+        let db = self.facts.database();
+        if !filter.slice_key_only_besides_value(&db) {
+            return None;
+        }
+        let key = (
+            measure_id,
+            format!(
+                "{:?}|{:?}|{:?}|{:?}",
+                filter.min_value, filter.max_value, filter.severity, filter.dim_eq
+            ),
+        );
+        let (min, max) = (filter.min_value, filter.max_value);
+        let newest: i64 = db
+            .read(move |conn| {
+                conn.query_row(
+                    "SELECT COALESCE(MAX(capture_id), 0) FROM fact WHERE measure_id = ?1",
+                    [measure_id],
+                    |r| r.get(0),
+                )
+                .map_err(oxplow_db::map_sql_err)
+            })
+            .await
+            .ok()?;
+        if let Some((at, producers)) = self
+            .slice_producers
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&key)
+        {
+            if *at == newest {
+                return Some(producers.clone());
+            }
+        }
+        let keys = db
+            .read(move |conn| {
+                let mut stmt = conn
+                    .prepare_cached(
+                        "SELECT DISTINCT c.producer, f.rule, f.severity,
+                                (SELECT json FROM fact_dims WHERE id = f.dims_id)
+                           FROM fact f JOIN metric_capture c ON c.id = f.capture_id
+                          WHERE f.measure_id = ?1 AND f.capture_id <= ?4
+                            AND (?2 IS NULL OR f.value >= ?2)
+                            AND (?3 IS NULL OR f.value <= ?3)",
+                    )
+                    .map_err(oxplow_db::map_sql_err)?;
+                let rows = stmt
+                    .query_map(rusqlite::params![measure_id, min, max, newest], |r| {
+                        Ok(oxplow_db::FactSliceKey {
+                            producer: r.get(0)?,
+                            rule: r.get(1)?,
+                            severity: r.get(2)?,
+                            dims_json: r.get(3)?,
+                        })
+                    })
+                    .map_err(oxplow_db::map_sql_err)?;
+                rows.collect::<rusqlite::Result<Vec<_>>>()
+                    .map_err(oxplow_db::map_sql_err)
+            })
+            .await
+            .ok()?;
+        let producers: std::collections::BTreeSet<String> = keys
+            .iter()
+            .filter(|k| filter.matches_slice(k))
+            .map(|k| k.producer.clone())
+            .collect();
+        self.slice_producers
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(key, (newest, producers.clone()));
+        Some(producers)
+    }
+
     /// Which producers emit the slice of `measure` that `filter` keeps,
     /// answered as cheaply as the filter allows. All three branches agree;
     /// they differ only in how much of the measure's history they touch, and
@@ -3191,9 +3285,12 @@ impl CollectionService {
                 .filter(|k| filter.matches_slice(k))
                 .map(|k| k.producer.clone())
                 .collect()
+        } else if let Some(producers) = self.producers_with_fact_in_bounds(measure_id, filter).await
+        {
+            producers
         } else {
             // The predicate reads a column outside the slice key
-            // (`value`, or a `package`/`branch`/`subject`/`model` dim),
+            // (a `package`/`branch`/`subject`/`model` dim),
             // so it needs a real fact: one representative — the lowest-id
             // member — per slice.
             self.facts
@@ -6551,6 +6648,47 @@ mod tests {
             // The crossing badge reads the offender count (2 < warn 3 ⇒ none);
             // the value-sum (23) would spuriously cross the fail threshold.
             assert_eq!(d.crossing, None);
+        }
+
+        /// The producers of a threshold spec's slice are those with ANY fact
+        /// past the threshold, not the one whose lowest-id fact is: a measure
+        /// first captured below it still has its offenders counted.
+        #[tokio::test]
+        async fn metric_deltas_count_spec_sees_offenders_when_the_first_fact_is_below_the_threshold(
+        ) {
+            let h = build(None).await;
+            let start = h.started_at;
+            let earlier = Timestamp::from_unix_ms(start.unix_ms() - 120_000);
+            let before = Timestamp::from_unix_ms(start.unix_ms() - 60_000);
+            let after = Timestamp::from_unix_ms(start.unix_ms() + 60_000);
+            let facts = oxplow_db::SqliteFactStore::new(h.db.clone());
+            let mut nm = oxplow_db::NewMeasure::new("acme.cx", "cx");
+            nm.subject_kind = Some("function".into());
+            let m = facts.upsert_measure(nm).await.unwrap();
+            let mut s =
+                oxplow_db::NewMetricSpec::base("acme.hot_fns", "Hot fns", "acme.cx", "count");
+            s.direction = "lower-better".into();
+            s.display_kind = "findings".into();
+            s.category = Some("static-quality".into());
+            s.filter_json = Some("{\"min_value\":10.0}".into());
+            s.warn_at = Some(3.0);
+            s.fail_at = Some(6.0);
+            facts.upsert_spec(s).await.unwrap();
+            claim(&h, "src/a.rs").await;
+            // The slice's lowest-id fact is below the threshold.
+            seed_gauge_capture(&facts, m, earlier, &[("src/a.rs", 2.0)]).await;
+            seed_gauge_capture(&facts, m, before, &[("src/a.rs", 15.0)]).await;
+            seed_gauge_capture(
+                &facts,
+                m,
+                after,
+                &[("src/a.rs", 12.0), ("src/a.rs", 11.0), ("src/a.rs", 4.0)],
+            )
+            .await;
+            let deltas = h.service.metric_deltas(&h.window()).await;
+            assert_eq!(deltas.len(), 1, "a delta, not none");
+            assert_eq!(deltas[0].baseline, Some(1.0));
+            assert_eq!(deltas[0].current, 2.0);
         }
 
         #[tokio::test]
