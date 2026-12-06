@@ -45,7 +45,7 @@ const DEFAULT_SHUTDOWN_GRACE: Duration = Duration::from_secs(3);
 pub struct DaemonInfo {
     /// Loopback HTTP base, e.g. `http://127.0.0.1:60331`.
     pub base_url: String,
-    /// OS process id, for liveness checks and the orphan sweep.
+    /// OS process id, for liveness checks ([`live_daemon`]).
     pub pid: u32,
 }
 

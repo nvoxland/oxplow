@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 
 import { knowledgePageRef } from "./pageRefs.js";
-import { emptySession, open, serializeSession, type Session } from "./session.js";
+import { emptySession, MAX_SESSION_BYTES, open, parseSession, serializeSession, type Session } from "./session.js";
 import { applyEarly, createSessionSaver, sessionsFromStored } from "./useTabSessions.js";
 
 // A device's tabs are the daemon's (`tab_session`): read at start, and each
@@ -118,4 +118,31 @@ test("changes made before the stored tabs arrive are made over them", () => {
     knowledgePageRef("oxwiki", "kept").id,
     knowledgePageRef("oxwiki", "new").id,
   ]);
+});
+
+// The daemon refuses a thread's tabs over `MAX_SESSION_BYTES`, and a session
+// only grows, so the text is cut to fit as it is serialized: old history
+// states first, then the oldest entries; the tab each shows now stays.
+test("a session over the daemon's limit is cut to fit, keeping what each tab shows", () => {
+  const big = "x".repeat(40_000);
+  let s: Session = emptySession();
+  for (let i = 0; i < 12; i += 1) {
+    s = open(s, { ref: { id: `oxplow:oxplow/page?page=e2e/item&uri=${i}` }, historyState: { draft: big } });
+  }
+  // One tab with a long history, each step with state of its own.
+  const tab = { ...s.tabs[0]!, entries: Array.from({ length: 30 }, (_, i) => ({ ref: { id: `oxplow:oxplow/page?page=e2e/item&uri=h${i}` }, historyState: { draft: big } })), at: 20 };
+  s = { ...s, tabs: [tab, ...s.tabs.slice(1)] };
+  expect(new TextEncoder().encode(JSON.stringify(s)).length).toBeGreaterThan(MAX_SESSION_BYTES);
+
+  const text = serializeSession(s);
+  expect(new TextEncoder().encode(text).length).toBeLessThanOrEqual(MAX_SESSION_BYTES);
+  const back = parseSession(text)!;
+  expect(back.tabs).toHaveLength(12);
+  const kept = back.tabs[0]!;
+  expect(kept.entries[kept.at]!.ref.id).toBe("oxplow:oxplow/page?page=e2e/item&uri=h20");
+});
+
+test("a session under the limit is stored as it is", () => {
+  const s = open(emptySession(), { ref: knowledgePageRef("oxwiki", "a"), historyState: { scroll: 3 } });
+  expect(parseSession(serializeSession(s))).toEqual(s);
 });

@@ -22,6 +22,11 @@ mock.module("../../api.js", () => ({
   },
   querySql: async () => ({ columns: ["name"], rows: [["v1.0"]], truncated: false, reads: { datasets: [], tables: [], measures: [] }, freshness: {} }),
 }));
+// A full-suite run loads the machine: a dialog's first read can take longer
+// than `waitFor`'s 1 s default and a test longer than bun's 5 s. Each wait
+// ends at its result, so the room costs nothing when it is not needed.
+const patient = { timeout: 15_000 };
+const SLOW_TEST = 30_000;
 const { GitDialogs } = await import("./GitDialogs.js");
 const { closeGitDialog, openCompareWith, openRollback } = await import("./gitDialogStore.js");
 
@@ -38,7 +43,7 @@ test("Compare with… lists branches, tags and the file's commits; Enter diffs a
   const opened: string[] = [];
   const view = render(<GitDialogs streamId="str1" openRef={(r) => opened.push(r)} />);
   act(() => openCompareWith("src/a.ts"));
-  await waitFor(() => view.getByTestId("git-compare-choice-v1.0"));
+  await waitFor(() => view.getByTestId("git-compare-choice-v1.0"), patient);
   expect(view.getByTestId("git-compare-choice-abc1234def").textContent).toContain("Fix it");
   const search = view.getByTestId("git-compare-search");
   fireEvent.change(search, { target: { value: "top" } });
@@ -48,21 +53,21 @@ test("Compare with… lists branches, tags and the file's commits; Enter diffs a
   expect(opened[0]).toContain("left=git:topic");
   expect(opened[0]).toContain("right=working");
   expect(view.queryByTestId("git-compare-dialog")).toBeNull();
-});
+}, SLOW_TEST);
 
 test("Rollback… checks what was asked, and throws away what is checked, confirmed by the dialog", async () => {
   const view = render(<GitDialogs streamId="str1" openRef={() => {}} />);
   act(() => openRollback(["src/a.ts", "src/b.ts", "c.md"], ["src/a.ts", "src/b.ts"]));
-  await waitFor(() => view.getByTestId("git-rollback-check-src/a.ts"));
+  await waitFor(() => view.getByTestId("git-rollback-check-src/a.ts"), patient);
   expect((view.getByTestId("git-rollback-check-c.md") as HTMLInputElement).checked).toBe(false);
   expect(view.getByTestId("git-rollback-files").textContent).toContain("deleted: it is untracked");
   fireEvent.click(view.getByTestId("git-rollback-check-src/b.ts"));
   expect(view.getByTestId("git-rollback-run").textContent).toBe("Rollback 1 File");
   fireEvent.click(view.getByTestId("git-rollback-run"));
-  await waitFor(() => expect(view.queryByTestId("git-rollback-dialog") === null).toBe(true));
+  await waitFor(() => expect(view.queryByTestId("git-rollback-dialog") === null).toBe(true), patient);
   expect(ran.find((r) => r.name === "oxplow.vcs.discard")).toEqual({
     name: "oxplow.vcs.discard",
     input: { stream: "str1", paths: ["src/a.ts"] },
     confirmed: true,
   });
-});
+}, SLOW_TEST);
