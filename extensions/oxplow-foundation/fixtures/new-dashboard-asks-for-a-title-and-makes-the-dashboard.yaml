@@ -1,0 +1,12 @@
+# New Dashboard… (the command menu's entry) opens a form that asks for the
+# title; submitting it makes the dashboard, and a name already used is
+# refused rather than overwritten.
+when: { page: new-dashboard }
+expect:
+  loaders:
+    start: { rows: [{ title: '', extension: my-pages }] }
+steps:
+  - submit: { node: new, input: { title: Release health } }
+    expect: { ok: true }
+  - submit: { node: new, input: { title: Release health } }
+    expect: { ok: false }

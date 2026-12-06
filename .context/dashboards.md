@@ -31,7 +31,9 @@ agent's input. **New dashboard…** is a whole-page form action on
 and asks for the title; the command derives the page slug, creates an
 empty grid, writes the page and deploys it. An existing slug is refused
 rather than overwritten. The command is foundation's and carries the
-New Dashboard… menu entry (`ui.open_after` opens the returned page URI):
+New Dashboard… menu entry: its `ui.form` is foundation's `new-dashboard`
+page, a title form (`extension` fixed to `my-pages`; Escape or closing it
+makes nothing), and `ui.open_after` opens the returned page URI:
 making a dashboard and pinning pages to it is part of the bare product.
 With oxplow-bundled off there is no Dashboards index; the launcher's
 Dashboards section lists every dashboard page. A dashboard with no tiles says how to add one (Pin to Dashboard…),

@@ -1,0 +1,18 @@
+title: New Dashboard
+description: "The form for a new, empty dashboard: a page in the Dashboards category, written into my-pages (made when missing) with its name taken from the title. Its tiles are other pages, pinned to it."
+icon: plus
+loaders:
+  start:
+    sql: SELECT CAST('' AS TEXT) AS title, 'my-pages' AS extension
+view:
+  id: new
+  from: start
+  viz: form
+  form:
+    command: oxplow.extension.new_dashboard
+    then: replace
+    submit: Create Dashboard
+    defaults: { extension: my-pages }
+    fixed: [extension]
+    fields:
+    - { name: title, label: Title, help: "The dashboard's name; its page name is taken from it. A name already used is refused." }
