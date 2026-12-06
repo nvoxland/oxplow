@@ -576,6 +576,48 @@ async fn a_page_loader_does_not_double_charge_its_transient_source_page_results(
     assert!(result_bytes(&run) <= MAX_RESULT_BYTES);
 }
 
+/// A page loader runs only the borrowed loader and the loaders it reads,
+/// never the source page's other loaders or its view: four panel parts
+/// borrowing one loader each from a page with four ran that page whole
+/// four times on every change. Here the source's other loader would use
+/// up the transient budget the borrowed one is charged against.
+#[tokio::test]
+async fn a_page_loader_runs_only_the_borrowed_loaders_chain() {
+    let (dir, svc) = fixture().await;
+    let child = budget_page(
+        "two-loaders",
+        "title: Two loaders\nloaders:\n  other: { sql: \"SELECT hex(zeroblob(1500000)) AS payload\" }\n  base: { sql: \"SELECT 1500000 AS n\" }\n  wanted: { sql: \"SELECT hex(zeroblob(n)) AS payload FROM base\" }\nview: { viz: table, from: other }\n",
+    );
+    let page = budget_page(
+        "borrow-one",
+        "title: Borrow one\nloaders:\n  borrowed: { page: acme/two-loaders, loader: wanted }\nview: { viz: table, from: borrowed }\n",
+    );
+    let mut runner = PageRunner::of(&svc);
+    runner.draft = Some(Draft {
+        extension: "acme".into(),
+        checkout: dir.path().to_path_buf(),
+        pages: vec![child],
+        grant: Default::default(),
+        broken: Vec::new(),
+    });
+    let run = runner
+        .run(RunRequest {
+            target: RunTarget::Spec(std::sync::Arc::new(page)),
+            params: BTreeMap::new(),
+            ctx: ViewContext::default(),
+            viewer: Actor::Human,
+        })
+        .await
+        .unwrap();
+    let borrowed = &run.loaders["borrowed"];
+    assert!(borrowed.error.is_none(), "{:?}", borrowed.error);
+    assert!(
+        !borrowed.result.truncated,
+        "the other loader ran and took the budget"
+    );
+    assert_eq!(borrowed.result.rows.len(), 1);
+}
+
 /// A `replaceable:` node runs the page that stands in for it — the only
 /// extension replacing an unbound target, here — as an embed, given the
 /// target's props by name from the host's params, and says whose it is;

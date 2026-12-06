@@ -226,6 +226,9 @@ pub(crate) type Memo = HashMap<String, LoaderRun>;
 struct RunData<'a> {
     memo: &'a mut Memo,
     budget: &'a mut ResultBudget,
+    /// Run only this loader and the loaders it reads, and no view: what a
+    /// page loader borrowing it needs.
+    only: Option<&'a str>,
 }
 
 impl<'a> PageRunner<'a> {
@@ -342,6 +345,7 @@ impl<'a> PageRunner<'a> {
             RunData {
                 memo,
                 budget: &mut budget,
+                only: None,
             },
             0,
         )
@@ -397,7 +401,7 @@ impl<'a> PageRunner<'a> {
         depth: usize,
     ) -> BoxFuture<'r, Result<PageRun, DomainError>> {
         Box::pin(async move {
-            let RunData { memo, budget } = data;
+            let RunData { memo, budget, only } = data;
             if depth > MAX_DEPTH {
                 return Err(DomainError::Invalid(format!(
                     "page `{}` nests more than {MAX_DEPTH} pages deep",
@@ -437,9 +441,12 @@ impl<'a> PageRunner<'a> {
                 });
             }
             let skipped = hidden_loaders(&page, &params);
+            let chain = only.map(|l| page.loader_chain(l));
             let mut loaders: BTreeMap<String, LoaderRun> = BTreeMap::new();
             for decl in &page.loaders {
-                if skipped.contains(&decl.name) {
+                if skipped.contains(&decl.name)
+                    || chain.as_ref().is_some_and(|c| !c.contains(&decl.name))
+                {
                     continue;
                 }
                 let started = std::time::Instant::now();
@@ -468,6 +475,28 @@ impl<'a> PageRunner<'a> {
                     );
                 }
                 loaders.insert(decl.name.clone(), run);
+            }
+            if only.is_some() {
+                let tree = RunNode {
+                    id: page.view.id.clone(),
+                    children: Vec::new(),
+                    embed: None,
+                    error: None,
+                    replaced_by: None,
+                    action_point: None,
+                    link: None,
+                };
+                return Ok(PageRun {
+                    inactive: None,
+                    page,
+                    params,
+                    loaders,
+                    tree,
+                    rail: None,
+                    alert: None,
+                    badge: None,
+                    see_also: Vec::new(),
+                });
             }
             let tree = self
                 .resolve(
@@ -733,6 +762,7 @@ impl<'a> PageRunner<'a> {
                                 RunData {
                                     memo,
                                     budget: &mut transient,
+                                    only: Some(loader),
                                 },
                                 depth + 1,
                             )
@@ -991,7 +1021,11 @@ impl<'a> PageRunner<'a> {
                         loaders,
                         ctx,
                         viewer,
-                        RunData { memo, budget },
+                        RunData {
+                            memo,
+                            budget,
+                            only: None,
+                        },
                         depth,
                     )
                     .await;
@@ -1098,7 +1132,11 @@ impl<'a> PageRunner<'a> {
                                 flowed,
                                 ctx,
                                 viewer,
-                                RunData { memo, budget },
+                                RunData {
+                                    memo,
+                                    budget,
+                                    only: None,
+                                },
                                 depth + 1,
                             )
                             .await
@@ -1349,7 +1387,11 @@ impl PageRunner<'_> {
                 loaders,
                 ctx,
                 viewer,
-                RunData { memo, budget },
+                RunData {
+                    memo,
+                    budget,
+                    only: None,
+                },
                 depth,
             )
             .await;
@@ -1369,7 +1411,7 @@ impl PageRunner<'_> {
         loaders: &BTreeMap<String, LoaderRun>,
         ctx: &ViewContext,
         viewer: &Actor,
-        RunData { memo, budget }: RunData<'_>,
+        RunData { memo, budget, .. }: RunData<'_>,
         depth: usize,
     ) -> RunNode {
         let mut out = RunNode {
@@ -1392,7 +1434,11 @@ impl PageRunner<'_> {
                         flowed,
                         ctx,
                         viewer,
-                        RunData { memo, budget },
+                        RunData {
+                            memo,
+                            budget,
+                            only: None,
+                        },
                         depth + 1,
                     )
                     .await

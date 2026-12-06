@@ -438,7 +438,10 @@ loader's chain on the other page read, not only the temp tables that
 loader selects from (`runner::chain_reads`): the Branch part borrows
 `branch-status`'s `facts`, which reads `v_branch_divergence` only through
 `status` and `marks`, and kept its old marks after a Merge out until
-this was so. `OxplowEvent::PageRunChanged` names the loaders whose rows differ (an
+this was so. It also runs only that chain, never the other page's other
+loaders or its view (`RunData::only`): the Git panel's parts each borrow
+one loader of `worktree-files`, and ran its every loader once per part on
+each change. `OxplowEvent::PageRunChanged` names the loaders whose rows differ (an
 embedded page's as `<embed id>/<loader>`), and the window fetches only
 those. A catalog change (a deploy) re-runs every open run
 (`page_runs.notify_everything()`).
