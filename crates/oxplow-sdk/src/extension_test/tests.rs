@@ -592,6 +592,30 @@ expect:
     assert!(report.ok, "{:?}", report.errors);
 }
 
+/// A commit made with `oxplow.vcs.commit` reaches the commit index and its
+/// links to the requests that made the files, as a ref move does in the
+/// app: the fixture reads it with no `observe: commit` by hand.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_commit_made_by_the_vcs_command_is_indexed_and_linked_to_its_request() {
+    let dir = tempfile::tempdir().unwrap();
+    crate::scaffold(dir.path(), crate::Kind::Command, "notes", None).unwrap();
+    write(
+        dir.path(),
+        ".oxplow/extensions/notes/fixtures/committed.yaml",
+        "given:
+  - observe: { turn: { prompt: write it, write: { path: site/one.txt, body: \"1\\n\" } } }
+  - { command: oxplow.vcs.stage, input: { stream: str1, paths: [site/one.txt] } }
+  - { command: oxplow.vcs.commit, input: { stream: str1, message: add one } }
+when:
+  sql: SELECT c.subject, f.path, count(r.request) AS requests FROM v_commit c JOIN v_commit_file f ON f.sha = c.sha LEFT JOIN v_commit_request r ON r.sha = c.sha WHERE f.path = 'site/one.txt' GROUP BY c.sha, f.path
+expect:
+  rows: [{ subject: add one, path: site/one.txt, requests: 1 }]
+",
+    );
+    let report = test_extension(dir.path(), "notes", false).await.unwrap();
+    assert!(report.ok, "{:?}", report.errors);
+}
+
 /// `observe: { change }` stores a change's analysis as the change
 /// analysis does: the files and functions the datasets read.
 #[tokio::test(flavor = "multi_thread")]

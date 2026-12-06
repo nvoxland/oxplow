@@ -275,6 +275,13 @@ pub(super) async fn run_steps(
                 if let Some(name) = step.get("bind").and_then(Value::as_str) {
                     binds.0.insert(name.to_string(), outcome.result);
                 }
+                // A commit, checkout or fetch moves refs, which the app
+                // hears from its watcher of `.git` and a throwaway has
+                // none: the commit index and its links to requests are
+                // restated here, as that move does.
+                if command.starts_with("oxplow.vcs.") {
+                    oxplow_app::commit_indexer::refresh(&host.svc).await;
+                }
                 // What it set off — a reactor hearing its event, the
                 // generation it asked for — happens before the next step.
                 host.settle().await;

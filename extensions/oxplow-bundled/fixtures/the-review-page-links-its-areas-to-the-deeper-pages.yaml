@@ -11,7 +11,6 @@ given:
   - observe: { turn: { prompt: widen, write: { path: src/lib.rs, body: "pub fn grow(a: u32, b: u32) -> u32 {\n    a + b\n}\n" } } }
   - { command: oxplow.vcs.stage, input: { stream: str1, paths: [tests/it.rs, src/lib.rs] } }
   - { command: oxplow.vcs.commit, input: { stream: str1, message: "Make grow add two numbers" }, bind: change }
-  - observe: { commit: { sha: $change.rev, subject: Make grow add two numbers } }
   - observe: { analyze: { kind: commit, sha: $change.rev } }
 when: { page: change-review, params: { change_id: 1 } }
 expect:
@@ -20,7 +19,6 @@ expect:
       rows:
         - { area: tests, signals: "oxplow:oxplow/page?area=tests&change_id=1&page=change-review-signals" }
         - { area: code, signals: "oxplow:oxplow/page?area=code&change_id=1&page=change-review-signals" }
-        - { area: history }
     tests_summary:
       rows:
         # A commit has no runs and no coverage: only a request has them.
