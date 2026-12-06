@@ -4410,6 +4410,27 @@ impl SqliteFactStore {
     /// The `status` of a producer's LATEST capture (`done` | `failed` | `running`),
     /// or `None` when it has never captured. Lets the runner tell "the gauge found
     /// nothing" apart from "the gauge blew up".
+    /// When `producer` last recorded a capture for thread `thread_id`.
+    pub async fn last_capture_at(
+        &self,
+        producer: &str,
+        thread_id: i64,
+    ) -> Result<Option<Timestamp>, DomainError> {
+        let producer = producer.to_string();
+        let at: Option<String> = self
+            .db
+            .call(move |conn| {
+                conn.query_row(
+                    "SELECT max(captured_at) FROM metric_capture
+                      WHERE producer = ?1 AND thread_id = ?2",
+                    params![producer, thread_id],
+                    |r| r.get(0),
+                )
+            })
+            .await?;
+        at.map(|at| crate::database::string_to_ts(&at)).transpose()
+    }
+
     pub async fn latest_capture_status(
         &self,
         producer: &str,

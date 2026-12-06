@@ -1180,11 +1180,17 @@ impl CollectionService {
         };
         let origin = RunOrigin::Event(&cause);
         let root = self.worktree(&thread).await;
+        // Its start unknown, the window reaches back 10 minutes: never past
+        // the thread's last coverage read, whose report is an earlier run's.
+        let mut window = FreshWindow::around(event.envelope.at);
+        if let Ok(Some(last)) = self.facts.last_capture_at("coverage", thread.value()).await {
+            window = window.not_before(last);
+        }
         let reads = self
             .read_run_reports_of(
                 RunKind::Test,
                 Some(Records::Coverage),
-                FreshWindow::around(event.envelope.at),
+                window,
                 origin,
                 &root,
             )
@@ -3988,6 +3994,14 @@ impl FreshWindow {
         }
     }
 
+    /// Only what was written after `at`.
+    fn not_before(self, at: oxplow_domain::Timestamp) -> Self {
+        Self {
+            from_ms: self.from_ms.max(at.unix_ms()),
+            ..self
+        }
+    }
+
     /// Around a run that finished at `at`, its start unknown.
     fn around(at: oxplow_domain::Timestamp) -> Self {
         Self::of_run(None, at)
@@ -4552,6 +4566,8 @@ mod tests {
             /// Shared in-memory db handle — lets a test seed a second turn
             /// (e.g. the overlapping-windows disentangle case).
             db: Database,
+            /// The stream's snapshot capture: a test's later edits.
+            capture: Arc<crate::snapshot_capture::SnapshotCaptureService>,
         }
 
         impl Harness {
@@ -4861,6 +4877,7 @@ mod tests {
                 nudges,
                 tmp,
                 db,
+                capture,
             }
         }
 
@@ -5426,7 +5443,13 @@ mod tests {
             std::fs::write(h.tmp.path().join("cov.xml"), report).unwrap();
             declare(
                 &h,
-                vec![report_collector("r0", "coverage", "oxplow:cobertura", "cov.xml", "test")],
+                vec![report_collector(
+                    "r0",
+                    "coverage",
+                    "oxplow:cobertura",
+                    "cov.xml",
+                    "test",
+                )],
             );
             let reads = run_reads(&h, RunKind::Test).await;
             let (report, _) = reads.coverage().expect("the report merges");
@@ -5638,6 +5661,78 @@ mod tests {
             let before = coverage_captures(&h).await.len();
             h.service.on_test_run_recorded(&tool_run).await.unwrap();
             assert_eq!(coverage_captures(&h).await.len(), before);
+        }
+
+        /// A run reported with no start reads only a coverage report written
+        /// since the thread's last coverage was read: an earlier run's report,
+        /// still on disk, is not this run's.
+        #[tokio::test]
+        async fn a_recorded_run_does_not_reread_an_earlier_runs_coverage() {
+            let h = build(Some(COBERTURA_50PCT)).await;
+            let cause = RunCause {
+                event_id: "evt-tool".into(),
+                seq: 1,
+                anchors: in_turn(),
+                at: Timestamp::now(),
+                started: None,
+            };
+            h.service
+                .on_shell_run(
+                    &h.thread,
+                    bash_payload("bun test", 0),
+                    crate::collection::RunOrigin::Event(&cause),
+                )
+                .await
+                .unwrap();
+            assert_eq!(coverage_captures(&h).await.len(), 1);
+            let record = || async {
+                h.service
+                    .record_test_run(
+                        &h.thread,
+                        "make test",
+                        Some(0),
+                        Some(1200),
+                        Some(5),
+                        Some(0),
+                        Some(5),
+                        "asserted",
+                        "mcp",
+                        None,
+                        Some(TURN),
+                    )
+                    .await
+                    .unwrap();
+                let event = run_events(&h).await.pop().unwrap();
+                h.service.on_test_run_recorded(&event).await.unwrap();
+            };
+            // The agent edits on (a new snapshot), then reports a run that
+            // wrote no report.
+            let foo = h.tmp.path().join("src/foo.rs");
+            std::fs::write(&foo, "edited\n").unwrap();
+            h.capture
+                .mark_dirty(foo, oxplow_fs_watch::WatchEventKind::Other);
+            h.capture
+                .request_snapshot(oxplow_domain::snapshot::SnapshotTrigger::TurnEnd)
+                .await
+                .unwrap();
+            record().await;
+            assert_eq!(
+                coverage_captures(&h).await.len(),
+                1,
+                "the old report is not read again"
+            );
+
+            // A report the run did write is read.
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            let report = std::fs::read_dir(h.tmp.path())
+                .unwrap()
+                .filter_map(Result::ok)
+                .map(|e| e.path())
+                .find(|p| p.extension().is_some_and(|x| x == "xml"))
+                .expect("the coverage report");
+            std::fs::write(&report, COBERTURA_50PCT).unwrap();
+            record().await;
+            assert_eq!(coverage_captures(&h).await.len(), 2);
         }
 
         #[tokio::test]

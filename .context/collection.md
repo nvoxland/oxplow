@@ -345,7 +345,9 @@ mtime is after the run **started** and at most a minute after it ended
 The start is the call's `agent.tool.requested`, which hook ingest makes the
 `agent.tool.finished` event's `cause` (one tool use id); `RunCause.started`
 carries its time. With no start known (no tool use id), the window reaches
-10 minutes back from the run's event. It is
+10 minutes back from the run's event, but never past the thread's last
+coverage capture (`FreshWindow::not_before`): a report on disk from before
+it is an earlier run's, read then. It is
 judged at the event's own time (`RunCause.at`), not at delivery, so a redelivery
 (a crash before the checkpoint, a retried dead letter, a pump backlog) sees what
 the first delivery saw; a run delivered more than 10 minutes late is recorded
