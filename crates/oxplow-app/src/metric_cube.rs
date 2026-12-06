@@ -31,7 +31,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use oxplow_db::{FactRow, Measure, MetricCapture, NewCubeRow, SqliteFactStore};
-use oxplow_domain::DomainError;
+use oxplow_domain::{DomainError, Timestamp};
 
 use crate::metric_engine::{
     dim_value_cached, fold_key, parse_capture_scope, ratio_empty, splice_zero_points, Aggregation,
@@ -815,6 +815,7 @@ pub async fn cube_series(
     if newest.is_empty() {
         return Ok(None);
     }
+    let mut watermarks: HashMap<i64, (Timestamp, i64)> = HashMap::new();
     for c in newest {
         let Some(w) = facts.cube_watermark(measure.id, c.stream_id).await? else {
             return Ok(None);
@@ -822,6 +823,7 @@ pub async fn cube_series(
         if (c.captured_at, c.id) > w {
             return Ok(None);
         }
+        watermarks.insert(c.stream_id, w);
     }
 
     // --- serve ---
@@ -867,7 +869,12 @@ pub async fn cube_series(
             query.from,
             query.to,
         )
-        .await?;
+        .await?
+        .into_iter()
+        // A capture recorded since the check has no rows in the cells read:
+        // plotted, it would read as 0. The next read has it.
+        .filter(|c| covered(&watermarks, c.stream_id, (c.captured_at, c.id)))
+        .collect();
 
     // Ungrouped merges ALL matching buckets, the null-dim one included.
     let mut by_capture: HashMap<i64, BTreeMap<Option<String>, Cell>> = HashMap::new();
@@ -996,14 +1003,39 @@ fn cube_rows(live: &[&FactRow], grain: &Grain) -> Vec<NewCubeRow> {
         .collect()
 }
 
+/// Whether the capture `at` on `stream` is at or under that stream's
+/// watermark as the read checked it.
+fn covered(watermarks: &HashMap<i64, (Timestamp, i64)>, stream: i64, at: (Timestamp, i64)) -> bool {
+    watermarks.get(&stream).is_some_and(|w| at <= *w)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::metric_engine::MetricEngine;
+
+    /// A read plots only the captures its watermark check covered: one at
+    /// or under its stream's watermark, never a later one or one on a
+    /// stream the check didn't see.
+    #[test]
+    fn a_read_plots_only_the_captures_its_check_covered() {
+        let w = (ts("2026-12-06T01:00:00.000000Z"), 10);
+        let marks = HashMap::from([(1, w)]);
+        assert!(covered(&marks, 1, w));
+        assert!(covered(&marks, 1, (ts("2026-12-06T00:59:00.000000Z"), 11)));
+        assert!(
+            !covered(&marks, 1, (ts("2026-12-06T01:00:00.000000Z"), 11)),
+            "later, same time"
+        );
+        assert!(
+            !covered(&marks, 1, (ts("2026-12-06T01:00:01.000000Z"), 3)),
+            "later"
+        );
+        assert!(!covered(&marks, 2, w), "a stream the check didn't see");
+    }
     use oxplow_db::{
         Database, MetricSpec, NewFact, NewMetricCapture, NewMetricSpec, SqliteFactStore,
     };
-    use oxplow_domain::Timestamp;
 
     fn ts(s: &str) -> Timestamp {
         serde_json::from_str(&format!("\"{s}\"")).unwrap()
