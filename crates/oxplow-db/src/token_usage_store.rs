@@ -76,6 +76,9 @@ pub struct Written {
     pub session: Option<oxplow_domain::AgentSessionId>,
     pub from: Timestamp,
     pub to: Timestamp,
+    /// It opens with a prompt written at `from`: the turn that prompt
+    /// opened is its turn.
+    pub opens: bool,
 }
 
 /// Aggregated totals across a set of usage rows (per thread).
@@ -150,9 +153,17 @@ impl SqliteTokenUsageStore {
                 for row in &rows {
                     let mut row = row.clone();
                     if let Some(w) = row.written {
-                        let placed = crate::agent_stores::turn_for_window_tx(
-                            tx, w.thread, w.session, w.from, w.to,
-                        )?;
+                        let opened = if w.opens {
+                            crate::agent_stores::turn_opened_at_tx(tx, w.thread, w.session, w.from)?
+                        } else {
+                            None
+                        };
+                        let placed = match opened {
+                            Some(turn) => Some(turn),
+                            None => crate::agent_stores::turn_for_window_tx(
+                                tx, w.thread, w.session, w.from, w.to,
+                            )?,
+                        };
                         row.turn_id = placed.map(|t| t.value()).or(row.turn_id);
                     }
                     ids.extend(insert_tx(tx, &row)?);

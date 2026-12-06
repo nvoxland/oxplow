@@ -179,6 +179,37 @@ pub fn turn_for_window_tx(
     }
 }
 
+/// How long after a prompt's transcript line its turn opens, at most:
+/// Claude writes the line, then its hook opens the turn.
+pub const PROMPT_OPENS_TURN_WITHIN_MS: i64 = 2_000;
+
+/// The turn the prompt written at `at` opened: the session's first one
+/// starting at or after it, within [`PROMPT_OPENS_TURN_WITHIN_MS`].
+pub fn turn_opened_at_tx(
+    conn: &Connection,
+    thread: ThreadId,
+    session: Option<AgentSessionId>,
+    at: Timestamp,
+) -> Result<Option<AgentTurnId>, DomainError> {
+    let until = Timestamp::from_unix_ms(at.unix_ms() + PROMPT_OPENS_TURN_WITHIN_MS);
+    conn.query_row(
+        "SELECT id FROM agent_turn
+          WHERE thread_id = ?1 AND agent_session_id IS ?2
+            AND started_at >= ?3 AND started_at <= ?4
+          ORDER BY started_at, id LIMIT 1",
+        params![
+            thread.value(),
+            session.map(|s| s.value()),
+            ts_to_string(at),
+            ts_to_string(until)
+        ],
+        |r| r.get::<_, i64>(0),
+    )
+    .optional()
+    .map(|id| id.map(AgentTurnId::new))
+    .map_err(map_sql_err)
+}
+
 /// The thread's open turns, newest first.
 pub fn open_turn_ids_tx(
     conn: &Connection,

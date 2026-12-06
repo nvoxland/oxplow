@@ -2209,15 +2209,18 @@ user messages fold into the current turn; a message counts once by its
 id). Each turn becomes one `agent_token_usage` row (provenance
 `observed`) on the oxplow turn it ran in (so on its request): a `Turn`
 says when its first and last lines were written (`first_at`, `last_at`,
-from the lines' `timestamp`), and the row goes to the turn that window
-overlaps most (`turn_for_window_tx`, in the write's transaction), else to
-the Stop's turn. A chunk read at one Stop can hold an earlier turn (one an
+from the lines' `timestamp`). One that opens with a prompt goes to the
+turn that prompt opened: Claude writes the line a few ms before its hook
+opens the turn, so the session's first turn starting within 2 s after it
+(`turn_opened_at_tx`). Otherwise the row goes to the turn the window
+overlaps most (`turn_for_window_tx`), else to the Stop's turn; all in the
+write's transaction. A chunk read at one Stop can hold an earlier turn (one an
 Escape ended, a last line written after the previous Stop's read). The
 cursor advances in the same transaction (`record_batch`), so a redelivered
 turn never reads the same bytes twice.
 **Bootstrap:** with no cursor yet (a fresh daemon, or the first Stop on a
-long transcript) the cursor starts at the first line written since the
-session's first oxplow turn began, so the turn in flight counts and the
+long transcript) the cursor starts at the first line written since 2 s
+before the session's first oxplow turn began (its prompt line comes first), so the turn in flight counts and the
 history before oxplow doesn't lump into one row; a transcript whose lines
 say no time starts at its last complete line. The Codex observer's counts
 come on the Stop body instead (`TURN_USAGE_KEY`) and are recorded as one

@@ -259,6 +259,11 @@ impl TokenUsageService {
                     None => None,
                 };
                 let seed = since
+                    .map(|since| {
+                        Timestamp::from_unix_ms(
+                            since.unix_ms() - oxplow_db::agent_stores::PROMPT_OPENS_TURN_WITHIN_MS,
+                        )
+                    })
                     .and_then(|since| offset_written_since(&transcript_path, since))
                     .unwrap_or_else(|| complete_offset(&transcript_path));
                 self.usage.set_cursor(&session_key, seed).await?;
@@ -356,6 +361,7 @@ impl TokenUsageService {
         let mut by_model: std::collections::HashMap<String, TokenAgg> =
             std::collections::HashMap::new();
         for turn in turns {
+            let opens = turn.prompt.is_some();
             let model_key = turn.usage.model.clone().unwrap_or_else(|| "unknown".into());
             let (input, output, cc, cr) = (
                 turn.usage.input_tokens,
@@ -382,6 +388,7 @@ impl TokenUsageService {
                         session: rec.agent_session,
                         from,
                         to,
+                        opens,
                     }),
                     _ => None,
                 },
@@ -1135,7 +1142,7 @@ mod tests {
         let transcript = [
             line("user", "2026-12-05T09:00:00Z", "before oxplow"),
             line("assistant", "2026-12-05T09:00:05Z", "old"),
-            line("user", "2026-12-06T10:00:01Z", "now"),
+            line("user", "2026-12-06T09:59:59.993Z", "now"),
             line("assistant", "2026-12-06T10:00:30Z", "new"),
         ]
         .join("\n");
@@ -1220,11 +1227,12 @@ mod tests {
             }
             .to_string()
         };
+        // Claude writes the prompt line a few ms before the hook opens the
+        // turn; B's prompt-only turn says no later time.
         let chunk = [
-            line("user", "2026-12-06T10:00:01Z", "A"),
+            line("user", "2026-12-06T09:59:59.990Z", "A"),
             line("assistant", "2026-12-06T10:04:00Z", "msg-a"),
-            line("user", "2026-12-06T10:06:01Z", "B"),
-            line("assistant", "2026-12-06T10:06:30Z", "msg-b"),
+            line("user", "2026-12-06T10:05:59.995Z", "B"),
         ]
         .join("\n");
         std::fs::OpenOptions::new()
