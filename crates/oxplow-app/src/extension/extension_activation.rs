@@ -617,6 +617,7 @@ impl ExtensionActivation {
         // is held the same way and the candidate prepared again.
         let mut failed = crate::extension::extension_catalog::Failed::new();
         let mut gave_way = VocabularyErrors::new();
+        let mut giving = svc.extension_catalog.gave_way(chosen.clone());
         let mut restaged = false;
         // Whether the settings that offer implementations changed after
         // `prepare` read them (a write since, a carried-forward layer): then
@@ -660,7 +661,7 @@ impl ExtensionActivation {
             if !giving_way.is_empty() {
                 for (name, mut why) in giving_way {
                     tracing::warn!(%name, "a deployment of an extension that ships with oxplow doesn't activate; running the shipped one");
-                    svc.extension_catalog.give_way(&name);
+                    giving.give(&name);
                     failed.forget(&name);
                     why.retain(|w| {
                         w.code != crate::extension::extension_catalog::HELD_LAST_STAYS
@@ -891,7 +892,10 @@ impl ExtensionActivation {
                 })
                 .await;
             match outcome {
-                Ok((activated, retired)) => break (activated, retired, held),
+                Ok((activated, retired)) => {
+                    giving.settled();
+                    break (activated, retired, held);
+                }
                 // A dataset or vocabulary that doesn't compile is checked in
                 // the transaction, which rolled back: nothing was applied.
                 Err(TxError::Aborted(problems)) if failed.hold(&snapshot, &problems) => {}

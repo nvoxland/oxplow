@@ -193,7 +193,7 @@ impl CatalogSnapshot {
             "{}+held({})@{}",
             self.source_generation,
             names.join(","),
-            active.map_or("none", |p| p.generation())
+            active.map_or("none", |p| p.source_generation())
         );
         (
             Arc::new(CatalogSnapshot {
@@ -203,6 +203,41 @@ impl CatalogSnapshot {
             }),
             held,
         )
+    }
+}
+
+/// What `ExtensionCatalog::gave_way` hands out.
+pub(crate) struct GaveWay<'a> {
+    catalog: &'a ExtensionCatalog,
+    chosen: BTreeMap<String, String>,
+    names: Vec<String>,
+    settled: bool,
+}
+
+impl GaveWay<'_> {
+    /// `name`'s deployment gives way to the copy that ships.
+    pub(crate) fn give(&mut self, name: &str) {
+        self.catalog.give_way(name);
+        self.names.push(name.to_string());
+    }
+
+    /// The activation committed: the live set it recorded stands.
+    pub(crate) fn settled(&mut self) {
+        self.settled = true;
+    }
+}
+
+impl Drop for GaveWay<'_> {
+    fn drop(&mut self) {
+        if self.settled {
+            return;
+        }
+        let mut live = self.catalog.live.lock();
+        for name in &self.names {
+            if let Some(hash) = self.chosen.get(name) {
+                live.insert(name.clone(), hash.clone());
+            }
+        }
     }
 }
 
@@ -413,6 +448,19 @@ impl ExtensionCatalog {
     pub(crate) fn give_way(&self, name: &str) {
         self.live.lock().remove(name);
         self.pending.lock().remove(name);
+    }
+
+    /// Run the shipped copies of the extensions a `GaveWay` names. Their
+    /// chosen deployments go back into the live set when the guard drops
+    /// before `settled`: an activation that failed after giving way chose
+    /// nothing, so what the person chose stands.
+    pub(crate) fn gave_way(&self, chosen: BTreeMap<String, String>) -> GaveWay<'_> {
+        GaveWay {
+            catalog: self,
+            chosen,
+            names: Vec::new(),
+            settled: false,
+        }
     }
 
     pub(crate) fn runtime_changed(&self) {
@@ -890,6 +938,26 @@ mod tests {
         assert_ne!(next.generation(), catalog.snapshot(dir.path()).generation());
     }
 
+    /// An activation that gave a deployment way and then failed leaves the
+    /// person's choice in the live set.
+    #[test]
+    fn a_failed_activation_restores_a_deployment_that_gave_way() {
+        let catalog = ExtensionCatalog::new();
+        catalog.set_live([("acme".to_string(), "abc".to_string())].into());
+        {
+            let mut gave = catalog.gave_way(catalog.live());
+            gave.give("acme");
+            assert!(catalog.live().is_empty());
+        }
+        assert_eq!(catalog.live().get("acme").map(String::as_str), Some("abc"));
+        {
+            let mut gave = catalog.gave_way(catalog.live());
+            gave.give("acme");
+            gave.settled();
+        }
+        assert!(catalog.live().is_empty(), "a committed activation stands");
+    }
+
     /// oxplow's own required extension is held like any other: a broken
     /// one keeps its last working version, or is out when it has none.
     /// Its source only runs while developing oxplow (a dev build with the
@@ -929,6 +997,11 @@ mod tests {
             .find(|e| e.name == "oxplow-foundation")
             .unwrap();
         assert!(running.errors.is_empty());
+        // Held again and again, the generation settles: it doesn't nest the
+        // generation it replaces (each new id marks every open frame stale).
+        let (again, _) = broken.admitted(Some(&kept), &Failed::new(), &Default::default());
+        let (third, _) = broken.admitted(Some(&again), &Failed::new(), &Default::default());
+        assert_eq!(again.generation(), third.generation());
         let (out, held) = broken.admitted(None, &Failed::new(), &Default::default());
         assert!(held.contains_key("oxplow-foundation"));
         assert!(!out
