@@ -58,6 +58,24 @@ pub struct Collection {
     pub secrets: std::sync::Arc<dyn oxplow_ai::secrets::SecretStore>,
 }
 
+/// How long reading the live datasets a query names may take before it runs:
+/// git and the file tree are real work, so the 5 s a query's execution gets
+/// is not enough, but a stuck read must still end the call.
+const LIVE_READ_DEADLINE: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// `work`, or an error once `deadline` passes: a stuck live read ends the
+/// call rather than holding it forever.
+async fn within<T>(
+    deadline: std::time::Duration,
+    work: impl std::future::Future<Output = Result<T, DomainError>>,
+) -> Result<T, DomainError> {
+    tokio::time::timeout(deadline, work).await.map_err(|_| {
+        DomainError::Invalid(format!(
+            "query_sql: reading the live datasets it names timed out after {deadline:?}"
+        ))
+    })?
+}
+
 impl SqlGateway {
     pub fn new(db: Database) -> Self {
         Self {
@@ -374,7 +392,11 @@ impl SqlGateway {
                 self.on_demand.ensure(&request, stream).await;
             }
         }
-        let (live_tables, live_views) = self.live.materialize(&live, stream, &sql, params).await?;
+        let (live_tables, live_views) = within(
+            LIVE_READ_DEADLINE,
+            self.live.materialize(&live, stream, &sql, params),
+        )
+        .await?;
         temp.extend(live_tables);
         if let Some(plan) = crate::metric_grid::plan(&sql)? {
             let grid = plan
@@ -542,5 +564,33 @@ mod pin_tests {
         assert!(inside.host_generation::<GenerationPin>().is_some());
         let outside = gateway.with_current_pin(run.clone());
         assert!(outside.host_generation::<GenerationPin>().is_none());
+    }
+}
+
+#[cfg(test)]
+mod deadline_tests {
+    use super::*;
+    use std::time::Duration;
+
+    /// A read that never answers ends with an error at the deadline; one
+    /// that answers in time is passed through;
+    #[tokio::test(start_paused = true)]
+    async fn a_stuck_live_read_ends_at_the_deadline() {
+        let stuck = within(
+            Duration::from_secs(30),
+            std::future::pending::<Result<(), DomainError>>(),
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            matches!(stuck, DomainError::Invalid(ref m) if m.contains("timed out")),
+            "{stuck:?}"
+        );
+        assert_eq!(
+            within(Duration::from_secs(30), async { Ok(7) })
+                .await
+                .unwrap(),
+            7
+        );
     }
 }
