@@ -2089,8 +2089,23 @@ documented hooks, not recorded).
   late finish reopens nothing (Codex's background command failing after its
   interrupted turn), and a turn the harness itself reported interrupted (a
   Stop with that outcome: Codex, opencode) leaves the status idle, so
-  nothing reopens it. Pinned by `a_call_after_a_recorded_escape_reopens_a_turn`
-  and `a_call_after_a_reported_interrupt_opens_no_turn`.
+  nothing reopens it. A background subagent's call reopens nothing either
+  (its work is anchored to the turn that spawned it). When the agent
+  answers with text only, the Stop that follows names the Escape-ended
+  turn by Claude's `prompt_id`: that turn opens again and ends with the
+  Stop's answer, model and tokens (`escaped_turn_tx`). Pinned by
+  `a_call_after_a_recorded_escape_reopens_a_turn`,
+  `a_call_after_a_reported_interrupt_opens_no_turn`,
+  `a_stop_for_a_turn_an_escape_closed_keeps_its_answer` and
+  `a_background_subagents_call_after_an_escape_opens_no_turn`.
+- **Sessions that share a conversation, and closed ones.** A harness's
+  `SessionEnd` or `SessionStart` closes the turns its harness session
+  opened in its own slot only: two slots can run one conversation after a
+  `/resume`. A hook from a slot oxplow already closed (one in flight as it
+  closed) is recorded but opens no turn and rebinds nothing. A process
+  exit logs `agent.session.ended` unless the harness already logged one
+  and no turn started since (a `--resume` of the same conversation logs no
+  second start).
 - **Stalls.** Claude Code emits no hook when a turn dies on a transient
   API error or an unavailable model, and drops back to its prompt.
   `derive_session_status(events, now)` degrades a derived Running whose

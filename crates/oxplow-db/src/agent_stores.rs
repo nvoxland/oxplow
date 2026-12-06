@@ -253,24 +253,28 @@ pub fn open_turn_ids_in_tx(
     Ok(rows.into_iter().map(AgentTurnId::new).collect())
 }
 
-/// The thread's open turns that harness session `session` opened, newest
-/// first.
+/// The thread's open turns that harness session `session` opened, in agent
+/// session `slot` when the hook names one (two slots can run one
+/// conversation after a resume), newest first.
 pub fn open_harness_turn_ids_tx(
     conn: &Connection,
     thread: ThreadId,
+    slot: Option<AgentSessionId>,
     session: &str,
 ) -> Result<Vec<AgentTurnId>, DomainError> {
     let mut stmt = conn
         .prepare(
             "SELECT id FROM agent_turn
               WHERE thread_id = ?1 AND session_id = ?2 AND ended_at IS NULL
+                AND (?3 IS NULL OR agent_session_id = ?3)
               ORDER BY started_at DESC, id DESC",
         )
         .map_err(map_sql_err)?;
     let rows = stmt
-        .query_map(rusqlite::params![thread.value(), session], |r| {
-            r.get::<_, i64>(0)
-        })
+        .query_map(
+            rusqlite::params![thread.value(), session, slot.map(|s| s.value())],
+            |r| r.get::<_, i64>(0),
+        )
         .map_err(map_sql_err)?
         .collect::<rusqlite::Result<Vec<_>>>()
         .map_err(map_sql_err)?;

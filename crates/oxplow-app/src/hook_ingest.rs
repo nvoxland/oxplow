@@ -514,6 +514,9 @@ struct ThreadRow {
     /// The session's harness key; `None` with no session.
     harness: Option<String>,
     worktree: PathBuf,
+    /// Its session is closed: a hook its process still sends (one in
+    /// flight as oxplow closed it) is recorded, but opens no turn.
+    closed: bool,
 }
 
 /// The thread's worktree and the session `env` came from.
@@ -547,6 +550,7 @@ fn session_row_tx(
         oxplow_db::agent_session_store::touch_seen_tx(conn, s.id, Timestamp::now())?;
     }
     Ok(Some(ThreadRow {
+        closed: session.as_ref().is_some_and(|s| s.closed_at.is_some()),
         session: session.as_ref().map(|s| s.id),
         resume_session_id: session
             .as_ref()
@@ -595,7 +599,7 @@ fn record_tx(
                 transcript_path,
                 ..end.clone()
             };
-            for id in open_harness_turn_ids_tx(conn, thread, sid)? {
+            for id in open_harness_turn_ids_tx(conn, thread, slot, sid)? {
                 if close_turn_tx(conn, ev, id, &own)?.is_some() && applied.closed_turn.is_none() {
                     applied.closed_turn = Some(id);
                 }
@@ -631,7 +635,7 @@ fn record_tx(
     // one open path of the four prompt arms (a person's, a hand-back, a
     // peer's message, a background job's report).
     let open_if_none = |applied: &mut Applied, opening: &TurnOpening<'_>| {
-        if applied.turn.is_none() {
+        if applied.turn.is_none() && !row.closed {
             applied.turn = Some(open_turn_tx(conn, ev, thread, slot, opening, session, now)?);
             applied.opened_turn = true;
         }
@@ -842,8 +846,10 @@ fn record_tx(
             // that (Codex's background command failing after its turn was
             // interrupted), and a harness's own reported interrupt leaves
             // the status idle.
+            // A background subagent's call is its own work, anchored to
+            // the turn that spawned it: it reopens nothing.
             if env.kind == HookKind::PreToolUse
-                && tool.is_some()
+                && tool.as_ref().is_some_and(|t| t.subagent.is_none())
                 && applied.turn.is_none()
                 && last_status_tx(conn, ev.vocabulary, thread, slot)?.is_some_and(|s| {
                     s.state == AgentStatusState::Stopped && s.detail.as_deref() == Some("interrupt")
@@ -924,6 +930,14 @@ fn record_tx(
         // still is.
         HookKind::Interrupt if applied.turn.is_none() => {}
         HookKind::Stop | HookKind::Interrupt => {
+            // The Stop of a turn the person's Escape ended (an Escape that
+            // cancelled nothing: the agent answered on) names that turn by
+            // the harness's id: it ends it again, with its answer.
+            if env.kind == HookKind::Stop && applied.turn.is_none() {
+                if let Some(turn) = escaped_turn_tx(conn, ev, thread, slot, env)? {
+                    applied.turn = Some(turn);
+                }
+            }
             let (answer, outcome) = if env.kind == HookKind::Stop {
                 let said = env
                     .reading
@@ -1006,7 +1020,7 @@ fn record_tx(
                     ..TurnEnd::new(now, TurnOutcome::SessionEnded)
                 };
                 let open = match session {
-                    Some(sid) => open_harness_turn_ids_tx(conn, thread, sid)?,
+                    Some(sid) => open_harness_turn_ids_tx(conn, thread, slot, sid)?,
                     None => open_turn_ids_in_tx(conn, thread, slot)?,
                 };
                 for id in open {
@@ -1154,7 +1168,10 @@ fn track_session_tx(
         ev.append(conn, &env)?;
     }
     if let Some(id) = row.session.filter(|_| row.resume_session_id != session) {
-        let Some(slot) = oxplow_db::agent_session_store::get_tx(conn, id)? else {
+        // A closed slot keeps the conversation it had.
+        let Some(slot) =
+            oxplow_db::agent_session_store::get_tx(conn, id)?.filter(|s| s.closed_at.is_none())
+        else {
             return Ok(());
         };
         // One conversation runs in one open slot: a hook naming one that
@@ -1196,6 +1213,8 @@ fn session_subject(thread: ThreadId, slot: Option<oxplow_domain::AgentSessionId>
 
 /// Whether agent session `slot`'s last session event is an
 /// `agent.session.ended`: its harness ended it before the process exited.
+/// A turn since then is a run that has not ended (a `--resume` of the same
+/// conversation logs no second start).
 fn already_ended_tx(
     conn: &rusqlite::Connection,
     slot: Option<oxplow_domain::AgentSessionId>,
@@ -1205,7 +1224,8 @@ fn already_ended_tx(
         .query_row(
             "SELECT type FROM event_log
               WHERE agent_session_id = ?1
-                AND type IN ('agent.session.started', 'agent.session.ended')
+                AND type IN ('agent.session.started', 'agent.session.ended',
+                             'agent.turn.started')
               ORDER BY seq DESC LIMIT 1",
             [slot.map(|s| s.value())],
             |r| r.get(0),
@@ -1457,6 +1477,35 @@ fn last_turn_tx(
     .optional()
     .map(|t| t.map(AgentTurnId::new))
     .map_err(oxplow_db::map_sql_err)
+}
+
+/// The session's last turn when the UI's Escape ended it (the status it
+/// left, no prompt since) and `env` names it by the harness's turn id:
+/// open again, for `env` to end.
+fn escaped_turn_tx(
+    conn: &rusqlite::Connection,
+    ev: &EventCtx<'_>,
+    thread: ThreadId,
+    slot: Option<oxplow_domain::AgentSessionId>,
+    env: &HookEnvelope,
+) -> Result<Option<AgentTurnId>, DomainError> {
+    let Some(named) = env.harness_turn.as_deref() else {
+        return Ok(None);
+    };
+    let escaped = last_status_tx(conn, ev.vocabulary, thread, slot)?.is_some_and(|s| {
+        s.state == AgentStatusState::Stopped && s.detail.as_deref() == Some("interrupt")
+    });
+    let Some(last) = last_turn_tx(conn, thread, slot)?.filter(|_| escaped) else {
+        return Ok(None);
+    };
+    let reopened = conn
+        .execute(
+            "UPDATE agent_turn SET ended_at = NULL
+              WHERE id = ?1 AND harness_turn_id = ?2 AND outcome = 'interrupted'",
+            rusqlite::params![last.value(), named],
+        )
+        .map_err(oxplow_db::map_sql_err)?;
+    Ok((reopened == 1).then_some(last))
 }
 
 /// Whether a subagent of the session started and hasn't finished: its job
@@ -5083,5 +5132,183 @@ mod tests {
             state().await,
             vec![("finished".to_string(), 2), ("finished".to_string(), 1)]
         );
+    }
+
+    /// 1. A Stop for a turn the UI's Escape already closed is dropped: the turn
+    /// keeps `interrupted` and no answer, though the Stop names it (`prompt_id`).
+    #[tokio::test]
+    async fn a_stop_for_a_turn_an_escape_closed_keeps_its_answer() {
+        let (svc, tid) = fixture().await;
+        svc.ingest(HookEnvelope {
+            harness_turn: Some("p1".into()),
+            ..hook(
+                HookKind::UserPromptSubmit,
+                tid,
+                Some("h1"),
+                json!({"prompt": "go", "prompt_id": "p1"}),
+            )
+        })
+        .await
+        .unwrap();
+        // An Escape that cancelled nothing (vim mode, a menu): the agent goes on
+        // with text only, then stops.
+        svc.ingest(hook(HookKind::Interrupt, tid, Some("h1"), json!({})))
+            .await
+            .unwrap();
+        svc.ingest(HookEnvelope {
+            harness_turn: Some("p1".into()),
+            ..hook(
+                HookKind::Stop,
+                tid,
+                Some("h1"),
+                json!({"prompt_id": "p1", "last_assistant_message": "done"}),
+            )
+        })
+        .await
+        .unwrap();
+        let all = turns(&svc).list_for_thread(&tid, 10).await.unwrap();
+        assert_eq!(all.len(), 1);
+        assert_eq!(all[0].answer.as_deref(), Some("done"));
+    }
+
+    /// 2. A background subagent's call after a real Escape opens a turn for the
+    /// parent session that no hook will close.
+    #[tokio::test]
+    async fn a_background_subagents_call_after_an_escape_opens_no_turn() {
+        let (svc, tid) = fixture().await;
+        svc.ingest(hook(
+            HookKind::UserPromptSubmit,
+            tid,
+            Some("h1"),
+            json!({"prompt": "go"}),
+        ))
+        .await
+        .unwrap();
+        svc.ingest(subagent_hook(HookKind::SubagentStart, tid, "h1", "afd"))
+            .await
+            .unwrap();
+        svc.ingest(hook(HookKind::Interrupt, tid, Some("h1"), json!({})))
+            .await
+            .unwrap();
+        assert!(turns(&svc).list_open(&tid).await.unwrap().is_empty());
+        let its_call = json!({
+            "tool_name": "Bash", "tool_input": {"command": "ls"}, "tool_use_id": "toolu_s",
+            "agent_id": "afd", "agent_type": "general-purpose"
+        });
+        svc.ingest(hook(HookKind::PreToolUse, tid, Some("h1"), its_call))
+            .await
+            .unwrap();
+        assert!(turns(&svc).list_open(&tid).await.unwrap().is_empty());
+    }
+
+    /// 3. A Claude session resumed under the same id posts no SessionStart; when
+    /// that process is killed, its end is not logged.
+    #[tokio::test]
+    async fn the_exit_of_a_session_resumed_without_a_session_start_is_logged() {
+        let (svc, tid) = fixture().await;
+        let a = first_session();
+        let prompt = || {
+            hook_in(
+                HookKind::UserPromptSubmit,
+                tid,
+                a,
+                Some("h1"),
+                json!({"prompt": "go"}),
+            )
+        };
+        let exit = || HookEnvelope {
+            agent_session_id: Some(a),
+            ..hook(HookKind::SessionEnd, tid, None, json!({"reason": "exit"}))
+        };
+        // First process: a turn, Claude's own SessionEnd, then the PTY's exit.
+        svc.ingest(prompt()).await.unwrap();
+        svc.ingest(hook_in(HookKind::Stop, tid, a, Some("h1"), json!({})))
+            .await
+            .unwrap();
+        svc.ingest(hook_in(
+            HookKind::SessionEnd,
+            tid,
+            a,
+            Some("h1"),
+            json!({"reason": "prompt_input_exit"}),
+        ))
+        .await
+        .unwrap();
+        svc.ingest(exit()).await.unwrap();
+        assert_eq!(of_type(&logged(&svc).await, "agent.session.ended").len(), 1);
+        // `claude --resume h1`: its first prompt names h1 again; then it is killed.
+        svc.ingest(prompt()).await.unwrap();
+        svc.ingest(exit()).await.unwrap();
+        assert!(open_turns(&svc, tid).await.is_empty());
+        assert_eq!(of_type(&logged(&svc).await, "agent.session.ended").len(), 2);
+    }
+
+    /// 4. A SessionEnd closes by harness session id over the whole thread: it
+    /// ends the turn of another slot that runs the same conversation.
+    #[tokio::test]
+    async fn a_session_end_leaves_another_slots_turn_open() {
+        let (svc, tid) = fixture().await;
+        let (a, b) = (first_session(), open_session(&svc, tid).await);
+        // Slot b's agent resumed the conversation slot a runs: both name h1.
+        for ses in [a, b] {
+            svc.ingest(hook_in(
+                HookKind::UserPromptSubmit,
+                tid,
+                ses,
+                Some("h1"),
+                json!({"prompt": "go"}),
+            ))
+            .await
+            .unwrap();
+        }
+        assert_eq!(open_turns(&svc, tid).await, vec![Some(a), Some(b)]);
+        svc.ingest(hook_in(
+            HookKind::SessionEnd,
+            tid,
+            b,
+            Some("h1"),
+            json!({"reason": "other"}),
+        ))
+        .await
+        .unwrap();
+        assert_eq!(open_turns(&svc, tid).await, vec![Some(a)]);
+    }
+
+    /// 5. A prompt from a session oxplow already closed opens a turn in it.
+    #[tokio::test]
+    async fn a_prompt_from_a_closed_session_opens_no_turn() {
+        let (svc, tid) = fixture().await;
+        let a = first_session();
+        let prompt = || {
+            hook_in(
+                HookKind::UserPromptSubmit,
+                tid,
+                a,
+                Some("h1"),
+                json!({"prompt": "go"}),
+            )
+        };
+        svc.ingest(prompt()).await.unwrap();
+        svc.ingest(hook_in(HookKind::Stop, tid, a, Some("h1"), json!({})))
+            .await
+            .unwrap();
+        let vocabulary = svc.vocabulary.clone();
+        svc.db
+            .transaction(move |tx| {
+                let vocabulary = vocabulary.current();
+                let ev = EventCtx::system(&vocabulary, "test");
+                oxplow_db::agent_stores::close_session_tx(
+                    tx,
+                    &ev,
+                    a,
+                    oxplow_domain::agent_session::SessionCloseReason::Closed,
+                    Timestamp::now(),
+                )
+            })
+            .await
+            .unwrap();
+        // Its process, not yet killed, delivers one more prompt (a job's report).
+        svc.ingest(prompt()).await.unwrap();
+        assert!(turns(&svc).list_open(&tid).await.unwrap().is_empty());
     }
 }
