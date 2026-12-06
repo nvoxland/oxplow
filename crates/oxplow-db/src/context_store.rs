@@ -188,15 +188,29 @@ pub fn add_tx(conn: &Connection, basket: Basket, item: &NewItem) -> Result<i64, 
     insert_tx(conn, basket, item, &ts_to_string(Timestamp::now()))
 }
 
-/// [`add_tx`] at `added_at`: what an undo of a removal uses, so the item
-/// keeps the time it was first added (and its place in the order).
+/// [`add_tx`] at `added_at`, and as item `id` when given: what an undo of a
+/// removal uses, so the item keeps the time it was first added (and its
+/// place in the order) and its id, the one an earlier undo names. An id is
+/// never reused (`AUTOINCREMENT`), so it is free unless the item is back.
 pub fn add_at_tx(
     conn: &Connection,
     basket: Basket,
     item: &NewItem,
     added_at: &str,
+    id: Option<i64>,
 ) -> Result<i64, DomainError> {
-    insert_tx(conn, basket, item, added_at)
+    let made = insert_tx(conn, basket, item, added_at)?;
+    match id {
+        Some(id) if id != made => {
+            conn.execute(
+                "UPDATE context_item SET id = ?1 WHERE id = ?2",
+                params![id, made],
+            )
+            .map_err(map_sql_err)?;
+            Ok(id)
+        }
+        _ => Ok(made),
+    }
 }
 
 /// [`add_tx`] with the time it was added (Put Back keeps the first one).

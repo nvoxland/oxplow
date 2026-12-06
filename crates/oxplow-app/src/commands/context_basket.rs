@@ -73,6 +73,10 @@ pub struct AddInput {
     /// so the item keeps its time and its place in the order. Default: now.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub added_at: Option<String>,
+    /// The id it had (`v_context_item.id`): what an undo of a removal sends,
+    /// so an undo of the add that made it still names it. Default: a new one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub item: Option<i64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -90,6 +94,17 @@ pub struct NoteInput {
 pub struct ItemInput {
     /// The item (`v_context_item.id`).
     pub item: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RemoveInput {
+    /// The item (`v_context_item.id`).
+    pub item: i64,
+    /// Delete the named basket it is in when nothing else is left in it:
+    /// what an undo of the add that made the basket sends.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub empty_basket: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -267,6 +282,7 @@ fn re_add(conn: &Connection, item: &ContextItem) -> Result<CommandCall, CommandE
         input["held"] = json!(true);
     }
     input["added_at"] = json!(item.added_at);
+    input["item"] = json!(item.id);
     Ok(CommandCall {
         name: ADD.into(),
         input,
@@ -330,22 +346,20 @@ pub fn add_op() -> Op {
                 note: note_of(input.note),
             };
             let id = match input.added_at.as_deref().filter(|a| !a.is_empty()) {
-                Some(at_time) => store::add_at_tx(ctx.conn, basket, &new_item, at_time),
+                Some(at_time) => store::add_at_tx(ctx.conn, basket, &new_item, at_time, input.item),
                 None => store::add_tx(ctx.conn, basket, &new_item),
             }
             .map_err(at("/"))?;
             if held {
                 store::hold_tx(ctx.conn, &[id])?;
             }
-            // Undoing an add that made its basket takes the basket too.
-            let inverse = match made {
-                Some(name) => CommandCall {
-                    name: DELETE_BASKET.into(),
-                    input: json!({ "basket": name }),
-                },
-                None => CommandCall {
-                    name: REMOVE.into(),
-                    input: json!({ "item": id }),
+            // Undoing an add that made its basket takes the basket too, when
+            // nothing added since is in it.
+            let inverse = CommandCall {
+                name: REMOVE.into(),
+                input: match made {
+                    Some(_) => json!({ "item": id, "empty_basket": true }),
+                    None => json!({ "item": id }),
                 },
             };
             Ok(HandlerOutput {
@@ -357,19 +371,25 @@ pub fn add_op() -> Op {
     )
 }
 
-/// `remove { item }`.
+/// `remove { item, empty_basket? }`.
 pub fn remove_op() -> Op {
     op(
         "remove",
-        schema::<ItemInput>(),
+        schema::<RemoveInput>(),
         Handler::Tx(Arc::new(|ctx: &TxCtx<'_>, input| {
             person_only(ctx)?;
-            let input: ItemInput = parse(input)?;
-            let inverse = match store::get_tx(ctx.conn, input.item)? {
-                Some(item) => Some(re_add(ctx.conn, &item)?),
+            let input: RemoveInput = parse(input)?;
+            let item = store::get_tx(ctx.conn, input.item)?;
+            let inverse = match &item {
+                Some(item) => Some(re_add(ctx.conn, item)?),
                 None => None,
             };
             let removed = store::remove_tx(ctx.conn, input.item)?;
+            if let (true, Some(Basket::Named(b))) = (input.empty_basket, item.map(|i| i.basket())) {
+                if store::items_tx(ctx.conn, Basket::Named(b))?.is_empty() {
+                    store::delete_basket_tx(ctx.conn, b)?;
+                }
+            }
             Ok(HandlerOutput {
                 result: json!({ "removed": removed.is_some() }),
                 inverse,
@@ -1278,5 +1298,51 @@ mod tests {
             items(&fx, None).await[0].held_at.is_some(),
             "undo holds it again"
         );
+    }
+
+    /// Add, remove, undo the remove, undo the add: the item is gone. An
+    /// undone remove brings back the same item, the one the add's undo names.
+    #[tokio::test]
+    async fn undoing_an_add_after_its_remove_was_undone_takes_the_item_out() {
+        let fx = services_with_thread().await;
+        let thread = fx.thread.to_string();
+        let added = run(
+            &fx,
+            ADD,
+            json!({ "thread": thread, "uri": "oxplow:oxplow/commit?sha=abc", "label": "abc" }),
+        )
+        .await;
+        let id = added.result["item"].as_i64().unwrap();
+        let removed = run(&fx, REMOVE, json!({ "item": id })).await;
+        undo(&fx, &removed).await;
+        assert_eq!(items(&fx, None).await.len(), 1, "the remove is undone");
+        undo(&fx, &added).await;
+        assert!(
+            items(&fx, None).await.is_empty(),
+            "still there: {:?}",
+            items(&fx, None).await
+        );
+    }
+
+    /// Undoing the add that made a basket takes out what it added, and the
+    /// basket only when nothing else is in it.
+    #[tokio::test]
+    async fn undoing_the_add_that_made_a_basket_keeps_later_items() {
+        let fx = services_with_thread().await;
+        let add = |sha: &str| json!({ "basket": "Auth", "uri": format!("oxplow:oxplow/commit?sha={sha}"), "label": sha });
+        let first = run(&fx, ADD, add("abc")).await;
+        run(&fx, ADD, add("def")).await;
+        undo(&fx, &first).await;
+        assert_eq!(
+            uris(&items(&fx, Some("Auth")).await),
+            ["oxplow:oxplow/commit?sha=def"]
+        );
+        // Both undone, last first: the basket goes with its last item.
+        let fx = services_with_thread().await;
+        let first = run(&fx, ADD, add("abc")).await;
+        let second_too = run(&fx, ADD, add("def")).await;
+        undo(&fx, &second_too).await;
+        undo(&fx, &first).await;
+        assert!(basket(&fx, "Auth").await.is_none(), "the basket goes too");
     }
 }
