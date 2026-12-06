@@ -564,12 +564,14 @@ collectors:
                (SELECT count(*) FROM v_test_case a WHERE a.run_id = tr.id) AS cases,
                CAST(strftime('%s', cap.captured_at) AS INTEGER) * 1000
                  + CAST(substr(cap.captured_at, 21, 3) AS INTEGER) AS at_ms,
-               CASE WHEN c.name IS NULL THEN NULL
-                    ELSE uri('oxplow/test', 'class', c.classname, 'name', c.name) END AS "case",
+               f.value AS "case",
                NULL AS request, NULL AS tokens, NULL AS cycle_ms, NULL AS placed_at
         FROM v_capture cap
         JOIN v_test_run tr ON tr.id = cap.id
-        LEFT JOIN v_test_case c ON c.run_id = tr.id AND c.status = 'failed'
+        -- The run's failed cases, read from its own capture: joined to the
+        -- v_test_case view itself, SQLite reads every test case ever recorded first.
+        LEFT JOIN json_each((SELECT json_group_array(uri('oxplow/test', 'class', c.classname, 'name', c.name))
+                               FROM v_test_case c WHERE c.run_id = tr.id AND c.status = 'failed')) f
         WHERE cap.producer = 'tests'
           AND cap.turn_id IN (SELECT t.id FROM v_agent_turn t JOIN req ON t.request_id = req.id)
         ORDER BY cap.captured_at, tr.id

@@ -115,6 +115,8 @@ pub(crate) mod observer_triggers;
 pub mod on_demand;
 pub mod otlp_ingest;
 pub mod otlp_tokens;
+#[cfg(test)]
+mod outcome_plan_tests;
 pub mod output_activity;
 pub mod pacing;
 pub mod page_ref_backfill;

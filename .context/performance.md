@@ -2040,3 +2040,13 @@ rows (3 streams), replicated in memory (scripts kept locally):
   `anchored_tree_sql`). Caching a tree per snapshot would save little: 761
   full captures sit on 597 snapshots. `measure_scanned_paths_on_a_copy` (ignored; `OXPLOW_PROFILE_DB`)
   repeats the numbers on a copy.
+
+## A collector's input over test cases
+
+`v_test_case` expands every test-detail capture's JSON (`json_each` over its
+suites and cases). Joined to it, a query makes SQLite materialize the whole
+view first: every case of every capture ever recorded. A correlated lookup
+(`WHERE c.run_id = tr.id`) is pushed down to the one capture. The request
+outcome collector's input once joined it for each run's failed cases and
+timed out at 5 s (`query_sql`'s budget); it now reads them with a correlated
+`json_group_array` under `json_each`. `outcome_plan_tests.rs` holds the plan.
