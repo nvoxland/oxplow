@@ -169,6 +169,12 @@ mod tests {
         out.result["event"].as_str().unwrap().to_string()
     }
 
+    /// `v_op_error` reads `want` once the stored datasets are recomputed.
+    async fn assert_state(svc: &crate::Services, want: Vec<(String, i64, i64)>) {
+        crate::test_fixtures::refresh_stored(svc).await;
+        assert_eq!(state(svc).await, want);
+    }
+
     /// `(label, seen, dismissed)` per failed operation, oldest first.
     async fn state(svc: &crate::Services) -> Vec<(String, i64, i64)> {
         let out = svc
@@ -214,13 +220,13 @@ mod tests {
         let fx = crate::test_fixtures::services_with_thread().await;
         let svc = &fx.svc;
         let push = report(svc, "Push to origin").await;
-        assert_eq!(state(svc).await, vec![("Push to origin".into(), 0, 0)]);
+        assert_state(svc, vec![("Push to origin".into(), 0, 0)]).await;
 
         let seen = run(svc, &Actor::Human, MARK_SEEN, json!({ "event": push }))
             .await
             .unwrap();
         assert!(seen.command_run_id.is_some());
-        assert_eq!(state(svc).await, vec![("Push to origin".into(), 1, 0)]);
+        assert_state(svc, vec![("Push to origin".into(), 1, 0)]).await;
         let again = run(svc, &Actor::Human, MARK_SEEN, json!({ "event": push }))
             .await
             .unwrap();
@@ -232,7 +238,7 @@ mod tests {
         run(svc, &Actor::Human, DISMISS, json!({ "event": push }))
             .await
             .unwrap();
-        assert_eq!(state(svc).await, vec![("Push to origin".into(), 1, 1)]);
+        assert_state(svc, vec![("Push to origin".into(), 1, 1)]).await;
         let again = run(svc, &Actor::Human, DISMISS, json!({ "event": push }))
             .await
             .unwrap();
@@ -296,6 +302,7 @@ mod tests {
             .unwrap();
         let pushed = out.result["event"].as_str().unwrap().to_string();
         report(svc, "Quiet").await;
+        crate::test_fixtures::refresh_stored(svc).await;
         let rows = svc
             .sql
             .query_sql(
@@ -335,10 +342,13 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(out.result, json!({ "dismissed": 2 }));
-        assert!(state(svc)
-            .await
-            .iter()
-            .all(|(_, seen, dismissed)| *seen == 1 && *dismissed == 1));
+        assert_state(
+            svc,
+            ["Merge", "Save", "Query"]
+                .map(|label| (label.to_string(), 1, 1))
+                .to_vec(),
+        )
+        .await;
         let again = run(svc, &Actor::Human, DISMISS_ALL, json!({}))
             .await
             .unwrap();

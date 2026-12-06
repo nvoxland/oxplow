@@ -109,6 +109,15 @@ where
     .is_some()
 }
 
+/// Recompute the stored datasets (`materialize:`) now, as the app's asset
+/// loop does a moment after a write: what a test reads one after.
+pub(crate) async fn refresh_stored(svc: &crate::Services) {
+    let assets = crate::assets::Assets::new(svc.db.clone(), std::time::Duration::from_millis(10));
+    assets.sync_datasets().await.unwrap();
+    assets.recompute_all().await;
+    assets.stop();
+}
+
 use std::path::Path;
 use std::sync::Arc;
 

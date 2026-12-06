@@ -218,6 +218,7 @@ mod tests {
             "recorded like any person's run"
         );
 
+        crate::test_fixtures::refresh_stored(&fx.svc).await;
         let rows = op_errors(&fx.svc).await;
         assert_eq!(rows.len(), 1, "{rows:?}");
         let row = &rows[0];

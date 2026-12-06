@@ -2754,6 +2754,29 @@ mod tests {
 
     use super::*;
 
+    /// The op error datasets read the event log, which every agent event
+    /// writes: stored and recomputed on change, so the Alerts page and its
+    /// badge hear only an op error, not each agent event.
+    #[test]
+    fn the_op_error_datasets_are_stored_and_recomputed_on_change() {
+        let sources = core_sources().unwrap();
+        for name in ["op_error", "op_error_output"] {
+            let decl = &sources
+                .iter()
+                .find(|s| s.decl.name == name)
+                .unwrap_or_else(|| panic!("{name} is a core dataset"))
+                .decl;
+            assert!(
+                matches!(
+                    decl.materialize,
+                    Some(Materialize::Named(MaterializePolicy::OnChange))
+                ),
+                "{name}: {:?}",
+                decl.materialize
+            );
+        }
+    }
+
     fn fresh() -> Connection {
         let mut conn = Connection::open_in_memory().unwrap();
         conn.pragma_update(None, "foreign_keys", "ON").unwrap();
