@@ -469,7 +469,12 @@ impl DaemonSupervisor {
     /// the app open.
     pub fn stop(&self, project_dir: &Path) {
         let key = canonical(project_dir);
-        if let Some(mut handle) = self.lock().remove(&key) {
+        // Out of the map first, the lock let go: the grace below takes
+        // seconds, and every other project's `endpoint` waits on the lock.
+        // Its caller (the host's one worker) starts no daemon for this
+        // project until this returns.
+        let handle = self.lock().remove(&key);
+        if let Some(mut handle) = handle {
             // `start` made the daemon lead its own group, so the group is
             // `pid` — known, not asked of the OS (`getpgid` fails once the
             // leader is a zombie, which would spare its children).

@@ -582,6 +582,31 @@ pub(crate) mod tests {
         *s == DaemonState::Running
     }
 
+    /// A daemon that takes its grace to stop holds up no other project: a
+    /// request to another is answered at once.
+    #[test]
+    fn a_slow_stop_does_not_hold_up_another_project() {
+        let fx = Fixture::new(
+            "trap '' TERM; echo 'oxplow-daemon listening on http://127.0.0.1:12345'; sleep 30",
+        );
+        let (a, b) = (fx.project("a"), fx.project("b"));
+        fx.host.add_hold("dev", &a).unwrap();
+        fx.host.add_hold("dev", &b).unwrap();
+        fx.wait_for(&a, running);
+        fx.wait_for(&b, running);
+        fx.host.release_hold("dev", &a).unwrap();
+        fx.wait_for(&a, |s| *s == DaemonState::Stopping);
+        std::thread::sleep(Duration::from_millis(50));
+        let asked = std::time::Instant::now();
+        assert!(matches!(fx.host.reach(&b), Reach::Ready(_)));
+        assert!(
+            asked.elapsed() < Duration::from_millis(100),
+            "reach(b) waited {:?}",
+            asked.elapsed()
+        );
+        fx.wait_for(&a, |s| *s == DaemonState::Stopped);
+    }
+
     /// A project another oxplow runs (an older app, a daemon started by
     /// hand) is not started a second time: it says which process has it.
     #[test]
