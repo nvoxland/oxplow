@@ -604,11 +604,15 @@ with multiple MB through `cat`, and it had no budget to break out of it.
 > producer looks broken, **query `metric_capture` for its `status` mix before
 > describing the failure**; "always" and "sometimes" have different causes.
 
-**Container `input` kinds** — how the host pre-parses the report before the
+**Container `input` kinds** — how the report is pre-parsed before the
 transform (all yield a JSON value): `text` (raw string), `json`, `xml`
 (explicit ordered tree `{tag, attrs, text?, children}`), `lcov` (array of
 records, each key→array), `lines` (array of strings). `exec` always receives
 raw content on stdin (ignores `input`).
+The script worker parses it (`ToWorker::Run { parse }`), under its memory
+cap: the daemon sends only the text. A parsed report is many times its
+text (about 20× for junit XML), and parsed in the daemon a report of a few
+hundred MB grew it past 6 GB while the worker's 512 MB cap watched.
 
 **Starlark host builtins.** Beyond the pre-parsed `input`, a Starlark script
 can call the layer-1 helpers directly as globals —
