@@ -3206,15 +3206,17 @@ items: string | null } |
  *  `count`). The text comes from where an arg does: a param, an
  *  earlier loader's first row (a file's `content.text`), a literal.
  */
-{ kind: "parse"; format: ParseFormat; text: ArgSource } |
+{ kind: "parse"; format: ParseFormat; text: ParseText } |
 /**
  *  The lines of the files `files` keeps (a glob from the project root)
  *  that `pattern` matches, in the stream's latest snapshot
- *  (`pages/grep.rs`): rows `path`, `line`, `text` and one column per
- *  named capture, at most `max`. An extension page reads only under its
- *  extension's `files.read`.
+ *  (`pages/grep.rs`): rows of [`super::grep::GREP_COLUMNS`] and one
+ *  column per named capture, at most `max`. An extension page reads only
+ *  under its extension's `files.read`.
  */
 { kind: "grep"; files: string; pattern: string; max: number;
+/**  The pattern sees the whole file, and a match may span lines. */
+multiline: boolean;
 /**  The pattern's named groups, in order: its columns after `text`. */
 captures: string[] } |
 /**
@@ -3267,7 +3269,7 @@ export type LoaderDecl = {
 	/**  The page params it binds. */
 	readsParams: string[],
 	/**
-	 *  It reads repo files: a `grep` loader, or one that reads a loader of
+	 *  It reads repo files: a `grep` loader, a `parse` loader with `file`, or one that reads a loader of
 	 *  this page that does. Another extension can't read it
 	 *  (`extensions-pages.md` "grep").
 	 */
@@ -4583,6 +4585,17 @@ export type ParseFormat =
 "json" |
 /**  A YAML document (JSON is one too), as a tree. */
 "yaml";
+
+/**  Where a `parse` loader's text comes from. */
+export type ParseText =
+/**  Where an arg comes from: a param, an earlier loader's first row, a literal. */
+{ kind: "arg"; arg: ArgSource } |
+/**
+ *  A file of the stream's latest snapshot (a path from the project
+ *  root), read as a `grep` reads: under the extension's `files.read`,
+ *  and another extension can't read its rows.
+ */
+{ kind: "file"; path: string };
 
 /**  What one part's run gives its panel, as the window shows it. */
 export type PartView = {
