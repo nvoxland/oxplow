@@ -461,13 +461,14 @@ impl ObserverHost for ServicesObserverHost {
                     Some((AgentStatusState::AwaitingUser, detail)) => {
                         (AgentStatusState::AwaitingUser, detail)
                     }
-                    // Otherwise: working if a turn is open, else idle.
+                    // Otherwise: working if a turn of this session is
+                    // open, else idle.
                     _ => {
                         let open = svc
                             .agent_turn_store
                             .list_open(thread)
                             .await
-                            .map(|t| !t.is_empty())
+                            .map(|t| t.iter().any(|t| t.agent_session_id == session))
                             .unwrap_or(false);
                         let state = if open {
                             AgentStatusState::Running
@@ -530,5 +531,43 @@ impl ObserverHost for ServicesObserverHost {
             svc.output_activity
                 .record(self.session, oxplow_domain::Timestamp::now());
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A wait clearing in one session reads that session's turns: another
+    /// session's open turn on the thread doesn't make it Running.
+    #[tokio::test]
+    async fn a_cleared_wait_reads_its_own_sessions_turns() {
+        let fx = crate::test_fixtures::services_with_thread().await;
+        let other = crate::test_fixtures::open_session(&fx.svc, fx.thread).await;
+        let thread = fx.thread;
+        fx.svc
+            .db
+            .transaction(move |tx| {
+                tx.execute(
+                    "INSERT INTO agent_turn (thread_id, agent_session_id, prompt, started_at)
+                     VALUES (?1, ?2, 'go', '2026-12-06T10:00:00.000000Z')",
+                    rusqlite::params![thread.value(), other.value()],
+                )
+                .map_err(oxplow_db::map_sql_err)?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        let host = ServicesObserverHost::new(&fx.svc, None, fx.session);
+        host.awaiting_user(&fx.thread, Some("allow?".into())).await;
+        host.awaiting_user(&fx.thread, None).await;
+        let mine = fx
+            .svc
+            .agent_status_store
+            .get(&fx.thread, Some(fx.session))
+            .await
+            .unwrap()
+            .map(|s| s.state);
+        assert_eq!(mine, Some(AgentStatusState::Idle));
     }
 }
