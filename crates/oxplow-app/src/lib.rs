@@ -324,9 +324,10 @@ pub fn is_project_locked(project_dir: &std::path::Path) -> bool {
 /// Wait for `project_dir`'s instance lock to come free, up to `timeout`.
 /// Returns whether it did.
 ///
-/// Used after killing an orphaned daemon: the signal returns long before
-/// the process is gone, and starting a replacement while the old one
-/// still holds the lock just makes the new daemon exit. Polls the lock
+/// Used before starting a daemon for a project whose previous one is
+/// ending (its app's stdin closed, so it is stopping on its own): starting
+/// a replacement while the old one still holds the lock just makes the new
+/// daemon exit. Polls the lock
 /// itself rather than the pid — the lock is the thing that has to be
 /// free, and a zombie pid would still look alive.
 pub fn wait_for_project_unlock(
@@ -375,8 +376,8 @@ mod instance_lock_tests {
         assert!(!is_project_locked(dir.path()));
     }
 
-    /// The common case after killing an orphaned daemon: nothing holds
-    /// the lock, so the replacement can start at once.
+    /// The common case: no daemon is ending, nothing holds the lock, so
+    /// the new one can start at once.
     #[test]
     fn waiting_on_a_free_lock_returns_immediately() {
         let dir = tempfile::tempdir().unwrap();
