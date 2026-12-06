@@ -176,61 +176,68 @@ impl FileKeys {
 }
 
 /// Where the listener has read the capture and fact tables up to.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct CaptureListener {
     capture: i64,
     fact: i64,
+    /// The measures each producer has recorded, for the producers a capture
+    /// with no facts has been seen from: such a capture retires its
+    /// producer's facts, so those measures are what it changes. Kept whole:
+    /// a producer's new measures join its entry as they land.
+    producers: HashMap<String, BTreeSet<String>>,
 }
 
 impl CaptureListener {
     /// Start at the tables' current ends: only what lands from now on is
     /// announced.
     pub async fn at_end(db: &Database) -> Result<Self, DomainError> {
-        db.read(|tx| {
-            tx.query_row(
-                "SELECT (SELECT coalesce(max(id), 0) FROM metric_capture),
-                        (SELECT coalesce(max(id), 0) FROM fact)",
-                [],
-                |r| {
-                    Ok(Self {
-                        capture: r.get(0)?,
-                        fact: r.get(1)?,
-                    })
-                },
-            )
-            .map_err(oxplow_db::map_sql_err)
+        let (capture, fact) = db
+            .read(|tx| {
+                tx.query_row(
+                    "SELECT (SELECT coalesce(max(id), 0) FROM metric_capture),
+                            (SELECT coalesce(max(id), 0) FROM fact)",
+                    [],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .map_err(oxplow_db::map_sql_err)
+            })
+            .await?;
+        Ok(Self {
+            capture,
+            fact,
+            producers: HashMap::new(),
         })
-        .await
     }
 
     /// What landed since the last call, per stream: the measures of its
-    /// new facts, sorted — and an empty list (fail-open: "unknown, refresh
-    /// anyway") for a stream with a new capture that recorded none.
+    /// new facts, sorted, and for a new capture that recorded none, the
+    /// measures its producer has recorded (it retires them). A stream
+    /// whose captures change no measure is left out.
     pub async fn landed(
         &mut self,
         db: &Database,
     ) -> Result<Vec<(oxplow_domain::StreamId, Vec<String>)>, DomainError> {
-        let since = *self;
+        let (since_capture, since_fact) = (self.capture, self.fact);
         let (rows, next) = db
             .read(move |tx| {
                 let mut st = tx
                     .prepare(
-                        "SELECT c.stream_id, m.key FROM fact f
+                        "SELECT c.stream_id, c.producer, m.key FROM fact f
                            JOIN metric_capture c ON c.id = f.capture_id
                            JOIN measure m ON m.id = f.measure_id
                           WHERE f.id > ?1
                          UNION
-                         SELECT c.stream_id, m.key FROM fact_chain ch
+                         SELECT c.stream_id, c.producer, m.key FROM fact_chain ch
                            JOIN metric_capture c ON c.id = ch.capture_id
                            JOIN measure m ON m.id = ch.measure_id
                           WHERE c.id > ?2
                          UNION
-                         SELECT c.stream_id, m.key FROM fact_path_hold ph
+                         SELECT c.stream_id, c.producer, m.key FROM fact_path_hold ph
                            JOIN metric_capture c ON c.id = ph.capture_id
                            JOIN measure m ON m.id = ph.measure_id
                           WHERE c.id > ?2
                          UNION
-                         SELECT c.stream_id, NULL FROM metric_capture c
+                         SELECT c.stream_id, c.producer, NULL FROM metric_capture c
                           WHERE c.id > ?2
                             AND NOT EXISTS (SELECT 1 FROM fact f WHERE f.capture_id = c.id)
                             AND NOT EXISTS (SELECT 1 FROM fact_chain ch WHERE ch.capture_id = c.id)
@@ -238,8 +245,12 @@ impl CaptureListener {
                     )
                     .map_err(oxplow_db::map_sql_err)?;
                 let rows = st
-                    .query_map([since.fact, since.capture], |r| {
-                        Ok((r.get::<_, i64>(0)?, r.get::<_, Option<String>>(1)?))
+                    .query_map([since_fact, since_capture], |r| {
+                        Ok((
+                            r.get::<_, i64>(0)?,
+                            r.get::<_, String>(1)?,
+                            r.get::<_, Option<String>>(2)?,
+                        ))
                     })
                     .map_err(oxplow_db::map_sql_err)?
                     .collect::<rusqlite::Result<Vec<_>>>()
@@ -249,23 +260,27 @@ impl CaptureListener {
                         "SELECT (SELECT coalesce(max(id), 0) FROM metric_capture),
                                 (SELECT coalesce(max(id), 0) FROM fact)",
                         [],
-                        |r| {
-                            Ok(Self {
-                                capture: r.get(0)?,
-                                fact: r.get(1)?,
-                            })
-                        },
+                        |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)),
                     )
                     .map_err(oxplow_db::map_sql_err)?;
                 Ok((rows, next))
             })
             .await?;
-        *self = next;
+        (self.capture, self.fact) = next;
+        // What landed with facts first: a known producer's entry grows.
+        for (_, producer, measure) in &rows {
+            if let (Some(m), Some(known)) = (measure, self.producers.get_mut(producer)) {
+                known.insert(m.clone());
+            }
+        }
         let mut by_stream: std::collections::BTreeMap<i64, BTreeSet<String>> = Default::default();
-        for (stream, measure) in rows {
-            let measures = by_stream.entry(stream).or_default();
-            if let Some(m) = measure {
-                measures.insert(m);
+        for (stream, producer, measure) in rows {
+            let measures = match measure {
+                Some(m) => BTreeSet::from([m]),
+                None => self.recorded_by(db, &producer).await?.clone(),
+            };
+            if !measures.is_empty() {
+                by_stream.entry(stream).or_default().extend(measures);
             }
         }
         Ok(by_stream
@@ -277,6 +292,37 @@ impl CaptureListener {
                 )
             })
             .collect())
+    }
+
+    /// The measures `producer` has recorded a fact of, on any stream.
+    async fn recorded_by(
+        &mut self,
+        db: &Database,
+        producer: &str,
+    ) -> Result<&BTreeSet<String>, DomainError> {
+        if !self.producers.contains_key(producer) {
+            let name = producer.to_string();
+            let measures = db
+                .read(move |tx| {
+                    let mut st = tx
+                        .prepare(
+                            "SELECT m.key FROM measure m
+                              WHERE EXISTS (SELECT 1 FROM metric_capture c
+                                              JOIN fact f ON f.capture_id = c.id
+                                             WHERE c.producer = ?1 AND f.measure_id = m.id)",
+                        )
+                        .map_err(oxplow_db::map_sql_err)?;
+                    let keys = st
+                        .query_map([&name], |r| r.get::<_, String>(0))
+                        .map_err(oxplow_db::map_sql_err)?
+                        .collect::<rusqlite::Result<BTreeSet<_>>>()
+                        .map_err(oxplow_db::map_sql_err);
+                    keys
+                })
+                .await?;
+            self.producers.insert(producer.to_string(), measures);
+        }
+        Ok(&self.producers[producer])
     }
 }
 
@@ -571,9 +617,10 @@ mod tests {
     }
 
     /// P7.B1: what landed in the capture and fact tables is announced per
-    /// stream, naming the measures of its facts (sorted, once each); a
-    /// capture with no facts is announced fail-open (no measures). Only
-    /// what landed since the last read counts.
+    /// stream, naming the measures of its facts (sorted, once each). A
+    /// capture with no facts retires its producer's: it names the measures
+    /// that producer has recorded, and nothing for a producer that never
+    /// recorded one. Only what landed since the last read counts.
     #[tokio::test]
     async fn the_listener_names_the_measures_that_landed_per_stream() {
         let f = crate::test_fixtures::services_with_thread().await;
@@ -609,9 +656,21 @@ mod tests {
             .record_facts(oxplow_db::NewMetricCapture::done(1, "p2", "s"), Vec::new())
             .await
             .unwrap();
+        assert!(
+            listener.landed(&f.svc.db).await.unwrap().is_empty(),
+            "a producer with no facts ever changes no measure"
+        );
+        facts
+            .record_facts(oxplow_db::NewMetricCapture::done(1, "p", "s"), Vec::new())
+            .await
+            .unwrap();
         assert_eq!(
             listener.landed(&f.svc.db).await.unwrap(),
-            vec![(oxplow_domain::StreamId::new(1), Vec::new())]
+            vec![(
+                oxplow_domain::StreamId::new(1),
+                vec!["acme.alpha".to_string(), "acme.beta".to_string()]
+            )],
+            "a bare capture retires what its producer recorded"
         );
 
         // A scan that repeats the one before stores no fact of its own, but

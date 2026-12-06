@@ -214,9 +214,13 @@ welded to collection.
 >   announces it whenever a commit touches `metric_capture` or `fact`, per stream,
 >   naming the measures of the facts that landed since it last read; no recording
 >   site emits it, so none can forget or misname it (a source-tree test holds
->   that). A capture with no facts is announced with no measures — correctly
->   fail-open, since a capture with no facts can still move a series (supersede /
-> zero-fill) in ways the facts can't reveal.
+>   that). A capture with no facts still moves its producer's series (it
+>   supersedes, or zero-fills, what the producer recorded), and only those: a
+>   series plots only its own producers' captures. It is announced with the
+>   measures its producer has recorded (cached per producer, grown as facts
+>   land), and not at all for a producer that never recorded one (most idiom
+>   scans of a clean tree): announcing it as "anything changed" re-ran every
+>   open page in full on each scan.
 >
 > **Before optimizing anything in this path, read
 > [performance.md](./performance.md)** — it has the profiling harness (which

@@ -807,8 +807,9 @@ What a query read is what it subscribes to.
 - **Metric samples:** the same loop announces
   `MetricSamplesChanged { stream_id, measures }` when a commit touches
   `metric_capture` or `fact` (`CaptureListener`: the measures of the facts
-  that landed since it last read, per stream; a capture with no facts is
-  announced with none, fail-open). It is the event's one emitter (P7.B1).
+  that landed since it last read, per stream; a capture with no facts
+  names the measures its producer has recorded, or is not announced when
+  it never recorded one). It is the event's one emitter (P7.B1).
   A `metric_grid()` query's `reads.measures` pairs with it: facts land on
   every OTLP burst, and the measure scope keeps a metric tile quiet unless
   its own measures moved.
