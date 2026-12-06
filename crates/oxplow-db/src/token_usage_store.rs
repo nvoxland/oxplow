@@ -145,7 +145,7 @@ impl SqliteTokenUsageStore {
     pub async fn record_batch(
         &self,
         rows: Vec<NewAgentTokenUsage>,
-        cursor: Option<(String, u64)>,
+        cursor: Option<(String, u64, Option<String>)>,
     ) -> Result<Vec<i64>, DomainError> {
         self.db
             .transaction(move |tx| {
@@ -168,8 +168,8 @@ impl SqliteTokenUsageStore {
                     }
                     ids.extend(insert_tx(tx, &row)?);
                 }
-                if let Some((session, offset)) = &cursor {
-                    set_cursor_tx(tx, session, *offset)?;
+                if let Some((session, offset, last_message)) = &cursor {
+                    set_cursor_tx(tx, session, *offset, last_message.as_deref())?;
                 }
                 Ok(ids)
             })
@@ -233,11 +233,29 @@ impl SqliteTokenUsageStore {
             .await
     }
 
-    /// Set (upsert) the read offset for a session.
+    /// The id of the last message counted up to the session's cursor.
+    pub async fn last_message(&self, session_id: &str) -> Result<Option<String>, DomainError> {
+        let session_id = session_id.to_string();
+        self.db
+            .call(move |conn| {
+                Ok(conn
+                    .query_row(
+                        "SELECT last_message FROM agent_token_cursor WHERE session_id = ?1",
+                        params![session_id],
+                        |r| r.get::<_, Option<String>>(0),
+                    )
+                    .optional()?
+                    .flatten())
+            })
+            .await
+    }
+
+    /// Set (upsert) the read offset for a session, forgetting its last
+    /// message (a seed starts at a line boundary).
     pub async fn set_cursor(&self, session_id: &str, offset: u64) -> Result<(), DomainError> {
         let session_id = session_id.to_string();
         self.db
-            .transaction(move |tx| set_cursor_tx(tx, &session_id, offset))
+            .transaction(move |tx| set_cursor_tx(tx, &session_id, offset, None))
             .await
     }
 }
@@ -291,14 +309,21 @@ pub fn set_cursor_tx(
     conn: &rusqlite::Connection,
     session_id: &str,
     offset: u64,
+    last_message: Option<&str>,
 ) -> Result<(), DomainError> {
     conn.execute(
-        "INSERT INTO agent_token_cursor (session_id, byte_offset, updated_at)
-         VALUES (?1, ?2, ?3)
+        "INSERT INTO agent_token_cursor (session_id, byte_offset, updated_at, last_message)
+         VALUES (?1, ?2, ?3, ?4)
          ON CONFLICT(session_id) DO UPDATE SET
            byte_offset = excluded.byte_offset,
-           updated_at = excluded.updated_at",
-        params![session_id, offset as i64, ts_to_string(Timestamp::now())],
+           updated_at = excluded.updated_at,
+           last_message = excluded.last_message",
+        params![
+            session_id,
+            offset as i64,
+            ts_to_string(Timestamp::now()),
+            last_message
+        ],
     )
     .map_err(crate::database::map_sql_err)?;
     Ok(())
@@ -394,11 +419,18 @@ mod tests {
     async fn rows_and_cursor_commit_together_and_causes_dedupe() {
         let store = fixture().await;
         let ids = store
-            .record_batch(vec![sample(), sample()], Some(("sess-9".into(), 4096)))
+            .record_batch(
+                vec![sample(), sample()],
+                Some(("sess-9".into(), 4096, Some("msg_z".into()))),
+            )
             .await
             .unwrap();
         assert_eq!(ids.len(), 2);
         assert_eq!(store.cursor("sess-9").await.unwrap(), Some(4096));
+        assert_eq!(
+            store.last_message("sess-9").await.unwrap().as_deref(),
+            Some("msg_z")
+        );
         let caused = NewAgentTokenUsage {
             cause: Some("evt-7".into()),
             written: None,

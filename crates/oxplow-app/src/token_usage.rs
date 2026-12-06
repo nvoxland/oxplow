@@ -276,15 +276,22 @@ impl TokenUsageService {
 
         // The turn's harness reads its own transcript; one no longer
         // registered reads as none.
-        let turns = match self.harnesses.get(&kind) {
-            Ok(h) => h.turns(&tail).await,
-            Err(_) => Vec::new(),
+        let after = self.usage.last_message(&session_key).await?;
+        let read = match self.harnesses.get(&kind) {
+            Ok(h) => h.turns(&tail, after.as_deref()).await,
+            Err(_) => oxplow_domain::agent::observe::TurnsRead::default(),
         };
+        let (turns, last_message) = (read.turns, read.last_message);
         if turns.is_empty() {
             // Nothing to record from this chunk (no usage / no prompt / a
             // harness that reads no transcript), but the bytes are consumed —
             // advance so we don't re-scan them every Stop.
-            self.usage.set_cursor(&session_key, new_offset).await?;
+            self.usage
+                .record_batch(
+                    Vec::new(),
+                    Some((session_key.clone(), new_offset, last_message)),
+                )
+                .await?;
             return Ok(None);
         }
         // The rows and the cursor past their bytes commit together, so a
@@ -298,7 +305,7 @@ impl TokenUsageService {
                 turns,
                 rec,
                 Counted::Transcript,
-                Some((session_key.clone(), new_offset)),
+                Some((session_key.clone(), new_offset, last_message)),
             )
             .await?;
         self.announce(thread, &stream_id, &recorded, rec).await;
@@ -352,7 +359,7 @@ impl TokenUsageService {
         turns: Vec<Turn>,
         rec: &TurnRecord,
         counted: Counted,
-        cursor: Option<(String, u64)>,
+        cursor: Option<(String, u64, Option<String>)>,
     ) -> Result<RecordedTurns, DomainError> {
         // One row per turn — each carrying its opening prompt, model, and the
         // usage of the assistant messages that answered it. While we

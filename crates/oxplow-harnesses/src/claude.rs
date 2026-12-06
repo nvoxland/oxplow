@@ -33,7 +33,9 @@ use oxplow_domain::agent::harness::{
     AgentHarness, ConversationQuery, Endpoints, HarnessError, HarnessSetting, Launch, LaunchInput,
     LaunchSpec, NativeConversation, RuntimeRoots,
 };
-use oxplow_domain::agent::observe::{HookAnswer, OtlpRecord, Prompt, TokenReading, Turn};
+use oxplow_domain::agent::observe::{
+    HookAnswer, OtlpRecord, Prompt, TokenReading, Turn, TurnsRead,
+};
 use oxplow_domain::agent::text::AgentText;
 use oxplow_domain::agent::tool::{Subagent, ToolUse};
 use oxplow_domain::events::schema::TokenKind;
@@ -210,11 +212,12 @@ impl AgentHarness for Claude {
         Some(call)
     }
 
-    async fn turns(&self, transcript: &str) -> Vec<Turn> {
-        transcript_turns(transcript)
-            .into_iter()
-            .filter(Turn::is_recordable)
-            .collect()
+    async fn turns(&self, transcript: &str, after: Option<&str>) -> TurnsRead {
+        let (turns, last_message) = transcript_turns(transcript, after);
+        TurnsRead {
+            turns: turns.into_iter().filter(Turn::is_recordable).collect(),
+            last_message,
+        }
     }
 
     async fn token_readings(&self, records: &[OtlpRecord]) -> Vec<TokenReading> {
@@ -507,9 +510,15 @@ fn user_prompt(msg: &serde_json::Value) -> Option<String> {
 /// fold in. Assistant lines before any prompt form a leading prompt-less
 /// turn. Blank and malformed lines are skipped, so a partly written tail
 /// line never poisons the sum.
-fn transcript_turns(content: &str) -> Vec<Turn> {
+///
+/// `after` is the id of the message the read before ended on: its lines
+/// at the head of this chunk are already counted. Returns the turns and
+/// the id of the newest message seen (`after` when none).
+fn transcript_turns(content: &str, after: Option<&str>) -> (Vec<Turn>, Option<String>) {
     let mut turns: Vec<Turn> = Vec::new();
     let mut seen = std::collections::HashSet::new();
+    let mut last = after.map(str::to_string);
+    seen.extend(after.map(str::to_string));
     for line in content.lines().map(str::trim).filter(|l| !l.is_empty()) {
         let Ok(v) = serde_json::from_str::<serde_json::Value>(line) else {
             continue;
@@ -537,9 +546,10 @@ fn transcript_turns(content: &str) -> Vec<Turn> {
                 };
                 // Claude writes one line per content block (thinking, text,
                 // tool_use), each repeating the message's cumulative usage:
-                // a message counts once, by its id. A line without one (a
-                // synthetic one) counts on its own.
+                // a message counts once, by its id (the lines repeat the same
+                // usage). A line without one (a synthetic one) counts on its own.
                 if let Some(id) = msg.get("id").and_then(|i| i.as_str()) {
+                    last = Some(id.to_string());
                     if !seen.insert(id.to_string()) {
                         continue;
                     }
@@ -566,7 +576,7 @@ fn transcript_turns(content: &str) -> Vec<Turn> {
             _ => {}
         }
     }
-    turns
+    (turns, last)
 }
 
 const PLUGIN_DIR_REL: &str = ".oxplow/runtime/claude-plugin";
@@ -1994,7 +2004,7 @@ mod tests {
             "{}\n{ASSISTANT_LINE}\nnot json at all\n{ASSISTANT_LINE}\n",
             user_line("hi")
         );
-        let turns = crate::test_launch::block(h.turns(&content));
+        let turns = crate::test_launch::block(h.turns(&content, None)).turns;
         assert_eq!(turns.len(), 1);
         let d = &turns[0].usage;
         assert_eq!(
@@ -2008,18 +2018,39 @@ mod tests {
             (2, 200, 40, 100, 400)
         );
         assert_eq!(d.model.as_deref(), Some("claude-opus-4-8"));
-        assert!(crate::test_launch::block(h.turns("{\"type\":\"user\"}\n")).is_empty());
+        assert!(
+            crate::test_launch::block(h.turns("{\"type\":\"user\"}\n", None))
+                .turns
+                .is_empty()
+        );
     }
 
     #[test]
     fn a_message_counts_once_however_many_lines_carry_it() {
         let line = assistant_id_line("msg_a", 10, 583);
         let content = format!("{}\n{line}\n{line}\n{line}\n", user_line("prompt"));
-        let turns = transcript_turns(&content);
+        let turns = transcript_turns(&content, None).0;
         assert_eq!(turns.len(), 1);
         assert_eq!(turns[0].usage.output_tokens, 583, "counted once");
         assert_eq!(turns[0].usage.input_tokens, 10);
         assert_eq!(turns[0].usage.message_count, 1);
+    }
+
+    #[test]
+    fn a_message_ending_one_read_is_skipped_at_the_head_of_the_next() {
+        let line = assistant_id_line("msg_a", 10, 583);
+        let (first, last) = transcript_turns(&format!("{}\n{line}\n", user_line("p")), None);
+        assert_eq!(last.as_deref(), Some("msg_a"));
+        assert_eq!(first[0].usage.output_tokens, 583);
+        let next = assistant_id_line("msg_b", 1, 5);
+        let (second, last) = transcript_turns(&format!("{line}\n{next}\n"), last.as_deref());
+        assert_eq!(second[0].usage.output_tokens, 5, "msg_a not counted again");
+        assert_eq!(last.as_deref(), Some("msg_b"));
+        // Nothing new: the id stays.
+        assert_eq!(
+            transcript_turns("", Some("msg_b")).1.as_deref(),
+            Some("msg_b")
+        );
     }
 
     #[test]
@@ -2029,8 +2060,10 @@ mod tests {
             user_line("prompt A"),
             user_line("prompt B"),
         );
-        let turns =
-            crate::test_launch::block(harness("oxplow:claude-code", "claude").turns(&content));
+        let turns = crate::test_launch::block(
+            harness("oxplow:claude-code", "claude").turns(&content, None),
+        )
+        .turns;
         assert_eq!(turns.len(), 2);
         assert_eq!(turns[0].prompt.as_deref(), Some("prompt A"));
         assert_eq!(turns[0].usage.input_tokens, 100);
@@ -2049,7 +2082,7 @@ mod tests {
             "{}\n{ASSISTANT_LINE}\n{tool_result}\n{ASSISTANT_LINE}\n",
             user_line("real prompt"),
         );
-        let turns = transcript_turns(&content);
+        let turns = transcript_turns(&content, None).0;
         assert_eq!(turns.len(), 1);
         assert_eq!(turns[0].prompt.as_deref(), Some("real prompt"));
         assert_eq!(turns[0].usage.message_count, 2);

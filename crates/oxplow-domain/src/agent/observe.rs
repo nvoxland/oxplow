@@ -162,6 +162,19 @@ pub struct Turn {
     pub last_at: Option<crate::Timestamp>,
 }
 
+/// What one read of a transcript chunk found.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct TurnsRead {
+    #[serde(default)]
+    pub turns: Vec<Turn>,
+    /// The newest message it counted or skipped as counted (its id): the
+    /// next read of the same transcript starts after it, so a message
+    /// whose lines fall in two reads counts once. `None` when the harness
+    /// has no message ids.
+    #[serde(default)]
+    pub last_message: Option<String>,
+}
+
 impl Turn {
     /// Worth recording: it captured a prompt or usage.
     pub fn is_recordable(&self) -> bool {

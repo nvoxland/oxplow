@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 
-use super::observe::{HookAnswer, OtlpRecord, Prompt, TokenReading, Turn};
+use super::observe::{HookAnswer, OtlpRecord, Prompt, TokenReading, Turn, TurnsRead};
 use super::text::AgentText;
 use super::tool::{Subagent, ToolUse};
 use crate::hook::TurnRun;
@@ -269,9 +269,11 @@ pub trait AgentHarness: Send + Sync {
         Ok(())
     }
     /// The recordable turns in a chunk of its transcript; none when it
-    /// keeps no transcript core reads.
-    async fn turns(&self, _transcript: &str) -> Vec<Turn> {
-        Vec::new()
+    /// keeps no transcript core reads. `after` is the `last_message` of
+    /// the read before: lines of that message in this chunk are not counted
+    /// again. A harness with no message ids ignores it.
+    async fn turns(&self, _transcript: &str, _after: Option<&str>) -> TurnsRead {
+        TurnsRead::default()
     }
     /// The token counts in the records of one telemetry export — all of
     /// them at once, one call per export; none for records it doesn't

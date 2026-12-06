@@ -3622,7 +3622,7 @@ async fn a_harness_providers_verbs_are_its_process() {
         .token_readings(&[point("input", 7), point("output", 3)])
         .await;
     assert_eq!(readings.iter().map(|r| r.value).collect::<Vec<_>>(), [7, 3]);
-    assert!(h.turns("anything").await.is_empty());
+    assert!(h.turns("anything", None).await.turns.is_empty());
 
     let bin_dir = tempfile::tempdir().unwrap();
     std::fs::write(bin_dir.path().join(oxplow_harness_fake::BIN), "").unwrap();

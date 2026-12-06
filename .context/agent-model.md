@@ -2217,11 +2217,11 @@ app-server client"). Details: [metrics.md](./metrics.md)
 `crates/oxplow-app/src/token_usage.rs`) reacts to `agent.turn.ended@5`
 with `TokenUsageService::on_stop`; nothing is parsed in the hook. It reads
 the per-session cursor (`agent_token_cursor`), takes only the complete
-lines past it, and the harness's `turns(tail)` splits them into one
+lines past it, and the harness's `turns(tail, after)` (`after` is the cursor's `last_message`, the id of the last message counted; the read returns the newest id for the cursor to keep) splits them into one
 `Turn` per agent turn: the person's prompt that opened it plus the summed
 usage and `model` of the assistant messages answering it (tool-result
 user messages fold into the current turn; a message counts once by its
-id). Each turn becomes one `agent_token_usage` row (provenance
+id, also when its lines fall in two reads). Each turn becomes one `agent_token_usage` row (provenance
 `observed`) on the oxplow turn it ran in (so on its request): a `Turn`
 says when its first and last lines were written (`first_at`, `last_at`,
 from the lines' `timestamp`). One that opens with a prompt goes to the

@@ -2079,7 +2079,7 @@ are missing (or vice versa); `insert_tx` / `set_cursor_tx` are the cores.
   Codex/Opencode rows aren't written yet (their transcript formats
   differ) — the parser is pluggable per kind.
 
-`agent_token_cursor` columns: `session_id (PK), byte_offset, updated_at`.
+`agent_token_cursor` columns: `session_id (PK), byte_offset, updated_at, last_message` (`V115`: the id of the last transcript message counted, so a message whose block lines fall in two reads counts once; null for a seed or a harness with no message ids).
 The persisted read offset into each session's transcript so successive
 Stops only sum the new tail — and a daemon restart never re-sums
 already-recorded usage. No FK (the transcript outlives any single row).
