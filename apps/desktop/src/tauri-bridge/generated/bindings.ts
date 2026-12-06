@@ -4921,7 +4921,8 @@ export type RoleStatus = {
 
 /**
  *  What a re-run changed: the loaders whose rows differ (embedded pages'
- *  as `<embed id>/<loader>`), and whether its tree did.
+ *  as `<embed id>/<loader>`), whether its tree did, and whether its params
+ *  did.
  */
 export type RunChange = {
 	runId: string,
@@ -4932,6 +4933,11 @@ export type RunChange = {
 	seq: number,
 	loaders: string[],
 	tree: boolean,
+	/**
+	 *  Its params changed, though maybe no rows did: a re-run that took over
+	 *  a request to set them is the one the window must fetch.
+	 */
+	params: boolean,
 };
 
 /**  The kind of run a report collector reads after. */

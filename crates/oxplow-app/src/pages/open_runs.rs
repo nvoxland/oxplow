@@ -17,7 +17,8 @@ use super::runner::{PageRun, PageRunner, RunNode, RunRequest};
 use super::spec::ViewContext;
 
 /// What a re-run changed: the loaders whose rows differ (embedded pages'
-/// as `<embed id>/<loader>`), and whether its tree did.
+/// as `<embed id>/<loader>`), whether its tree did, and whether its params
+/// did.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct RunChange {
@@ -28,6 +29,9 @@ pub struct RunChange {
     pub seq: u64,
     pub loaders: Vec<String>,
     pub tree: bool,
+    /// Its params changed, though maybe no rows did: a re-run that took over
+    /// a request to set them is the one the window must fetch.
+    pub params: bool,
 }
 
 /// A run and the sequence of that exact snapshot, captured under one lock.
@@ -554,6 +558,7 @@ impl PageRuns {
                     seq: open.seq,
                     loaders: Vec::new(),
                     tree: false,
+                    params: false,
                 },
             ));
         }
@@ -702,7 +707,9 @@ impl PageRuns {
                 );
             }
             match outcome {
-                Ok((_, change)) if !change.loaders.is_empty() || change.tree => out.push(change),
+                Ok((_, change)) if !change.loaders.is_empty() || change.tree || change.params => {
+                    out.push(change)
+                }
                 Ok(_) => {}
                 // Its page went (a deploy removed it): it stays as it was;
                 // the window's next fetch says why.
@@ -836,6 +843,7 @@ fn diff(old: &PageRun, new: &PageRun) -> RunChange {
         seq: 0,
         loaders,
         tree,
+        params: old.params != new.params,
     }
 }
 
@@ -907,6 +915,18 @@ mod diff_tests {
             badge: None,
             see_also: Vec::new(),
         }
+    }
+
+    /// Params that changed are a change, though no loader's rows did: a
+    /// re-run that took over a request to set them is the one the window
+    /// must draw.
+    #[test]
+    fn changed_params_are_a_change() {
+        let old = fixture("p");
+        let mut new = fixture("p");
+        new.params.insert("days".into(), SqlCell::Int(7));
+        let change = diff(&old, &new);
+        assert!(change.params && !change.tree && change.loaders.is_empty());
     }
 
     #[test]
