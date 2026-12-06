@@ -28,6 +28,10 @@
 //! (the projection key hashes source text, so a comment edit runs it) is
 //! reads, not a rewrite of every finding's edge.
 //!
+//! The findings list is read once and written in batches while scans may
+//! finish, so each batch re-checks its findings against the table in the
+//! same write; a stale list never leaves an edge behind a deleted finding.
+//!
 //! Ordering doesn't matter — projections are per-source and each
 //! writer owns its own slice. The backfill is idempotent: running
 //! it again replaces the same rows it wrote last time.
@@ -39,8 +43,7 @@
 
 use std::sync::Arc;
 
-use oxplow_db::page_ref_projections::finding_edges;
-use oxplow_db::{SourceSlice, SqliteCodeQualityStore, SqlitePageRefStore};
+use oxplow_db::SqliteCodeQualityStore;
 
 /// Counts of rows touched per kind. Logged at INFO so the boot
 /// trail makes the backfill observable.
@@ -51,38 +54,6 @@ pub struct BackfillCounts {
 
 /// Sources restated per transaction.
 const BATCH: usize = 1000;
-
-/// Write `slices` in batches; how many were written. A failed batch is
-/// logged and skipped (its rows keep whatever edges they had).
-async fn write_batched(
-    page_refs: &SqlitePageRefStore,
-    what: &str,
-    slices: Vec<SourceSlice>,
-) -> usize {
-    let mut written = 0;
-    let mut slices = slices.into_iter().peekable();
-    while slices.peek().is_some() {
-        let batch: Vec<SourceSlice> = slices.by_ref().take(BATCH).collect();
-        let n = batch.len();
-        match page_refs.replace_sources(batch).await {
-            Ok(()) => written += n,
-            Err(e) => tracing::warn!(?e, what, "page-ref backfill: a batch failed"),
-        }
-    }
-    written
-}
-
-fn slice(
-    source: String,
-    ref_types: Option<Vec<String>>,
-    edges: Vec<oxplow_db::PageRefEdge>,
-) -> SourceSlice {
-    SourceSlice {
-        source,
-        ref_types,
-        edges,
-    }
-}
 
 /// The `asset_state` row recording the last repair.
 pub const REPAIR: &str = "page_ref_repair";
@@ -184,22 +155,25 @@ pub struct Sources {
 }
 
 /// Project every existing row into `page_ref`. Idempotent.
-pub async fn run(page_refs: Arc<SqlitePageRefStore>, sources: Sources) -> BackfillCounts {
+pub async fn run(sources: Sources) -> BackfillCounts {
     let Sources {
         findings: findings_store,
     } = sources;
     let mut counts = BackfillCounts::default();
     // Findings — one edge per row.
+    // The listing may go stale while the batches are written (a scan that
+    // finishes meanwhile replaces its older scans), so each batch is
+    // checked against the table in its own write.
     if let Ok(rows) = findings_store.list_all_findings_for_backfill().await {
-        let slices = rows
-            .into_iter()
-            .map(|(id, path)| {
-                let id = id.to_string();
-                let edges = finding_edges(&id, &path);
-                slice(oxplow_domain::uri::build::finding_uri(&id), None, edges)
-            })
-            .collect();
-        counts.findings = write_batched(&page_refs, "findings", slices).await;
+        let mut rows = rows.into_iter().peekable();
+        while rows.peek().is_some() {
+            let batch: Vec<(i64, String)> = rows.by_ref().take(BATCH).collect();
+            let n = batch.len();
+            match findings_store.restate_finding_edges(batch).await {
+                Ok(()) => counts.findings += n,
+                Err(e) => tracing::warn!(?e, "page-ref backfill: a findings batch failed"),
+            }
+        }
     }
 
     counts
@@ -208,7 +182,7 @@ pub async fn run(page_refs: Arc<SqlitePageRefStore>, sources: Sources) -> Backfi
 #[cfg(test)]
 mod tests {
     use super::*;
-    use oxplow_db::Database;
+    use oxplow_db::{Database, SqlitePageRefStore};
 
     /// The repair is needed once per projection code and schema version:
     /// recorded, it isn't again until either changes. A rebuild that left
@@ -286,12 +260,9 @@ mod tests {
         .unwrap();
 
         let mut changes = db.subscribe_changes();
-        let counts = run(
-            page_refs.clone(),
-            Sources {
-                findings: findings_store,
-            },
-        )
+        let counts = run(Sources {
+            findings: findings_store,
+        })
         .await;
         assert_eq!(counts.findings, 2500);
         assert_eq!(
@@ -361,7 +332,7 @@ mod tests {
         })
         .await
         .unwrap();
-        run(page_refs.clone(), sources()).await;
+        run(sources()).await;
         assert_eq!(
             page_refs
                 .list_backlinks(&oxplow_domain::uri::build::file_uri("src/f7.rs"), None)
@@ -373,7 +344,7 @@ mod tests {
         );
 
         let mut changes = db.subscribe_changes();
-        let counts = run(page_refs.clone(), sources()).await;
+        let counts = run(sources()).await;
         assert_eq!(counts.findings, 1500, "every finding is still checked");
         loop {
             match changes.try_recv() {

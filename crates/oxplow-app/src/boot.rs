@@ -468,7 +468,6 @@ pub async fn run_boot_orchestration(
     // new build may have left it drifted (`page_ref_backfill::needs_repair`).
     {
         let db = state.db.clone();
-        let page_refs = state.page_ref_store.clone();
         let sources = crate::page_ref_backfill::Sources {
             findings: state.code_quality_store.clone(),
         };
@@ -477,7 +476,7 @@ pub async fn run_boot_orchestration(
                 return;
             }
             let started = std::time::Instant::now();
-            let counts = crate::page_ref_backfill::run(page_refs, sources).await;
+            let counts = crate::page_ref_backfill::run(sources).await;
             crate::page_ref_backfill::record_repair(&db, started.elapsed().as_millis() as i64)
                 .await;
             tracing::info!(?counts, "page-ref backfill done");
