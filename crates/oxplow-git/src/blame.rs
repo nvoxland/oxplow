@@ -7,8 +7,8 @@
 
 use std::collections::HashMap;
 use std::path::Path;
-use std::process::Command;
 
+use crate::cli::Bounded;
 use serde::{Deserialize, Serialize};
 use specta::Type;
 
@@ -33,10 +33,10 @@ pub fn git_blame(repo: &Path, rev: Option<&str>, path: &str) -> Result<Vec<Blame
     let mut args = vec!["blame", "--porcelain"];
     args.extend(rev);
     args.extend(["--", path]);
-    let output = Command::new("git")
+    let output = crate::cli::git()
         .args(&args)
         .current_dir(repo)
-        .output()
+        .bounded_output()
         .map_err(|e| e.to_string())?;
     if !output.status.success() {
         return Err(String::from_utf8_lossy(&output.stderr).trim().to_string());

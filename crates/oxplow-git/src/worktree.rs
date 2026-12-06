@@ -1,6 +1,6 @@
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
+use crate::cli::Bounded;
 use serde::{Deserialize, Serialize};
 use specta::Type;
 use thiserror::Error;
@@ -25,10 +25,10 @@ pub fn list_existing_worktrees(repo_root: impl AsRef<Path>) -> Vec<GitWorktreeEn
     if !crate::repo::is_git_repo(repo_root) {
         return vec![];
     }
-    let output = match Command::new("git")
+    let output = match crate::cli::git()
         .args(["worktree", "list", "--porcelain"])
         .current_dir(repo_root)
-        .output()
+        .bounded_output()
     {
         Ok(o) if o.status.success() => o,
         _ => return vec![],
@@ -166,7 +166,7 @@ pub fn ensure_worktree(
         (exists, tracks)
     };
 
-    let mut cmd = Command::new("git");
+    let mut cmd = crate::cli::git();
     cmd.arg("-C").arg(repo_root).arg("worktree").arg("add");
     if !branch_exists {
         // Anything else made from a remote branch is a new line of work:
@@ -182,7 +182,7 @@ pub fn ensure_worktree(
     }
 
     let out = cmd
-        .output()
+        .bounded_output()
         .map_err(|e| EnsureWorktreeError::WorktreeAdd(format!("spawn: {e}")))?;
     if !out.status.success() {
         return Err(EnsureWorktreeError::WorktreeAdd(format!(
@@ -211,11 +211,11 @@ pub fn remove_worktree(
     let repo_root = repo_root.as_ref();
     let worktree_path = worktree_path.as_ref();
     let git = |args: &[&std::ffi::OsStr]| -> Result<(), String> {
-        let out = Command::new("git")
+        let out = crate::cli::git()
             .arg("-C")
             .arg(repo_root)
             .args(args)
-            .output()
+            .bounded_output()
             .map_err(|e| format!("spawn git: {e}"))?;
         if out.status.success() {
             Ok(())

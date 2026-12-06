@@ -1,8 +1,8 @@
 //! The repository's remotes, as `git remote -v` lists them: what a forge
 //! link (Open In ▸ GitHub, Copy Revision Link) is built from.
 
+use crate::cli::Bounded;
 use std::path::Path;
-use std::process::Command;
 
 /// One remote: its name and where it fetches from.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -18,10 +18,10 @@ pub fn list_remotes(repo_root: impl AsRef<Path>) -> Vec<GitRemote> {
     if !crate::repo::is_git_repo(repo_root) {
         return vec![];
     }
-    let output = match Command::new("git")
+    let output = match crate::cli::git()
         .args(["remote", "-v"])
         .current_dir(repo_root)
-        .output()
+        .bounded_output()
     {
         Ok(o) if o.status.success() => o,
         _ => return vec![],
@@ -77,7 +77,7 @@ mod tests {
     fn a_repository_lists_its_remotes() {
         let dir = tempfile::tempdir().unwrap();
         let git = |args: &[&str]| {
-            assert!(Command::new("git")
+            assert!(std::process::Command::new("git")
                 .args(args)
                 .current_dir(dir.path())
                 .status()

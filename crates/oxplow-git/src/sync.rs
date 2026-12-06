@@ -10,8 +10,8 @@
 //!   stderr in a typed result is enough for the UI.
 
 use std::path::Path;
-use std::process::Command;
 
+use crate::cli::Bounded;
 use serde::{Deserialize, Serialize};
 use specta::Type;
 
@@ -45,7 +45,10 @@ fn refused(why: &str) -> GitOpResult {
 }
 
 fn run(args: &[&str], cwd: &Path) -> std::io::Result<GitOpResult> {
-    let output = Command::new("git").args(args).current_dir(cwd).output()?;
+    let output = crate::cli::git()
+        .args(args)
+        .current_dir(cwd)
+        .bounded_output()?;
     Ok(GitOpResult {
         success: output.status.success(),
         stdout: String::from_utf8_lossy(&output.stdout).into_owned(),

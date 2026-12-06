@@ -6,8 +6,8 @@
 //! `status --porcelain`.
 
 use std::path::Path;
-use std::process::Command;
 
+use crate::cli::Bounded;
 use serde::{Deserialize, Serialize};
 use specta::Type;
 
@@ -200,10 +200,10 @@ pub struct BranchChangeEntry {
 }
 
 fn run_capturing(args: &[&str], cwd: &Path) -> Option<String> {
-    let out = Command::new("git")
+    let out = crate::cli::git()
         .args(args)
         .current_dir(cwd)
-        .output()
+        .bounded_output()
         .ok()?;
     if !out.status.success() && out.stdout.is_empty() {
         return None;

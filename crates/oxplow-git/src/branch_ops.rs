@@ -5,10 +5,10 @@
 //! `src/git/git.ts` that didn't fit into the basic `branch` module.
 
 use std::path::Path;
-use std::process::Command;
 
 use thiserror::Error;
 
+use crate::cli::Bounded;
 use crate::log::GitLogCommit;
 
 #[derive(Debug, Error)]
@@ -172,11 +172,11 @@ pub fn restore_path(repo_path: &Path, path: &str) -> std::io::Result<()> {
         )));
     }
     let known = |args: &[&str]| -> std::io::Result<bool> {
-        Ok(Command::new("git")
+        Ok(crate::cli::git()
             .arg("-C")
             .arg(repo_path)
             .args(args)
-            .output()?
+            .bounded_output()?
             .status
             .success())
     };
@@ -191,12 +191,12 @@ pub fn restore_path(repo_path: &Path, path: &str) -> std::io::Result<()> {
             Err(e) => Err(e),
         };
     }
-    let out = Command::new("git")
+    let out = crate::cli::git()
         .arg("-C")
         .arg(repo_path)
         .args(["restore", "--source=HEAD", "--staged", "--worktree", "--"])
         .arg(path)
-        .output()?;
+        .bounded_output()?;
     if !out.status.success() {
         return Err(std::io::Error::other(
             String::from_utf8_lossy(&out.stderr).into_owned(),

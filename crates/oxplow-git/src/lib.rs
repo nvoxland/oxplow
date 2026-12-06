@@ -10,6 +10,7 @@ pub mod blame;
 mod branch;
 mod branch_changes;
 mod branch_ops;
+mod cli;
 mod conflict;
 pub mod divergence;
 pub mod log;
