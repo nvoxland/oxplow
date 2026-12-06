@@ -189,7 +189,12 @@ from a snapshot to the working tree (a running request) has every file.
   still need a look: a folder renamed or moved is reported as its two paths
   only, none of the files under them, so the capture rescans a heard path
   that is a folder now, or that is gone with live files recorded under it
-  (`SnapshotCaptureService::is_folder_change`), on every platform.
+  (`SnapshotCaptureService::is_folder_change`), on every platform. On a
+  case-insensitive volume the old spelling of a case-only rename still
+  opens: a path counts as there only when each folder lists its name
+  spelled so (`spelled_as_listed`). A rescan of a folder spelled otherwise
+  walks nothing, so its files are recorded deleted, and a file seen in two
+  spellings in one take keeps only the listed one.
 - **One watch per kept directory, at any depth** (Linux). inotify has no recursive
   watch and a limit on how many it holds, so what is ignored costs nothing. A
   follower thread (registering from the OS callback thread can deadlock a

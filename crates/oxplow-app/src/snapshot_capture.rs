@@ -175,16 +175,26 @@ use oxplow_fs_watch::{FsWatcher, WatchEventKind, WorkspaceFilter};
 
 use crate::blob_store::BlobStore;
 
-/// Whether `path`'s folder lists its name spelled exactly so.
-fn listed_as_spelled(path: &Path) -> bool {
-    let (Some(dir), Some(name)) = (path.parent(), path.file_name()) else {
-        return true;
-    };
-    std::fs::read_dir(dir).is_ok_and(|entries| {
-        entries
-            .filter_map(Result::ok)
-            .any(|entry| entry.file_name() == name)
-    })
+/// Whether each folder from `root` down lists the next name of `rel`
+/// spelled exactly so: on a case-insensitive volume another spelling opens
+/// too, but only this one is there.
+fn spelled_as_listed(root: &Path, rel: &Path) -> bool {
+    let mut dir = root.to_path_buf();
+    for part in rel.components() {
+        let std::path::Component::Normal(name) = part else {
+            return false;
+        };
+        let listed = std::fs::read_dir(&dir).is_ok_and(|entries| {
+            entries
+                .filter_map(Result::ok)
+                .any(|entry| entry.file_name() == name)
+        });
+        if !listed {
+            return false;
+        }
+        dir.push(name);
+    }
+    true
 }
 
 /// Pre-computed metadata supplied to `mark_dirty_with_staging` by
@@ -1366,6 +1376,7 @@ impl SnapshotCaptureService {
             db_load_ms, "snapshot startup sweep: loaded latest_stat_per_path",
         );
         let walk_from = self.inner.project_dir.join(under);
+        let under_listed = spelled_as_listed(&self.inner.project_dir, under);
         let project_dir = self.inner.project_dir.clone();
         let max_bytes = self.inner.max_file_bytes;
         let blobs = self.inner.blobs.clone();
@@ -1439,8 +1450,11 @@ impl SnapshotCaptureService {
             for entry in walkdir::WalkDir::new(&walk_from)
                 .into_iter()
                 .filter_entry(|e| {
+                    // A folder its parent lists under another spelling
+                    // (a case-only rename) is gone: nothing under it is
+                    // walked, so what was recorded there is deleted.
                     if e.depth() == 0 {
-                        return true;
+                        return under_listed;
                     }
                     let rel = e.path().strip_prefix(&project_dir).unwrap_or(e.path());
                     !filter.ignore(rel, e.file_type().is_dir())
@@ -1958,7 +1972,9 @@ impl SnapshotCaptureService {
                         let has_prior = prior.is_some();
                         let prior_gone = prior.is_none_or(|p| p.storage.is_deleted());
                         let metadata = match std::fs::metadata(&path) {
-                            Ok(_) if case_renamed.contains(&rel) && !listed_as_spelled(&path) => {
+                            Ok(_) if case_renamed.contains(&rel)
+                                && !spelled_as_listed(&project_dir, Path::new(&rel)) =>
+                            {
                                 None
                             }
                             Ok(m) => Some(m),
@@ -3315,6 +3331,41 @@ mod tests {
         let live = |p: &str| latest.get(p).is_some_and(|r| !r.storage.is_deleted());
         assert!(!live("Foo.txt"), "the old spelling is gone");
         assert!(live("foo.txt"), "the new spelling is there");
+    }
+
+    /// A folder's case-only rename moves its files: the old spelling still
+    /// opens on a case-insensitive volume, but its folder doesn't list it.
+    #[tokio::test]
+    async fn a_case_only_folder_rename_moves_its_files() {
+        let project = tempdir().unwrap();
+        let root = project.path();
+        std::fs::create_dir_all(root.join("Src/deep")).unwrap();
+        std::fs::write(root.join("Src/a.txt"), "1").unwrap();
+        std::fs::write(root.join("Src/deep/b.txt"), "2").unwrap();
+        if !root.join("src").exists() {
+            return; // a case-sensitive volume
+        }
+        let (svc, store) = svc_for(root).await;
+        svc.enqueue_startup_diff().await.unwrap();
+        svc.request_snapshot(SnapshotTrigger::Startup)
+            .await
+            .unwrap();
+
+        std::fs::rename(root.join("Src"), root.join("src")).unwrap();
+        svc.on_batch(oxplow_fs_watch::Batch {
+            paths: vec![
+                (root.join("Src"), WatchEventKind::Other),
+                (root.join("src"), WatchEventKind::Other),
+            ],
+            rescans: Vec::new(),
+        })
+        .await;
+        svc.request_snapshot(SnapshotTrigger::Quiet).await.unwrap();
+
+        let latest = store.latest_stat_per_path(StreamId::new(1)).await.unwrap();
+        let live = |p: &str| latest.get(p).is_some_and(|r| !r.storage.is_deleted());
+        assert!(!live("Src/a.txt") && !live("Src/deep/b.txt"), "{latest:?}");
+        assert!(live("src/a.txt") && live("src/deep/b.txt"), "{latest:?}");
     }
 
     #[tokio::test]
