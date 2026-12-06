@@ -443,7 +443,9 @@ device's own (migration V86; the device is the request's caller,
 - `tab_session(device_id, thread_id, session_json, revision, updated_at,
   PK(device_id, thread_id))` (V87): the device's tabs of a thread, as the
   window's session (`apps/desktop/src/tabs/session.ts`) writes them, at most
-  256 KB. A save gives the revision it read (`TabSessionStore::save`) and is
+  256 KB (the window cuts a session to fit as it serializes it: `serializeSession`
+  drops history states, least recently used tab first, then the oldest steps
+  of the longest history; every tab and the page it shows stay). A save gives the revision it read (`TabSessionStore::save`) and is
   refused when the row moved on; a thread that goes takes its tabs. A thread
   this device has no row for, with no agent session, opens the session
   picker on it (the new-thread signal, per device). Another device's rows of

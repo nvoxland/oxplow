@@ -394,8 +394,47 @@ function storable(entry: Entry): Entry {
   return rest;
 }
 
+/** The most one thread's session may be, in bytes of JSON: the daemon
+ *  refuses more (`MAX_SESSION_BYTES` in `tab_session_store.rs`). */
+export const MAX_SESSION_BYTES = 256 * 1024;
+
+const sizeOf = (text: string) => new TextEncoder().encode(text).length;
+
+function withoutState(entry: Entry): Entry {
+  const { historyState: _, ...rest } = entry;
+  return rest;
+}
+
+/** The session as stored: plain JSON, cut to `MAX_SESSION_BYTES` when it is
+ *  over, since a session only grows and the daemon refuses a larger one for
+ *  good. What goes first: the history states of the steps a tab is not on,
+ *  then the state of the tab it shows now, least recently used tab first,
+ *  then the oldest steps of the longest history. Every tab and the page it
+ *  shows stay. */
 export function serializeSession(s: Session): string {
-  return JSON.stringify({ ...s, tabs: s.tabs.map((t) => ({ ...t, entries: t.entries.map(storable) })) });
+  let tabs = s.tabs.map((t) => ({ ...t, entries: t.entries.map(storable) }));
+  const text = () => JSON.stringify({ ...s, tabs });
+  let out = text();
+  if (sizeOf(out) <= MAX_SESSION_BYTES) return out;
+  tabs = tabs.map((t) => ({ ...t, entries: t.entries.map((e, i) => (i === t.at ? e : withoutState(e))) }));
+  out = text();
+  if (sizeOf(out) <= MAX_SESSION_BYTES) return out;
+  const age = (slot: string) => (s.mru.includes(slot) ? s.mru.indexOf(slot) : Infinity);
+  const lastUsedFirst = [...tabs].sort((a, b) => (age(b.slot) === age(a.slot) ? 0 : age(b.slot) > age(a.slot) ? 1 : -1));
+  for (const tab of lastUsedFirst) {
+    tabs = tabs.map((t) => (t.slot === tab.slot ? { ...t, entries: t.entries.map((e, i) => (i === t.at ? withoutState(e) : e)) } : t));
+    out = text();
+    if (sizeOf(out) <= MAX_SESSION_BYTES) return out;
+  }
+  while (sizeOf(out) > MAX_SESSION_BYTES) {
+    const longest = tabs.reduce((a, b) => (b.entries.length > a.entries.length ? b : a));
+    if (longest.entries.length <= 1) break;
+    tabs = tabs.map((t) =>
+      t.slot !== longest.slot ? t : t.at > 0 ? { ...t, entries: t.entries.slice(1), at: t.at - 1 } : { ...t, entries: t.entries.slice(0, -1) },
+    );
+    out = text();
+  }
+  return out;
 }
 
 /** The tab shown beside the active one: its slot, while it is open and is
