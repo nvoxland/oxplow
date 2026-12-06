@@ -51,6 +51,8 @@ export function useWindowOpeners({ stream, selectedThread, selectedThreadSession
   const { threadStatesRef, selectThread: handleSelectThread, streamCreated: handleStreamCreated, switchStream: handleSwitch } = streams;
   const { sessions, updateSession, openTab, closePageTab, setCenterActive, pendingSessionRef, setPendingSessionTick } = tabs;
   const selectedThreadId = selectedThread?.id ?? null;
+  const shownThreadRef = useRef(selectedThreadId);
+  shownThreadRef.current = selectedThreadId;
   // Forward ref so the forms and offers (declared above handleOpenPage) can
   // route through the same page-tab opener used by every other caller.
   // The ref is populated in a useEffect after handleOpenPage is defined.
@@ -61,7 +63,7 @@ export function useWindowOpeners({ stream, selectedThread, selectedThreadSession
    *  read first, so a clicked path that isn't a file (a dotted word in
    *  prose, a stale link) opens no tab and says so; a directory opens its
    *  folder's page. With `ref` null only the buffer is read. */
-  async function handleOpenFile(path: string, ref: TabRef | null = fileRef(path)) {
+  async function openFileNow(path: string, ref: TabRef | null = fileRef(path)) {
     if (!stream) return;
     // A trailing-slash link (terminal or agent output) is a folder: no
     // read is tried for it.
@@ -148,6 +150,12 @@ export function useWindowOpeners({ stream, selectedThread, selectedThreadSession
 
   const closeDiffTab = (id: string) => closePageTab(id);
 
+  // The same function every render, calling the latest: what memoizes on
+  // it (the page opener, the window's handlers) is not rebuilt each render.
+  const openFileRef = useRef(openFileNow);
+  openFileRef.current = openFileNow;
+  const handleOpenFile = useCallback((path: string, ref?: TabRef | null) => openFileRef.current(path, ref), []);
+
   const handleOpenKnowledge = useCallback((store: string, id: string) => {
     const tid = selectedThread?.id ?? null;
     if (!tid) return;
@@ -191,7 +199,11 @@ export function useWindowOpeners({ stream, selectedThread, selectedThreadSession
           // A session opened a moment ago (a form's `open_after`) isn't in
           // the window's list yet: read the model, and show its tab once the
           // list has it; a closed one, or another thread's, shows its transcript.
-          void readThreadSessions(selectedThread.id).then(({ sessions: open }) => {
+          const readFor = selectedThread.id;
+          void readThreadSessions(readFor).then(({ sessions: open }) => {
+            // The person may have gone to another thread meanwhile: the
+            // session is that one's, not shown here (or on the way back).
+            if (shownThreadRef.current !== readFor) return;
             if (open.some((candidate) => candidate.id === sessionId)) {
               pendingSessionRef.current = sessionId;
               setPendingSessionTick((tick) => tick + 1);

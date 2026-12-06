@@ -213,3 +213,41 @@ test("Save and Find act on the tab shown when none is chosen", async () => {
   await act(async () => void (await handlers["window.show"]!.find!({}, ctx)));
   expect(finds).toEqual(["find"]);
 });
+
+// A person's or agent's navigate to a thread in another stream: selecting a
+// thread switches to its stream first (`selectThread`), so the window does
+// not switch a second time before it.
+test("navigating to a thread of another stream switches the stream once", async () => {
+  const switched: string[] = [];
+  const selected: string[] = [];
+  const other = { id: "str2", title: "o", branch: "o", created_at: "2", worktree_path: "/o" } as never;
+  const hook = renderHook(() => {
+    const tabs = useWindowTabs({ selectedThreadId: "thr1", stream, threadStates: {}, selectedThreadSessions: null });
+    const host = useWindowHost({
+      stream,
+      streams: [stream, other],
+      threadStates: {
+        str1: { selectedThreadId: "thr1", threads: [{ id: "thr1" }] },
+        str2: { selectedThreadId: "thr9", threads: [{ id: "thr9" }] },
+      } as never,
+      selectedThreadId: "thr1",
+      selectedThreadSessions: [],
+      extensions: [] as never,
+      tabs,
+      openers: { handleOpenPageRef: { current: (ref) => tabs.openTab(ref) }, handleNavigateInTab: () => {} },
+      switchStream: async (id: string) => void switched.push(id),
+      selectThread: async (streamId: string, threadId: string) => void selected.push(`${streamId}/${threadId}`),
+      view: { effectiveCenterActive: tabs.centerActive, visitContextRef: { current: { pageTabs: [] } } as never },
+      openQuickOpen: () => {},
+    });
+    return host;
+  });
+  await act(async () => {
+    await hook.result.current.windowHandlersRef.current["window.show"]!.navigate!(
+      { uri: "oxplow:oxplow/thread?id=thr9" },
+      { threadId: "thr1", actor: "human", call: null },
+    );
+  });
+  expect(selected).toEqual(["str2/thr9"]);
+  expect(switched).toEqual([]);
+});

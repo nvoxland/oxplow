@@ -267,8 +267,10 @@ export function useWindowHost({
               await open({ uri: plan.page.id }, { threadId: plan.threadId, actor: "human", call: null }, true);
             }
           }
-          if (stream?.id !== plan.streamId) await handleSwitch(plan.streamId);
+          // Selecting a thread switches to its stream first, so the stream
+          // is switched to here only when no thread is selected.
           if (plan.selectThread && plan.threadId) await handleSelectThread(plan.streamId, plan.threadId);
+          else if (stream?.id !== plan.streamId) await handleSwitch(plan.streamId);
           return { opened: plan.page?.id ?? null, stream: plan.streamId };
         },
       },

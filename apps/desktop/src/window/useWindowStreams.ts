@@ -102,7 +102,8 @@ export function useWindowStreams({ setError, setDaemonUnavailable }: WindowStrea
     try {
       logUi("info", "switching stream", { streamId: id });
       const next = await switchStream(id);
-      let nextThreadState = threadStates[next.id] ?? await getThreadState(next.id);
+      // Read again: the cache may lack what an event brought meanwhile.
+      let nextThreadState = await getThreadState(next.id);
       // Invariant: a stream must always have a selected thread. If the
       // switched-to stream has no remembered selection, auto-pick its
       // first thread by sort order and persist that choice so subsequent
@@ -135,13 +136,19 @@ export function useWindowStreams({ setError, setDaemonUnavailable }: WindowStrea
     });
   }
 
+  /** The stream a thread belongs to, whichever stream is shown. */
+  function ownerOf(threadId: string) {
+    return streams.find((s) => threadStates[s.id]?.threads.some((t) => t.id === threadId));
+  }
+
   async function handleRenameThreadById(threadId: string, newTitle: string) {
-    if (!stream) return;
+    const owner = ownerOf(threadId);
+    if (!owner) return;
     // The person's command: a failure is recorded, and the toast's.
     await runForPerson("Rename thread", async () => {
-      await renameThread(stream.id, threadId, newTitle);
-      const refreshed = await getThreadState(stream.id);
-      setThreadStates((prev) => ({ ...prev, [stream.id]: refreshed }));
+      await renameThread(owner.id, threadId, newTitle);
+      const refreshed = await getThreadState(owner.id);
+      setThreadStates((prev) => ({ ...prev, [owner.id]: refreshed }));
     });
   }
 
@@ -155,10 +162,15 @@ export function useWindowStreams({ setError, setDaemonUnavailable }: WindowStrea
     logUi("info", "stream created in ui", { streamId: next.id, title: next.title, branch: next.branch });
     // The new stream becomes the one this device shows, so a reload comes
     // back to it.
+    let switched = true;
     try {
       await switchStream(next.id);
     } catch (e) {
+      switched = false;
+      // The daemon stays on the stream it was on, and so does the window:
+      // a reload would show that one.
       logUi("warn", "switch_stream after create failed", { streamId: next.id, error: String(e) });
+      setError(String(e));
     }
     try {
       const state = await getThreadState(next.id);
@@ -166,7 +178,7 @@ export function useWindowStreams({ setError, setDaemonUnavailable }: WindowStrea
     } catch (e) {
       setError(String(e));
     }
-    setStream(next);
+    if (switched) setStream(next);
   }
 
   async function handleSelectThread(streamId: string, threadId: string) {
@@ -200,7 +212,7 @@ export function useWindowStreams({ setError, setDaemonUnavailable }: WindowStrea
   }
 
   async function handleMarkThread(threadId: string, mark: ThreadMark | null) {
-    const owner = streams.find((s) => threadStates[s.id]?.threads.some((t) => t.id === threadId));
+    const owner = ownerOf(threadId);
     if (!owner) return;
     await runForPerson(mark ? "Mark thread" : "Clear thread mark", async () => {
       const next = await markThread(owner.id, threadId, mark);
@@ -211,7 +223,7 @@ export function useWindowStreams({ setError, setDaemonUnavailable }: WindowStrea
   /** Move a thread before `before` in its stream (last for `null`). The
    *  new order shows at once; a failure puts the backend's order back. */
   async function handleMoveThread(threadId: string, before: string | null) {
-    const owner = streams.find((s) => threadStates[s.id]?.threads.some((t) => t.id === threadId));
+    const owner = ownerOf(threadId);
     if (!owner) return;
     setThreadStates((prev) => {
       const state = prev[owner.id];
@@ -229,10 +241,11 @@ export function useWindowStreams({ setError, setDaemonUnavailable }: WindowStrea
   }
 
   async function handleCloseThread(threadId: string) {
-    if (!stream) return;
+    const owner = ownerOf(threadId);
+    if (!owner) return;
     await runForPerson("Close thread", async () => {
-      const next = await closeThread(stream.id, threadId);
-      setThreadStates((prev) => ({ ...prev, [stream.id]: next }));
+      const next = await closeThread(owner.id, threadId);
+      setThreadStates((prev) => ({ ...prev, [owner.id]: next }));
     });
   }
 

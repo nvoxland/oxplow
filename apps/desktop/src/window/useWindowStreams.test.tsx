@@ -11,6 +11,7 @@ const thread = (id: string) => ({ id, title: id }) as never;
 const calls: string[] = [];
 let threadsOf: Record<string, { selectedThreadId: string | null; threads: unknown[] }> = {};
 let reconnect: (() => void) | null = null;
+let failSwitch = false;
 mock.module("../api.js", () => ({
   ...realApi,
   listStreams: async () => [stream("s1", "1"), stream("s2", "2")],
@@ -22,6 +23,7 @@ mock.module("../api.js", () => ({
   },
   switchStream: async (id: string) => {
     calls.push(`switch ${id}`);
+    if (failSwitch) throw new Error("switch refused");
     return stream(id, id === "s1" ? "1" : "2");
   },
   selectThread: async (streamId: string, threadId: string) => {
@@ -40,6 +42,14 @@ mock.module("../api.js", () => ({
     if (title === "boom") throw new Error("rename refused");
     return { ...stream(id, id === "s1" ? "1" : "2"), title } as never;
   },
+  renameThread: async (streamId: string, threadId: string, title: string) => {
+    calls.push(`rename-thread ${streamId} ${threadId} ${title}`);
+  },
+  closeThread: async (streamId: string, threadId: string) => {
+    calls.push(`close-thread ${streamId} ${threadId}`);
+    threadsOf[streamId] = { ...threadsOf[streamId]!, threads: threadsOf[streamId]!.threads.filter((t) => (t as { id: string }).id !== threadId) };
+    return threadsOf[streamId];
+  },
   onRemoteReconnect: (handler: () => void) => {
     reconnect = handler;
     return () => {
@@ -51,6 +61,7 @@ const { useWindowStreams } = await import("./useWindowStreams.js");
 
 function setup() {
   calls.length = 0;
+  failSwitch = false;
   threadsOf = {
     s1: { selectedThreadId: "t1", threads: [thread("t1")] },
     s2: { selectedThreadId: null, threads: [thread("t2"), thread("t3")] },
@@ -126,4 +137,45 @@ test("a stream rename that works updates the stream", async () => {
   await waitFor(() => expect(hook.result.current.stream?.id).toBe("s1"));
   await act(async () => void (await hook.result.current.renameStream("s1", "Fresh")));
   expect(hook.result.current.stream?.title).toBe("Fresh");
+});
+
+// A stream's cached threads may be older than the daemon's (an event
+// landed or was missed): switching to it reads them again, not writes the
+// cache back.
+test("switching to a stream reads its threads again, not the cache", async () => {
+  const { hook } = setup();
+  await waitFor(() => expect(hook.result.current.threadStates.s2?.threads).toHaveLength(2));
+  // The cache holds a stream with a thread selected (nothing to select on a switch)…
+  threadsOf.s2 = { selectedThreadId: "t2", threads: [thread("t2"), thread("t3")] };
+  act(() => reconnect!());
+  await waitFor(() => expect(hook.result.current.threadStates.s2?.selectedThreadId).toBe("t2"));
+  // …that has since gained a thread the window did not hear of.
+  threadsOf.s2 = { selectedThreadId: "t2", threads: [thread("t2"), thread("t3"), thread("t4")] };
+  await act(() => hook.result.current.switchStream("s2"));
+  expect(hook.result.current.threadStates.s2?.threads).toHaveLength(3);
+});
+
+// A thread is renamed and closed in the stream it belongs to, whichever
+// stream is shown.
+test("renaming and closing a thread act on the thread's own stream", async () => {
+  const { hook } = setup();
+  await waitFor(() => expect(hook.result.current.threadStates.s2?.threads).toHaveLength(2));
+  expect(hook.result.current.stream?.id).toBe("s1");
+  await act(() => hook.result.current.renameThread("t3", "Renamed"));
+  await act(() => hook.result.current.closeThread("t3"));
+  expect(calls).toContain("rename-thread s2 t3 Renamed");
+  expect(calls).toContain("close-thread s2 t3");
+  expect(hook.result.current.threadStates.s2?.threads).toHaveLength(1);
+});
+
+// The daemon's current stream is what a reload shows: a stream made is shown
+// only once the daemon switched to it.
+test("a created stream is not shown when the switch to it failed", async () => {
+  const { hook } = setup();
+  await waitFor(() => expect(hook.result.current.stream?.id).toBe("s1"));
+  threadsOf.s3 = { selectedThreadId: null, threads: [] };
+  failSwitch = true;
+  await act(() => hook.result.current.streamCreated(stream("s3", "3")));
+  expect(hook.result.current.streams.map((s) => s.id)).toContain("s3");
+  expect(hook.result.current.stream?.id).toBe("s1");
 });

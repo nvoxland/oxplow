@@ -164,6 +164,10 @@ export function useWindowTabs({ selectedThreadId, stream, threadStates, selected
   // A session just opened, to show once the window's list of sessions has it.
   const pendingSessionRef = useRef<string | null>(null);
   const [pendingSessionTick, setPendingSessionTick] = useState(0);
+  // It is the shown thread's: another thread shown drops it.
+  useEffect(() => {
+    pendingSessionRef.current = null;
+  }, [selectedThreadId]);
   useEffect(() => {
     const id = pendingSessionRef.current;
     if (id && selectedThreadSessions?.some((candidate) => candidate.id === id)) {
@@ -229,6 +233,7 @@ export function useWindowTabs({ selectedThreadId, stream, threadStates, selected
       const slot = slotShowing(session, id);
       return slot ? sessionClose(session, slot) : session;
     });
+    delete editingSettersRef.current[id];
     setPageTitles((prev) => {
       if (!(id in prev)) return prev;
       const { [id]: _drop, ...rest } = prev;

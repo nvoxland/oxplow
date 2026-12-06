@@ -24,6 +24,15 @@ mock.module("../api.js", () => ({
   saveTabSession: async () => ({ saved: true, revision: 1 }),
   forgetTabSession: async () => {},
 }));
+let sessionRead: Promise<void> = Promise.resolve();
+const realAgentSessions = { ...(await import("../agentSessions.js")) }; // a copy: `mock.module` patches a loaded module in place
+mock.module("../agentSessions.js", () => ({
+  ...realAgentSessions,
+  readThreadSessions: async () => {
+    await sessionRead;
+    return { sessions: [{ id: "ses9" }] };
+  },
+}));
 const { useWindowTabs } = await import("./useWindowTabs.js");
 const { useWindowOpeners } = await import("./useWindowOpeners.js");
 
@@ -85,4 +94,45 @@ test("a page opened in a tab is a step Back returns from", () => {
   const slot = hook.result.current.tabs.sessions.thr1.active!;
   act(() => hook.result.current.tabs.handleGoBack(slot));
   expect(hook.result.current.tabs.centerActive).toBe(page(1).id);
+});
+
+// A session opened a moment ago is shown once the list has it, in the thread
+// it was opened in: if the person went to another thread while the read ran,
+// it is not shown when they come back.
+test("a session read that ends in another thread is not shown on the way back", async () => {
+  let release!: () => void;
+  sessionRead = new Promise<void>((r) => (release = r));
+  const errors: Array<string | null> = [];
+  const hook = renderHook(
+    ({ thread }: { thread: { id: string; title: string } }) => {
+      const tabs = useWindowTabs({ selectedThreadId: thread.id, stream, threadStates: {}, selectedThreadSessions: null });
+      const openers = useWindowOpeners({
+        stream,
+        selectedThread: thread as never,
+        selectedThreadSessions: null,
+        setError: (e) => errors.push(e),
+        streams: { threadStatesRef: { current: {} }, selectThread: async () => {}, streamCreated: async () => {}, switchStream: async () => {} },
+        tabs,
+      });
+      return { tabs, openers };
+    },
+    { initialProps: { thread: { id: "thr1", title: "t" } } },
+  );
+  act(() => hook.result.current.openers.handleOpenPage({ id: "oxplow:oxplow/agent_session?id=ses9" }));
+  hook.rerender({ thread: { id: "thr2", title: "u" } });
+  await act(async () => {
+    release();
+    await sessionRead;
+  });
+  expect(hook.result.current.tabs.pendingSessionRef.current).toBeNull();
+  sessionRead = Promise.resolve();
+});
+
+// Openers handed down and memoized on are the same function from one render
+// to the next: a render of the window does not rebuild what depends on them.
+test("the page opener is the same function across renders", () => {
+  const { hook } = setup();
+  const first = hook.result.current.openers.handleOpenPage;
+  hook.rerender();
+  expect(hook.result.current.openers.handleOpenPage).toBe(first);
 });

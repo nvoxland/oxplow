@@ -109,3 +109,14 @@ test("a tab can be shown beside the active one", () => {
   act(() => hook.result.current.setCenterBeside("oxplow:oxplow/page?page=nope"));
   expect(hook.result.current.centerBeside).toBeNull();
 });
+
+// A tab's setter is made for it and kept while it is open; closing it
+// forgets the setter with the title.
+test("a closed tab's editing setter is forgotten", () => {
+  const hook = setup(null);
+  act(() => hook.result.current.openTab(page(1)));
+  const first = hook.result.current.editingSetterFor(page(1).id);
+  expect(hook.result.current.editingSetterFor(page(1).id)).toBe(first);
+  act(() => hook.result.current.closePageTab(page(1).id));
+  expect(hook.result.current.editingSetterFor(page(1).id)).not.toBe(first);
+});
