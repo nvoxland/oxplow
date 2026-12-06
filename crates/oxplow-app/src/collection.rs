@@ -5407,6 +5407,33 @@ mod tests {
             assert_eq!(fc.functions_hit, 1, "function numerator survives the merge");
         }
 
+        /// coverage.py and coverlet write a class's `filename` relative to
+        /// the report's `<source>`: the file is read from there.
+        #[tokio::test]
+        async fn a_cobertura_filename_is_read_from_its_source() {
+            let h = build(None).await;
+            let src = h.tmp.path().join("mypkg");
+            let report = format!(
+                r#"<?xml version="1.0"?>
+<coverage><sources><source>{}</source></sources>
+<packages><package name="p"><classes>
+  <class name="core" filename="core.py">
+    <lines><line number="1" hits="1"/></lines>
+  </class>
+</classes></package></packages></coverage>"#,
+                src.display()
+            );
+            std::fs::write(h.tmp.path().join("cov.xml"), report).unwrap();
+            declare(
+                &h,
+                vec![report_collector("r0", "coverage", "oxplow:cobertura", "cov.xml", "test")],
+            );
+            let reads = run_reads(&h, RunKind::Test).await;
+            let (report, _) = reads.coverage().expect("the report merges");
+            let files: Vec<&String> = report.files.keys().collect();
+            assert_eq!(files, vec!["mypkg/core.py"]);
+        }
+
         #[tokio::test]
         async fn merged_coverage_reports_sum_counts() {
             // Two reports covering the same file (a polyglot repo reporting from

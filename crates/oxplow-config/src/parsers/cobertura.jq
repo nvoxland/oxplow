@@ -9,10 +9,16 @@
 # `+=` would otherwise double-count a branch present under both. Function coverage
 # counts <method> elements: found = count, hit = methods with line-rate > 0.
 # A line whose `number` isn't numeric is skipped, not fatal for the whole report.
-{
+#
+# coverage.py and coverlet write `filename` relative to the report's
+# <sources><source>: a relative one is read from the first source.
+([.. | select((type == "object") and (.tag == "source")) | .text // empty][0]) as $source
+| {
   files: reduce ([.. | select((type == "object") and (.tag == "class") and (.attrs.filename != null))][]) as $c
     ({};
-      ($c.attrs.filename) as $path
+      ($c.attrs.filename
+        | if $source == null or $source == "." or startswith("/") or (.[1:2] == ":") then .
+          else ($source | rtrimstr("/") | rtrimstr("\\")) + "/" + . end) as $path
       | ([$c | .. | select((type == "object") and (.tag == "method"))]) as $methods
       | ($methods | length) as $mfound
       | ([$methods[] | select((.attrs["line-rate"] // "0" | tonumber? // 0) > 0)] | length) as $mhit
