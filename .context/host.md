@@ -244,7 +244,9 @@ windows, where no certificate is needed).
   root once (`host-ca.pem`; its key `host-ca-key.pem`, mode 0600; its name in
   `host-ca-name.txt`), and each time the listener is made the host issues a
   certificate from it for the listener's address (every private address of
-  this machine when it is `0.0.0.0`) and its names, for 397 days. The root may
+  this machine when it is `0.0.0.0`) and its names, for 397 days. A request's
+  `Host` must be one of those names (an IPv6 address in brackets); a listener
+  bound to `0.0.0.0` or `[::]` also serves any IP address as `Host`. The root may
   vouch only for private networks (name constraints: 10/8, 172.16/12,
   192.168/16, 100.64/10, 169.254/16, 127/8, fc00::/7, fe80::/10, and names
   under `local`, `lan`, `home.arpa`, `internal`, `ts.net`), so its key, should
