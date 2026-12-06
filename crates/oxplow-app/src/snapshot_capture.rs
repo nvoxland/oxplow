@@ -1451,10 +1451,20 @@ impl SnapshotCaptureService {
                         let gone = e
                             .io_error()
                             .is_some_and(|io| io.kind() == std::io::ErrorKind::NotFound);
-                        if let (false, Some(path)) = (gone, e.path()) {
-                            debug!(?path, error = %e, "snapshot sweep: couldn't read");
-                            let rel = path.strip_prefix(&project_dir).unwrap_or(path);
-                            unreadable.push(rel.to_string_lossy().into_owned());
+                        match (gone, e.path()) {
+                            (true, _) => {}
+                            (false, Some(path)) => {
+                                debug!(?path, error = %e, "snapshot sweep: couldn't read");
+                                let rel = path.strip_prefix(&project_dir).unwrap_or(path);
+                                unreadable.push(rel.to_string_lossy().into_owned());
+                            }
+                            // A folder's listing failed part way: which
+                            // folder walkdir doesn't say, so nothing
+                            // unseen is taken for deleted.
+                            (false, None) => {
+                                debug!(error = %e, "snapshot sweep: a listing failed");
+                                unreadable.push(String::new());
+                            }
                         }
                         None
                     }
