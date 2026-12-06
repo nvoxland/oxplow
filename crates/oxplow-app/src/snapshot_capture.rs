@@ -17,7 +17,7 @@
 //! the watcher loop once at boot via `spawn_watcher()`; everything
 //! else is method calls on the cloned handle.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
@@ -174,6 +174,18 @@ use oxplow_domain::{StreamId, Timestamp};
 use oxplow_fs_watch::{FsWatcher, WatchEventKind, WorkspaceFilter};
 
 use crate::blob_store::BlobStore;
+
+/// Whether `path`'s folder lists its name spelled exactly so.
+fn listed_as_spelled(path: &Path) -> bool {
+    let (Some(dir), Some(name)) = (path.parent(), path.file_name()) else {
+        return true;
+    };
+    std::fs::read_dir(dir).is_ok_and(|entries| {
+        entries
+            .filter_map(Result::ok)
+            .any(|entry| entry.file_name() == name)
+    })
+}
 
 /// Pre-computed metadata supplied to `mark_dirty_with_staging` by
 /// callers that already read + hashed the file (and wrote the blob).
@@ -1861,6 +1873,18 @@ impl SnapshotCaptureService {
             .iter()
             .map(|(path, _)| rel_of(&self.inner.project_dir, path))
             .collect();
+        // Two spellings of one path in a take is a case-only rename: on a
+        // case-insensitive volume both open, so only the one its folder
+        // lists is there.
+        let mut spellings: HashMap<String, usize> = HashMap::new();
+        for rel in &looked_at {
+            *spellings.entry(rel.to_lowercase()).or_default() += 1;
+        }
+        let case_renamed: HashSet<String> = looked_at
+            .iter()
+            .filter(|rel| spellings[&rel.to_lowercase()] > 1)
+            .cloned()
+            .collect();
         let latest = self
             .inner
             .store
@@ -1924,6 +1948,9 @@ impl SnapshotCaptureService {
                         let has_prior = prior.is_some();
                         let prior_gone = prior.is_none_or(|p| p.storage.is_deleted());
                         let metadata = match std::fs::metadata(&path) {
+                            Ok(_) if case_renamed.contains(&rel) && !listed_as_spelled(&path) => {
+                                None
+                            }
                             Ok(m) => Some(m),
                             Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
                             Err(e) => {
@@ -3245,6 +3272,39 @@ mod tests {
             "the new paths are there"
         );
         assert!(live("keep.txt"));
+    }
+
+    /// On a case-insensitive volume the old spelling still opens after a
+    /// case-only rename: the tree keeps only the spelling the folder lists.
+    #[tokio::test]
+    async fn a_case_only_rename_leaves_one_path() {
+        let project = tempdir().unwrap();
+        let root = project.path();
+        std::fs::write(root.join("Foo.txt"), "1").unwrap();
+        if !root.join("foo.txt").exists() {
+            return; // a case-sensitive volume: two names, nothing to show
+        }
+        let (svc, store) = svc_for(root).await;
+        svc.enqueue_startup_diff().await.unwrap();
+        svc.request_snapshot(SnapshotTrigger::Startup)
+            .await
+            .unwrap();
+
+        std::fs::rename(root.join("Foo.txt"), root.join("foo.txt")).unwrap();
+        svc.on_batch(oxplow_fs_watch::Batch {
+            paths: vec![
+                (root.join("Foo.txt"), WatchEventKind::Other),
+                (root.join("foo.txt"), WatchEventKind::Other),
+            ],
+            rescans: Vec::new(),
+        })
+        .await;
+        svc.request_snapshot(SnapshotTrigger::Quiet).await.unwrap();
+
+        let latest = store.latest_stat_per_path(StreamId::new(1)).await.unwrap();
+        let live = |p: &str| latest.get(p).is_some_and(|r| !r.storage.is_deleted());
+        assert!(!live("Foo.txt"), "the old spelling is gone");
+        assert!(live("foo.txt"), "the new spelling is there");
     }
 
     #[tokio::test]
