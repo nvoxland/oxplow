@@ -377,7 +377,7 @@ still mutates the in-memory config directly; this covers every other edit path.
 `StreamWatchRegistry::register_all` checks `worktree_path.exists()` before
 starting a stream's watch. If a non-primary stream's worktree was deleted out from
 under us while oxplow was offline (e.g. external `rm -rf`, `git worktree remove`),
-it calls `StreamService::archive_stream(id, false)` to take the row out of the
+it calls `StreamService::archive_stream(id, true)` (nothing left to remove but git's record of the worktree) to take the row out of the
 rail and emits `OxplowEvent::StreamOrphaned { stream_id, title }` so the renderer
 can toast ("Stream X was closed: its worktree directory was deleted."). Primary
 streams are exempt — a missing project root is a different failure mode (the

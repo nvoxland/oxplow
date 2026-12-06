@@ -41,6 +41,12 @@ pub enum SessionError {
     BranchInUse { branch: String, by: String },
     #[error("there is already a branch `{0}`")]
     BranchExists(String),
+    #[error("stream {0} is already archived")]
+    AlreadyArchived(StreamId),
+    #[error(
+        "{0} has uncommitted changes: commit or discard them, or archive the stream without removing its working copy"
+    )]
+    UncommittedWork(String),
     #[error("`{0}` can't be a branch name: names can't start with `-`")]
     BadBranchName(String),
     #[error("there is no revision `{0}`")]
@@ -571,7 +577,26 @@ impl StreamService {
                 "cannot archive primary stream".into(),
             )));
         }
+        if stream.archived_at.is_some() {
+            return Err(SessionError::AlreadyArchived(*id));
+        }
         Ok(stream)
+    }
+
+    /// Whether `stream`'s working copy may be removed: not while it holds
+    /// uncommitted work, which removing it would lose. A copy already gone
+    /// holds none.
+    pub async fn removable(&self, stream: &Stream) -> Result<(), SessionError> {
+        let path = Path::new(&stream.worktree_path);
+        if !path.exists() {
+            return Ok(());
+        }
+        let status = self.vcs.status(path).await?;
+        if status.entries.is_empty() {
+            Ok(())
+        } else {
+            Err(SessionError::UncommittedWork(stream.worktree_path.clone()))
+        }
     }
 
     pub async fn archive_stream(
@@ -580,13 +605,20 @@ impl StreamService {
         delete_worktree: bool,
     ) -> Result<(), SessionError> {
         let stream = self.archivable(id).await?;
+        if delete_worktree {
+            self.removable(&stream).await?;
+        }
         // Archive every thread first so the rail+work surfaces drop
         // them in lockstep with the stream.
         let threads = self.threads.list_for_stream(id).await?;
         for t in threads {
             self.threads.archive(&t.id).await?;
         }
-        self.streams.archive(id).await?;
+        // Of two archives at once only one gets to go on (and remove the
+        // working copy).
+        if !self.streams.archive(id).await? {
+            return Err(SessionError::AlreadyArchived(*id));
+        }
         // Optional on-disk teardown. Best-effort: if the VCS refuses
         // (locked, …) the row is already archived, so the rail no longer
         // shows it; the user can clean up the directory manually.
