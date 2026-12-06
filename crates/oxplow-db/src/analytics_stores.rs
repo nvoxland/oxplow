@@ -663,6 +663,48 @@ impl SqliteCodeQualityStore {
             .await
     }
 
+    /// Restate the file edges of `rows` (`(rowid, path)` as
+    /// [`list_all_findings_for_backfill`](Self::list_all_findings_for_backfill)
+    /// listed them), one write transaction. A finding that is gone by now
+    /// (a newer scan replaced its scan between the listing and this write)
+    /// gets no edge: the list may be stale, the table is not.
+    pub async fn restate_finding_edges(&self, rows: Vec<(i64, String)>) -> Result<(), DomainError> {
+        self.db
+            .transaction(move |tx| {
+                for (id, path) in &rows {
+                    let present = tx
+                        .query_row(
+                            "SELECT 1 FROM code_quality_finding WHERE id = ?1 AND path = ?2",
+                            params![id, path],
+                            |_| Ok(()),
+                        )
+                        .optional()
+                        .map_err(crate::database::map_sql_err)?
+                        .is_some();
+                    if !present {
+                        continue;
+                    }
+                    let id_text = id.to_string();
+                    let edges = finding_edges(&id_text, path);
+                    let slice = crate::page_ref_store::SourceSlice {
+                        source: oxplow_domain::uri::build::finding_uri(&id_text),
+                        ref_types: None,
+                        edges,
+                    };
+                    if crate::page_ref_store::slice_is_stored_tx(tx, &slice)? {
+                        continue;
+                    }
+                    crate::page_ref_store::replace_source_tx(
+                        tx,
+                        &slice.source,
+                        slice.edges.clone(),
+                    )?;
+                }
+                Ok(())
+            })
+            .await
+    }
+
     pub async fn list_scans(&self, limit: usize) -> Result<Vec<CodeQualityScan>, DomainError> {
         self.db
             .call(move |conn| {
@@ -5915,6 +5957,54 @@ mod tests {
             .await
             .unwrap();
         assert_eq!((findings, edges), (300, 300));
+    }
+
+    /// The boot repair restates edges from a listing it took earlier: a
+    /// finding a newer scan replaced meanwhile gets no edge back.
+    #[tokio::test]
+    async fn restating_edges_skips_findings_that_are_gone() {
+        let db = Database::in_memory();
+        let store = SqliteCodeQualityStore::new(db.clone());
+        let scan = store
+            .create_scan("duplication", "w", "working", "all")
+            .await
+            .unwrap();
+        let finding = CodeQualityFinding {
+            id: 0,
+            scan_id: scan,
+            path: "src/a.rs".into(),
+            start_line: 1,
+            end_line: 12,
+            kind: "duplicate-block".into(),
+            metric_value: 12.0,
+            extra_json: None,
+        };
+        store
+            .finish_scan_with_findings(scan, vec![finding.clone()])
+            .await
+            .unwrap();
+        let listed = store.list_all_findings_for_backfill().await.unwrap();
+        // A newer scan replaces the first, and its findings and edges go.
+        let newer = store
+            .create_scan("duplication", "w", "working", "all")
+            .await
+            .unwrap();
+        store
+            .finish_scan_with_findings(newer, vec![])
+            .await
+            .unwrap();
+        store.restate_finding_edges(listed).await.unwrap();
+        let edges: i64 = db
+            .call(|conn| {
+                conn.query_row(
+                    "SELECT count(*) FROM page_ref WHERE source_resource = 'oxplow/finding'",
+                    [],
+                    |r| r.get(0),
+                )
+            })
+            .await
+            .unwrap();
+        assert_eq!(edges, 0, "the finding is gone, so is its edge");
     }
 
     /// Replacing a scope's older scans deletes their finding edges by key,
