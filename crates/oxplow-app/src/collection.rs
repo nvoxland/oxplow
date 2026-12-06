@@ -2028,11 +2028,16 @@ impl CollectionService {
     /// request finished still produces a diff. Returns `(summary_pct,
     /// diff_payload)`, or `None` when either snapshot is unknown, a side's
     /// bytes are gone, or no changed instrumented lines overlap.
-    /// `diff_payload` is the shape the panel renders.
+    /// `diff_payload` is the shape the panel renders; it names the revisions
+    /// its line numbers are of (`base` the window's start snapshot,
+    /// `measured` the run's, as `snap:<id>` revisions) and the `capture`
+    /// that is the run, since a request's review diff can end at a later
+    /// snapshot than the one measured.
     async fn diff_coverage(
         &self,
         window: &Window,
         measured: Option<i64>,
+        capture: i64,
         abs_payload: &serde_json::Value,
     ) -> Result<Option<(f64, serde_json::Value)>, DomainError> {
         let (Some(start), Some(measured)) = (window.start_snapshot_id, measured) else {
@@ -2097,6 +2102,9 @@ impl CollectionService {
                 "summaryPct": summary_pct,
                 "changedLines": total_changed,
                 "coveredLines": total_covered,
+                "base": format!("snap:{start}"),
+                "measured": format!("snap:{measured}"),
+                "capture": capture,
                 "files": files_payload,
             }),
         )))
@@ -2688,7 +2696,7 @@ impl CollectionService {
             let (payload_json, metric_value) = match obs_kind {
                 "diff-coverage" => {
                     let derived = self
-                        .diff_coverage(window, c.snapshot_id, &payload)
+                        .diff_coverage(window, c.snapshot_id, c.id, &payload)
                         .await
                         .ok()
                         .flatten();
@@ -3466,7 +3474,9 @@ impl CollectionService {
                 .filter(|env| env["kind"].as_str() == Some("coverage-detail"))
                 .and_then(|env| env.get("payload").cloned());
             if let Some(abs) = payload {
-                if let Ok(Some((pct, _))) = self.diff_coverage(window, c.snapshot_id, &abs).await {
+                if let Ok(Some((pct, _))) =
+                    self.diff_coverage(window, c.snapshot_id, c.id, &abs).await
+                {
                     derived.push(pct);
                     latest_cap = Some(c.id);
                 }
@@ -4800,6 +4810,15 @@ mod tests {
             let cov: DiffCovPayload = serde_json::from_str(payload).expect("payload parses");
             let foo = cov.files.iter().find(|f| f.path == "src/foo.rs").unwrap();
             assert_eq!(foo.uncovered, vec![4]);
+            // The payload names the revisions its line numbers are of: the
+            // request's start take, the snapshot the run measured, and the
+            // capture that is the run.
+            assert_eq!(cov.base, format!("snap:{}", h.start_snapshot));
+            assert_eq!(
+                cov.measured,
+                format!("snap:{}", rows[0].local_snapshot_id.unwrap())
+            );
+            assert!(cov.capture > 0, "capture ref: {}", cov.capture);
         }
 
         /// The harness's measured `src/foo.rs` (start: `a b c`).
@@ -5376,6 +5395,9 @@ mod tests {
         #[derive(serde::Deserialize)]
         struct DiffCovPayload {
             files: Vec<DiffCovFile>,
+            base: String,
+            measured: String,
+            capture: i64,
         }
         #[derive(serde::Deserialize)]
         struct DiffCovFile {
