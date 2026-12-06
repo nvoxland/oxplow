@@ -271,13 +271,17 @@ pub fn ops(target: MetricTarget) -> Vec<Op> {
                 let input: RecordInput = parse(input)?;
                 let (capture_id, measure_id) = record_tx(ctx, &input, primary_stream)?;
                 let facts = facts.clone();
+                // The capture's producer is the metric's key.
+                let producer = input.key.clone();
                 Ok(HandlerOutput {
                     result: json!({
                         "capture_id": capture_id,
                         "key": input.key,
                         "provenance": "asserted",
                     }),
-                    after_commit: Some(Box::new(move || facts.facts_committed([measure_id]))),
+                    after_commit: Some(Box::new(move || {
+                        facts.facts_committed([measure_id], &producer)
+                    })),
                     ..HandlerOutput::default()
                 })
             })),

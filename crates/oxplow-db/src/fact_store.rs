@@ -2069,6 +2069,7 @@ impl SqliteFactStore {
     ) -> Result<i64, DomainError> {
         let measures: std::collections::BTreeSet<i64> =
             facts.iter().map(|f| f.measure_id).collect();
+        let producer = capture.producer.clone();
         let result = self
             .db
             .transaction(move |tx| {
@@ -2076,12 +2077,11 @@ impl SqliteFactStore {
                 Ok(capture_id)
             })
             .await;
-        // New facts can introduce a producer, which is the one thing that
-        // changes `producers_for_measure` — for their own measures only.
-        // Invalidate AFTER the commit, and only on success — a rolled-back
-        // write changed nothing.
+        // New facts can introduce a producer to their own measures. Told
+        // AFTER the commit, and only on success — a rolled-back write
+        // changed nothing.
         if result.is_ok() {
-            self.db.memo().invalidate_measures(measures);
+            self.db.memo().facts_written(measures, &producer);
         }
         result
     }
@@ -2099,6 +2099,7 @@ impl SqliteFactStore {
         duration_measure: Option<i64>,
         log: Option<CaptureEvent>,
     ) -> Result<i64, DomainError> {
+        let written_by = capture.producer.clone();
         let result = self
             .db
             .transaction(move |tx| {
@@ -2194,9 +2195,10 @@ impl SqliteFactStore {
             })
             .await;
         if result.is_ok() {
-            self.db
-                .memo()
-                .invalidate_measures([case_measure].into_iter().chain(duration_measure));
+            self.db.memo().facts_written(
+                [case_measure].into_iter().chain(duration_measure),
+                &written_by,
+            );
         }
         result
     }
@@ -2222,11 +2224,11 @@ impl SqliteFactStore {
             .await
     }
 
-    /// Forget the memoized fact reads of `measures` — after a caller's own
-    /// transaction recorded facts for them through [`record_facts_tx`] and
-    /// committed.
-    pub fn facts_committed(&self, measures: impl IntoIterator<Item = i64>) {
-        self.db.memo().invalidate_measures(measures);
+    /// Tell the memoized fact reads of `measures` that `producer` wrote
+    /// facts for them — after a caller's own transaction recorded them
+    /// through [`record_facts_tx`] and committed.
+    pub fn facts_committed(&self, measures: impl IntoIterator<Item = i64>, producer: &str) {
+        self.db.memo().facts_written(measures, producer);
     }
 
     pub async fn get_capture(&self, capture_id: i64) -> Result<Option<MetricCapture>, DomainError> {
@@ -2602,8 +2604,9 @@ impl SqliteFactStore {
     ///
     /// The memo lives on [`Database`] rather than on this struct because the
     /// app builds several `SqliteFactStore`s over one `Database` — see
-    /// [`crate::database::QueryMemo`]. Invalidation is a single wholesale clear
-    /// in [`Self::record_facts`], which is the only path that inserts facts.
+    /// [`crate::database::QueryMemo`]. A fact write adds its producer to its
+    /// measures' memo instead of clearing it, so the scan below runs once per
+    /// measure after start-up and again only after a prune deleted facts.
     pub async fn producers_for_measure(&self, measure_id: i64) -> Result<Vec<String>, DomainError> {
         let (generation, hit) = self.db.memo().producers_get(measure_id);
         if let Some(hit) = hit {
@@ -8680,11 +8683,11 @@ mod tests {
         );
     }
 
-    /// A fact write forgets only the memo of the measures it wrote: a token
-    /// fact landing every few seconds mustn't keep every other measure's
-    /// producer list cold.
+    /// A fact write adds its producer to its own measures' memoized
+    /// producers instead of forgetting them: facts land every few seconds,
+    /// and re-reading a measure's producers scans every capture.
     #[tokio::test]
-    async fn a_fact_write_forgets_only_its_own_measures_producers() {
+    async fn a_fact_write_adds_its_producer_to_its_own_measures_memo() {
         let store = fixture().await;
         let a = measure(&store, "acme.a").await;
         let b = measure(&store, "acme.b").await;
@@ -8707,11 +8710,28 @@ mod tests {
             )
             .await
             .unwrap();
-        assert!(memoized(a), "another measure's write leaves it");
-        assert!(!memoized(b), "its own write forgets it");
-        let mut got = store.producers_for_measure(b).await.unwrap();
-        got.sort();
-        assert_eq!(got, vec!["alpha", "beta"]);
+        assert_eq!(
+            store.db.memo().producers_get(a).1,
+            Some(vec!["alpha".to_string()]),
+            "another measure's write leaves it"
+        );
+        assert_eq!(
+            store.db.memo().producers_get(b).1,
+            Some(vec!["alpha".to_string(), "beta".to_string()]),
+            "its own write adds its producer, without a re-read"
+        );
+        // A known producer isn't added twice.
+        store
+            .record_facts(
+                NewMetricCapture::done(1, "beta", "builtin"),
+                vec![NewFact::new(b, 3.0)],
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            store.producers_for_measure(b).await.unwrap(),
+            vec!["alpha", "beta"]
+        );
     }
 
     /// A measure's slice keys and representative rows are memoized: kept

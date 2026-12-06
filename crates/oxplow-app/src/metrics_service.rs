@@ -2358,6 +2358,10 @@ impl MetricsService {
             .as_ref()
             .map(|(_, rows)| rows.iter().map(|f| f.measure_id).collect())
             .unwrap_or_default();
+        let producer = capture
+            .as_ref()
+            .map(|(c, _)| c.producer.clone())
+            .unwrap_or_default();
         let (status, facts, error) = match run {
             FactRun::Recorded(n) => ("ok", i64::try_from(*n).unwrap_or(i64::MAX), None),
             FactRun::Failed(e) => ("error", 0, Some(e.clone())),
@@ -2389,7 +2393,7 @@ impl MetricsService {
         {
             Ok(_) => {
                 if let Some(facts) = self.fact_store.as_ref() {
-                    facts.facts_committed(measures);
+                    facts.facts_committed(measures, &producer);
                 }
             }
             Err(e) => {

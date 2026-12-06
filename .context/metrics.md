@@ -2272,16 +2272,21 @@ It is now **memoized by `measure_id`**, and two things about that are load-beari
   `Database` is `Clone` over an `Arc`, so the memo is shared by exactly the
   instances that share the data. `fact_store.rs` has a test that writes through a
   *second* store and asserts the first sees it — a per-store cache fails it.
-- **Invalidation is per measure and generation-guarded.** A fact write
-  forgets only the measures it wrote: each measure has its own generation,
-  bumped after the commit by `record_facts` / `record_test_run` and by
-  `facts_committed(measures)` (callers that wrote through `record_facts_tx`
-  in their own transaction). A global clear made token facts, landing every
-  ~18 s, keep every other measure's memo cold. The read side records the
-  measure's generation it queried under and **declines to cache** if it
-  changed, because a query that started before a write and finished after
-  it would otherwise install a result missing the new producer, with nothing
-  to clear it until the next write.
+- **A write adds to the memo; it doesn't clear it.** After the commit,
+  `record_facts` / `record_test_run` and `facts_committed(measures, producer)`
+  (callers that wrote through `record_facts_tx` in their own transaction)
+  call `QueryMemo::facts_written`, which adds the capture's producer to each
+  written measure's memoized producers, keeps its slice reads, and leaves
+  other measures alone. Facts land every few seconds (token reports, a
+  snapshot's ~22 scans, test runs), and clearing the memo on each write made
+  the scan (every capture, probing `fact` per capture: a few hundred ms a
+  measure on a 2.4 GB database) about 73% of the daemon's busy time. The
+  scan now runs once per measure after start-up and again after a prune.
+- **Generation-guarded.** The write also bumps the measure's generation. The
+  read side records the generation it queried under and **declines to cache**
+  if it changed: a query that started before a write and finished after it
+  would otherwise install a result missing the new producer, and a write
+  adds only to a memo that is already there.
 
 The same per-measure entry memoizes the measure's slice reads,
 `distinct_slice_keys` and `representative_facts_by_slice` (each a GROUP BY
@@ -2298,8 +2303,8 @@ find nothing past the watermark. Every cube wipe bumps the epoch, so a
 wipe always rebuilds.
 
 If you add another path that inserts into `fact`, it must call
-`db.memo().invalidate_measures(<the measures written>)` after committing;
-one that deletes facts, `db.memo().invalidate_all()`.
+`db.memo().facts_written(<the measures written>, <the capture's producer>)`
+after committing; one that deletes facts, `db.memo().invalidate_all()`.
 
 ## Gotchas
 

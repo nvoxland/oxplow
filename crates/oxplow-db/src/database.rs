@@ -173,21 +173,28 @@ impl QueryMemo {
         self.put(measure_id, generation, value, |e| &mut e.representatives)
     }
 
-    /// Called after facts for `measures` are committed: bump those measures'
-    /// generations (so an in-flight read of one declines to cache) and drop
-    /// what's memoized for them — except the slice reads, which a write can
-    /// only add to and which are extended from the captures after what they
-    /// cover. Other measures keep theirs.
-    pub(crate) fn invalidate_measures(&self, measures: impl IntoIterator<Item = i64>) {
+    /// Called after `producer`'s facts for `measures` are committed: bump
+    /// those measures' generations (so an in-flight read of one declines to
+    /// cache) and keep what a write can only add to. The producers gain
+    /// `producer`; the slice reads are extended from the captures after what
+    /// they cover. Other measures keep theirs.
+    pub(crate) fn facts_written(&self, measures: impl IntoIterator<Item = i64>, producer: &str) {
+        let epoch = self.epoch();
         let mut memo = self.measures();
         for m in measures {
             let entry = memo.entry(m).or_default();
+            let mut producers = entry.producers.take().filter(|_| entry.epoch == epoch);
+            if let Some(known) = producers.as_mut() {
+                if !known.iter().any(|p| p == producer) {
+                    known.push(producer.to_string());
+                }
+            }
             *entry = MeasureMemo {
                 generation: entry.generation + 1,
                 epoch: entry.epoch,
+                producers,
                 slice_keys: entry.slice_keys.take(),
                 representatives: entry.representatives.take(),
-                ..MeasureMemo::default()
             };
         }
     }
