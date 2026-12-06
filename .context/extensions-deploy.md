@@ -193,7 +193,9 @@ extension's size: a deployment over 25 MiB goes live with a warning in the
 result's `warnings` (every deployment copies the whole folder).
 `oxplow.extension.rollback { name, to? }` makes an earlier deployment
 active (`to` a hash or its start; a bundled one with nothing older returns
-to the shipped deployment). `oxplow.extension.enable` / `disable` write the
+to the shipped deployment). A rollback asks what a deploy asks (permissions,
+build command, rows shared from repo files), read from the target's own copy
+in the store. `oxplow.extension.enable` / `disable` write the
 person's lists (enable deploys one with no deployment here).
 `oxplow.extension.remove` takes it out of both lists, stops it, forgets its
 deployments and private state, and never deletes its source. Registered setting

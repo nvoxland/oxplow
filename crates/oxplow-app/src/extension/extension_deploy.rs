@@ -1221,13 +1221,37 @@ pub async fn rollback(
     let shown_source = target_row
         .map(|r| crate::extension::extensions::shown(&svc.layout.project_dir, Path::new(&r.source)))
         .unwrap_or_default();
+    // What the target shares from repo files, read from its own copy in the
+    // store (the shipped one for a bundled extension), as a deploy reads it
+    // from the source.
+    let target_shares = {
+        let dir = match &hash {
+            Some(hash) => Some(extension_store::deployment_dir(
+                &svc.layout.project_dir,
+                name,
+                hash,
+            )),
+            None => shipped_of(svc, name)
+                .and_then(|b| extension_store::extract_shipped(&svc.layout.project_dir, b).ok())
+                .map(|hash| extension_store::deployment_dir(&svc.layout.project_dir, name, &hash)),
+        };
+        let owned = name.to_string();
+        match dir {
+            Some(dir) => tokio::task::spawn_blocking(move || {
+                crate::extension::extensions::load_extension_at(&dir, &owned).shared_file_views()
+            })
+            .await
+            .map_err(storage)?,
+            None => Default::default(),
+        }
+    };
     approved(
         svc,
         name,
         &target_permissions,
         target_row.and_then(|r| r.build_run.as_deref()),
         &shown_source,
-        None,
+        Some(&target_shares),
         confirmed,
     )?;
     activate(svc, &LiveChanges::from([(name.to_string(), hash)])).await?;
@@ -2004,6 +2028,50 @@ mod tests {
         deploy(svc, "acme", true).await.unwrap();
         with("Four", &export("names"));
         deploy(svc, "acme", false).await.unwrap();
+    }
+
+    /// Rolling back to a deployment that exports file-derived rows the
+    /// running one doesn't asks the same question a deploy asks.
+    #[tokio::test]
+    async fn rollback_to_a_deployment_that_shares_rows_from_repo_files_asks_too() {
+        let fx = crate::test_fixtures::services_with_thread().await;
+        let svc = &fx.svc;
+        let with = |title: &str, exports: &str| {
+            let dir = source_with(
+                svc,
+                title,
+                &format!(
+                    "permissions: [files.read]\n\
+                     collectors:\n\
+                     \x20 - id: hits\n    runtime: starlark\n    entry: hits.star\n    needs: [tree.read]\n    entities:\n      - {{ name: hits, key: name, columns: {{ name: text }} }}\n\
+                     datasets:\n\
+                     \x20 - {{ name: names, version: 1, description: Names., fields: [{{ name: name, type: TEXT, doc: A name. }}] }}\n\
+                     {exports}"
+                ),
+            );
+            write(
+                &dir,
+                "hits.star",
+                "def transform(input):\n    return {\"entities\": {}}\n",
+            );
+            write(
+                &dir,
+                "datasets/names.sql",
+                "SELECT CAST(name AS TEXT) AS name FROM ref('hits')",
+            );
+        };
+        let export = "exports:\n  - { contribution: \"oxplow:oxplow/dataset?dataset=acme/names\", version: 1, visibility: stable }\n";
+        with("One", export);
+        deploy(svc, "acme", true).await.unwrap();
+        with("Two", "");
+        deploy(svc, "acme", false).await.unwrap();
+        assert_eq!(
+            asked(rollback(svc, "acme", None, false).await),
+            ["shares rows it reads from repo files with every other extension: `v_acme_names`"]
+        );
+        assert_eq!(page_title(svc).as_deref(), Some("Two"));
+        rollback(svc, "acme", None, true).await.unwrap();
+        assert_eq!(page_title(svc).as_deref(), Some("One"));
     }
 
     /// A deploy that reaches no further than what runs goes live at once.
