@@ -1,5 +1,7 @@
 //! The page runner's open runs keep up with what changes under them: a failed file loader, an anchored read, a run shown again.
 
+#![allow(clippy::unwrap_used)]
+
 use std::collections::BTreeMap;
 use std::sync::Arc;
 

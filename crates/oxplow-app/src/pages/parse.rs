@@ -35,15 +35,16 @@ pub fn parse_text(format: ParseFormat, text: &str) -> Result<SqlQueryResult, Str
 /// runs the loader again. A loader that failed on it keeps them too: the next
 /// capture may fix it.
 pub(crate) fn path_reads(path: &str) -> oxplow_db::Reads {
-    let mut reads = oxplow_db::Reads::default();
-    reads.datasets = vec![super::grep::GREP_READS.to_string()];
-    reads.keyed = vec![oxplow_db::KeyedRead {
-        dataset: super::grep::GREP_READS.to_string(),
-        column: "path".to_string(),
-        keys: vec![path.to_string()],
-        globs: Vec::new(),
-    }];
-    reads
+    oxplow_db::Reads {
+        datasets: vec![super::grep::GREP_READS.to_string()],
+        keyed: vec![oxplow_db::KeyedRead {
+            dataset: super::grep::GREP_READS.to_string(),
+            column: "path".to_string(),
+            keys: vec![path.to_string()],
+            globs: Vec::new(),
+        }],
+        ..Default::default()
+    }
 }
 
 /// `path` of `stream`'s latest snapshot as rows, read as `format`: no rows

@@ -106,18 +106,19 @@ pub(crate) async fn latest_snapshot(
 /// leaves the run alone. A failed grep keeps them too: the next capture may
 /// fix it.
 pub(crate) fn glob_reads(glob: &str) -> oxplow_db::Reads {
-    let mut reads = oxplow_db::Reads::default();
-    reads.datasets = vec![GREP_READS.to_string(), SYMBOL_READS.to_string()];
-    reads.keyed = [GREP_READS, SYMBOL_READS]
-        .into_iter()
-        .map(|dataset| oxplow_db::KeyedRead {
-            dataset: dataset.to_string(),
-            column: "path".to_string(),
-            keys: Vec::new(),
-            globs: vec![glob.to_string()],
-        })
-        .collect();
-    reads
+    oxplow_db::Reads {
+        datasets: vec![GREP_READS.to_string(), SYMBOL_READS.to_string()],
+        keyed: [GREP_READS, SYMBOL_READS]
+            .into_iter()
+            .map(|dataset| oxplow_db::KeyedRead {
+                dataset: dataset.to_string(),
+                column: "path".to_string(),
+                keys: Vec::new(),
+                globs: vec![glob.to_string()],
+            })
+            .collect(),
+        ..Default::default()
+    }
 }
 
 pub(crate) async fn grep_rows(
