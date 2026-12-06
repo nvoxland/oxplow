@@ -606,6 +606,36 @@ mod tests {
         }
     }
 
+    /// The consumers that came after older databases start at the log's
+    /// head; one that already ran keeps its checkpoint.
+    #[tokio::test]
+    async fn the_read_consumers_start_at_the_head_unless_they_have_run() {
+        let db = Database::in_memory();
+        let store = store(&db);
+        for _ in 0..3 {
+            store.append(env(None)).await.unwrap();
+        }
+        db.transaction(|tx| {
+            tx.execute(
+                "DELETE FROM event_consumer_checkpoint WHERE consumer IN ('record.file_reads', 'refs.drift')",
+                [],
+            )
+            .map_err(map_sql_err)?;
+            set_checkpoint_tx(tx, "refs.drift", 1)?;
+            tx.execute_batch(include_str!("../migrations/V116__read_consumers_checkpoint.sql"))
+                .map_err(map_sql_err)
+        })
+        .await
+        .unwrap();
+        let head = store.head_seq().await.unwrap();
+        assert!(head >= 3);
+        assert_eq!(
+            store.checkpoint("record.file_reads".into()).await.unwrap(),
+            head
+        );
+        assert_eq!(store.checkpoint("refs.drift".into()).await.unwrap(), 1);
+    }
+
     /// A store holds the running vocabulary, not the one it was built
     /// with: a type swapped in later is appendable through it.
     #[tokio::test]

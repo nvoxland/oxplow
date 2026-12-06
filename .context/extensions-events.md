@@ -443,7 +443,9 @@ gates on what the targets run in (`.context/extensions-commands.md`
 - **Mistakes are load errors.** A target nothing declares, a cycle (each
   member's extension gets the error once), or effects and collectors that
   wait on each other both ways (the two consumers would each wait on the
-  other) take the contribution out of its extension with a `file` error.
+  other), or any ring of waits among the pump's consumers (an effect after
+  `advisories.post_tool` with a post-tool advisory after that effect, or after a
+  collector, the same way) take the contribution out of its extension with a `file` error.
   A target in a disabled extension is a warning and the edge is dropped.
 - **Levels.** Each ordered contribution gets `order_level` (0 first),
   stored in `contribution.order_level` (V68).

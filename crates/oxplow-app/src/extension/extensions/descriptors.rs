@@ -585,7 +585,10 @@ fn order_catalog(exts: &mut [Extension], consumers: &[&str]) {
             String,
         )> = match Order::compile(&nodes, consumers) {
             Ok(order) => {
-                let crossing = crossings(&nodes);
+                let mut crossing = crossings(&nodes);
+                if crossing.is_empty() {
+                    crossing = gate_cycles(exts);
+                }
                 if crossing.is_empty() {
                     for ext in exts.iter_mut().filter(|e| live(e)) {
                         for d in ext.contributions.iter_mut().filter(|d| ordered(d)) {
@@ -667,6 +670,82 @@ fn crossings(
                     "{} runs after {}, while elsewhere effects and collectors wait on each                      other the other way: on one event the two would each wait for the other.                      Order effects after collectors or collectors after effects, not both",
                     n.id,
                     a.to_ref()
+                ),
+            )
+        })
+        .collect()
+}
+
+/// The contributions whose `after:` makes a pump consumer wait, through
+/// other consumers, on itself: the effects' consumer waiting on the
+/// post-tool advisories' while an advisory waits on an effect, say. Each
+/// holds the other for ever. Effects, collectors and the ordered post-tool
+/// advisories count; `crossings` has the effect/collector special case.
+fn gate_cycles(
+    exts: &[Extension],
+) -> Vec<(
+    oxplow_domain::contribution::ContributionRef,
+    &'static str,
+    String,
+)> {
+    use oxplow_domain::ordering::After;
+    let mut edges: Vec<(String, String, oxplow_domain::contribution::ContributionRef)> = Vec::new();
+    for ext in exts
+        .iter()
+        .filter(|e| e.enabled && !e.public_contracts.blocked)
+    {
+        for d in &ext.contributions {
+            let waiter = match d.id.kind {
+                ContributionKind::Effect | ContributionKind::Collector => {
+                    consumer_of(d.id.kind).map(str::to_string)
+                }
+                ContributionKind::Advisory
+                    if ext
+                        .advisories
+                        .iter()
+                        .any(|a| a.id == d.id.local && a.on == super::AdvisoryOn::PostToolUse) =>
+                {
+                    Some("advisories.post_tool".to_string())
+                }
+                _ => None,
+            };
+            let Some(waiter) = waiter else { continue };
+            let after: Vec<After> = d
+                .after
+                .iter()
+                .filter_map(|a| After::parse(a).ok())
+                .collect();
+            for gate in gates(d.id.kind, &after) {
+                // An advisory's contribution target of its own kind is none;
+                // what an advisory waits on runs in the effects' or the
+                // collectors' consumer.
+                edges.push((waiter.clone(), gate, d.id.reference()));
+            }
+        }
+    }
+    let reaches = |from: &str, to: &str| {
+        let mut seen = vec![from.to_string()];
+        let mut at = 0;
+        while at < seen.len() {
+            let here = seen[at].clone();
+            at += 1;
+            for (w, g, _) in &edges {
+                if *w == here && !seen.contains(g) {
+                    seen.push(g.clone());
+                }
+            }
+        }
+        seen.iter().any(|s| s == to)
+    };
+    edges
+        .iter()
+        .filter(|(w, g, _)| w == g || reaches(g, w))
+        .map(|(w, g, id)| {
+            (
+                id.clone(),
+                "descriptor.after_cycle",
+                format!(
+                    "{id} makes `{w}` wait on `{g}`, which waits on `{w}` in turn: they would each wait for the other"
                 ),
             )
         })
@@ -1438,6 +1517,51 @@ mod ordering_tests {
         );
         let exts = load_extensions(dir.path());
         assert_eq!(named(&exts, "acme").errors, Vec::<Diagnostic>::new());
+    }
+
+    /// An effect waiting on the post-tool advisories' consumer, and an
+    /// advisory waiting on that effect (or on a collector, the same way),
+    /// would hold each other's consumers for ever: a load error.
+    #[test]
+    fn an_effect_and_an_advisory_waiting_on_each_other_is_a_load_error() {
+        for (kind, target) in [("effect", "seed"), ("collector", "gather")] {
+            let dir = tempfile::tempdir().unwrap();
+            if kind == "effect" {
+                write(
+                    dir.path(),
+                    "first",
+                    &[("seed", "advisories.post_tool")],
+                    &[],
+                );
+            } else {
+                write(
+                    dir.path(),
+                    "first",
+                    &[],
+                    &[("gather", "advisories.post_tool")],
+                );
+            }
+            let guide = dir.path().join(".oxplow/extensions/guide");
+            std::fs::create_dir_all(&guide).unwrap();
+            std::fs::write(
+                guide.join("extension.yaml"),
+                format!(
+                    "manifest: 2\nname: guide\nintent: {{ purpose: p, origin: null, examples: [] }}\n\
+                     permissions: [agent.write, sql.read]\nadvisories:\n\
+                     \x20 - {{ id: seeded, on: post-tool-use, after: [\"{kind}:first/{target}\"], query: \"SELECT 'x' AS message\" }}\n"
+                ),
+            )
+            .unwrap();
+            let exts = load_extensions(dir.path());
+            let errors: Vec<String> = exts
+                .iter()
+                .flat_map(|e| e.errors.iter().map(|d| d.message.clone()))
+                .collect();
+            assert!(
+                errors.iter().any(|m| m.contains("each wait")),
+                "{kind}: {errors:?}"
+            );
+        }
     }
 
     /// A post-tool advisory's `after:` names what it runs after the way an

@@ -368,7 +368,8 @@ impl EventPump {
     async fn route(&self) -> Result<(), DomainError> {
         use std::sync::atomic::Ordering::Relaxed;
         let mut through = self.routed_through.load(Relaxed);
-        if through < 0 {
+        let first = through < 0;
+        if first {
             // First run: everything older is the boot run's business.
             self.log_reads.fetch_add(1, Relaxed);
             through = self.log.head_seq().await?;
@@ -411,7 +412,9 @@ impl EventPump {
             }
         }
         for slot in &slots {
-            if woken.contains(slot.consumer.name()) {
+            // Once at the start, every slot: an event appended after its
+            // boot run and before the read above is in nobody's `types`.
+            if first || woken.contains(slot.consumer.name()) {
                 slot.notify.notify_one();
             }
         }
@@ -1143,6 +1146,23 @@ mod tests {
         })
         .await
         .unwrap();
+    }
+
+    /// An event appended after a slot's boot run and before the first
+    /// routing read is routed by neither: every slot wakes once at the first
+    /// routing, so it isn't left to the idle timer.
+    #[tokio::test]
+    async fn an_event_between_a_slots_boot_run_and_the_first_routing_wakes_it() {
+        let (db, store) = setup().await;
+        let rec = AsyncRecorder::new(vec![]);
+        let pump = async_pump(&db, &store, rec.clone());
+        let slot = pump.async_slots().remove(0);
+        pump.run_slot(&slot).await.unwrap();
+        store.append(config_changed("late")).await.unwrap();
+        pump.route().await.unwrap();
+        tokio::time::timeout(Duration::from_millis(200), slot.notify.notified())
+            .await
+            .expect("the slot was left to its idle timer");
     }
 
     /// An async consumer that handles none of a run of events writes its

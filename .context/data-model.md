@@ -1546,6 +1546,7 @@ post-tool advisory checkpoint. On upgrade, the new consumer starts at the
 same position in the log and can process the outstanding events.
 The existing consumer remains the completion barrier for both groups of
 post-tool advisories for extensions that declare it in `after:`.
+A consumer with no checkpoint reads the log from seq 0, so a consumer added later needs a migration that starts it at the head (V102 `extension.auto_enable`, V116 `record.file_reads` and `refs.drift`; `INSERT OR IGNORE`, so one that ran keeps its place). The pump's first routing wakes every async slot once, so an event appended between a slot's boot run and that routing isn't left to the idle timer.
 
 These are the schema's first **STRICT** tables; every later spine table
 is STRICT too.
