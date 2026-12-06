@@ -34,7 +34,9 @@ use async_trait::async_trait;
 use oxplow_domain::agent::harness::{
     AgentHarness, HarnessData, HarnessError, HarnessSetting, Launch, LaunchInput, RuntimeRoots,
 };
-use oxplow_domain::agent::observe::{HookAnswer, OtlpRecord, Prompt, TokenReading, Turn};
+use oxplow_domain::agent::observe::{
+    HookAnswer, OtlpRecord, Prompt, TokenReading, Turn, TurnsRead,
+};
 use oxplow_domain::agent::registry::HarnessRegistry;
 use oxplow_domain::agent::text::AgentText;
 use oxplow_domain::agent::tool::{Subagent, ToolUse};
@@ -264,11 +266,24 @@ impl AgentHarness for ExternalHarness {
         .map_err(|e| HarnessError::Runtime(self.failed("refresh_text", e)))
     }
 
-    async fn turns(&self, transcript: &str) -> Vec<Turn> {
+    async fn turns(&self, transcript: &str, after: Option<&str>) -> TurnsRead {
         let answer = self
-            .call("turns", json!({ "transcript": transcript }), None)
+            .call(
+                "turns",
+                json!({ "transcript": transcript, "after": after }),
+                None,
+            )
             .await
-            .and_then(|a| a.map(|a| field(a, "turns")).transpose());
+            .and_then(|a| {
+                a.map(|a| {
+                    let last_message = field(a.clone(), "last_message")?;
+                    Ok(TurnsRead {
+                        turns: field(a, "turns")?,
+                        last_message,
+                    })
+                })
+                .transpose()
+            });
         self.logged("turns", answer)
     }
 
