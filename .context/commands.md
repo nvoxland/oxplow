@@ -623,7 +623,7 @@ a command run ID. Those IDs start at 1. A concurrent undo that loses the
 claim returns `Invalid` ("command run N was already undone", `lost_race`)
 without recording a run, for an `External` run as for the Tx path. Approval claims use the same approach.
 A claim is let go when the run's future is dropped (`ClaimGuard`) and for every
-claim at a start (`CommandBus::release_stale_claims`: no run is in flight
+claim at a start, awaited by boot before any command is served (`CommandBus::release_stale_claims`: no run is in flight
 then), so a crash between the claim and the end never leaves a row that can't
 be undone or a proposal approved by nobody.
 
@@ -674,7 +674,7 @@ unrecorded — `command_run_id: None`, logged at error level — never as an
 error, which would claim the change didn't happen.
 
 A command whose confirmation depends on the input sets
-`Command::with_confirm_for(fn(&input) -> Confirm)`; the bus consults it
+`Command::with_confirm_for(fn(&input) -> Confirm)` (it may raise what the command declares, never lower it); the bus consults it
 in step 4. A handler that needs the UI to refetch returns
 `HandlerOutput::after_commit`, which the bus runs once the transaction
 has committed — the in-memory `OxplowEvent` broadcast belongs there,

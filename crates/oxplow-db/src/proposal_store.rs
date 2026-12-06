@@ -95,12 +95,17 @@ pub struct NewProposal {
 }
 
 /// What a newer proposal replaces an older pending one on: the config key
-/// for `oxplow.config.set` / `oxplow.config.unset` (`oxplow:oxplow/config?key=<key>`), else the command and
+/// (and level) for `oxplow.config.set` / `oxplow.config.unset` (`oxplow:oxplow/config?key=<key>`), else the command and
 /// its input with keys sorted.
 pub fn proposal_key(command: &str, input: &Value) -> String {
     match (command, input.get("key").and_then(Value::as_str)) {
         ("oxplow.config.set" | "oxplow.config.unset", Some(key)) => {
-            oxplow_domain::uri::build::config_uri(key)
+            let uri = oxplow_domain::uri::build::config_uri(key);
+            // A setting at two levels is two changes.
+            match input.get("level").and_then(Value::as_str) {
+                Some(level) => format!("{uri} @{level}"),
+                None => uri,
+            }
         }
         _ => format!("{command} {}", canonical(input)),
     }
@@ -369,6 +374,20 @@ mod tests {
         let b = proposal_key("oxplow.task.delete", &json!({ "hard": true, "ref": "r" }));
         assert_eq!(a, b);
         assert_eq!(a, r#"oxplow.task.delete {"hard":true,"ref":"r"}"#);
+    }
+
+    /// A setting proposed at two levels is two proposals: one at `project`
+    /// must not replace a pending one at `local`.
+    #[test]
+    fn a_config_key_at_two_levels_is_two_keys() {
+        let at = |level: &str| {
+            proposal_key(
+                "oxplow.config.set",
+                &json!({ "key": "k", "value": 1, "level": level }),
+            )
+        };
+        assert_ne!(at("local"), at("project"));
+        assert_eq!(at("local"), at("local"));
     }
 
     #[tokio::test]

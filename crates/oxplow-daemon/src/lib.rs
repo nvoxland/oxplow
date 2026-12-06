@@ -171,18 +171,30 @@ async fn ipc_handler(
     let args = body.map(|Json(v)| v).unwrap_or(serde_json::Value::Null);
     // A request the UI makes is one a person waits on: its database work
     // isn't held back by background work's (`oxplow_db::interactive`).
-    let result = oxplow_db::interactive(oxplow_rpc::dispatch_as(
-        &name,
-        args,
-        &state.ctx,
-        caller.as_ref(),
-    ))
+    let ctx = state.ctx.clone();
+    let result = run_detached(oxplow_db::interactive(async move {
+        oxplow_rpc::dispatch_as(&name, args, &ctx, caller.as_ref()).await
+    }))
     .await;
     // Single source of truth for the `{status, data|error}` shape — the
     // Tauri path reaches the byte-identical envelope via typedError +
     // the shared IpcError. See oxplow_rpc::envelope.
     let envelope = oxplow_rpc::ipc_envelope(result);
     (StatusCode::OK, Json(envelope)).into_response()
+}
+
+/// Run `work` to its end even when the caller of this future is dropped:
+/// hyper drops a handler's future when the client's connection closes (a
+/// page reload, a tablet asleep), and a command cut off half-way, such as a
+/// steps run, would leave what it had done and not the rest.
+async fn run_detached<T: Send + 'static>(
+    work: impl std::future::Future<Output = T> + Send + 'static,
+) -> T {
+    match tokio::spawn(work).await {
+        Ok(out) => out,
+        Err(e) if e.is_panic() => std::panic::resume_unwind(e.into_panic()),
+        Err(e) => panic!("a request's work was cancelled: {e}"),
+    }
 }
 
 /// Who a request comes from (`.context/remote-daemon.md` "Who is asking"):
@@ -658,6 +670,26 @@ mod tests {
     )]
 
     use super::*;
+
+    /// A request whose connection closes still runs to its end.
+    #[tokio::test]
+    async fn work_goes_on_when_the_request_future_is_dropped() {
+        let done = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let work = |done: Arc<std::sync::atomic::AtomicBool>| async move {
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            done.store(true, std::sync::atomic::Ordering::SeqCst);
+        };
+        // Control: awaited inline, a dropped future stops half-way.
+        let inline = work(done.clone());
+        let _ = tokio::time::timeout(std::time::Duration::from_millis(20), inline).await;
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        assert!(!done.load(std::sync::atomic::Ordering::SeqCst));
+        // Detached, it finishes.
+        let detached = run_detached(work(done.clone()));
+        let _ = tokio::time::timeout(std::time::Duration::from_millis(20), detached).await;
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        assert!(done.load(std::sync::atomic::Ordering::SeqCst));
+    }
 
     /// The socket's tally names what it sent by channel and kind, largest
     /// first, and is reported only for a heavy minute.

@@ -47,7 +47,7 @@ Logs, tab reports, the client host and the socket use the same `uiClientId.ts` i
   `Services::boot` → `oxplow_app::boot::run_boot_orchestration`
   (shared with the Tauri shell — recovery, ensure_primary, all
   watchers/indexers) → control-plane spawn (hooks/MCP for the agents
-  on that box). Routes: `POST /ipc/:name` (tauri-specta result
+  on that box). Routes: `POST /ipc/:name` (its dispatch runs detached: a connection that closes doesn't cancel a command half-way) (tauri-specta result
   envelope — built by the shared `oxplow_rpc::ipc_envelope`, the single
   Rust owner of the `{status, data|error}` shape; the Tauri path reaches
   the byte-identical shape via the TS `typedError` wrapper + the same

@@ -455,11 +455,9 @@ pub async fn run_boot_orchestration(
     }
 
     // A claim an External undo or approval took before a crash: no run is in
-    // flight at a start, so every claim goes.
-    {
-        let commands = state.commands.clone();
-        tokio::spawn(async move { commands.release_stale_claims().await });
-    }
+    // flight at a start, so every claim goes. Awaited, so no command is
+    // served while a stale claim still blocks an undo or an approval.
+    state.commands.release_stale_claims().await;
 
     // Lightweight self-diagnostics: once a minute, log RSS + open fds
     // + stream count so a long-running process leaves a trail.
