@@ -375,7 +375,6 @@ impl AgentHarness for Claude {
                     .as_ref()
                     .map(|_| oxplow_domain::hook::TurnOutcome::Errored),
                 error,
-                ..TurnRun::default()
             })
     }
 

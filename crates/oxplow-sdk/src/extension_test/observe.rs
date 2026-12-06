@@ -362,8 +362,12 @@ async fn record_test_run(
     let mut suites: Vec<Value> = Vec::new();
     for c in &cases {
         let case = json!({ "classname": c.classname, "name": c.name, "status": c.status });
-        match suites.iter_mut().find(|s| s["name"] == c.suite.as_str()) {
-            Some(suite) => suite["cases"].as_array_mut().unwrap().push(case),
+        let cases_of = suites
+            .iter_mut()
+            .find(|s| s["name"] == c.suite.as_str())
+            .and_then(|s| s["cases"].as_array_mut());
+        match cases_of {
+            Some(cases) => cases.push(case),
             None => suites.push(json!({ "name": c.suite, "cases": [case] })),
         }
     }

@@ -473,11 +473,7 @@ pub struct CollectionService {
     sum_folds: Arc<std::sync::Mutex<std::collections::HashMap<(String, String), SumFold>>>,
     /// Per (measure, value-bounded filter): the producers with a fact in
     /// bounds, as of the measure's newest capture (`producers_of_slice`).
-    slice_producers: Arc<
-        std::sync::Mutex<
-            std::collections::HashMap<(i64, String), (i64, std::collections::BTreeSet<String>)>,
-        >,
-    >,
+    slice_producers: Arc<std::sync::Mutex<SliceProducers>>,
     /// Captures and facts read to compute deltas (tests).
     #[cfg(test)]
     reads: Arc<(
@@ -3695,21 +3691,28 @@ impl CollectionService {
     }
 }
 
+/// Per (measure, value-bounded filter): the newest capture and its producers.
+type SliceProducers =
+    std::collections::HashMap<(i64, String), (i64, std::collections::BTreeSet<String>)>;
+
 /// A report's text: UTF-8 (a BOM dropped), or UTF-16 by its BOM (what
 /// PowerShell's redirection writes). `None` for any other bytes.
 fn decode_report(bytes: &[u8]) -> Option<String> {
     let utf16 = |rest: &[u8], le: bool| {
         let units: Vec<u16> = rest
-            .chunks_exact(2)
+            .as_chunks::<2>()
+            .0
+            .iter()
             .map(|p| {
                 if le {
-                    u16::from_le_bytes([p[0], p[1]])
+                    u16::from_le_bytes(*p)
                 } else {
-                    u16::from_be_bytes([p[0], p[1]])
+                    u16::from_be_bytes(*p)
                 }
             })
             .collect();
-        (rest.len() % 2 == 0)
+        rest.len()
+            .is_multiple_of(2)
             .then(|| String::from_utf16(&units).ok())
             .flatten()
     };

@@ -165,7 +165,7 @@ pub fn lcov_coverage(content: &str) -> oxplow_coverage::CoverageReport {
         let Some(path) = rec.sf else { return };
         let total = |i: usize| rec.totals[i].flatten().unwrap_or(0);
         // A file in two records is both: lcov means their sum.
-        let file = files.entry(path).or_insert_with(FileCoverage::default);
+        let file = files.entry(path).or_default();
         file.instrumented.extend(rec.instrumented);
         file.covered.extend(rec.covered);
         file.branches_found = file.branches_found.saturating_add(total(0));
