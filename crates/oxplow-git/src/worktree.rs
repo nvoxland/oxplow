@@ -145,11 +145,11 @@ pub fn ensure_worktree(
 
     // A worktree whose directory went still holds its branch in git's
     // record; pruned, the branch can be checked out here.
-    let _ = Command::new("git")
+    let _ = crate::cli::git()
         .arg("-C")
         .arg(repo_root)
         .args(["worktree", "prune"])
-        .output();
+        .bounded_output();
 
     if let Some(parent) = worktree_path.parent() {
         std::fs::create_dir_all(parent).map_err(|e| {

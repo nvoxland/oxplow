@@ -390,6 +390,8 @@ because macOS FSEvents surfaces a directory's own deletion as an `Updated` event
 of its parent. An archive ends the stream's watch before its worktree is
 deleted, so it toasts nothing. An orphan is archived with its worktree removed (`archive_stream(id, true)`), which for a directory already gone only runs `git worktree prune`; `ensure_worktree` prunes first too, so a branch held by a vanished worktree can be checked out again.
 
+A path given to a history read (`get_git_log`'s `path`, `list_file_commits`) is a file or folder name, matched literally (`disable_pathspec_match`): `[id].tsx` is that file, not a pattern.
+
 ## The git provider
 
 `GitProvider` (`crates/oxplow-app/src/vcs/git.rs`) implements the `Vcs`
@@ -681,7 +683,7 @@ classified.
 `crates/oxplow-app/src/commit_indexer.rs` walks the commits reachable
 from **every stream's** head as deep as `IndexDepth::DEFAULT` says — a
 window of 500, doubled while the oldest it read was new (a pull longer
-than the window is indexed whole, no gap), up to 5000, which is also the
+than the window is indexed whole, no gap; then the parents of what it indexed are walked until a stored commit is reached, so a merged branch dated before the window is not left out), up to 5000, which is also the
 horizon: a first boot indexes the newest 5000 — through the VCS capability (`Vcs::log`, `Vcs::revision`;
 [vcs.md](./vcs.md)) — stores them (`v_commit`, `v_commit_file`),
 restates branches and tags (`v_branch`, `v_tag`), and projects each

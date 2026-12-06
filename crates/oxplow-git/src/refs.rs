@@ -155,7 +155,7 @@ fn touches_path(
         None
     };
     let mut diff_opts = git2::DiffOptions::new();
-    diff_opts.pathspec(path);
+    diff_opts.pathspec(path).disable_pathspec_match(true);
     let diff = repo.diff_tree_to_tree(parent_tree.as_ref(), Some(&tree), Some(&mut diff_opts))?;
     Ok(diff.deltas().any(|_| true))
 }
@@ -208,6 +208,45 @@ mod tests {
     use super::*;
     use std::process::Command;
     use tempfile::tempdir;
+
+    /// A repo whose commit `n` adds file `names[n]`.
+    fn repo_adding(names: &[&str]) -> tempfile::TempDir {
+        let dir = tempdir().unwrap();
+        let repo = git2::Repository::init(dir.path()).unwrap();
+        let sig = git2::Signature::now("t", "t@example.com").unwrap();
+        let mut parents: Vec<git2::Commit> = vec![];
+        for (i, name) in names.iter().enumerate() {
+            let file = dir.path().join(name);
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(&file, format!("v{i}")).unwrap();
+            let mut idx = repo.index().unwrap();
+            idx.add_path(std::path::Path::new(name)).unwrap();
+            idx.write().unwrap();
+            let tree = repo.find_tree(idx.write_tree().unwrap()).unwrap();
+            let refs: Vec<&git2::Commit> = parents.iter().collect();
+            let oid = repo
+                .commit(
+                    Some("HEAD"),
+                    &sig,
+                    &sig,
+                    &format!("adds {name}"),
+                    &tree,
+                    &refs,
+                )
+                .unwrap();
+            parents = vec![repo.find_commit(oid).unwrap()];
+        }
+        dir
+    }
+
+    /// The history of a file with glob characters in its name is that file's.
+    #[test]
+    fn a_files_commits_take_its_path_literally() {
+        let dir = repo_adding(&["[id].tsx", "i.tsx", "d.tsx", "sub/f.txt"]);
+        let commits = list_file_commits(dir.path(), "[id].tsx", 10);
+        let subjects: Vec<_> = commits.iter().map(|c| c.subject.as_str()).collect();
+        assert_eq!(subjects, ["adds [id].tsx"]);
+    }
 
     fn init_with_commit(dir: &Path, file: &str, content: &str) {
         Command::new("git")

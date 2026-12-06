@@ -138,7 +138,7 @@ fn touches(repo: &git2::Repository, commit: &git2::Commit, path: &str) -> bool {
     };
     let parent = commit.parent(0).ok().and_then(|p| p.tree().ok());
     let mut opts = git2::DiffOptions::new();
-    opts.pathspec(path);
+    opts.pathspec(path).disable_pathspec_match(true);
     repo.diff_tree_to_tree(parent.as_ref(), Some(&tree), Some(&mut opts))
         .map(|d| d.deltas().len() > 0)
         .unwrap_or(false)
@@ -286,15 +286,13 @@ pub fn get_commit_detail(repo_path: &Path, sha: &str) -> Option<CommitDetail> {
     )
     .ok()?;
 
-    // Hunk-level walk to attribute additions/deletions to files.
-    let stats = diff.stats().ok();
-    if let Some(stats) = stats {
-        // libgit2 returns aggregate stats, not per-file; for per-file
-        // we use the line callback.
-        let _ = stats;
-    }
-    diff.print(git2::DiffFormat::NameStatus, |_d, _h, _l| true)
-        .ok();
+    // Per-file additions and deletions from the line callback, each line
+    // attributed to its file by a map of the paths (not a search of them).
+    let at: std::collections::HashMap<String, usize> = files
+        .iter()
+        .enumerate()
+        .map(|(i, f)| (f.path.clone(), i))
+        .collect();
     diff.foreach(
         &mut |_d, _| true,
         None,
@@ -306,10 +304,10 @@ pub fn get_commit_detail(repo_path: &Path, sha: &str) -> Option<CommitDetail> {
                 .or(delta.old_file().path())
                 .map(|p| p.to_string_lossy().into_owned())
                 .unwrap_or_default();
-            if let Some(file) = files.iter_mut().find(|f| f.path == new_path) {
+            if let Some(&i) = at.get(&new_path) {
                 match line.origin() {
-                    '+' => file.additions += 1,
-                    '-' => file.deletions += 1,
+                    '+' => files[i].additions += 1,
+                    '-' => files[i].deletions += 1,
                     _ => {}
                 }
             }
@@ -366,6 +364,62 @@ mod tests {
             parents = vec![repo.find_commit(new_oid).unwrap()];
         }
         dir
+    }
+
+    /// A repo whose commit `n` adds file `names[n]`.
+    fn repo_adding(names: &[&str]) -> tempfile::TempDir {
+        let dir = tempdir().unwrap();
+        let repo = git2::Repository::init(dir.path()).unwrap();
+        let sig = git2::Signature::now("t", "t@example.com").unwrap();
+        let mut parents: Vec<git2::Commit> = vec![];
+        for (i, name) in names.iter().enumerate() {
+            let file = dir.path().join(name);
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(&file, format!("v{i}")).unwrap();
+            let mut idx = repo.index().unwrap();
+            idx.add_path(std::path::Path::new(name)).unwrap();
+            idx.write().unwrap();
+            let tree = repo.find_tree(idx.write_tree().unwrap()).unwrap();
+            let refs: Vec<&git2::Commit> = parents.iter().collect();
+            let oid = repo
+                .commit(
+                    Some("HEAD"),
+                    &sig,
+                    &sig,
+                    &format!("adds {name}"),
+                    &tree,
+                    &refs,
+                )
+                .unwrap();
+            parents = vec![repo.find_commit(oid).unwrap()];
+        }
+        dir
+    }
+
+    /// A path is a file's name, not a pattern: the history of `[id].tsx` is
+    /// the commits that changed that file, not those of `i.tsx` or `d.tsx`
+    /// that the pattern would match.
+    #[test]
+    fn a_path_with_glob_characters_is_taken_literally() {
+        let dir = repo_adding(&["[id].tsx", "i.tsx", "d.tsx", "sub/f.txt"]);
+        let result = get_git_log(
+            dir.path(),
+            GitLogOptions {
+                path: Some("[id].tsx".into()),
+                ..Default::default()
+            },
+        );
+        let subjects: Vec<_> = result.commits.iter().map(|c| c.subject.as_str()).collect();
+        assert_eq!(subjects, ["adds [id].tsx"]);
+        // A folder still names what is under it.
+        let folder = get_git_log(
+            dir.path(),
+            GitLogOptions {
+                path: Some("sub".into()),
+                ..Default::default()
+            },
+        );
+        assert_eq!(folder.commits.len(), 1);
     }
 
     #[test]
@@ -454,6 +508,32 @@ mod tests {
         assert_eq!(detail.files.len(), 1);
         assert_eq!(detail.files[0].path, "f1.txt");
         assert_eq!(detail.files[0].status, "added");
+    }
+
+    /// Each file of a commit gets its own line counts.
+    #[test]
+    fn commit_detail_counts_lines_per_file() {
+        let dir = tempdir().unwrap();
+        let repo = git2::Repository::init(dir.path()).unwrap();
+        let sig = git2::Signature::now("t", "t@example.com").unwrap();
+        for (name, lines) in [("a.txt", 2), ("b.txt", 5), ("c.txt", 1)] {
+            std::fs::write(dir.path().join(name), "x\n".repeat(lines)).unwrap();
+        }
+        let mut idx = repo.index().unwrap();
+        idx.add_all(["*"], git2::IndexAddOption::DEFAULT, None)
+            .unwrap();
+        idx.write().unwrap();
+        let tree = repo.find_tree(idx.write_tree().unwrap()).unwrap();
+        let oid = repo
+            .commit(Some("HEAD"), &sig, &sig, "all", &tree, &[])
+            .unwrap();
+        let detail = get_commit_detail(dir.path(), &oid.to_string()).unwrap();
+        let counts: Vec<_> = detail
+            .files
+            .iter()
+            .map(|f| (f.path.as_str(), f.additions, f.deletions))
+            .collect();
+        assert_eq!(counts, [("a.txt", 2, 0), ("b.txt", 5, 0), ("c.txt", 1, 0)]);
     }
 
     #[test]
