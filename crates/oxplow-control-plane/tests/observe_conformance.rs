@@ -26,7 +26,8 @@ use oxplow_domain::stores::{AgentSessionStore, StreamStore, ThreadStore};
 use oxplow_domain::{Stream, StreamId, StreamKind, Thread, ThreadId, Timestamp};
 use oxplow_harness_fake::{FakeHarness, BIN, EDITED, TOKENS};
 
-/// The fake's binary, built on demand into this test's target dir.
+/// The fake's binary, built on demand into this test's target dir (under
+/// `cargo llvm-cov`, `target/llvm-cov-target`).
 fn fake_bin() -> std::path::PathBuf {
     if let Some(bin) = oxplow_domain::built::built(BIN) {
         return bin;
@@ -34,6 +35,7 @@ fn fake_bin() -> std::path::PathBuf {
     // The test's own cargo builds it into the same target dir.
     let ok = Proc::new(env!("CARGO"))
         .args(["build", "-q", "-p", "oxplow-harness-fake", "--bin", BIN])
+        .args(oxplow_domain::built::build_args())
         .status()
         .unwrap()
         .success();
@@ -50,6 +52,7 @@ fn provider_bin() -> std::path::PathBuf {
     }
     let ok = Proc::new(env!("CARGO"))
         .args(["build", "-q", "-p", name])
+        .args(oxplow_domain::built::build_args())
         .status()
         .unwrap()
         .success();

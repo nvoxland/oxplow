@@ -38,10 +38,11 @@ fn the_cli_pairs_a_device_lists_it_and_stops_a_headless_host() {
         .stderr(Stdio::null())
         .spawn()
         .unwrap();
+    // Kept open for the whole test: the host writes its token line after
+    // this one.
+    let mut out = BufReader::new(host.stdout.take().unwrap());
     let mut line = String::new();
-    BufReader::new(host.stdout.take().unwrap())
-        .read_line(&mut line)
-        .unwrap();
+    out.read_line(&mut line).unwrap();
     let base = line
         .trim()
         .strip_prefix("oxplow-host listening on ")
@@ -116,10 +117,11 @@ fn the_cli_adds_lists_and_removes_projects_with_or_without_a_host() {
         .stderr(Stdio::null())
         .spawn()
         .unwrap();
+    // Kept open for the whole test: the host writes its token line after
+    // this one.
+    let mut out = BufReader::new(host.stdout.take().unwrap());
     let mut line = String::new();
-    BufReader::new(host.stdout.take().unwrap())
-        .read_line(&mut line)
-        .unwrap();
+    out.read_line(&mut line).unwrap();
     assert!(line.contains("listening on"), "{line}");
 
     let (ok, said) = cli(home.path(), &["project", "add", &folder("beta")]);

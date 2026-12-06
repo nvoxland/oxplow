@@ -477,9 +477,16 @@ fn serve(config_dir: &std::path::Path, rest: &[&str]) {
             );
             // Said once everything this machine reaches is up: the app (and
             // the CLI's socket) may use it from this line on.
-            println!("oxplow-host listening on {base_url}");
-            if generated {
-                println!("  host token: {token}");
+            // Written, not `println!`: a reader that stopped reading (a
+            // closed pipe) must not take the host down with a panic.
+            {
+                use std::io::Write as _;
+                let mut out = std::io::stdout().lock();
+                let _ = writeln!(out, "oxplow-host listening on {base_url}");
+                if generated {
+                    let _ = writeln!(out, "  host token: {token}");
+                }
+                let _ = out.flush();
             }
             tracing::info!(%base_url, "oxplow-host listening");
             // Other devices, on their own listener (HTTPS only), as the

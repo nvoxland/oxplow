@@ -456,6 +456,16 @@ waits for them (`scripts/ci-passed.sh` waits for `test` and `e2e`), so they run
 at night and by `workflow_dispatch`. A coverage floor or an installer that breaks
 shows up the next morning.
 
+`cargo llvm-cov` builds and runs the tests in `target/llvm-cov-target`, and
+its instrumented binaries are slow. Two things broke there and nowhere
+else (fixed 2026-12-06): a test that builds a helper binary with its own
+`cargo build` built it into cargo's default target dir, where the lookup
+beside the test binary never looks (pass
+`oxplow_domain::built::build_args()`); and a test that read one line of
+the host's stdout and dropped the pipe let the slow host's next `println!`
+panic on the closed pipe (keep a child's stdout open while it runs; the
+host now writes its startup lines without panicking).
+
 Measured when this was set up, on one push each, with a cold Cargo cache after:
 `test` job 119 min to 62 min (`Cargo test` step 65 to 32, extension tests 11 to
 6), browser suite 18-28 min to 10, a push until every job ends about 3.5 hours to
