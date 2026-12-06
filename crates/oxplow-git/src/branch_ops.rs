@@ -160,49 +160,105 @@ pub fn append_to_gitignore(repo_path: &Path, entry: &str) -> std::io::Result<()>
 
 /// Take a path back to its HEAD state, its index entry included: a file
 /// HEAD has gets HEAD's content, one only git's index or the disk has
-/// (added, untracked) goes.
+/// (added, untracked) goes. The path is a name, never a pattern; what
+/// git ignores, git's own folder, and what lies past a symlink stay.
 pub fn restore_path(repo_path: &Path, path: &str) -> std::io::Result<()> {
-    // Only a path inside the repository: what isn't tracked is deleted.
-    if !Path::new(path)
-        .components()
-        .all(|c| matches!(c, std::path::Component::Normal(_)))
-    {
+    let parts: Vec<_> = Path::new(path).components().collect();
+    let inside = !parts.is_empty()
+        && parts.iter().all(|c| match c {
+            std::path::Component::Normal(name) => !name.eq_ignore_ascii_case(".git"),
+            _ => false,
+        });
+    if !inside {
         return Err(std::io::Error::other(format!(
             "`{path}` is not a path in the repository"
         )));
     }
-    let known = |args: &[&str]| -> std::io::Result<bool> {
-        Ok(crate::cli::git()
+    let git = |args: &[&str]| -> std::io::Result<std::process::Output> {
+        crate::cli::git()
+            .arg("--literal-pathspecs")
             .arg("-C")
             .arg(repo_path)
             .args(args)
-            .bounded_output()?
-            .status
-            .success())
+            .bounded_output()
     };
-    let tracked = known(&["cat-file", "-e", &format!("HEAD:{path}")])?
-        || known(&["ls-files", "--error-unmatch", "--", path])?;
+    let tracked = git(&["cat-file", "-e", &format!("HEAD:{path}")])?
+        .status
+        .success()
+        || git(&["ls-files", "--error-unmatch", "--", path])?
+            .status
+            .success();
     if !tracked {
-        let full = repo_path.join(path);
-        return match std::fs::symlink_metadata(&full) {
-            Ok(meta) if meta.is_dir() => std::fs::remove_dir_all(&full),
-            Ok(_) => std::fs::remove_file(&full),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-            Err(e) => Err(e),
-        };
+        // Only the files git lists as untracked changes: never an ignored
+        // one, never one reached through a symlink.
+        let out = git(&[
+            "ls-files",
+            "-z",
+            "--others",
+            "--exclude-standard",
+            "--",
+            path,
+        ])?;
+        if !out.status.success() {
+            return Err(std::io::Error::other(
+                String::from_utf8_lossy(&out.stderr).into_owned(),
+            ));
+        }
+        let untracked: Vec<&[u8]> = out
+            .stdout
+            .split(|&b| b == 0)
+            .filter(|f| !f.is_empty())
+            .collect();
+        if untracked.is_empty() {
+            return match std::fs::symlink_metadata(repo_path.join(path)) {
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+                _ => Err(std::io::Error::other(format!(
+                    "`{path}` is not a change git sees: left as is"
+                ))),
+            };
+        }
+        for file in untracked {
+            let file = String::from_utf8_lossy(file);
+            match std::fs::remove_file(repo_path.join(file.as_ref())) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e),
+                _ => {}
+            }
+        }
+        // A folder the files emptied goes too; one still holding ignored
+        // files stays.
+        remove_empty_dirs(&repo_path.join(path));
+        return Ok(());
     }
-    let out = crate::cli::git()
-        .arg("-C")
-        .arg(repo_path)
-        .args(["restore", "--source=HEAD", "--staged", "--worktree", "--"])
-        .arg(path)
-        .bounded_output()?;
+    let out = git(&[
+        "restore",
+        "--source=HEAD",
+        "--staged",
+        "--worktree",
+        "--",
+        path,
+    ])?;
     if !out.status.success() {
         return Err(std::io::Error::other(
             String::from_utf8_lossy(&out.stderr).into_owned(),
         ));
     }
     Ok(())
+}
+
+/// Remove `dir` and the folders under it that hold nothing.
+fn remove_empty_dirs(dir: &Path) {
+    let Ok(meta) = std::fs::symlink_metadata(dir) else {
+        return;
+    };
+    if !meta.is_dir() {
+        return;
+    }
+    if let Ok(entries) = std::fs::read_dir(dir) {
+        for entry in entries.filter_map(Result::ok) {
+            remove_empty_dirs(&entry.path());
+        }
+    }
+    let _ = std::fs::remove_dir(dir);
 }
 
 #[cfg(test)]
@@ -265,6 +321,50 @@ mod tests {
         );
         assert!(restore_path(d, "../outside").is_err());
         assert!(restore_path(d, "/etc/hosts").is_err());
+    }
+
+    /// Discard deletes only what git lists as an untracked change, and
+    /// reads the path as a name, not a pattern.
+    #[test]
+    fn discarding_deletes_only_untracked_changes_and_reads_no_patterns() {
+        let dir = init_repo();
+        let d = dir.path();
+        let git = |args: &[&str]| {
+            std::process::Command::new("git")
+                .args(args)
+                .current_dir(d)
+                .output()
+                .unwrap()
+        };
+        std::fs::write(d.join(".gitignore"), ".env\n").unwrap();
+        std::fs::write(d.join("ab.txt"), "1").unwrap();
+        git(&["add", ".gitignore", "ab.txt"]);
+        git(&["commit", "-qm", "more"]);
+        std::fs::write(d.join(".env"), "secret").unwrap();
+        std::fs::write(d.join("ab.txt"), "edited").unwrap();
+        let outside = tempdir().unwrap();
+        std::fs::write(outside.path().join("notes.md"), "mine").unwrap();
+        std::os::unix::fs::symlink(outside.path(), d.join("docs")).unwrap();
+        git(&["add", "docs"]);
+        git(&["commit", "-qm", "link"]);
+
+        for path in ["", ".git", ".git/config", ".env", "docs/notes.md"] {
+            let _ = restore_path(d, path);
+        }
+        assert!(d.join(".git/config").exists(), "the repository stays");
+        assert_eq!(std::fs::read_to_string(d.join(".env")).unwrap(), "secret");
+        assert!(
+            outside.path().join("notes.md").exists(),
+            "nothing outside goes"
+        );
+        assert!(d.join("a").exists());
+
+        restore_path(d, "a?.txt").unwrap();
+        assert_eq!(
+            std::fs::read_to_string(d.join("ab.txt")).unwrap(),
+            "edited",
+            "a pattern matches no other file"
+        );
     }
 
     #[test]

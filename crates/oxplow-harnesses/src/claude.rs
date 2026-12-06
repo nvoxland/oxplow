@@ -33,9 +33,7 @@ use oxplow_domain::agent::harness::{
     AgentHarness, ConversationQuery, Endpoints, HarnessError, HarnessSetting, Launch, LaunchInput,
     LaunchSpec, NativeConversation, RuntimeRoots,
 };
-use oxplow_domain::agent::observe::{
-    HookAnswer, OtlpRecord, Prompt, TokenReading, Turn, UsageDelta,
-};
+use oxplow_domain::agent::observe::{HookAnswer, OtlpRecord, Prompt, TokenReading, Turn};
 use oxplow_domain::agent::text::AgentText;
 use oxplow_domain::agent::tool::{Subagent, ToolUse};
 use oxplow_domain::events::schema::TokenKind;
