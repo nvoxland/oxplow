@@ -128,3 +128,11 @@ pub fn config(language: &str, extensions: &[&str]) -> LspServerConfig {
         args: vec!["-I".into(), "-c".into(), SCRIPT.to_string()],
     }
 }
+
+/// The fake, silent for `delay_ms` before it first reads (a server slow to
+/// answer `initialize`).
+pub fn config_slow_start(language: &str, delay_ms: u64) -> LspServerConfig {
+    let mut cfg = config(language, &[]);
+    cfg.args[2] = format!("import time\ntime.sleep({}.0 / 1000)\n{}", delay_ms, SCRIPT);
+    cfg
+}

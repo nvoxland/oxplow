@@ -1165,7 +1165,10 @@ impl CollectionService {
                 } => out.add(output, exec, label),
                 // Why it didn't count, kept for the run's nudge; a
                 // coverage collector's is the lost coverage's failed capture.
-                ReportRead::Failed(e) | ReportRead::Disabled(e) => {
+                // A collector that is off is shown as such on its own (the
+                // health surface): not a read that failed.
+                ReportRead::Disabled(e) => tracing::debug!(collector = %spec.id, "{e}"),
+                ReportRead::Failed(e) => {
                     tracing::warn!(collector = %spec.id, "{e}");
                     let why = if e.contains(&spec.id) {
                         e
@@ -8037,7 +8040,11 @@ mod tests {
             assert!(health.disabled_reason(&key).await.unwrap().is_some());
             // A good report now isn't read: the collector is off.
             std::fs::write(h.tmp.path().join("tests.xml"), JUNIT_ONE).unwrap();
-            assert!(run_reads(&h, RunKind::Test).await.tests().is_none());
+            let off = run_reads(&h, RunKind::Test).await;
+            assert!(off.tests().is_none());
+            // Its being off is shown on its own: no nudge, no failed capture.
+            assert!(off.unread.is_empty(), "{:?}", off.unread);
+            assert!(off.coverage_errors.is_empty());
             assert!(matches!(
                 h.service
                     .sync_report_collector(

@@ -1979,7 +1979,7 @@ datasets:
     - { name: "spends", type: "INT", doc: "1 when a run over it spends the person's money (a model call on their provider key), so a tool over it asks before it runs; 0 otherwise. (v2)" }
     - { name: "summary", type: "TEXT", doc: "What it lets a handler do." }
 - name: command_proposal
-  version: 8
+  version: 9
   description: "Commands an agent ran that need a person's confirmation: each kept with its preview and what it would have done, until a person approves (the command then runs as them) or declines it. A newer proposal with the same `key` supersedes a pending one. The Alerts panel shows the pending ones."
   fields:
     - { name: "id", type: "INTEGER", doc: "Proposal id." }
@@ -1991,7 +1991,7 @@ datasets:
     - { name: "actor_id", type: "TEXT", doc: "The proposing thread (`thr3`), page or effect, when known." }
     - { name: "thread_id", type: "INTEGER", doc: "The thread it was proposed in (v_thread.id), if any." }
     - { name: "stream_id", type: "INTEGER", doc: "The stream it was proposed in, if any." }
-    - { name: "key", type: "TEXT", doc: "What it supersedes on: `oxplow:oxplow/config?key=<key>` for a config change, else the command and its input." }
+    - { name: "key", type: "TEXT", doc: "What it supersedes on: `oxplow:oxplow/config?key=<key> @<level>` for a config change (its level when it names one), else the command and its input." }
     - { name: "preview", type: "TEXT", doc: "The confirmation preview (JSON: command, summary, input, destructive)." }
     - { name: "dry_run", type: "TEXT", doc: "What it would have done when proposed (JSON: a config key's before/after, a composite's children); NULL when it can't be dry-run." }
     - { name: "decision", type: "TEXT", doc: "`pending`, `approved`, `declined` or `superseded`." }

@@ -55,8 +55,12 @@ manager owns:
   at once the first time, then after 1 s, 2 s, 4 s … (cap 60 s); `ensure`
   returns `BackingOff` meanwhile. A server up for 60 s starts the count
   afresh, and a person's restart skips it. `restart` kills a server that
-  ignores `shutdown`/`exit` after 1 s. A request in flight fails when the
-  server's pipe closes.
+  ignores `shutdown`/`exit` after 1 s. A request fails when the server's pipe
+  closes or after 60 s; `initialize` gets 30 s, then the start fails and
+  backs off. Ending a stream's servers (stream archive → `drop_for_stream`;
+  the daemon's exit → `shutdown_all`) kills a server still starting too, and
+  never waits for a start. An open of a file already open is a change one
+  version above the server's.
 - **Ending servers**: a stream's delete (`drop_for_stream`) and the
   daemon's exit (`shutdown_all`, from `Services::shutdown`, whose
   `process::exit` runs no destructors) remove the sessions and **kill**

@@ -29,7 +29,13 @@ pub enum LspError {
     Json(#[from] serde_json::Error),
     #[error("dropped")]
     Dropped,
+    #[error("the server did not answer within {0:?}")]
+    TimedOut(std::time::Duration),
 }
+
+/// How long a request waits for its answer unless told otherwise: a server
+/// that never answers fails the request, it doesn't hold it for ever.
+pub const REQUEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
 
 /// Spawn parameters for a language server.
 #[derive(Debug, Clone)]
@@ -68,6 +74,7 @@ pub struct LspProxy {
     events: broadcast::Sender<ServerEvent>,
     child: std::sync::Mutex<Child>,
     pid: Option<u32>,
+    request_timeout: std::time::Duration,
 }
 
 impl LspProxy {
@@ -106,7 +113,14 @@ impl LspProxy {
             events: event_tx,
             pid: child.id(),
             child: std::sync::Mutex::new(child),
+            request_timeout: REQUEST_TIMEOUT,
         })
+    }
+
+    /// Change how long a request waits for its answer.
+    pub fn with_request_timeout(mut self, timeout: std::time::Duration) -> Self {
+        self.request_timeout = timeout;
+        self
     }
 
     /// The server's OS process id, when it had one at spawn.
@@ -126,6 +140,17 @@ impl LspProxy {
 
     /// Send a JSON-RPC request and await the response.
     pub async fn request(&self, method: &str, params: Value) -> Result<Value, LspError> {
+        self.request_within(method, params, self.request_timeout)
+            .await
+    }
+
+    /// [`LspProxy::request`], giving up after `timeout`.
+    pub async fn request_within(
+        &self,
+        method: &str,
+        params: Value,
+        timeout: std::time::Duration,
+    ) -> Result<Value, LspError> {
         let id = self.next_id.fetch_add(1, Ordering::SeqCst);
         let frame = json!({
             "jsonrpc": "2.0",
@@ -143,9 +168,14 @@ impl LspProxy {
             .send(frame)
             .await
             .map_err(|_| LspError::Dropped)?;
-        match rx.await {
-            Ok(result) => result,
-            Err(_) => Err(LspError::ServerClosed),
+        match tokio::time::timeout(timeout, rx).await {
+            Ok(Ok(result)) => result,
+            Ok(Err(_)) => Err(LspError::ServerClosed),
+            Err(_) => {
+                // Its answer, if it comes late, has nobody to go to.
+                self.pending.lock().await.remove(&id);
+                Err(LspError::TimedOut(timeout))
+            }
         }
     }
 
@@ -316,6 +346,25 @@ mod tests {
     use super::*;
     use std::time::Duration;
     use tokio::time::timeout;
+
+    /// A server that never answers fails the request after its timeout, and
+    /// its late answer finds nothing waiting.
+    #[tokio::test]
+    async fn a_request_to_a_silent_server_times_out() {
+        let proxy = LspProxy::spawn(SpawnConfig {
+            command: "sh".into(),
+            args: vec!["-c".into(), "sleep 30".into()],
+            cwd: None,
+        })
+        .unwrap()
+        .with_request_timeout(Duration::from_millis(200));
+        let answer = timeout(Duration::from_secs(5), proxy.request("x", json!({})))
+            .await
+            .expect("the proxy's own timeout fires first");
+        assert!(matches!(answer, Err(LspError::TimedOut(_))), "{answer:?}");
+        assert!(proxy.pending.lock().await.is_empty());
+        proxy.kill();
+    }
 
     /// A server that exits while a request waits fails it: the caller isn't
     /// left waiting for ever on an answer that can't come.

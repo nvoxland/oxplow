@@ -42,7 +42,8 @@ export interface Proposal {
   threadId: number | null;
   /** The proposing thread's title, as a person knows it. */
   threadTitle: string | null;
-  /** `config:<key>` for a config change, else the command and its input. */
+  /** The config URI (`oxplow:oxplow/config?key=<key>`, then ` @<level>` when the
+   *  change names one) for a config change, else the command and its input. */
   key: string;
   preview: ProposalPreview;
   /** What it would have done when proposed; `null` when it couldn't be

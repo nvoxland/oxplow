@@ -1537,6 +1537,7 @@ impl Services {
                 db: db.clone(),
                 terminals: terminal_store.clone(),
                 terminal_sessions: terminal_sessions.clone(),
+                lsp: lsp.clone(),
             }))
         {
             commands.add_op(command).expect("core ops register");

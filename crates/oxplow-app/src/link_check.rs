@@ -242,6 +242,20 @@ fn unresolved_ref(
     }
 }
 
+/// A project-relative path that stays in the project: not absolute, no `..`
+/// (a link's path is joined onto the project's folder, and `join` of an
+/// absolute path replaces it).
+fn inside_project(path: &str) -> bool {
+    let p = std::path::Path::new(path);
+    !path.starts_with('/')
+        && p.components().all(|c| {
+            matches!(
+                c,
+                std::path::Component::Normal(_) | std::path::Component::CurDir
+            )
+        })
+}
+
 /// `Some(reason)` when a recognized reference's object doesn't exist,
 /// `None` when it resolves.
 fn missing_reason(world: &LinkWorld<'_>, reference: &Reference) -> Option<String> {
@@ -288,12 +302,11 @@ fn missing_reason(world: &LinkWorld<'_>, reference: &Reference) -> Option<String
                     None => Some(format!("revision `{rev}` was not found")),
                 }
             }
-            oxplow_domain::uri::RefVersion::Disk => {
-                (!world.project_dir.join(&detail.path).is_file())
-                    .then(|| format!("file `{}` does not exist", detail.path))
-            }
+            oxplow_domain::uri::RefVersion::Disk => (!inside_project(&detail.path)
+                || !world.project_dir.join(&detail.path).is_file())
+            .then(|| format!("file `{}` does not exist", detail.path)),
         },
-        Reference::Dir(dir) => (!world.project_dir.join(dir).is_dir())
+        Reference::Dir(dir) => (!inside_project(dir) || !world.project_dir.join(dir).is_dir())
             .then(|| format!("directory `{dir}` does not exist")),
         Reference::Finding(id) => match id.parse::<i64>() {
             Err(_) => Some(format!("finding `{id}` is not a valid finding id")),
@@ -359,6 +372,31 @@ mod tests {
             vec!["you"],
             "{warnings:?}"
         );
+    }
+
+    /// A link to a file or folder is looked for inside the project: one that
+    /// climbs out of it, or names an absolute path, is no link that resolves.
+    #[tokio::test]
+    async fn a_link_that_leaves_the_project_does_not_resolve() {
+        let outer = tempfile::tempdir().unwrap();
+        std::fs::write(outer.path().join("secret.txt"), "x").unwrap();
+        std::fs::create_dir_all(outer.path().join("elsewhere")).unwrap();
+        let project = outer.path().join("project");
+        std::fs::create_dir_all(&project).unwrap();
+        let repo = git2::Repository::init(&project).unwrap();
+        let mut config = repo.config().unwrap();
+        config.set_str("user.name", "test").unwrap();
+        config.set_str("user.email", "test@example.com").unwrap();
+        let services = Services::in_memory(&project).await.unwrap();
+        let absolute = outer.path().join("secret.txt");
+        for link in [
+            "[[../secret.txt]]".to_string(),
+            "[[../elsewhere/]]".to_string(),
+            format!("[[{}]]", absolute.display()),
+        ] {
+            let warnings = check_links(&services, &link).await;
+            assert_eq!(warnings.len(), 1, "{link}: {warnings:?}");
+        }
     }
 
     #[tokio::test]

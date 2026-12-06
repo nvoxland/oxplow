@@ -113,6 +113,24 @@ fn record_failure(
     entry.last = std::time::Instant::now();
 }
 
+/// Takes a key out of `spawning` when its start ends, however it ends.
+struct Unregister<'a> {
+    spawning: &'a std::sync::Mutex<HashMap<SessionKey, Arc<LspProxy>>>,
+    key: &'a SessionKey,
+}
+
+impl Drop for Unregister<'_> {
+    fn drop(&mut self) {
+        self.spawning
+            .lock()
+            .expect("spawning mutex")
+            .remove(self.key);
+    }
+}
+
+/// How long a server gets to answer `initialize`.
+const INIT_TIMEOUT: Duration = Duration::from_secs(30);
+
 /// How long a server killed by `restart` gets to leave on its own.
 const RESTART_GRACE: Duration = Duration::from_secs(1);
 
@@ -303,6 +321,10 @@ pub struct LspSessionManager {
     starting: Arc<std::sync::Mutex<HashMap<SessionKey, Arc<Mutex<()>>>>>,
     failures: Arc<std::sync::Mutex<HashMap<SessionKey, Failures>>>,
     backoff: Backoff,
+    /// A server spawned and not yet in `sessions`: ending its stream kills
+    /// it, so a start that hangs holds nothing up.
+    spawning: Arc<std::sync::Mutex<HashMap<SessionKey, Arc<LspProxy>>>>,
+    init_timeout: Duration,
     docs: Arc<std::sync::Mutex<HashMap<SessionKey, HashMap<String, MirrorDoc>>>>,
     events: broadcast::Sender<LspSessionEvent>,
     next_generation: Arc<std::sync::atomic::AtomicU64>,
@@ -329,6 +351,8 @@ impl LspSessionManager {
             starting: Arc::new(std::sync::Mutex::new(HashMap::new())),
             failures: Arc::new(std::sync::Mutex::new(HashMap::new())),
             backoff: Backoff::DEFAULT,
+            spawning: Arc::new(std::sync::Mutex::new(HashMap::new())),
+            init_timeout: INIT_TIMEOUT,
             docs: Arc::new(std::sync::Mutex::new(HashMap::new())),
             events,
             next_generation: Arc::new(std::sync::atomic::AtomicU64::new(1)),
@@ -343,6 +367,18 @@ impl LspSessionManager {
     #[doc(hidden)]
     pub fn set_apply_edit_timeout_for_tests(&mut self, timeout: Duration) {
         self.apply_edit_timeout = timeout;
+    }
+
+    /// Test seam: serve `config` as a language's server.
+    #[cfg(test)]
+    pub fn install_for_tests(&self, config: LspServerConfig) {
+        self.config.write().unwrap().lsp_servers.push(config);
+    }
+
+    /// Test seam: shorten the wait for `initialize`.
+    #[doc(hidden)]
+    pub fn set_init_timeout_for_tests(&mut self, timeout: Duration) {
+        self.init_timeout = timeout;
     }
 
     /// Test seam: shrink the restart backoff.
@@ -500,16 +536,32 @@ impl LspSessionManager {
             .ok_or_else(|| self.no_config(language))?;
 
         self.check_backoff(&key)?;
-        let started = Self::start_server(server_config, &cwd, language).await;
-        let (proxy, server_capabilities) = match started {
-            Ok(started) => started,
+        let spawned = Self::spawn_server(server_config, &cwd).map(Arc::new);
+        let arc = match spawned {
+            Ok(arc) => arc,
             Err(e) => {
                 record_failure(&self.failures, &self.backoff, &key, Duration::ZERO);
                 return Err(e);
             }
         };
-
-        let arc = Arc::new(proxy);
+        // Ending the stream now kills it, whatever the handshake is doing.
+        self.spawning
+            .lock()
+            .expect("spawning mutex")
+            .insert(key.clone(), arc.clone());
+        let _unregister = Unregister {
+            spawning: &self.spawning,
+            key: &key,
+        };
+        let server_capabilities =
+            match Self::handshake(&arc, &cwd, language, self.init_timeout).await {
+                Ok(capabilities) => capabilities,
+                Err(e) => {
+                    arc.kill();
+                    record_failure(&self.failures, &self.backoff, &key, Duration::ZERO);
+                    return Err(e);
+                }
+            };
         let generation = self
             .next_generation
             .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
@@ -550,27 +602,35 @@ impl LspSessionManager {
             },
         );
         let _ = self.events.send(LspSessionEvent::SessionStatus {
-            stream_id: key.stream_id,
-            language: key.language,
+            stream_id: key.stream_id.clone(),
+            language: key.language.clone(),
             status: LspSessionStatus::Ready,
             message: None,
         });
         Ok(arc)
     }
 
-    /// Spawn the server and run the LSP handshake.
-    async fn start_server(
+    fn spawn_server(
         server_config: LspServerConfig,
         cwd: &Path,
-        language: &str,
-    ) -> Result<(LspProxy, Value), LspSessionError> {
-        let proxy = LspProxy::spawn(SpawnConfig {
+    ) -> Result<LspProxy, LspSessionError> {
+        Ok(LspProxy::spawn(SpawnConfig {
             command: server_config.command,
             args: server_config.args,
             cwd: Some(cwd.to_path_buf()),
-        })?;
+        })?)
+    }
+
+    /// The LSP handshake: `initialize` (which may take `timeout`), then
+    /// `initialized`. The server's capabilities.
+    async fn handshake(
+        proxy: &LspProxy,
+        cwd: &Path,
+        language: &str,
+        timeout: Duration,
+    ) -> Result<Value, LspSessionError> {
         let init = proxy
-            .request(
+            .request_within(
                 "initialize",
                 json!({
                     "processId": std::process::id(),
@@ -581,12 +641,12 @@ impl LspSessionManager {
                         "name": "oxplow",
                     }],
                 }),
+                timeout,
             )
             .await?;
         info!(?language, "lsp initialized");
         proxy.notify("initialized", json!({})).await?;
-        let capabilities = init.get("capabilities").cloned().unwrap_or(Value::Null);
-        Ok((proxy, capabilities))
+        Ok(init.get("capabilities").cloned().unwrap_or(Value::Null))
     }
 
     fn starting_lock(&self, key: &SessionKey) -> Arc<Mutex<()>> {
@@ -799,8 +859,15 @@ impl LspSessionManager {
                         .to_string(),
                 };
                 let open = docs.entry(key.clone()).or_default();
-                let already = open.contains_key(&uri);
-                let change = already.then(|| {
+                // An open of a file already open is a change, one version up
+                // on what the server has: a client's own count (an editor
+                // that opens it again at 1) must not take it back.
+                let mut doc = doc;
+                let had = open.get(&uri).map(|d| d.version);
+                if let Some(had) = had {
+                    doc.version = doc.version.max(had + 1);
+                }
+                let change = had.map(|_| {
                     json!({
                         "textDocument": {"uri": uri, "version": doc.version},
                         "contentChanges": [{"text": doc.text}],
@@ -970,19 +1037,17 @@ impl LspSessionManager {
     /// `shutdown` — it is our child to end, and nothing it would save is
     /// ours.
     async fn end_where(&self, ends: impl Fn(&SessionKey) -> bool) {
-        // A server that is starting for one of these ends with it: wait
-        // for its start to finish, so it is in the map to be killed.
-        let starting: Vec<Arc<Mutex<()>>> = self
-            .starting
+        // A server still starting for one of these is killed too, without
+        // waiting for its start: that fails, and a start that hung (a server
+        // that never answers) must not keep the rest alive.
+        for (_, proxy) in self
+            .spawning
             .lock()
-            .expect("starting mutex")
+            .expect("spawning mutex")
             .iter()
             .filter(|(k, _)| ends(k))
-            .map(|(_, lock)| lock.clone())
-            .collect();
-        let mut waited = Vec::new();
-        for lock in &starting {
-            waited.push(lock.lock().await);
+        {
+            proxy.kill();
         }
         let mut map = self.sessions.lock().await;
         let keys: Vec<_> = map.keys().filter(|k| ends(k)).cloned().collect();
@@ -1007,11 +1072,12 @@ impl LspSessionManager {
             .lock()
             .expect("docs mutex")
             .retain(|k, _| !ends(k));
+        // A key's lock goes only when no start waits on it: one that does
+        // would be left holding a lock a later start doesn't share.
         self.starting
             .lock()
             .expect("starting mutex")
-            .retain(|k, _| !ends(k));
-        drop(waited);
+            .retain(|k, lock| !ends(k) || Arc::strong_count(lock) > 1);
     }
 }
 
@@ -1762,19 +1828,23 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn a_restart_ends_a_server_that_ignores_exit() {
+        // Running, not a zombie: the held proxy never reaps what it killed.
         let alive = |pid: u32| {
-            std::process::Command::new("kill")
-                .args(["-0", &pid.to_string()])
-                .stderr(std::process::Stdio::null())
-                .status()
-                .map(|s| s.success())
+            std::process::Command::new("ps")
+                .args(["-o", "stat=", "-p", &pid.to_string()])
+                .output()
+                .map(|o| {
+                    let stat = String::from_utf8_lossy(&o.stdout).trim().to_string();
+                    !stat.is_empty() && !stat.starts_with('Z')
+                })
                 .unwrap_or(false)
         };
         let mgr = manager_with_fake("fake");
         let cwd = std::env::temp_dir();
-        let proxy = mgr.ensure("s-1", "fake", cwd.clone()).await.unwrap();
-        let pid = proxy.pid().expect("a pid");
-        drop(proxy);
+        // A holder of the proxy (a request in flight) keeps it from being
+        // dropped, so only `kill` can end it.
+        let held = mgr.ensure("s-1", "fake", cwd.clone()).await.unwrap();
+        let pid = held.pid().expect("a pid");
         mgr.notify_session("s-1", "fake", cwd.clone(), "wedge", json!({}))
             .await
             .unwrap();
@@ -1784,6 +1854,114 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
         assert!(!alive(pid), "the wedged server was left running");
+        drop(held);
+    }
+
+    fn manager_with(config: LspServerConfig) -> LspSessionManager {
+        let cfg = empty_config();
+        cfg.write().unwrap().lsp_servers.push(config);
+        LspSessionManager::new(
+            cfg,
+            crate::extension::language_set::LanguagesHandle::shipped(),
+        )
+    }
+
+    fn silent_server(language: &str) -> LspServerConfig {
+        LspServerConfig {
+            language_id: language.into(),
+            extensions: vec![],
+            command: "sh".into(),
+            args: vec!["-c".into(), "sleep 30".into()],
+        }
+    }
+
+    /// A server that never answers `initialize` fails its start, which then
+    /// backs off, rather than holding the start for ever.
+    #[tokio::test]
+    async fn a_server_that_never_answers_initialize_fails_its_start() {
+        let mut mgr = manager_with(silent_server("mute"));
+        mgr.set_init_timeout_for_tests(Duration::from_millis(300));
+        let started = std::time::Instant::now();
+        let err = mgr
+            .ensure("s-1", "mute", std::env::temp_dir())
+            .await
+            .err()
+            .expect("no server");
+        assert!(matches!(err, LspSessionError::Lsp(_)), "{err:?}");
+        assert!(started.elapsed() < Duration::from_secs(5));
+        assert!(!mgr.is_running("s-1", "mute").await);
+    }
+
+    /// Ending a stream's servers doesn't wait for a start that hangs: the
+    /// one starting is killed, its start fails, and the call returns at once
+    /// (the daemon's exit gives it two seconds).
+    #[tokio::test]
+    async fn ending_a_stream_does_not_wait_for_a_hung_start() {
+        let mgr = manager_with(silent_server("mute"));
+        let starting = {
+            let mgr = mgr.clone();
+            tokio::spawn(async move {
+                mgr.ensure("s-1", "mute", std::env::temp_dir())
+                    .await
+                    .map(|_| ())
+            })
+        };
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let ended = std::time::Instant::now();
+        timeout(Duration::from_secs(2), mgr.shutdown_all())
+            .await
+            .expect("shutdown_all waited for a start");
+        assert!(ended.elapsed() < Duration::from_secs(2));
+        let result = timeout(Duration::from_secs(5), starting)
+            .await
+            .expect("the start was left running")
+            .unwrap();
+        assert!(result.is_err());
+        assert!(!mgr.is_running("s-1", "mute").await);
+    }
+
+    /// A server that answers only after its stream ended is not kept.
+    #[tokio::test]
+    async fn a_server_that_answers_after_its_stream_ended_is_not_kept() {
+        let mgr = manager_with(crate::lsp_fake::config_slow_start("slow", 700));
+        let starting = {
+            let mgr = mgr.clone();
+            tokio::spawn(async move {
+                mgr.ensure("s-1", "slow", std::env::temp_dir())
+                    .await
+                    .map(|_| ())
+            })
+        };
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        mgr.drop_for_stream("s-1").await;
+        let result = timeout(Duration::from_secs(5), starting)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(result.is_err(), "{result:?}");
+        assert!(!mgr.is_running("s-1", "slow").await);
+    }
+
+    /// Opening a file the server already has open keeps its version rising.
+    #[tokio::test]
+    async fn opening_an_open_file_again_raises_its_version() {
+        let mgr = manager_with_fake("fake");
+        let mut rx = mgr.subscribe();
+        let cwd = std::env::temp_dir();
+        for text in ["x", "y"] {
+            mgr.notify_session(
+                "s-1",
+                "fake",
+                cwd.clone(),
+                "textDocument/didOpen",
+                did_open("file:///a.rs", 1, text),
+            )
+            .await
+            .unwrap();
+        }
+        let (_, changes) = opened_and_changed(&mgr, &mut rx).await;
+        assert_eq!(changes.len(), 1, "{changes:?}");
+        assert_eq!(changes[0]["version"], 2);
     }
 
     #[tokio::test]

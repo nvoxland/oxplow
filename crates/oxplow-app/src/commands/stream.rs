@@ -113,6 +113,8 @@ pub struct StreamDeps {
     /// A stream's terminals close with it: their shells end, their rows go.
     pub terminals: Arc<oxplow_db::SqliteTerminalStore>,
     pub terminal_sessions: crate::terminal_sessions::TerminalSessionRegistry,
+    /// A stream's language servers end with it.
+    pub lsp: crate::lsp_sessions::LspSessionManager,
 }
 
 fn session(e: oxplow_session::SessionError) -> CommandError {
@@ -385,6 +387,7 @@ pub fn archive_op(deps: StreamDeps) -> Op {
                 }
                 deps.worktrees.forget(&id).await;
                 deps.snapshot_captures.unregister(&id);
+                deps.lsp.drop_for_stream(&id.to_string()).await;
                 let events = vec![archived];
                 Ok(HandlerOutput {
                     result: json!({ "stream": input.stream, "archived": true }),
@@ -1026,6 +1029,25 @@ mod tests {
         archive(&fx, &made, false).await.unwrap();
         let err = archive(&fx, &made, false).await.unwrap_err();
         assert!(err.to_string().contains("already archived"), "{err}");
+    }
+
+    /// An archived stream's language servers end with it.
+    #[tokio::test]
+    async fn archiving_a_stream_ends_its_language_servers() {
+        let fx = services_with_thread().await;
+        let made = made_stream(&fx, "served").await;
+        let id = made.id.to_string();
+        fx.svc
+            .lsp_sessions
+            .install_for_tests(crate::lsp_fake::config("fake", &[]));
+        fx.svc
+            .lsp_sessions
+            .ensure(&id, "fake", std::env::temp_dir())
+            .await
+            .unwrap();
+        assert!(fx.svc.lsp_sessions.is_running(&id, "fake").await);
+        archive(&fx, &made, false).await.unwrap();
+        assert!(!fx.svc.lsp_sessions.is_running(&id, "fake").await);
     }
 
     /// Two archives of one stream at once: one wins.

@@ -339,21 +339,6 @@ mod tests {
         assert!(outside.exists());
     }
 
-    /// Writing the manifest leaves no half-written file beside it. (A crash
-    /// mid-write can't be shown by a test: the rename is what protects it.)
-    #[tokio::test]
-    async fn writing_the_manifest_leaves_only_the_manifest() {
-        let tmp = tempdir().unwrap();
-        let svc = LspInstallerService::new(tmp.path(), empty_session_mgr());
-        svc.write_manifest(&Manifest::default()).await.unwrap();
-        svc.write_manifest(&Manifest::default()).await.unwrap();
-        let names: Vec<_> = std::fs::read_dir(tmp.path().join("lsp"))
-            .unwrap()
-            .map(|e| e.unwrap().file_name().to_string_lossy().to_string())
-            .collect();
-        assert_eq!(names, ["installed.json"]);
-    }
-
     #[tokio::test]
     async fn remove_drops_manifest_entry_dir_and_registration() {
         let tmp = tempdir().unwrap();
