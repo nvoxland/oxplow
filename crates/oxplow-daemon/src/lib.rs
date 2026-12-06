@@ -282,7 +282,8 @@ async fn events_ws(
         Ok(named) => named,
         Err(message) => return (StatusCode::BAD_REQUEST, message).into_response(),
     };
-    let forwarders = subscribe(&state);
+    let traffic = std::sync::Arc::new(Traffic::default());
+    let forwarders = subscribe(&state, &traffic);
     let services = state.ctx.services.clone();
     // The page load takes over its device once the upgrade is done: a
     // failed upgrade replaces nothing.
@@ -300,7 +301,7 @@ async fn events_ws(
                 return;
             }
         };
-        events_stream(socket, forwarders, services, owner, liveness).await
+        events_stream(socket, forwarders, services, owner, liveness, traffic).await
     })
 }
 
@@ -387,10 +388,12 @@ where
 /// What a client is told when it has lost frames.
 const RESYNC_FRAME: &str = r#"{"channel":"resync"}"#;
 
-fn frame_json<T: serde::Serialize>(channel: &str, event: &T) -> Option<String> {
+fn frame_json<T: serde::Serialize>(channel: &str, event: &T, traffic: &Traffic) -> Option<String> {
     match serde_json::to_value(event) {
         Ok(payload) => {
-            Some(serde_json::json!({ "channel": channel, "payload": payload }).to_string())
+            let text = serde_json::json!({ "channel": channel, "payload": &payload }).to_string();
+            traffic.note(channel, &payload, text.len());
+            Some(text)
         }
         Err(e) => {
             tracing::warn!(error = %e, channel, "events ws: serialize failed");
@@ -402,19 +405,61 @@ fn frame_json<T: serde::Serialize>(channel: &str, event: &T) -> Option<String> {
 /// Subscribe every channel the socket carries. Frame keys come from the
 /// shared channel registry so the daemon, the Tauri shell, and the
 /// renderer's demux table can't drift.
-fn subscribe(state: &DaemonState) -> [Forwarder; 3] {
+fn subscribe(state: &DaemonState, traffic: &std::sync::Arc<Traffic>) -> [Forwarder; 3] {
     let [oxplow_key, lsp_key, terminal_key] = ws_frame_keys();
+    let (t1, t2, t3) = (traffic.clone(), traffic.clone(), traffic.clone());
     [
         forward(state.ctx.events.subscribe_ui(), move |e| {
-            frame_json(oxplow_key, e)
+            frame_json(oxplow_key, e, &t1)
         }),
         forward(state.ctx.lsp_sessions.subscribe(), move |e| {
-            frame_json(lsp_key, e)
+            frame_json(lsp_key, e, &t2)
         }),
         forward(state.ctx.terminal_sessions.subscribe(), move |e| {
-            frame_json(terminal_key, e)
+            frame_json(terminal_key, e, &t3)
         }),
     ]
+}
+
+/// What one events socket sent, in bytes per `<channel>/<kind>` (the
+/// payload's `type`, `kind`, single key or terminal session): logged once a
+/// minute when it was a lot, so a burst names its source.
+#[derive(Default)]
+struct Traffic(std::sync::Mutex<std::collections::HashMap<String, u64>>);
+
+/// A minute's traffic worth logging.
+const TRAFFIC_LOG_BYTES: u64 = 1024 * 1024;
+
+impl Traffic {
+    fn note(&self, channel: &str, payload: &serde_json::Value, bytes: usize) {
+        let kind = ["type", "kind", "sessionId"]
+            .iter()
+            .find_map(|k| payload.get(k).and_then(|v| v.as_str()))
+            .map(str::to_string)
+            .or_else(|| match payload.as_object() {
+                Some(o) if o.len() == 1 => o.keys().next().cloned(),
+                _ => None,
+            })
+            .unwrap_or_default();
+        *self
+            .0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .entry(format!("{channel}/{kind}"))
+            .or_default() += bytes as u64;
+    }
+
+    /// The tally since the last take, largest first, when it reached
+    /// `at_least` bytes in all; it starts over either way.
+    fn take(&self, at_least: u64) -> Option<Vec<(String, u64)>> {
+        let tally = std::mem::take(&mut *self.0.lock().unwrap_or_else(|e| e.into_inner()));
+        if tally.values().sum::<u64>() < at_least {
+            return None;
+        }
+        let mut rows: Vec<_> = tally.into_iter().collect();
+        rows.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+        Some(rows)
+    }
 }
 
 /// The `/events` frame keys in [oxplow, lsp, terminal] order,
@@ -440,8 +485,11 @@ async fn events_stream(
     services: std::sync::Arc<oxplow_app::Services>,
     owner: Option<oxplow_app::client_reports::SocketLease>,
     liveness: Liveness,
+    traffic: std::sync::Arc<Traffic>,
 ) {
     let (mut sink, mut inbound) = socket.split();
+    let mut minute = tokio::time::interval(std::time::Duration::from_secs(60));
+    minute.tick().await; // the first tick is now
     let mut beat = tokio::time::interval(liveness.interval);
     beat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     beat.tick().await; // the first tick is now
@@ -477,6 +525,20 @@ async fn events_stream(
             () = closing(&owner) => {
                 let _ = send!(closing_close());
                 break;
+            }
+            _ = minute.tick() => {
+                if let Some(rows) = traffic.take(TRAFFIC_LOG_BYTES) {
+                    let top: Vec<String> = rows
+                        .iter()
+                        .take(8)
+                        .map(|(kind, bytes)| format!("{kind}={}KB", bytes / 1024))
+                        .collect();
+                    tracing::info!(
+                        total_kb = rows.iter().map(|r| r.1).sum::<u64>() / 1024,
+                        top = %top.join(" "),
+                        "event socket: a heavy minute"
+                    );
+                }
             }
             _ = beat.tick() => {
                 if last_pong.elapsed() > gone_after {
@@ -596,6 +658,46 @@ mod tests {
     )]
 
     use super::*;
+
+    /// The socket's tally names what it sent by channel and kind, largest
+    /// first, and is reported only for a heavy minute.
+    #[test]
+    fn traffic_is_tallied_by_channel_and_kind() {
+        let t = Traffic::default();
+        t.note(
+            "terminal",
+            &serde_json::json!({ "sessionId": "s1", "message": "x" }),
+            700,
+        );
+        t.note(
+            "terminal",
+            &serde_json::json!({ "sessionId": "s1", "message": "y" }),
+            700,
+        );
+        t.note(
+            "oxplow",
+            &serde_json::json!({ "type": "pageRunChanged" }),
+            100,
+        );
+        t.note("lsp", &serde_json::json!({ "Diagnostics": {} }), 50);
+        assert_eq!(t.take(10_000), None, "a light minute isn't reported");
+        t.note("terminal", &serde_json::json!({ "sessionId": "s1" }), 1400);
+        t.note(
+            "oxplow",
+            &serde_json::json!({ "type": "pageRunChanged" }),
+            100,
+        );
+        t.note("lsp", &serde_json::json!({ "Diagnostics": {} }), 50);
+        assert_eq!(
+            t.take(1000),
+            Some(vec![
+                ("terminal/s1".to_string(), 1400),
+                ("oxplow/pageRunChanged".to_string(), 100),
+                ("lsp/Diagnostics".to_string(), 50),
+            ]),
+            "the light minute before was dropped, not carried"
+        );
+    }
     use oxplow_app::Services;
     use std::process::Command;
     use std::sync::Arc;

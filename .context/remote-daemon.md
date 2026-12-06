@@ -100,6 +100,11 @@ Logs, tab reports, the client host and the socket use the same `uiClientId.ts` i
   WebSocket, not `/ipc`. Pinned by `request lanes` in
   `transport.test.ts`.
 
+  Each `/events` socket tallies what it sends by `<channel>/<kind>` (the
+  payload's `type`, `kind`, single key, or a terminal's `sessionId`) and
+  logs `event socket: a heavy minute` with the largest eight when a minute
+  passed 1 MB: a burst names its source in the daemon log.
+
   **Which daemon is a per-window question**. The shell injects
   `window.__OXPLOW__ = { base, kind, projectDir }` into every window it creates
   (`src-tauri/src/windows.rs`, `initialization_script` — built through
