@@ -803,6 +803,8 @@ enum RunOrigin {
         Arc<oxplow_db::effect_run_store::EffectRunKey>,
         Option<Arc<str>>,
         Arc<RunContext>,
+        // What it composed beside its calls, kept with a proposal.
+        Arc<Vec<oxplow_domain::Envelope>>,
     ),
 }
 
@@ -812,7 +814,7 @@ impl RunOrigin {
     /// trigger).
     fn cause(&self, run: &RunContext) -> Option<oxplow_domain::EventId> {
         match self {
-            RunOrigin::Effect(key, _, _) => Some(oxplow_domain::EventId(key.event_id.clone())),
+            RunOrigin::Effect(key, _, _, _) => Some(oxplow_domain::EventId(key.event_id.clone())),
             _ => run.cause().cloned(),
         }
     }
@@ -822,7 +824,7 @@ impl RunOrigin {
         Invocation {
             run: run.clone(),
             idempotency_key: match self {
-                RunOrigin::Effect(key, _, _) => Some(effect_step_key(key, index, call, input)),
+                RunOrigin::Effect(key, _, _, _) => Some(effect_step_key(key, index, call, input)),
                 _ => None,
             },
             confirmed: false,
@@ -1222,13 +1224,19 @@ impl CommandBus {
         resend: Option<String>,
         command: Command,
         input: Value,
+        events: Vec<oxplow_domain::Envelope>,
     ) -> Result<CommandOutcome, CommandError> {
         self.run_prepared(
             run,
             Arc::new(command),
             input,
             false,
-            RunOrigin::Effect(Arc::new(key), resend.map(Arc::from), Arc::new(run.clone())),
+            RunOrigin::Effect(
+                Arc::new(key),
+                resend.map(Arc::from),
+                Arc::new(run.clone()),
+                Arc::new(events),
+            ),
         )
         .await
     }
@@ -1602,7 +1610,7 @@ impl CommandBus {
                                 proposal_store::approve_tx(tx, *id, recorded.command_run_id)
                                     .map(|_| ())
                             }
-                            RunOrigin::Effect(key, _, effect) => record_effect_tx(
+                            RunOrigin::Effect(key, _, effect, _) => record_effect_tx(
                                 tx,
                                 &vocabulary.current(),
                                 key,

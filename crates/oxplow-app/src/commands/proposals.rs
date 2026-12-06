@@ -119,6 +119,12 @@ impl CommandBus {
             stream_id: actor.anchors().stream_id,
             preview: serde_json::to_value(&preview).expect("a preview serializes"),
             dry_run,
+            events: match &origin {
+                RunOrigin::Effect(key, _, _, events) if !events.is_empty() => {
+                    Some(serde_json::json!({ "cause": key.event_id, "events": **events }))
+                }
+                _ => None,
+            },
         };
         let (actor_c, vocabulary, destructive) = (
             actor.clone(),
@@ -126,7 +132,7 @@ impl CommandBus {
             preview.destructive,
         );
         let effect = match &origin {
-            RunOrigin::Effect(key, _, run) => Some((key.clone(), run.clone())),
+            RunOrigin::Effect(key, _, run, _) => Some((key.clone(), run.clone())),
             _ => None,
         };
         let stored = self
@@ -245,10 +251,54 @@ impl CommandBus {
         id: i64,
     ) -> Result<CommandOutcome, CommandError> {
         let proposal = self.pending_proposal(run.actor(), id).await?;
+        if let Some(kept) = &proposal.events {
+            return self.approve_effect(run, id, &proposal, kept).await;
+        }
         self.run_inner(
             run,
             &proposal.command,
             proposal.input,
+            true,
+            RunOrigin::Approval(id),
+        )
+        .await
+    }
+
+    /// Approving an effect's proposal: its sequence runs with the events the
+    /// effect composed, which were kept with the proposal (a sequence's own
+    /// input carries none), caused by the event that triggered it.
+    async fn approve_effect(
+        &self,
+        run: &RunContext,
+        id: i64,
+        proposal: &oxplow_db::Proposal,
+        kept: &Value,
+    ) -> Result<CommandOutcome, CommandError> {
+        let corrupt = |what: &str| CommandError::Failed {
+            message: format!(
+                "the events kept with {} are unreadable: {what}",
+                proposal_uri(id)
+            ),
+        };
+        let events: Vec<oxplow_domain::Envelope> =
+            serde_json::from_value(kept.get("events").cloned().unwrap_or_default())
+                .map_err(|e| corrupt(&e.to_string()))?;
+        let run = match kept.get("cause").and_then(Value::as_str) {
+            Some(cause) => run
+                .clone()
+                .caused_by(oxplow_domain::EventId(cause.to_string())),
+            None => run.clone(),
+        };
+        let sequence = self
+            .command(&proposal.command)
+            .ok_or_else(|| CommandError::Unknown {
+                name: proposal.command.clone(),
+            })?;
+        let command = super::compose::sequence_with_events(&sequence, events)?;
+        self.run_prepared(
+            &run,
+            Arc::new(command),
+            proposal.input.clone(),
             true,
             RunOrigin::Approval(id),
         )

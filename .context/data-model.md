@@ -2385,8 +2385,12 @@ names the command run, and `release_claim_tx` makes it pending again
 when the run failed. `dry_run_json` is the `Tx` handler's `result` run
 confirmed and rolled back: `oxplow.config.set` / `oxplow.config.unset` give `{ key,
 before, after, changed }`, a composite `{ result, children: [{ name,
-input, result, inverse? }] }`, any other command its own result. No
-expiry. Written
+input, result, inverse? }] }`, any other command its own result. `events_json` is
+written only by the effect path: what the effect composed beside its calls
+(`{ cause: <trigger event>, events: [..] }`), so approving the proposal
+logs them (the sequence's own input never carries events). `unrecorded` is 1
+when the approved run happened but recording it failed: a later start's
+sweep leaves that claim. No expiry. Written
 inside the bus's transactions; read as `v_command_proposal` (ref
 `proposal:<id>`). Events `command.proposed@4`, `command.approved@3`,
 `command.declined@2`.

@@ -124,6 +124,7 @@ impl CommandBus {
     ) -> CommandOutcome {
         let (actor_c, spec_c, input_c) = (run.actor().clone(), spec.clone(), input.clone());
         let run_c = run.clone();
+        let claim = origin.clone();
         let vocabulary = self.log.vocabulary().clone();
         let shadow = HandlerOutput {
             caller_result: None,
@@ -152,7 +153,7 @@ impl CommandBus {
                     RunOrigin::Undo(original) => {
                         finish_undo_claim_tx(tx, *original, recorded.command_run_id)?;
                     }
-                    RunOrigin::Effect(key, _, effect) => record_effect_tx(
+                    RunOrigin::Effect(key, _, effect, _) => record_effect_tx(
                         tx,
                         &vocabulary.current(),
                         key,
@@ -185,6 +186,8 @@ impl CommandBus {
                     error = %e,
                     "command ran but recording it failed; the change stands unrecorded"
                 );
+                // The handler ran: its claim is spent, not stale.
+                super::undo::spend_claim(&self.db, &claim).await;
                 if let Some(after) = out.after_commit.take() {
                     after();
                 }
