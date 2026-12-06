@@ -513,6 +513,24 @@ fn row_to_scan(row: &rusqlite::Row<'_>) -> rusqlite::Result<CodeQualityScan> {
     })
 }
 
+/// The finished scans scan `?1` replaces: same tool and scope, older.
+const SUPERSEDED_SCANS: &str = "SELECT o.id FROM code_quality_scan o
+     JOIN code_quality_scan n ON n.id = ?1
+     WHERE o.tool = n.tool AND o.scope = n.scope AND o.id < n.id
+       AND o.status <> 'running'";
+
+/// The file edges of the findings of the scans `?1` replaces, looked up
+/// by each finding's URI (the key). No `source_resource` term: the
+/// planner took it for an index walk over every finding edge
+/// (hundreds of thousands, one scan per change is kept), seconds inside
+/// the write transaction.
+const SUPERSEDED_FINDING_EDGES_DELETE: &str = "DELETE FROM page_ref WHERE source_uri IN (
+       SELECT uri('oxplow/finding', 'id', f.id) FROM code_quality_finding f
+        WHERE f.scan_id IN (SELECT o.id FROM code_quality_scan o
+                JOIN code_quality_scan n ON n.id = ?1
+               WHERE o.tool = n.tool AND o.scope = n.scope AND o.id < n.id
+                 AND o.status <> 'running'))";
+
 #[derive(Clone)]
 pub struct SqliteCodeQualityStore {
     db: Database,
@@ -617,24 +635,12 @@ impl SqliteCodeQualityStore {
                     params![scan_id, ts_to_string(Timestamp::now())],
                 )
                 .map_err(sql)?;
-                // The scans this one replaces: same tool and scope, older,
-                // finished. Their findings cascade; their edges don't.
-                let superseded = "SELECT o.id FROM code_quality_scan o
-                     JOIN code_quality_scan n ON n.id = ?1
-                     WHERE o.tool = n.tool AND o.scope = n.scope AND o.id < n.id
-                       AND o.status <> 'running'";
+                // The scans this one replaces. Their findings cascade; their
+                // edges don't.
+                tx.execute(SUPERSEDED_FINDING_EDGES_DELETE, params![scan_id])
+                    .map_err(sql)?;
                 tx.execute(
-                    &format!(
-                        "DELETE FROM page_ref WHERE source_resource = 'oxplow/finding'
-                           AND source_uri IN (
-                           SELECT uri('oxplow/finding', 'id', f.id) FROM code_quality_finding f
-                           WHERE f.scan_id IN ({superseded}))"
-                    ),
-                    params![scan_id],
-                )
-                .map_err(sql)?;
-                tx.execute(
-                    &format!("DELETE FROM code_quality_scan WHERE id IN ({superseded})"),
+                    &format!("DELETE FROM code_quality_scan WHERE id IN ({SUPERSEDED_SCANS})"),
                     params![scan_id],
                 )
                 .map_err(sql)?;
@@ -5909,6 +5915,29 @@ mod tests {
             .await
             .unwrap();
         assert_eq!((findings, edges), (300, 300));
+    }
+
+    /// Replacing a scope's older scans deletes their finding edges by key,
+    /// never by walking every finding edge in page_ref.
+    #[tokio::test]
+    async fn superseded_finding_edges_are_deleted_by_key() {
+        let db = Database::in_memory();
+        let plan: Vec<String> = db
+            .call(|conn| {
+                let mut stmt = conn.prepare(&format!(
+                    "EXPLAIN QUERY PLAN {}",
+                    super::SUPERSEDED_FINDING_EDGES_DELETE
+                ))?;
+                let rows = stmt.query_map([1_i64], |r| r.get::<_, String>(3))?;
+                rows.collect::<rusqlite::Result<Vec<_>>>()
+            })
+            .await
+            .unwrap();
+        assert!(
+            plan.iter()
+                .any(|l| l.starts_with("SEARCH page_ref") && l.ends_with("(source_uri=?)")),
+            "{plan:#?}"
+        );
     }
 
     /// A scan's findings land with it in one write, and a newer finished

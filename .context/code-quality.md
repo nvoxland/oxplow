@@ -188,8 +188,10 @@ in the background. `DuplicationRecorder::record`
   models for the whole store and made typing lag;
 - **only the latest scan per scope is kept**: the same write deletes the
   older finished scans of its tool and scope (findings cascade; their page
-  refs are deleted explicitly). Readers only ever want a scope's latest;
-  migration V19 pruned what had piled up before this;
+  refs are deleted explicitly, by each finding's URI: a `source_resource`
+  filter made SQLite walk every finding edge, one scan per change being
+  kept, for seconds inside the write lock). Readers only ever want a
+  scope's latest; migration V19 pruned what had piled up before this;
 - **only parseable files are read** into the corpus
   (`Languages::is_supported_path`, the enabled packs' languages), not every file in the tree;
 - **no facts**: a change scan anchors only its changed files, so a capture
