@@ -40,6 +40,6 @@ test("a refused enable in Integrations names its field once, in the row", async 
   await integrations.getByTestId("integration-toggle-e2e/fake").click();
   await expect(integrations.getByTestId("integration-note-e2e/fake")).toContainText("a team is required");
   await expect(shown(page).getByTestId("custom-component-refused")).not.toBeVisible();
-  const recorded = async () => (await ipc<{ rows: unknown[][] }>(daemon, "query_sql", { sql: "SELECT count(*) FROM v_op_error" })).rows[0]?.[0];
+  const recorded = async () => (await ipc<{ rows: unknown[][] }>(daemon, "query_sql", { sql: "SELECT count(*) FROM v_event WHERE type = 'ui.op_failed'" })).rows[0]?.[0];
   expect(await recorded()).toBe(0);
 });

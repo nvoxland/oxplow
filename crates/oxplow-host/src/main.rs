@@ -524,7 +524,11 @@ fn serve(config_dir: &std::path::Path, rest: &[&str]) {
                     if let oxplow_host::access::PublicListener::Listening { url, .. } =
                         &*access.public.lock().unwrap_or_else(|e| e.into_inner())
                     {
-                        println!("oxplow-host listening for other devices on {url}");
+                        use std::io::Write as _;
+                        let _ = writeln!(
+                            std::io::stdout().lock(),
+                            "oxplow-host listening for other devices on {url}"
+                        );
                     }
                 }
             }

@@ -161,7 +161,9 @@ mod tests {
     use oxplow_domain::{Actor, CommandError, ThreadId};
     use serde_json::{json, Value};
 
+    /// `v_op_error`'s rows, once the stored datasets are recomputed.
     async fn op_errors(svc: &crate::Services) -> Vec<Value> {
+        crate::test_fixtures::refresh_stored(svc).await;
         let out = svc
             .sql
             .query_sql(
@@ -218,7 +220,6 @@ mod tests {
             "recorded like any person's run"
         );
 
-        crate::test_fixtures::refresh_stored(&fx.svc).await;
         let rows = op_errors(&fx.svc).await;
         assert_eq!(rows.len(), 1, "{rows:?}");
         let row = &rows[0];
