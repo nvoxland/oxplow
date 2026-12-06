@@ -150,6 +150,10 @@ struct OpenRun {
     hidden: bool,
     /// A change reached it while it was hidden: showing it runs it once.
     stale: bool,
+    /// Showing it started a full run that has not published yet: a change's
+    /// re-run meanwhile runs every loader too, as the old run still holds
+    /// the loaders the hidden-time change reached.
+    catching_up: bool,
 }
 
 /// What a change reached: datasets changed whole, measures whose facts
@@ -352,6 +356,7 @@ impl PageRuns {
                     reported: false,
                     hidden: false,
                     stale: false,
+                    catching_up: false,
                 },
             );
             return Ok((id, run));
@@ -435,7 +440,9 @@ impl PageRuns {
                 .get_mut(id)
                 .ok_or_else(|| DomainError::Invalid(format!("no open page run `{id}`")))?;
             open.hidden = !visible;
-            visible && std::mem::take(&mut open.stale)
+            let rerun = visible && std::mem::take(&mut open.stale);
+            open.catching_up |= rerun;
+            rerun
         };
         if rerun {
             self.rerun_with(svc, id, BTreeMap::new(), None, None)
@@ -483,11 +490,14 @@ impl PageRuns {
             open.req.params.extend(params);
             open.revision = open.revision.wrapping_add(1);
             let seed = match changed {
-                Some(c) => super::runner::unreached_by(&open.run, c.datasets, c.measures, c.keyed),
-                None => HashMap::new(),
+                Some(c) if !open.catching_up => {
+                    super::runner::unreached_by(&open.run, c.datasets, c.measures, c.keyed)
+                }
+                _ => HashMap::new(),
             };
             (open.revision, open.req.clone(), seed)
         };
+        let seed_was_empty = seed.is_empty();
         let runner = PageRunner::of(svc);
         let fresh = match shared {
             None => runner.run_seeded(req.clone(), seed).await?,
@@ -523,6 +533,10 @@ impl PageRuns {
         change.seq = open.seq;
         open.req = req;
         open.run = fresh.clone();
+        // A run that ran every loader catches the open one up.
+        if seed_was_empty {
+            open.catching_up = false;
+        }
         Ok((fresh, change))
     }
 

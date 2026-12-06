@@ -101,6 +101,25 @@ pub(crate) async fn latest_snapshot(
 /// files are read one at a time, in path order, and no file after the one
 /// holding the first hit past `max` is read; a file over [`MAX_FILE_BYTES`]
 /// is not searched.
+/// What a grep over `glob` reads: the files at the paths the glob keeps (one
+/// added later included), so a capture or parse that changed other files
+/// leaves the run alone. A failed grep keeps them too: the next capture may
+/// fix it.
+pub(crate) fn glob_reads(glob: &str) -> oxplow_db::Reads {
+    let mut reads = oxplow_db::Reads::default();
+    reads.datasets = vec![GREP_READS.to_string(), SYMBOL_READS.to_string()];
+    reads.keyed = [GREP_READS, SYMBOL_READS]
+        .into_iter()
+        .map(|dataset| oxplow_db::KeyedRead {
+            dataset: dataset.to_string(),
+            column: "path".to_string(),
+            keys: Vec::new(),
+            globs: vec![glob.to_string()],
+        })
+        .collect();
+    reads
+}
+
 pub(crate) async fn grep_rows(
     svc: &Services,
     stream: Option<i64>,
@@ -125,18 +144,7 @@ pub(crate) async fn grep_rows(
         coverage: Vec::new(),
         notes: Vec::new(),
     };
-    out.reads.datasets = vec![GREP_READS.to_string(), SYMBOL_READS.to_string()];
-    // Read at the paths the glob keeps (one added later included): a
-    // capture or parse that changed other files leaves the run alone.
-    out.reads.keyed = [GREP_READS, SYMBOL_READS]
-        .into_iter()
-        .map(|dataset| oxplow_db::KeyedRead {
-            dataset: dataset.to_string(),
-            column: "path".to_string(),
-            keys: Vec::new(),
-            globs: vec![glob.to_string()],
-        })
-        .collect();
+    out.reads = glob_reads(glob);
     let keep = super::schema::grep_matcher(glob)?;
     let re = grep_regex(pattern, multiline).map_err(|e| e.to_string())?;
     let Some((root, stream_id, snapshot)) = latest_snapshot(svc, stream).await? else {

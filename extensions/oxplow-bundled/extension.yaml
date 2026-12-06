@@ -289,8 +289,8 @@ datasets:
       - { name: change_id, type: INTEGER, doc: "The change (v_change.id)." }
       - { name: source, type: "", doc: "This dataset, `oxplow/review_signal_unused`." }
       - { name: area, type: "", doc: "`code`." }
-      - { name: signal, type: TEXT, doc: "`possibly-unused`, or `too-large-to-check` (v2)." }
-      - { name: severity, type: "", doc: "`medium`; `info` for `too-large-to-check`." }
+      - { name: signal, type: TEXT, doc: "`possibly-unused`, `too-large-to-check` (v2), or `names-not-checked`: the change removed calls to more names than the check reads (200, by alphabet)." }
+      - { name: severity, type: "", doc: "`medium`; `info` for `too-large-to-check` and `names-not-checked`." }
       - { name: path, type: TEXT, doc: "The file that defines the function; NULL for `too-large-to-check` (its `why` names the files)." }
       - { name: line, type: INTEGER, doc: "Where it is defined; NULL for `too-large-to-check`." }
       - { name: end_line, type: "", doc: "NULL." }

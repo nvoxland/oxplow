@@ -1403,35 +1403,6 @@ fn analysis_order<'a>(
         .collect()
 }
 
-/// The enabled `lockfile` file kinds' globs (`v_file_kind_rule`), in
-/// `glob_match`'s dialect; one that doesn't parse is left out.
-async fn lockfile_globs(svc: &crate::Services) -> Result<globset::GlobSet, String> {
-    let globs: Vec<String> = svc
-        .db
-        .read(|c| {
-            let mut st = c
-                .prepare("SELECT glob FROM v_file_kind_rule WHERE kind = 'lockfile'")
-                .map_err(oxplow_db::map_sql_err)?;
-            let rows = st
-                .query_map([], |r| r.get::<_, String>(0))
-                .map_err(oxplow_db::map_sql_err)?;
-            rows.collect::<Result<Vec<_>, _>>()
-                .map_err(oxplow_db::map_sql_err)
-        })
-        .await
-        .map_err(|e| e.to_string())?;
-    let mut set = globset::GlobSetBuilder::new();
-    for glob in globs {
-        if let Ok(glob) = globset::GlobBuilder::new(&glob)
-            .literal_separator(true)
-            .build()
-        {
-            set.add(glob);
-        }
-    }
-    set.build().map_err(|e| e.to_string())
-}
-
 /// Diff `base` → `head` in `root` (limited to `only` when given), read the
 /// changed files' contents, and analyze them.
 async fn compute(
@@ -1454,11 +1425,8 @@ async fn compute(
         .filter(|e| only.as_ref().is_none_or(|own| own.contains(&e.path)))
         .collect();
     let languages = svc.languages.current();
-    let lockfiles = lockfile_globs(svc).await?;
     let analyzed = analysis_order(entries.iter().map(|e| e.path.as_str()), |path| {
-        languages.for_path(path).is_some()
-            && !languages.is_excluded(path)
-            && !lockfiles.is_match(path.replace('\\', "/"))
+        languages.for_path(path).is_some() && !languages.is_excluded(path)
     });
     let text = |b: Option<Vec<u8>>| b.map(|b| String::from_utf8_lossy(&b).into_owned());
     let mut base_contents = Vec::with_capacity(analyzed.len());

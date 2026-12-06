@@ -900,7 +900,20 @@ impl<'a> PageRunner<'a> {
                 reads_files,
             },
             Err(error) => LoaderRun {
-                result: table(Vec::new(), Vec::new()),
+                result: {
+                    // A file loader that failed still reads its files, so a
+                    // capture that fixes them runs the page again.
+                    let mut failed = table(Vec::new(), Vec::new());
+                    failed.reads = match &decl.loader {
+                        Loader::Parse {
+                            text: ParseText::File { path },
+                            ..
+                        } => super::parse::path_reads(path),
+                        Loader::Grep { files, .. } => super::grep::glob_reads(files),
+                        _ => failed.reads,
+                    };
+                    failed
+                },
                 error: Some(format!("loader `{}`: {error}", decl.name)),
                 key: key.clone(),
                 reads_files,
