@@ -67,6 +67,10 @@ pub struct Proposal {
     /// before/after, a composite's children); `None` when it can't be
     /// dry-run.
     pub dry_run: Option<Value>,
+    /// What an effect composed beside its calls, kept for the approval
+    /// (`{ "cause": <event>, "events": [..] }`); never serialized out.
+    #[serde(default, skip_serializing)]
+    pub events: Option<Value>,
     pub decision: ProposalDecision,
     pub decided_at: Option<Timestamp>,
     /// The approving run's `command_run` row.
@@ -86,6 +90,8 @@ pub struct NewProposal {
     pub stream_id: Option<StreamId>,
     pub preview: Value,
     pub dry_run: Option<Value>,
+    /// Written only by the effect path.
+    pub events: Option<Value>,
 }
 
 /// What a newer proposal replaces an older pending one on: the config key
@@ -108,8 +114,8 @@ pub fn insert_tx(conn: &Connection, row: &NewProposal) -> Result<Inserted, Domai
     conn.execute(
         "INSERT INTO command_proposal
            (created_at, command, input_json, actor_kind, actor_id, thread_id, stream_id, key,
-            preview_json, dry_run_json, decision)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, 'pending')",
+            preview_json, dry_run_json, events_json, decision)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, 'pending')",
         params![
             now,
             row.command,
@@ -121,6 +127,7 @@ pub fn insert_tx(conn: &Connection, row: &NewProposal) -> Result<Inserted, Domai
             key,
             row.preview.to_string(),
             row.dry_run.as_ref().map(Value::to_string),
+            row.events.as_ref().map(Value::to_string),
         ],
     )
     .map_err(map_sql_err)?;
@@ -242,6 +249,7 @@ fn row_to_proposal(row: &rusqlite::Row<'_>) -> rusqlite::Result<Proposal> {
     let actor_kind: String = row.get("actor_kind")?;
     let decision: String = row.get("decision")?;
     let dry_run: Option<String> = row.get("dry_run_json")?;
+    let events: Option<String> = row.get("events_json")?;
     Ok(Proposal {
         id: row.get("id")?,
         created_at: string_to_ts(&created_at).map_err(conv)?,
@@ -254,6 +262,7 @@ fn row_to_proposal(row: &rusqlite::Row<'_>) -> rusqlite::Result<Proposal> {
         key: row.get("key")?,
         preview: json("preview_json", row.get("preview_json")?)?,
         dry_run: dry_run.map(|s| json("dry_run_json", s)).transpose()?,
+        events: events.map(|s| json("events_json", s)).transpose()?,
         decision: ProposalDecision::parse(&decision).map_err(conv)?,
         decided_at: decided_at
             .map(|s| string_to_ts(&s))
@@ -336,6 +345,7 @@ mod tests {
             stream_id: Some(StreamId::new(1)),
             preview: json!({ "summary": format!("Set {key}") }),
             dry_run: Some(json!({ "before": null, "after": value })),
+            events: None,
         }
     }
 

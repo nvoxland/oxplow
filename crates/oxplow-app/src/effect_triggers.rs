@@ -685,6 +685,7 @@ pub(crate) async fn run_reaction(
     };
     let input = json!({ "calls": calls });
     let safe = safe_to_resend(svc, &calls);
+    let kept_events = events.clone();
     let command = effect_command(&svc.commands, calls, events, scopes)
         .map_err(|e| DomainError::Invariant(e.to_string()))?;
     // Kept with its claim when it may be sent again by itself: what an
@@ -692,7 +693,7 @@ pub(crate) async fn run_reaction(
     let kept = safe.then(|| resend.clone());
     match svc
         .commands
-        .run_effect(&run, key.clone(), kept, command, input)
+        .run_effect(&run, key.clone(), kept, command, input, kept_events)
         .await
     {
         Ok(done) => {
@@ -2083,6 +2084,63 @@ mod tests {
         assert_eq!(
             rows(svc, "SELECT json_extract(payload, '$.outcome') FROM v_event WHERE type = 'effect.result' AND json_extract(payload, '$.effect') LIKE 'acme/%'").await,
             json!([["proposed"]])
+        );
+    }
+
+    /// An effect's events ride with its proposal: approving the proposal
+    /// logs them, caused by the run that the trigger caused.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_approved_effect_proposal_logs_the_effects_events() {
+        let fx = crate::test_fixtures::services_with_thread().await;
+        let svc = &fx.svc;
+        let script = "def transform(x):\n    return {\"commands\": [{\"name\": \"oxplow.effect.retry_all\", \"input\": {}}], \"events\": [{\"type\": \"acme.done\", \"payload\": {\"n\": 1}, \"subject\": []}]}\n";
+        let effects = format!(
+            "{}event_types:\n  types:\n    - {{ type: acme.done, v: 1, schema: done.json, summary: Done. }}\n",
+            MARK_DONE.replace("entry: mark.star", "entry: drop.star")
+        );
+        extension(
+            svc,
+            &effects,
+            &[
+                ("drop.star", script),
+                (
+                    "done.json",
+                    r#"{"type": "object", "required": ["n"], "properties": {"n": {"type": "integer"}}}"#,
+                ),
+            ],
+        )
+        .await;
+        start(svc).await;
+        let ev = log(svc, settled(&fx, "taken")).await;
+        EffectTriggers::new(Arc::downgrade(svc))
+            .handle(&ev)
+            .await
+            .unwrap();
+        let count = "SELECT count(*) FROM v_event WHERE type = 'acme.done'";
+        assert_eq!(
+            rows(svc, count).await,
+            json!([[0]]),
+            "nothing before approval"
+        );
+        let run = rows(
+            svc,
+            "SELECT proposal_id FROM v_effect_run WHERE effect LIKE 'acme/%'",
+        )
+        .await;
+        let id = run[0][0].as_i64().expect("a proposal");
+        svc.commands
+            .approve(&oxplow_domain::Actor::Human, id)
+            .await
+            .unwrap();
+        assert_eq!(rows(svc, count).await, json!([[1]]));
+        assert_eq!(
+            rows(
+                svc,
+                "SELECT x.cause FROM v_event e JOIN v_event x ON x.id = e.cause WHERE e.type = 'acme.done'"
+            )
+            .await,
+            json!([[ev.envelope.id.to_string()]]),
+            "caused by the run the trigger caused"
         );
     }
 

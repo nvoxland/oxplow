@@ -73,7 +73,7 @@ impl CommandBus {
             // A step will leave the transaction: claim the reaction first,
             // so a redelivery finds it — keeping what it composed when it
             // may be sent again by itself.
-            RunOrigin::Effect(key, resend, run) => {
+            RunOrigin::Effect(key, resend, run, _) => {
                 let (key, resend, run) = (key.clone(), resend.clone(), run.clone());
                 self.db
                     .transaction(move |tx| {
@@ -101,7 +101,7 @@ impl CommandBus {
                 .map_err(storage)?;
                 tx.execute(
                     "UPDATE command_proposal SET decision = 'pending', decided_at = NULL
-                      WHERE decision = 'approved' AND command_run_id IS NULL",
+                      WHERE decision = 'approved' AND command_run_id IS NULL AND unrecorded = 0",
                     [],
                 )
                 .map_err(storage)?;
@@ -149,6 +149,43 @@ pub(super) async fn release_claim(db: &oxplow_db::Database, origin: &RunOrigin) 
     };
     if let Err(e) = released {
         tracing::error!(?origin, error = %e, "releasing a claim failed");
+    }
+}
+
+/// `undone_by` of a row whose External undo ran but could not be recorded:
+/// undone, by a run nobody can name.
+pub(super) const UNDO_UNRECORDED: i64 = -1;
+
+/// The claim's handler ran but recording it failed: the claim is spent, so
+/// the sweep at a start leaves it (releasing it would run the handler again).
+pub(super) async fn spend_claim(db: &oxplow_db::Database, origin: &RunOrigin) {
+    let spent = match *origin {
+        RunOrigin::Call | RunOrigin::Effect(..) => return,
+        RunOrigin::Undo(command_run_id) => {
+            db.transaction(move |tx| {
+                tx.execute(
+                    "UPDATE command_run SET undone_by = ?3 WHERE id = ?1 AND undone_by = ?2",
+                    rusqlite::params![command_run_id, UNDO_PENDING, UNDO_UNRECORDED],
+                )
+                .map(|_| ())
+                .map_err(|e| oxplow_domain::DomainError::Storage(e.to_string()))
+            })
+            .await
+        }
+        RunOrigin::Approval(id) => {
+            db.transaction(move |tx| {
+                tx.execute(
+                    "UPDATE command_proposal SET unrecorded = 1 WHERE id = ?1",
+                    [id],
+                )
+                .map(|_| ())
+                .map_err(|e| oxplow_domain::DomainError::Storage(e.to_string()))
+            })
+            .await
+        }
+    };
+    if let Err(e) = spent {
+        tracing::error!(?origin, error = %e, "marking a claim as run failed");
     }
 }
 
@@ -204,7 +241,7 @@ pub(super) fn lost_race(
             "{} was already decided",
             oxplow_domain::uri::build::proposal_uri(*id)
         ),
-        RunOrigin::Effect(key, _, _) => format!(
+        RunOrigin::Effect(key, _, _, _) => format!(
             "effect `{}` {} {}",
             key.effect,
             crate::effects::ALREADY_REACTED,

@@ -858,7 +858,13 @@ proposal is decided once (`Invalid` after):
   undo's claim. A run that fails leaves the proposal pending (the window
   records the person's failed approval as an op error and keeps it on the
   card; its pending read keeps a claimed row, so the card isn't dropped
-  mid-run); a concurrent approval that loses answers `Invalid`
+  mid-run). An effect's proposal keeps the events the effect composed
+  (`command_proposal.events_json`, written only by the effect path); its
+  approval runs the sequence with them, caused by the trigger event
+  (`approve_effect`). A claim whose handler ran but whose record failed is
+  marked spent (`spend_claim`: an undo's `undone_by` = -1, a proposal's
+  `unrecorded`), so the start's sweep never makes it run again.
+  A concurrent approval that loses answers `Invalid`
   ("proposal:N was already decided") with no command run row.
 - **`CommandBus::decline(actor, id)`** marks it declined and logs
   `command.declined@2`; nothing runs, no command run row.

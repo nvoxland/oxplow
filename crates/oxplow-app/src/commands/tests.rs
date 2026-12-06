@@ -2589,6 +2589,50 @@ async fn a_dropped_external_approval_releases_its_claim() {
     panic!("the dropped approval kept its claim");
 }
 
+/// An External approval whose handler ran but whose record then failed: the
+/// run happened, so a later start's sweep must not make the proposal pending
+/// again (approving it again would run the handler twice).
+#[tokio::test(flavor = "multi_thread")]
+async fn the_sweep_keeps_a_claim_whose_handler_ran() {
+    let (db, bus) = bus();
+    let mut spec = kv_spec("oxplow.kv.remote", Confirm::Always);
+    spec.atomicity = Atomicity::External;
+    bus.register(
+        Command::new(
+            spec,
+            Handler::External(Arc::new(|_actor, input| {
+                Box::pin(async move {
+                    Ok(HandlerOutput {
+                        result: input,
+                        // The log refuses it: recording fails after the run.
+                        events: vec![Envelope::new("nope.unknown", 1, "test", json!({})).unwrap()],
+                        ..HandlerOutput::default()
+                    })
+                })
+            })),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    bus.run(
+        &effect(),
+        "oxplow.kv.remote",
+        json!({"k": "a", "v": "1"}),
+        false,
+    )
+    .await
+    .unwrap_err();
+    let id = pending(&db).await.remove(0).id;
+    let out = bus.approve(&Actor::Human, id).await.unwrap();
+    assert_eq!(out.command_run_id, None, "the record failed");
+    bus.release_stale_claims().await;
+    assert_ne!(
+        proposal(&db, id).await.decision,
+        oxplow_db::ProposalDecision::Pending,
+        "the handler ran: the proposal can't be approved again"
+    );
+}
+
 /// An `External` approval whose run fails releases its claim: the
 /// proposal is pending again and can be approved later.
 #[tokio::test(flavor = "multi_thread")]

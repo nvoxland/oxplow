@@ -217,6 +217,41 @@ pub fn sequence_spec() -> CommandSpec {
     }
 }
 
+/// `sequence` run with `events` beside its calls (fresh ids): an approved
+/// effect's reaction. The events never come through the sequence's input.
+pub fn sequence_with_events(
+    sequence: &Command,
+    events: Vec<oxplow_domain::Envelope>,
+) -> Result<Command, CommandError> {
+    let compose: Arc<Composer> = Arc::new(move |_conn, _run, input: &Value| {
+        let input: SequenceInput =
+            serde_json::from_value(input.clone()).map_err(|e| CommandError::Invalid {
+                field: None,
+                message: e.to_string(),
+            })?;
+        Ok(Composition {
+            calls: input
+                .calls
+                .into_iter()
+                .map(|c| CommandCall {
+                    name: c.name,
+                    input: c.input,
+                })
+                .collect(),
+            result: None,
+            events: events
+                .iter()
+                .map(|e| oxplow_domain::Envelope {
+                    id: oxplow_domain::EventId::generate(),
+                    ..e.clone()
+                })
+                .collect(),
+            inverse: None,
+        })
+    });
+    sequence.with_handler(Compose::handler(compose))
+}
+
 pub fn sequence_command() -> Command {
     let spec = sequence_spec();
     let compose: Arc<Composer> = Arc::new(|_conn, _run, input: &Value| {

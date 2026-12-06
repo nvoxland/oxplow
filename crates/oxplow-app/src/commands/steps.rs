@@ -1172,6 +1172,7 @@ impl CommandBus {
             Some(CommandError::Unavailable { retry_after_ms, .. }) => Some(*retry_after_ms),
             _ => None,
         };
+        let spent_origin = origin.clone();
         let recorded = self
             .db
             .transaction(move |tx| {
@@ -1194,7 +1195,7 @@ impl CommandBus {
                     RunOrigin::Undo(original) => {
                         finish_undo_claim_tx(tx, *original, recorded.command_run_id)?;
                     }
-                    RunOrigin::Effect(key, resend, effect) => {
+                    RunOrigin::Effect(key, resend, effect, _) => {
                         let retry = resend.as_ref().zip(retry_after).map(|(resend, asked)| {
                             oxplow_db::effect_run_store::AutomaticRetry {
                                 resend: resend.to_string(),
@@ -1238,6 +1239,8 @@ impl CommandBus {
                     error = %e,
                     "a composite's steps ran but recording them failed; they stand unrecorded"
                 );
+                // The steps ran: their claim is spent, not stale.
+                super::undo::spend_claim(&self.db, &spent_origin).await;
                 None
             }
         };
