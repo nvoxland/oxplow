@@ -522,6 +522,14 @@ impl ExtensionCatalog {
         let names = extensions::known_names(project, &settings);
         let mut h = xxhash_rust::xxh3::Xxh3::new();
         h.update(format!("{settings:?}|{live:?}|{names:?}").as_bytes());
+        // An extension with no deployment is listed from its source (what it
+        // would ask on a deploy): an edit to that source changes the listing.
+        let mut undeployed = Fingerprint::new();
+        for name in names.iter().filter(|n| !live.contains_key(*n)) {
+            walk(&settings.source(project, name), &mut undeployed, false);
+        }
+        undeployed.sort();
+        h.update(fingerprint_generation(&undeployed).as_bytes());
         // Sharing is project-level provenance, even when a local override
         // leaves effective enablement unchanged.
         let shared = oxplow_config::settings::read_layer(

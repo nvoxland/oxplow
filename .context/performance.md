@@ -946,8 +946,11 @@ calls averaged):
 | `ExtensionCatalog::get`, same root, cache hit | ~62 µs |
 
 The daemon's catalog (`ExtensionCatalog::for_project`) loads the live set
-once per generation, from the deployments in the store; it reads no source
-and keeps no per-root cache or fingerprint. Source loads
+once per generation, from the deployments in the store; the only source it
+reads is that of an extension with no deployment (its listing says what a
+deploy would ask), and the cache key then holds a stat fingerprint (paths,
+sizes, mtimes) of those folders, so an edit to one changes the listing. It
+keeps no per-root cache. Source loads
 (`load_extensions`, used by `oxplow_validate_extension` and the CLI) parse on
 every call. A deploy's hash always reads the bytes it
 deploys. A cache entry owns a `CatalogSnapshot`: declarations and the

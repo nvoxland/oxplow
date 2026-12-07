@@ -255,3 +255,34 @@ async fn a_deploy_that_fails_late_leaves_the_switch_as_it_was() {
         "the failed deploy left `acme` switched on"
     );
 }
+
+/// What an undeployed extension waits on is read from its source as it is
+/// now, not as it was when the listing was last built.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_pending_of_an_undeployed_extension_follows_its_source() {
+    let (_dir, svc) = project().await;
+    let root = svc.layout.project_dir.clone();
+    let pending = |svc: &oxplow_app::Services| {
+        svc.extension_catalog
+            .snapshot(&svc.layout.project_dir)
+            .extensions()
+            .iter()
+            .find(|e| e.name == "acme")
+            .map(|e| e.pending.clone())
+    };
+    source(&root, PLAIN, "One");
+    write(
+        &root,
+        ".oxplow/local.yaml",
+        "oxplow.extensions.acme.enabled: true\n",
+    );
+    svc.reload_config_from_disk().unwrap();
+    assert_eq!(pending(&svc), Some(Vec::new()));
+    source(&root, &format!("{PLAIN}permissions: [ai.compute]\n"), "One");
+    assert_eq!(
+        pending(&svc),
+        Some(vec![
+            "ai — may call your AI provider with your key".to_string()
+        ])
+    );
+}
