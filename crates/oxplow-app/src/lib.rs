@@ -959,6 +959,9 @@ impl Services {
         secrets: Arc<dyn oxplow_ai::secrets::SecretStore>,
     ) -> Result<Self, AppInitError> {
         ensure_state_dir(&layout.state_dir)?;
+        // The person commits the id, so every clone names the project alike.
+        oxplow_config::local_state::ensure_project_id(&layout.project_dir)
+            .map_err(|e| std::io::Error::other(format!("cannot name the project: {e}")))?;
         let config = oxplow_config::load_project_config(&layout.project_dir)?;
         info!(project = %layout.project_dir.display(), "config loaded");
 
@@ -2189,6 +2192,10 @@ mod tests {
         .unwrap();
         assert!(services.layout.state_dir.exists());
         assert!(services.layout.state_db_path.exists());
+        assert!(
+            oxplow_config::local_state::project_id(project.path()).is_some(),
+            "the first boot names the project in its project.yaml"
+        );
     }
 
     #[tokio::test]

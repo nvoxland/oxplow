@@ -10,15 +10,14 @@ use std::sync::Arc;
 
 use rusqlite::{params, OptionalExtension};
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 
 use crate::db::HostDb;
 
 /// One project the host can start a daemon for.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Project {
-    /// Short and stable (`prj-` and 8 hex digits of a hash of the path), so a
-    /// URL or a hold never carries a path.
+    /// The checkout's local-state folder's id (`oxplow_config::local_state`):
+    /// short and stable, so a URL or a hold never carries a path.
     pub id: String,
     /// The canonical path of the project folder.
     pub path: PathBuf,
@@ -41,26 +40,6 @@ pub enum RegistryError {
 
 pub struct Registry {
     db: Arc<HostDb>,
-}
-
-/// The ids a path may take, best first: 8 hex digits of a hash of the path,
-/// then of the path with a counter, so a clash with another project's id
-/// moves on to the next one.
-fn id_candidates(path: &Path) -> impl Iterator<Item = String> + '_ {
-    (0u32..).map(move |n| {
-        let mut hash = Sha256::new();
-        hash.update(path.to_string_lossy().as_bytes());
-        hash.update([0]);
-        hash.update(n.to_be_bytes());
-        format!("prj-{}", hex::encode(&hash.finalize()[..4]))
-    })
-}
-
-/// The id for `path`, skipping any that `taken` says another project has.
-pub(crate) fn id_for(path: &Path, mut taken: impl FnMut(&str) -> bool) -> String {
-    id_candidates(path)
-        .find(|id| !taken(id))
-        .expect("an endless iterator has a free id")
 }
 
 fn project_of(row: &rusqlite::Row<'_>) -> rusqlite::Result<Project> {
@@ -110,6 +89,9 @@ impl Registry {
         if !path.join(".oxplow").is_dir() {
             return Err(RegistryError::NotAProject(path));
         }
+        let id = oxplow_config::local_state::resolve(self.db.home(), &path)
+            .map_err(|e| RegistryError::Unreadable(path.clone(), e))?
+            .id;
         let text = path.to_string_lossy().into_owned();
         let mut conn = self.db.conn();
         let tx = conn.transaction()?;
@@ -123,16 +105,15 @@ impl Registry {
         if let Some(known) = known {
             return Ok(known);
         }
-        let id = {
-            let mut taken = tx.prepare("SELECT 1 FROM project WHERE id = ?1")?;
-            id_for(&path, |id| taken.exists([id]).unwrap_or(true))
-        };
         let name = path
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_else(|| id.clone());
+        // The state folder's record names this path, so a row that gave its
+        // id to another path is stale.
         tx.execute(
-            "INSERT INTO project (id, path, name) VALUES (?1, ?2, ?3)",
+            "INSERT INTO project (id, path, name) VALUES (?1, ?2, ?3)
+             ON CONFLICT (id) DO UPDATE SET path = excluded.path, name = excluded.name",
             params![id, text, name],
         )?;
         tx.commit()?;
@@ -239,21 +220,43 @@ mod tests {
         assert!(reg.list().is_empty());
     }
 
+    /// The host names a project by its checkout's local-state folder, so a
+    /// URL, a hold and the state on disk agree.
     #[test]
-    fn the_id_comes_from_the_path_and_is_stable() {
-        let a = id_for(Path::new("/work/a"), |_| false);
-        assert_eq!(a, id_for(Path::new("/work/a"), |_| false));
-        assert_ne!(a, id_for(Path::new("/work/b"), |_| false));
-        assert!(!a.contains("work"), "the id is not the path");
+    fn a_projects_id_is_its_local_state_folders() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path().join("home");
+        let reg = Registry::new(HostDb::open(&home).unwrap());
+        let dir = project_dir(tmp.path(), "alpha");
+        let added = reg.add(&dir).unwrap();
+        let state = oxplow_config::local_state::find(&home, &dir)
+            .unwrap()
+            .expect("adding a project makes its state folder");
+        assert_eq!(added.id, state.id);
     }
 
+    /// A row that holds the state folder's id under another path is stale:
+    /// adding the folder's checkout points the row at it.
     #[test]
-    fn a_taken_id_moves_to_the_next_candidate() {
-        let path = Path::new("/work/a");
-        let first = id_for(path, |_| false);
-        let second = id_for(path, |id| id == first);
-        assert_ne!(first, second);
-        assert!(second.starts_with("prj-") && second.len() == 12);
+    fn a_stale_row_with_the_id_follows_the_state_folder() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path().join("home");
+        let db = HostDb::open(&home).unwrap();
+        let dir = project_dir(tmp.path(), "alpha");
+        let id = oxplow_config::local_state::resolve(&home, &dir).unwrap().id;
+        db.conn()
+            .execute(
+                "INSERT INTO project (id, path, name) VALUES (?1, '/gone', 'gone')",
+                [&id],
+            )
+            .unwrap();
+        let reg = Registry::new(db);
+        let added = reg.add(&dir).unwrap();
+        assert_eq!(
+            (added.id.as_str(), added.name.as_str()),
+            (id.as_str(), "alpha")
+        );
+        assert_eq!(reg.list(), vec![added]);
     }
 
     #[test]

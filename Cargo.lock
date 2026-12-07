@@ -5015,6 +5015,7 @@ dependencies = [
  "dirs",
  "fs2",
  "globset",
+ "hex",
  "jsonschema",
  "oxplow-domain",
  "oxplow-unified-deps",
@@ -5022,10 +5023,12 @@ dependencies = [
  "serde",
  "serde_json",
  "serde_yaml",
+ "sha2 0.11.2",
  "specta",
  "tempfile",
  "thiserror 2.0.21",
  "tracing",
+ "uuid",
 ]
 
 [[package]]

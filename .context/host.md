@@ -34,8 +34,10 @@ or nobody is connected:
   host with the reason, never read as empty. Everyone else reaches this
   state through the running host.
 - **Registry.** `host.db`'s `project` table lists `{ id, path, name }` in
-  the order they were added. The id is `prj-` and 8 hex digits of a hash of
-  the canonical path; if another project has it, the next candidate is used.
+  the order they were added. The id is the checkout's local-state folder's
+  (`oxplow_config::local_state`, [architecture.md](./architecture.md) "Local
+  state never lives in the checkout"): adding a project makes that folder,
+  and a row that held the id under another path is stale and follows it.
   `oxplow-host project add <dir>` refuses a folder with no `.oxplow/`.
   `project add|list|remove` go through the running host over `host.sock`
   (`POST|GET /host/projects`, `DELETE /host/projects/<id>`, which refuses a

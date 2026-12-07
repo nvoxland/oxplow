@@ -131,6 +131,30 @@ machine until that person deploys it there.
 
 A new way for config to start a program must go through the same gate.
 
+## Local state never lives in the checkout
+
+What a commit or a branch switch can write, a repo controls. So every
+machine-local file (the database with the deployment approvals, local
+settings, deployed extensions, extension stores, logs, snapshots, oxwiki
+pages, harness runtimes) lives outside the checkout, in one folder per
+checkout under the home: `<OXPLOW_HOME>/projects/<local id>/`
+(`oxplow_config::local_state`; decided 2026-12-06). The checkout keeps
+only what the team shares: `.oxplow/project.yaml`, `.oxplow/.gitignore`,
+extension sources, and snapshot marker files (they must sit in the watched
+tree and are trusted for nothing). The move is under way: until it is
+done, `AppLayout` still reads most of these from `.oxplow/`.
+
+- **The local id** is `prj-` and 8 hex digits of a hash of the checkout's
+  canonical path; the folder's `checkout.json` records that path, and a
+  folder recording another path (a hash clash) moves on to the next id.
+  The host's registry names a project by this id.
+- **The project id** (`oxplow.projectId` in `project.yaml`, a UUID) is
+  written at the first boot and committed, so every clone and teammate
+  names the project alike. It **names, never selects**: a repo can copy
+  another project's id, so state is always found by path. Two clones of
+  one project have two state folders. A moved checkout's state is taken
+  over only when a person says so.
+
 ## Skeleton + semantic layer (direction, mostly built)
 
 > **Superseded direction (2026-09-28).** The target is now

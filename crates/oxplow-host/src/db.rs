@@ -50,6 +50,11 @@ impl HostDb {
     /// Open the home's `host.db` (made when missing), take its lock and
     /// bring its tables up to date. A file another process holds is
     /// [`DbError::Held`], at once.
+    /// The home this `host.db` is in.
+    pub fn home(&self) -> &Path {
+        self.path.parent().expect("host.db is inside its home")
+    }
+
     pub fn open(config_dir: &Path) -> Result<Arc<Self>, DbError> {
         let path = path(config_dir);
         let unreadable =

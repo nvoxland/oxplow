@@ -19,6 +19,7 @@ use crate::{ConfigError, OxplowConfig};
 /// The registered keys core code names directly.
 pub mod keys {
     pub const PROJECT_NAME: &str = "oxplow.projectName";
+    pub const PROJECT_ID: &str = crate::local_state::PROJECT_ID_KEY;
     pub const AGENT_PROMPT_APPEND: &str = "oxplow.agentPromptAppend";
     pub const INJECT_SESSION_CONTEXT: &str = "oxplow.injectSessionContext";
     pub const ICON_TINT: &str = "oxplow.iconTint";
@@ -268,6 +269,15 @@ pub fn table(fallback_name: &str) -> Vec<CoreSetting> {
                 c.project_name = text(v)?.ok_or("must be a non-empty name")?;
                 Ok(())
             },
+        ),
+        setting(
+            keys::PROJECT_ID,
+            "Project id",
+            "project",
+            "Names this project the same for every clone and teammate. oxplow writes it into project.yaml; commit it, and don't edit it.",
+            json!({"type": "string", "minLength": 1, "pattern": "\\S"}),
+            None,
+            |_, _| Ok(()),
         ),
         setting(
             keys::ICON_TINT,

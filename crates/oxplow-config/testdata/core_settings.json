@@ -270,6 +270,23 @@
     ]
   },
   {
+    "key": "oxplow.projectId",
+    "title": "Project id",
+    "description": "Names this project the same for every clone and teammate. oxplow writes it into project.yaml; commit it, and don't edit it.",
+    "category": "project",
+    "default": null,
+    "secret": false,
+    "order": 0,
+    "ui": {},
+    "owner": "core",
+    "accepts": [
+      13,
+      14,
+      15,
+      16
+    ]
+  },
+  {
     "key": "oxplow.projectName",
     "title": "Project name",
     "description": "Display name; defaults to the project directory's basename.",
