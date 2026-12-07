@@ -236,7 +236,7 @@ runs no build (the built source isn't deployed in its throwaway);
 
 **Startup** (`extension_deploy::start`, before the first activation)
 **deploys nothing.** The live set starts from the active rows whose folder
-is still in the store, and that is all boot runs. An extension that is on
+is still in the store, and that is all boot runs. If the rows can't be read, boot stops with that error: going on with an empty live set would record every deployment inactive at the first activation. An extension that is on
 with no deployment here (a fresh clone, a just-pulled teammate's) is listed
 `undeployed`, its `pending` naming what its deploy will ask for, until a
 person deploys it. One turned off lists no `pending`: it waits on nobody,

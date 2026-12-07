@@ -281,13 +281,16 @@ impl ExtensionActivation {
         // The recorded deployments are live before anything deploys: a
         // deploy activates over the live set, so one made over an empty set
         // would record only itself as active.
-        let missing = match crate::extension::extension_deploy::start(&svc).await {
-            Ok(missing) => missing,
-            Err(error) => {
+        // Not read, they are not empty: going on with an empty live set would
+        // record every deployment inactive at the first activation.
+        let missing = crate::extension::extension_deploy::start(&svc)
+            .await
+            .map_err(|error| {
                 tracing::warn!(%error, "the recorded deployments couldn't be read");
-                VocabularyErrors::new()
-            }
-        };
+                DomainError::Invalid(format!(
+                    "the recorded extension deployments couldn't be read, so nothing was started: {error}"
+                ))
+            })?;
         // What turns itself on does so before the first activation, so a
         // pack's `generated` rules hold before the first watch and sweep.
         if let Err(error) = crate::extension::auto_enable::at_start(&svc).await {
