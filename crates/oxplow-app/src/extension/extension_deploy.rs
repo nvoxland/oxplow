@@ -298,16 +298,26 @@ pub async fn new_dashboard(
         "title: {}\nicon: layout-dashboard\ncategory: Dashboards\nview:\n  grid: []\n",
         serde_json::Value::String(title.trim().to_string())
     );
-    // The page a call that asked for approval left written is this call's
-    // own: only another page of that name is in the way.
     let file = dir.join("pages").join(format!("{slug}.yaml"));
-    if file.exists() && std::fs::read_to_string(&file).ok().as_deref() != Some(spec.as_str()) {
+    if file.exists() {
         return Err(invalid(format!(
             "`{extension}/{slug}` already exists; open it, or give the new one another title"
         ))
         .into());
     }
-    write_page(svc, extension, &slug, &spec, true, confirmed).await
+    let manifest = dir.join("extension.yaml");
+    let made_manifest = !manifest.exists();
+    let written = write_page(svc, extension, &slug, &spec, true, confirmed).await;
+    if written.is_err() {
+        // A call that asked for approval, or failed, leaves nothing of its
+        // own: the confirmed one starts clean, and the name stays taken only
+        // by a dashboard that was made.
+        let _ = std::fs::remove_file(&file);
+        if made_manifest {
+            let _ = std::fs::remove_file(&manifest);
+        }
+    }
+    written
 }
 
 /// Write `spec` (a page's YAML text) as `pages/<page>.yaml` in `extension`'s
