@@ -171,6 +171,19 @@ pub fn merge3<T: Clone + Eq + std::hash::Hash + Ord>(
     ours: &[T],
     theirs: &[T],
 ) -> Result<Vec<T>, Conflicted> {
+    merge3_apart(base, ours, theirs, None)
+}
+
+/// [`merge3`] where changes that don't overlap are still one region unless
+/// a base token between them `separates` them. Two sides' changes inside one
+/// run of tokens with no separator (`1.2.2`, `get-user-name`) are then
+/// compared as one edit, so they conflict unless they agree.
+fn merge3_apart<T: Clone + Eq + std::hash::Hash + Ord>(
+    base: &[T],
+    ours: &[T],
+    theirs: &[T],
+    separates: Option<&dyn Fn(&T) -> bool>,
+) -> Result<Vec<T>, Conflicted> {
     let ours_ops = capture_diff_slices(Algorithm::Myers, base, ours);
     let theirs_ops = capture_diff_slices(Algorithm::Myers, base, theirs);
 
@@ -196,7 +209,9 @@ pub fn merge3<T: Clone + Eq + std::hash::Hash + Ord>(
             // pull the second into this cluster so we can compare them.
             let same_gap_insert =
                 cluster_is_pure_insert && next.start == hi && next.start == next.end;
-            if overlaps || same_gap_insert {
+            let unseparated = separates
+                .is_some_and(|sep| next.start >= hi && !base[hi..next.start].iter().any(sep));
+            if overlaps || same_gap_insert || unseparated {
                 hi = hi.max(next.end);
                 j += 1;
             } else {
@@ -232,8 +247,17 @@ pub fn merge3<T: Clone + Eq + std::hash::Hash + Ord>(
 
 /// Convenience wrapper: tokenize the three revisions, [`merge3`] them, and
 /// re-join. This is what the conflict driver uses on file contents.
+///
+/// Whitespace (newlines included) separates changes: different words of one
+/// line merge, different parts of one word-and-punctuation run conflict.
 pub fn merge3_str(base: &str, ours: &str, theirs: &str) -> Result<String, Conflicted> {
-    let merged = merge3(&tokenize(base), &tokenize(ours), &tokenize(theirs))?;
+    let separates = |t: &&str| t.chars().all(char::is_whitespace);
+    let merged = merge3_apart(
+        &tokenize(base),
+        &tokenize(ours),
+        &tokenize(theirs),
+        Some(&separates),
+    )?;
     Ok(merged.concat())
 }
 
@@ -527,6 +551,60 @@ mod tests {
         assert_eq!(
             merge3(&base, &ours, &theirs).unwrap(),
             vec!["a", "B", "C", "Z", "d"]
+        );
+    }
+
+    /// Two sides that change different parts of one value (a version, a
+    /// number, a date, a hyphenated name) conflict: their merge would be a
+    /// value neither side wrote.
+    #[test]
+    fn two_edits_of_one_value_stay_a_conflict() {
+        let cases: &[(&str, &str, &str)] = &[
+            (
+                "version = \"1.2.2\"\n",
+                "version = \"1.2.5\"\n",
+                "version = \"1.4.2\"\n",
+            ),
+            ("rate = 0.25\n", "rate = 0.75\n", "rate = 1.25\n"),
+            ("x = 5\n", "x = -5\n", "x = 6\n"),
+            (
+                "due: 2026-01-15\n",
+                "due: 2026-02-15\n",
+                "due: 2026-01-20\n",
+            ),
+            (
+                "host = 10.0.0.1\n",
+                "host = 10.0.1.1\n",
+                "host = 192.0.0.1\n",
+            ),
+            (
+                "(defn get-user-name [u] (:name u))\n",
+                "(defn fetch-user-name [u] (:name u))\n",
+                "(defn get-user-id [u] (:name u))\n",
+            ),
+            (
+                "to: bob@example.com\n",
+                "to: alice@example.com\n",
+                "to: bob@corp.example\n",
+            ),
+        ];
+        let wrong: Vec<String> = cases
+            .iter()
+            .filter_map(|(base, ours, theirs)| {
+                merge3_str(base, ours, theirs)
+                    .ok()
+                    .map(|m| format!("{:?} + {:?} => {:?}", ours.trim(), theirs.trim(), m.trim()))
+            })
+            .collect();
+        assert!(
+            wrong.is_empty(),
+            "merged with no conflict:\n{}",
+            wrong.join("\n")
+        );
+        // Control: different words of one line still merge.
+        assert_eq!(
+            merge3_str("let a = b + c;\n", "let x = b + c;\n", "let a = b + y;\n").unwrap(),
+            "let x = b + y;\n"
         );
     }
 

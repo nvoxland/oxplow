@@ -15,7 +15,12 @@ deps. Splits base/ours/theirs into tokens (word runs, whitespace runs,
 newlines, single punctuation — losslessly: `tokenize(s).concat() == s`)
 and runs a classic diff3 over the token streams. Two edits to *different
 words on the same line* land in non-overlapping token regions → clean
-merge, where git's line-granular driver reported a conflict.
+merge, where git's line-granular driver reported a conflict. Only
+whitespace separates two edits (`merge3_str`'s `separates`): edits with
+no whitespace between them (two parts of `1.2.2`, `0.25`, a date, an
+address, `get-user-name`, a sign and its number) are one region and
+conflict unless they agree, since their merge would be a value neither
+side wrote. The generic `merge3` over other tokens keeps plain diff3.
 
 `auto_resolve_conflicts(repo)` walks `Index::conflicts()`, and for each
 modify/modify entry that's UTF-8 and under 1 MiB runs `merge3_str`,
