@@ -6,7 +6,7 @@ given:
       turn:
         prompt: Fix the greeting
         tools:
-          - { name: Read, kind: read, paths: [".oxplow/oxwiki/greeting-notes.md"], ok: true }
+          - { name: Read, kind: read, root: local, paths: ["oxwiki/greeting-notes.md"], ok: true }
           - { name: Edit, kind: edit, paths: [a.txt], ok: true }
   - observe:
       turn:

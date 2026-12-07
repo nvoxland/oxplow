@@ -1444,7 +1444,7 @@ route. It is isolation only; nothing waits on tracked work
 store's row files in a worktree are written by the store's command.
 Everything else is open to every thread: its own stream's worktree, files
 outside every stream, the shared knowledge pages (through the store's command:
-`oxwiki.page.write`, or directly in the primary checkout), and oxplow's own
+`oxwiki.page.write`, or directly in the `local` folder), and oxplow's own
 objects —
 tasks, notes. The bus's `WriteGate` asks only that
 a `Write` command's thread be open; `Record` commands skip it
@@ -1488,16 +1488,18 @@ or move) is refused in two places, and nowhere else
   and the tree). Its own stream's worktree, and an absolute path outside
   every stream's (`~/.claude/plans/foo.md`), are allowed.
 - **A store's row files in a worktree are written by command.** A thread
-  in the primary checkout may write a file a store keeps its rows in (a
-  fill's `files: { folder, suffix }`, `.oxplow/oxwiki/<slug>.md` for oxwiki):
+  in the primary checkout may write a file a store keeps its rows in the
+  project (a fill's `files: { folder, suffix }` with the project root):
   the store's collector converges it, and `record.read` and the touch follow
   as for any page. A thread in any other worktree is refused a write to
   `<its worktree>/<folder>/<id><suffix>` of any fill's `files:`
   (`write_guard::record_file_reason`, from the fills the running generation
-  holds, so any store that declares files is covered): only the primary
-  checkout's folder is watched (`.oxplow` is git-ignored), so the page would
-  be silently lost. The refusal names the store and its extension, whose
-  command writes to the primary checkout from anywhere.
+  holds, so any store that declares project files is covered): only the
+  primary checkout's folder is followed, so the row would be silently lost.
+  The refusal names the store and its extension, whose command writes to
+  the primary checkout from anywhere. A store in the `local` root (oxwiki)
+  has no copy in any worktree: its folder is outside every stream's, open
+  to every thread like any path outside them.
 - **Shell isn't classified.** An agent's shell commands aren't checked.
 - MCP tools are never refused here: their writes are commands, gated on
   the bus.
@@ -2191,8 +2193,7 @@ A turn's files are recorded as the work happens, never declared
   shell call's `bashEditDiff` files are `reported`). Paths are relative
   to the thread's worktree; an absolute path (outside it) is never
   claimed. The same event feeds `tool_call.project` (the
-  `agent_tool_call` row) and `knowledge.attribution` (an edit of an indexed
-  `.oxplow/oxwiki/<slug>.md` marks the page touched by the thread).
+  `agent_tool_call` row).
 - **Everything else a turn changed** (shell, codegen, formatters) comes
   from the time join of the turn with the stream's snapshot line
   (`v_turn_file`): no step records it per turn, and changes between

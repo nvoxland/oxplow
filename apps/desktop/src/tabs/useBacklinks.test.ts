@@ -93,18 +93,21 @@ describe("humanRefType", () => {
 });
 
 describe("dedupeEntriesByTarget", () => {
-  test("collapses an oxwiki page and its on-disk file into one row", () => {
+  test("collapses the rows of one page, and a file is never taken for a page", () => {
+    // oxwiki's pages are in the project's local state, in no checkout: a
+    // file of the project is its own row, whatever its path.
     const entries: BacklinkEntry[] = [
       { open: "oxplow:oxplow/file?path=.oxplow/oxwiki/local-snapshots.md", target: "oxplow:oxplow/file?path=.oxplow/oxwiki/local-snapshots.md", label: ".oxplow/oxwiki/local-snapshots.md", subtitle: "modified" },
       { open: "oxplow:oxplow/knowledge?id=local-snapshots&store=oxwiki", target: "oxplow:oxplow/knowledge?id=local-snapshots&store=oxwiki", label: "Local Snapshots", subtitle: "created" },
       { open: "oxplow:oxplow/knowledge?id=local-snapshots&store=oxwiki", target: "oxplow:oxplow/knowledge?id=local-snapshots&store=oxwiki", label: "Local Snapshots", subtitle: "mention" },
     ];
     const out = dedupeEntriesByTarget(entries);
-    expect(out).toHaveLength(1);
-    expect(out[0].open).toBe("oxplow:oxplow/knowledge?id=local-snapshots&store=oxwiki");
-    expect(out[0].label).toBe("Local Snapshots");
+    expect(out).toHaveLength(2);
+    expect(out[0].open).toBe("oxplow:oxplow/file?path=.oxplow/oxwiki/local-snapshots.md");
+    expect(out[1].open).toBe("oxplow:oxplow/knowledge?id=local-snapshots&store=oxwiki");
+    expect(out[1].label).toBe("Local Snapshots");
     // Subtitles merged in first-seen order, deduped.
-    expect(out[0].subtitle).toBe("modified · created · mention");
+    expect(out[1].subtitle).toBe("created · mention");
   });
 
   test("preserves rows that point at different targets", () => {

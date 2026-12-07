@@ -4,13 +4,14 @@ oxplow's own knowledge store, as an extension in its own namespace
 (`oxwiki`). It requires `oxplow-bundled` (which declares the knowledge
 model it fills) and is on by default.
 
-- **A page is a markdown file**, `.oxplow/oxwiki/<slug>.md`, named by its
-  kebab-case slug. The folder is a watched folder: oxplow hears it and
-  snapshots it though git ignores it.
+- **A page is a markdown file**, `oxwiki/<slug>.md` in the project's local
+  state (`files:` root `local`, `<state>/extension-files/oxwiki/`), named by
+  its kebab-case slug. It is this machine's, never in a checkout, and the
+  same folder from every worktree. Its `files` trigger watches the folder;
+  it is in no snapshot.
 - **Commands** `oxwiki.page.write { id?, title?, body }` and
-  `oxwiki.page.delete { id }` write and delete the files, always in the
-  primary checkout's folder (from any worktree), through
-  `oxplow.extension_files.write`. A write whose `[[links]]` don't resolve is
+  `oxwiki.page.delete { id }` write and delete the files through
+  `oxplow.extension_files.write` (`root: local`). A write whose `[[links]]` don't resolve is
   refused (`links.check`). `oxwiki.page.restore` is their undo. A write joins
   bundled's `oxplow/knowledge.new` point.
 - **A collector** states every page file as a row of `oxplow/knowledge_record`

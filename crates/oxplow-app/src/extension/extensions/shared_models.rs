@@ -164,11 +164,12 @@ pub struct FillFile {
 #[derive(Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct FillFilesFile {
-    /// What `folder` is relative to: the project (the default) or a folder
-    /// root outside it (`agent:claude`), as a `files:` entry names it.
+    /// What `folder` is relative to: the project (the default), the
+    /// project's local state (`local`) or another tool's folder
+    /// (`agent:claude`), as a `files:` entry names it.
     #[serde(default)]
     root: oxplow_domain::folder_root::FolderRoot,
-    /// A folder relative to its root (`.oxplow/oxwiki`).
+    /// A folder relative to its root (`oxwiki`).
     folder: String,
     /// What follows the row's id in the file's name (`.md`).
     suffix: String,

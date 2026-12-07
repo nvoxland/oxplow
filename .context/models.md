@@ -225,13 +225,12 @@ fills:
 
 - **Files** (built): a fill's `files: { folder, suffix, root? }` says the
   store keeps each row as a file, `<folder>/<id><suffix>` (folder relative to
-  its root, the project by default or a folder root outside it such as
-  `agent:claude`; the row is the fill's first store's, with that id). An
-  agent's own read of such a file (by its path, absolute for one outside the
-  project) is a read of the row (`record.read`, "Reads of rows"). Only a
-  project folder is write-guarded. The folder is a watched folder when the extension
-  declares it so in `files:` (`extensions-permissions.md` "Declared
-  folders"). The fill's first
+  its root, the project by default, `local` (the project's local state) or
+  a folder root outside it such as `agent:claude`; the row is the fill's
+  first store's, with that id). An agent's own read of such a file (by its
+  path, absolute for one outside the worktree) is a read of the row
+  (`record.read`, "Reads of rows"). Only a project folder is write-guarded
+  (`extensions-permissions.md` "Declared folders"). The fill's first
   store carries it in `v_model_store` (`files_root`, `files_folder`,
   `files_suffix`), so a reader (the `[[` list) can tell a row's own file.
 - A store id is owned by one extension. Two extensions naming the same
@@ -340,21 +339,18 @@ What a store of any model gets from core:
   (`path_under_any_dir`); both live in the model store, shared by every
   model's pinned refs.
 
-## A store's folder and worktree streams (decided 2026-11-12)
+## A store's folder and worktree streams (decided 2026-11-12, moved 2026-12-07)
 
-`.oxplow/` is gitignored, so a store's folder (oxwiki's `.oxplow/oxwiki/`)
-exists only in the primary worktree as far as oxplow is concerned: the
-`files` trigger follows the primary, and `oxplow.extension_files.write`
-resolves a path against the project root, never the caller's checkout.
-So a store's own command (oxwiki's tool, from any stream) always writes the
-primary's folder: no refusal for an agent in a worktree stream, and nothing
-written into a worktree's copy. An agent editing a worktree's copy with its
-own file tools isn't refused either; it just isn't seen, and the store's
-skill says to use its tool. oxwiki stays on markdown files (decided
-2026-11-12: agents and people read, grep and edit them with their own
-tools). To build: a one-time hint when an agent in a non-primary
-worktree writes under a store's declared folder ("this isn't seen; use the
-store's tool"), not a refusal.
+A store that keeps its rows as files keeps them in the `local` root
+(`<state>/extension-files/<folder>/`, oxwiki's pages): one folder per
+project, outside every checkout, so every stream's thread and the store's
+own command (`oxplow.extension_files.write` with `root: local`) see the
+same files, and its `files` trigger watches that folder. oxwiki stays on
+markdown files (decided 2026-11-12: agents and people read, grep and edit
+them with their own tools). A store whose folder is in the project instead
+is followed in the primary checkout only: a worktree's copy of a row file is
+write-guarded (`oxplow_runtime::write_guard::record_file_reason`), naming the
+store's command.
 
 ## Attribution (to settle in Phase 3)
 

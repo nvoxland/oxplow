@@ -1,5 +1,5 @@
 //! Where each folder root (`oxplow_domain::folder_root`) is on this
-//! machine: the project root, the person's home folder, and each agent
+//! machine: the project root, the project's local state, the person's home folder, and each agent
 //! harness's own data folder for the project (`AgentHarness::project_data_dir`).
 //! What the files service, the file triggers and reads of rows join a
 //! declared folder's `path` to. A test's oxplow puts every outside root
@@ -36,14 +36,22 @@ impl Outside {
 #[derive(Clone)]
 pub struct FolderRoots {
     project: PathBuf,
+    /// The `local` root's folder (`Layout::extension_files`).
+    local: PathBuf,
     outside: Outside,
     harnesses: HarnessRegistry,
 }
 
 impl FolderRoots {
-    pub fn new(project: PathBuf, outside: Outside, harnesses: HarnessRegistry) -> Self {
+    pub fn new(
+        project: PathBuf,
+        local: PathBuf,
+        outside: Outside,
+        harnesses: HarnessRegistry,
+    ) -> Self {
         Self {
             project,
+            local,
             outside,
             harnesses,
         }
@@ -54,6 +62,7 @@ impl FolderBases for FolderRoots {
     fn base(&self, root: &FolderRoot) -> Option<PathBuf> {
         match (root, &self.outside) {
             (FolderRoot::Project, _) => Some(self.project.clone()),
+            (FolderRoot::Local, _) => Some(self.local.clone()),
             (FolderRoot::Home, Outside::Machine { home }) => home.clone(),
             (FolderRoot::Agent(id), Outside::Machine { home }) => self
                 .harnesses
@@ -84,14 +93,17 @@ mod tests {
     #[test]
     fn each_root_resolves_on_the_machine_and_under_a_tests_folder() {
         let project = PathBuf::from("/src/app");
+        let local = PathBuf::from("/state/prj-1/extension-files");
         let machine = FolderRoots::new(
             project.clone(),
+            local.clone(),
             Outside::Machine {
                 home: Some("/home/me".into()),
             },
             registry(),
         );
         assert_eq!(machine.base(&FolderRoot::Project), Some(project.clone()));
+        assert_eq!(machine.base(&FolderRoot::Local), Some(local.clone()));
         assert_eq!(machine.base(&FolderRoot::Home), Some("/home/me".into()));
         if std::env::var_os("CLAUDE_CONFIG_DIR").is_none_or(|v| v.is_empty()) {
             assert_eq!(
@@ -101,13 +113,24 @@ mod tests {
         }
         // A harness that isn't registered, or no home: no folder.
         assert_eq!(machine.base(&FolderRoot::Agent("nope".into())), None);
-        let homeless =
-            FolderRoots::new(project.clone(), Outside::Machine { home: None }, registry());
+        let homeless = FolderRoots::new(
+            project.clone(),
+            local.clone(),
+            Outside::Machine { home: None },
+            registry(),
+        );
         assert_eq!(homeless.base(&FolderRoot::Home), None);
         assert_eq!(homeless.base(&FolderRoot::Agent("claude".into())), None);
 
-        let under = FolderRoots::new(project, Outside::Under("/t".into()), registry());
+        let under = FolderRoots::new(
+            project,
+            local.clone(),
+            Outside::Under("/t".into()),
+            registry(),
+        );
         assert_eq!(under.base(&FolderRoot::Home), Some("/t/home".into()));
+        // The local state is the test's own oxplow's, wherever outside roots are.
+        assert_eq!(under.base(&FolderRoot::Local), Some(local));
         assert_eq!(
             under.base(&FolderRoot::Agent("claude".into())),
             Some("/t/agent/claude".into())

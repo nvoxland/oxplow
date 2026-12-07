@@ -10,9 +10,10 @@ workspace; oxplow does not climb upward looking for an enclosing repo.
 For a source build, see
 [DEV.md](https://github.com/nvoxland/oxplow/blob/main/DEV.md).
 
-Oxplow stores local data and runtime files under `.oxplow/`, including
-`local.sqlite`, snapshots, and generated agent integration files. The
-knowledge store oxwiki also keeps its pages in `.oxplow/oxwiki/`.
+Oxplow keeps each project's local data (its database, snapshots, generated
+agent integration files and oxwiki's pages) in a folder of its own under
+your oxplow home, never in the checkout. The checkout's `.oxplow/` holds
+only what your team shares: `project.yaml` and extension sources.
 
 The **primary** stream uses the project directory and its current
 branch. Additional streams have separate worktree directories.

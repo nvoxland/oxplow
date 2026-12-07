@@ -6,7 +6,7 @@ out. The point is that re-deriving any of this is expensive and the traps
 below fail **silently** — a wrong profile looks exactly like a right one.
 
 Detailed capture-by-capture numbers live on the `metric-path-db-contention`
-knowledge page. That page is in `.oxplow/oxwiki/`, which is **gitignored** — so
+knowledge page. That page is an oxwiki page, kept on one machine only — so
 anything that must survive a fresh clone belongs here, not there.
 
 ## The harness: `cube_equivalence`

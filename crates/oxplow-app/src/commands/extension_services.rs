@@ -42,7 +42,11 @@ struct StoreWrite {
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct FileWrite {
-    /// Relative to the project root, in a declared folder with `access: write`.
+    /// What `path` is relative to: `project` (the default) or `local` (the
+    /// project's local state), as the folder's `files:` entry says.
+    #[serde(default)]
+    root: oxplow_domain::folder_root::FolderRoot,
+    /// Relative to `root`, in a declared folder with `access: write`.
     path: String,
     body: String,
 }
@@ -50,6 +54,9 @@ struct FileWrite {
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct FileDelete {
+    /// What `path` is relative to, as for a write.
+    #[serde(default)]
+    root: oxplow_domain::folder_root::FolderRoot,
     path: String,
 }
 
@@ -138,11 +145,17 @@ pub fn ops(
                             &invocation.run,
                             composer.as_deref(),
                             crate::collector_runner::Wrote::File {
+                                root: input.root.clone(),
                                 path: input.path.clone(),
                                 op: crate::collector_runner::FileOp::Modified,
                             },
                             async {
-                                services.write_file(&invocation.run, &input.path, &input.body)
+                                services.write_file(
+                                    &invocation.run,
+                                    &input.root,
+                                    &input.path,
+                                    &input.body,
+                                )
                             },
                         )
                         .await
@@ -174,10 +187,11 @@ pub fn ops(
                         &invocation.run,
                         composer.as_deref(),
                         crate::collector_runner::Wrote::File {
+                            root: input.root.clone(),
                             path: input.path.clone(),
                             op: crate::collector_runner::FileOp::Removed,
                         },
-                        async { services.delete_file(&invocation.run, &input.path) },
+                        async { services.delete_file(&invocation.run, &input.root, &input.path) },
                     )
                     .await
                     .map_err(refused)?;

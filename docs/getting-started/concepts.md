@@ -70,7 +70,7 @@ another task store, or none. See
 ## Knowledge page
 
 Knowledge stores keep durable explanations and rationale.
-Oxplow's own store, oxwiki, uses markdown under `.oxplow/oxwiki/`, indexed in SQLite.
+Oxplow's own store, oxwiki, keeps markdown pages in the project's local data on your machine, indexed in SQLite.
 `[[wikilinks]]` connect pages to other pages, repo files, commits, and
 other references.
 

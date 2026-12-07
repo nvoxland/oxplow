@@ -2125,7 +2125,12 @@ pub struct CollectorRunner {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Wrote {
     OwnStore,
-    File { path: String, op: FileOp },
+    /// A file of a declared folder, `path` relative to `root`.
+    File {
+        root: oxplow_domain::folder_root::FolderRoot,
+        path: String,
+        op: FileOp,
+    },
 }
 
 impl CollectorRunner {
@@ -2169,10 +2174,15 @@ impl CollectorRunner {
                             (ObserverSource::Sqlite { path: None }, Wrote::OwnStore) => {
                                 Some(RunTrigger::Sqlite)
                             }
-                            // A command writes the project's files only.
-                            (ObserverSource::Files { glob, root }, Wrote::File { path, op })
-                                if root.is_project() =>
-                            {
+                            // A trigger on the folder's root hears it.
+                            (
+                                ObserverSource::Files { glob, root },
+                                Wrote::File {
+                                    root: wrote_root,
+                                    path,
+                                    op,
+                                },
+                            ) if root == wrote_root => {
                                 oxplow_config::collectors::files_matcher(std::slice::from_ref(glob))
                                     .ok()
                                     .filter(|m| m.is_match(path))

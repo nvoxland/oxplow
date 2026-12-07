@@ -130,9 +130,10 @@ impl Layout {
         self.state.join("global")
     }
 
-    /// A folder an extension declares for its own files (oxwiki's pages).
-    pub fn extension_folder(&self, name: &str) -> PathBuf {
-        self.state.join(name)
+    /// The folders extensions declare in the project's local state
+    /// (`files:` with `root: local`, oxwiki's pages): the base of that root.
+    pub fn extension_files(&self) -> PathBuf {
+        self.state.join("extension-files")
     }
 }
 
@@ -159,7 +160,7 @@ mod tests {
             layout.lsp(),
             layout.lsp_cache(),
             layout.global_fallback(),
-            layout.extension_folder("oxwiki"),
+            layout.extension_files(),
         ] {
             assert!(local.starts_with("/home/projects/prj-1"), "{local:?}");
         }
@@ -168,6 +169,10 @@ mod tests {
             Path::new("/work/app/.oxplow/project.yaml")
         );
         assert_eq!(layout.shared_dir(), Path::new("/work/app/.oxplow"));
+        assert_eq!(
+            layout.extension_files(),
+            Path::new("/home/projects/prj-1/extension-files")
+        );
     }
 
     #[test]

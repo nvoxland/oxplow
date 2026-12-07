@@ -3,6 +3,12 @@
 //! oxplow kept in the checkout's `.oxplow/` (`.context/architecture.md`
 //! "Local state never lives in the checkout").
 //!
+//! The move is in steps, a marker in the state folder recording the last
+//! one done: step 1 moves oxplow's own files ([`LOCAL_ITEMS`]); step 2 moves
+//! every other folder directly in `.oxplow/` (an extension's own, such as
+//! oxwiki's pages) into the extension files (`Layout::extension_files`),
+//! leaving what stays shared ([`KEPT_DIRS`]).
+//!
 //! The move takes only what git doesn't track. A person's own local files
 //! are ignored and untracked; a file a commit put there (a repo can
 //! force-add ignored files, and a checkout writes them) is the repo's, so it
@@ -39,8 +45,18 @@ const SPENT_ITEMS: &[&str] = &[
     "install.lock",
 ];
 
-/// Written in the state folder once the move is done.
+/// Folders directly in `.oxplow/` that step 2 never moves into the extension
+/// files: what the team shares (`extensions`, the extensions' sources),
+/// oxplow's own (step 1's [`LOCAL_ITEMS`] and [`SPENT_ITEMS`] are left out by
+/// name too), and folders of an older oxplow that were never an extension's.
+pub const KEPT_DIRS: &[&str] = &["extensions", "blobs", "objects", "global-config"];
+
+/// Written in the state folder as the move goes: the last step done (empty
+/// is step 1, as the first oxplow to move wrote it).
 const MOVED_MARKER: &str = "moved-from-checkout";
+
+/// The step a move that is done has reached.
+const LAST_STEP: u32 = 2;
 
 /// Held in the state folder while a process moves into it.
 const MOVE_LOCK: &str = "move.lock";
@@ -127,13 +143,45 @@ fn is_tracked(tracked: &std::collections::BTreeSet<PathBuf>, item: &str) -> bool
     tracked.iter().any(|t| t.starts_with(&path))
 }
 
+/// The step the move of `state` has done: 0 before any.
+fn step_done(state: &Path) -> u32 {
+    match std::fs::read_to_string(state.join(MOVED_MARKER)) {
+        Err(_) => 0,
+        Ok(text) => text.trim().parse().unwrap_or(1),
+    }
+}
+
+/// Whether the folder `name` directly in `.oxplow/` is one step 2 moves: an
+/// extension's own, not one that stays shared or is oxplow's.
+fn is_extension_folder(name: &str) -> bool {
+    !name.starts_with('.')
+        && !KEPT_DIRS.contains(&name)
+        && !LOCAL_ITEMS.contains(&name)
+        && !SPENT_ITEMS.contains(&name)
+}
+
+/// The folders directly in the checkout's `.oxplow/` that step 2 moves, by
+/// name, sorted.
+fn extension_folders(old: &Path) -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(old)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
+        .filter_map(|e| e.file_name().into_string().ok())
+        .filter(|name| is_extension_folder(name))
+        .collect();
+    names.sort();
+    names
+}
+
 /// Move what an older oxplow kept in the checkout into `layout`'s state
-/// folder, once. Resumes a move cut short; refuses while an older oxplow
-/// holds the checkout's own instance lock.
+/// folder, each step once. Resumes a move cut short; refuses while an older
+/// oxplow holds the checkout's own instance lock.
 pub fn move_from_checkout(layout: &Layout) -> std::io::Result<()> {
     use fs2::FileExt;
     let state = layout.state_dir();
-    if state.join(MOVED_MARKER).exists() {
+    if step_done(state) >= LAST_STEP {
         return Ok(());
     }
     std::fs::create_dir_all(state)?;
@@ -143,7 +191,8 @@ pub fn move_from_checkout(layout: &Layout) -> std::io::Result<()> {
         .write(true)
         .open(state.join(MOVE_LOCK))?;
     lock.lock_exclusive()?;
-    if state.join(MOVED_MARKER).exists() {
+    let done = step_done(state);
+    if done >= LAST_STEP {
         return Ok(());
     }
     let old = layout.shared_dir();
@@ -159,20 +208,31 @@ pub fn move_from_checkout(layout: &Layout) -> std::io::Result<()> {
         }
     }
     let tracked = tracked(layout.checkout());
-    for item in LOCAL_ITEMS {
-        let from = old.join(item);
-        if !from.exists() || is_tracked(&tracked, item) {
+    if done < 1 {
+        for item in LOCAL_ITEMS {
+            let from = old.join(item);
+            if !from.exists() || is_tracked(&tracked, item) {
+                continue;
+            }
+            move_item(&from, &state.join(item))?;
+        }
+        for item in SPENT_ITEMS {
+            let path = old.join(item);
+            if path.is_file() && !is_tracked(&tracked, item) {
+                std::fs::remove_file(&path)?;
+            }
+        }
+        std::fs::write(state.join(MOVED_MARKER), b"1")?;
+    }
+    let files = layout.extension_files();
+    for name in extension_folders(&old) {
+        if is_tracked(&tracked, &name) {
             continue;
         }
-        move_item(&from, &state.join(item))?;
+        std::fs::create_dir_all(&files)?;
+        move_item(&old.join(&name), &files.join(&name))?;
     }
-    for item in SPENT_ITEMS {
-        let path = old.join(item);
-        if path.is_file() && !is_tracked(&tracked, item) {
-            std::fs::remove_file(&path)?;
-        }
-    }
-    std::fs::write(state.join(MOVED_MARKER), b"")?;
+    std::fs::write(state.join(MOVED_MARKER), LAST_STEP.to_string())?;
     Ok(())
 }
 
@@ -243,7 +303,8 @@ fn copy(from: &Path, to: &Path) -> std::io::Result<()> {
 }
 
 /// Local files still in the checkout's `.oxplow/` that oxplow doesn't read:
-/// left by a cut-off move, or put there by a commit. As paths relative to
+/// left by a cut-off move, put there by a commit, or an extension's folder
+/// made after the move. As paths relative to
 /// the checkout.
 pub fn strays(layout: &Layout) -> Vec<PathBuf> {
     let old = layout.shared_dir();
@@ -252,10 +313,13 @@ pub fn strays(layout: &Layout) -> Vec<PathBuf> {
     if layout.state_dir() == old {
         return Vec::new();
     }
+    let extension_folders = extension_folders(&old);
     LOCAL_ITEMS
         .iter()
         .chain(SPENT_ITEMS)
+        .copied()
         .filter(|item| old.join(item).exists())
+        .chain(extension_folders.iter().map(String::as_str))
         .map(|item| Path::new(oxplow_config::OXPLOW_STATE_DIR).join(item))
         .collect()
 }
@@ -603,5 +667,105 @@ mod tests {
         drop(held);
         let layout = open_in(&checkout, &home).unwrap().paths;
         assert!(layout.db().is_file());
+    }
+
+    /// An extension's folder an older oxplow kept in `.oxplow/` (oxwiki's
+    /// pages) moves to the extension files of the state folder. What the
+    /// team shares stays: the extensions' sources are never moved.
+    #[test]
+    fn an_extensions_folder_moves_to_the_extension_files() {
+        let tmp = tempfile::tempdir().unwrap();
+        let checkout = tmp.path().join("app");
+        let home = tmp.path().join("home");
+        git_init(&checkout);
+        write(
+            &checkout,
+            ".oxplow/project.yaml",
+            "oxplow.projectName: App\n",
+        );
+        write(&checkout, ".oxplow/oxwiki/auth-flow.md", "# Auth flow\n");
+        write(&checkout, ".oxplow/extensions/x/extension.yaml", "source");
+        write(&checkout, ".oxplow/local.sqlite", "db");
+
+        let layout = open_in(&checkout, &home).unwrap().paths;
+
+        assert_eq!(
+            std::fs::read_to_string(layout.extension_files().join("oxwiki/auth-flow.md")).unwrap(),
+            "# Auth flow\n"
+        );
+        assert!(!checkout.join(".oxplow/oxwiki").exists());
+        assert!(checkout
+            .join(".oxplow/extensions/x/extension.yaml")
+            .is_file());
+        assert!(checkout.join(".oxplow/project.yaml").is_file());
+        assert!(!layout.extension_files().join("extensions").exists());
+        assert!(!layout.extension_files().join("local.sqlite").exists());
+        assert_eq!(std::fs::read_to_string(layout.db()).unwrap(), "db");
+        assert!(strays(&layout).is_empty(), "{:?}", strays(&layout));
+    }
+
+    /// A folder a commit put in `.oxplow/` is the repo's: it stays, and is
+    /// reported, as is one whose name the extension files already hold.
+    #[test]
+    fn a_committed_or_taken_extension_folder_stays_a_stray() {
+        let tmp = tempfile::tempdir().unwrap();
+        let checkout = tmp.path().join("app");
+        let home = tmp.path().join("home");
+        let repo = git_init(&checkout);
+        write(&checkout, ".oxplow/planted/a.md", "planted");
+        track(&repo, ".oxplow/planted/a.md");
+        write(&checkout, ".oxplow/oxwiki/a.md", "the checkout's");
+        let state = oxplow_config::local_state::resolve(&home, &checkout).unwrap();
+        write(&state.dir, "extension-files/oxwiki/a.md", "already there");
+
+        let layout = open_in(&checkout, &home).unwrap().paths;
+
+        assert!(!layout.extension_files().join("planted").exists());
+        assert_eq!(
+            std::fs::read_to_string(layout.extension_files().join("oxwiki/a.md")).unwrap(),
+            "already there"
+        );
+        assert_eq!(
+            std::fs::read_to_string(checkout.join(".oxplow/oxwiki/a.md")).unwrap(),
+            "the checkout's"
+        );
+        assert_eq!(
+            strays(&layout),
+            vec![
+                PathBuf::from(".oxplow/oxwiki"),
+                PathBuf::from(".oxplow/planted")
+            ]
+        );
+    }
+
+    /// A checkout an earlier oxplow moved (its marker says the first step)
+    /// still gets its extension folders moved, once: a folder that appears
+    /// after that stays, reported.
+    #[test]
+    fn a_first_step_move_goes_on_with_the_extension_folders_once() {
+        let tmp = tempfile::tempdir().unwrap();
+        let checkout = tmp.path().join("app");
+        let home = tmp.path().join("home");
+        git_init(&checkout);
+        write(&checkout, ".oxplow/local.sqlite", "not moved again");
+        write(&checkout, ".oxplow/oxwiki/a.md", "page");
+        let state = oxplow_config::local_state::resolve(&home, &checkout).unwrap();
+        // The step-one marker an earlier oxplow wrote: empty.
+        write(&state.dir, MOVED_MARKER, "");
+
+        let layout = open_in(&checkout, &home).unwrap().paths;
+
+        assert!(layout.extension_files().join("oxwiki/a.md").is_file());
+        assert!(!layout.db().exists(), "the first step is done already");
+        write(&checkout, ".oxplow/later/b.md", "later");
+        let again = open_in(&checkout, &home).unwrap().paths;
+        assert!(!again.extension_files().join("later").exists());
+        assert_eq!(
+            strays(&again),
+            vec![
+                PathBuf::from(".oxplow/local.sqlite"),
+                PathBuf::from(".oxplow/later")
+            ]
+        );
     }
 }

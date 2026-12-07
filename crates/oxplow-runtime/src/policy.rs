@@ -159,13 +159,13 @@ pub fn decide_tool(intent: &ToolIntent<'_>, facts: &PolicyFacts<'_>) -> PolicyDe
 mod tests {
     use super::*;
 
-    fn oxwiki() -> Vec<RecordFolder> {
+    fn shelf() -> Vec<RecordFolder> {
         vec![RecordFolder {
-            folder: ".oxplow/oxwiki".into(),
+            folder: "docs/shelf".into(),
             suffix: ".md".into(),
-            store: "oxwiki".into(),
+            store: "shelves".into(),
             model: "oxplow/knowledge_record".into(),
-            extension: "oxwiki".into(),
+            extension: "shelves".into(),
         }]
     }
 
@@ -183,7 +183,7 @@ mod tests {
                 worktree_root: Path::new(own),
                 other_roots: &[std::path::PathBuf::from(other)],
                 project_dir: Path::new("/proj"),
-                record_folders: &oxwiki(),
+                record_folders: &shelf(),
             },
         )
     }
@@ -265,29 +265,29 @@ mod tests {
     fn a_store_file_is_written_directly_in_the_primary_and_by_command_in_a_worktree() {
         // The primary's thread writes the store's file itself.
         assert_eq!(
-            decide(IntentKind::WorktreeWrite, &["/proj/.oxplow/oxwiki/x.md"]),
+            decide(IntentKind::WorktreeWrite, &["/proj/docs/shelf/x.md"]),
             PolicyDecision::Allow
         );
         // A worktree thread's own copy of the folder is refused, naming the
         // extension whose command writes it.
-        let d = decide_in_worktree(&["/proj-wt/.oxplow/oxwiki/x.md"]);
+        let d = decide_in_worktree(&["/proj-wt/docs/shelf/x.md"]);
         assert!(
             matches!(&d, PolicyDecision::Deny { layer: DenyLayer::WriteGuard, reason }
-                if reason.contains("`oxwiki.*` commands")
+                if reason.contains("`shelves.*` commands")
                     && reason.contains("primary checkout")),
             "{d:?}"
         );
         // Its other files, and the folder's files that aren't rows, are its own.
         assert_eq!(
-            decide_in_worktree(&["/proj-wt/src/a.rs", "/proj-wt/.oxplow/oxwiki/notes.txt"]),
+            decide_in_worktree(&["/proj-wt/src/a.rs", "/proj-wt/docs/shelf/notes.txt"]),
             PolicyDecision::Allow
         );
         // `..` doesn't dodge the refusal.
-        let d = decide_in_worktree(&["/proj-wt/src/../.oxplow/oxwiki/x.md"]);
+        let d = decide_in_worktree(&["/proj-wt/src/../docs/shelf/x.md"]);
         assert_eq!(layer(&d), Some(DenyLayer::WriteGuard), "{d:?}");
         // The primary's folder, from a worktree thread, is another stream's
         // tree: refused as before.
-        let d = decide_in_worktree(&["/proj/.oxplow/oxwiki/x.md"]);
+        let d = decide_in_worktree(&["/proj/docs/shelf/x.md"]);
         assert!(
             matches!(&d, PolicyDecision::Deny { reason, .. } if reason.contains("another stream")),
             "{d:?}"
@@ -302,14 +302,13 @@ mod tests {
         let base = dir.path().canonicalize().unwrap();
         let primary = base.join("proj");
         let worktree = base.join("proj-wt");
-        std::fs::create_dir_all(worktree.join(".oxplow/oxwiki")).unwrap();
+        std::fs::create_dir_all(worktree.join("docs/shelf")).unwrap();
         std::fs::create_dir_all(&primary).unwrap();
         #[cfg(unix)]
         {
-            std::os::unix::fs::symlink(worktree.join(".oxplow/oxwiki"), worktree.join("lnk"))
-                .unwrap();
+            std::os::unix::fs::symlink(worktree.join("docs/shelf"), worktree.join("lnk")).unwrap();
             let paths = vec![format!("{}/lnk/x.md", worktree.display())];
-            let folders = oxwiki();
+            let folders = shelf();
             let d = decide_tool(
                 &ToolIntent {
                     label: "Write",
@@ -359,7 +358,7 @@ mod tests {
                 record_folders,
             }
         }
-        let folders = oxwiki();
+        let folders = shelf();
         let paths = vec![native.to_string()];
         let intent = ToolIntent {
             label: "Edit",

@@ -1,8 +1,9 @@
 # Knowledge pages
 
 Oxplow's own knowledge store is called oxwiki. It keeps per-project
-markdown pages at `.oxplow/oxwiki/`, indexed in SQLite, with first-class
-backlinks. Several knowledge stores can be on at once, with no priority
+markdown pages on your machine, in the project's local data (never in the
+checkout, and the same pages from every stream), indexed in SQLite, with
+first-class backlinks. Several knowledge stores can be on at once, with no priority
 between them. An extension can add another store. With no store on, a
 knowledge write is refused.
 Knowledge pages are how durable understanding lands — codebase

@@ -16,13 +16,15 @@ when the stream appears (boot, `oxplow.stream.create`) and ends it, and everythi
 hung off it, when the stream goes (archive, orphan). Off it hang the snapshot
 capture, the workspace announcements and the VCS's refs watch. What follows a
 few paths of the primary worktree subscribes to that same watch with a `Scope`,
-which names paths the filter need not keep: oxwiki (`.oxplow/oxwiki`), the config
+which names paths the filter need not keep: the config
 (`.oxplow/project.yaml`, the personal file, `.oxplow/extensions`) and version
-control appearing (what is directly at the root). The only other watch is the
-user-global metrics folder, outside every project.
+control appearing (what is directly at the root). The other watches are the
+user-global metrics folder, outside every project, and each `files` trigger
+on a folder outside the checkout (`root: local`, such as oxwiki's pages, or
+another tool's folder; `observer_triggers::follow_outside`).
 
-Boot starts the watches first. What reads the disk at boot (the startup sweep,
-the oxwiki scan) waits for them, so a change is in what it read or heard after.
+Boot starts the watches first. What reads the disk at boot (the startup sweep)
+waits for them, so a change is in what it read or heard after.
 
 Every stream then sweeps, one at a time with the primary first (`boot::sweep_all`), so
 what changed in any worktree while oxplow was off is in a snapshot soon after start.
@@ -356,16 +358,14 @@ loading spinner) by:
 The recursive `fs.watch` falls back to per-subdir watching on platforms
 that don't support recursive mode.
 
-### Watched folders
+### Extension folders
 
-An extension that keeps files under `.oxplow/` declares the folder with
-`files: [{ path: .oxplow/<name>, access: write, watch: true }]`; the
-primary's watch follows it though git ignores it
-(`oxplow_fs_watch::set_declared_watched_folders`, activated per generation),
-and the extension's `files:` trigger hears a change in it. oxwiki's
-`.oxplow/oxwiki/` is one: its collector converges every page file — an agent's
-direct write, a person's edit — into the knowledge model's rows. See
-`knowledge.md` and `extensions-permissions.md` "Declared folders".
+Nothing under `.oxplow/` but extension sources (and the files
+`.oxplow/.gitignore` un-ignores) is in a tree or the watch. An extension's
+own files are in the `local` folder root (`<state>/extension-files/`, outside
+every checkout): its `files` trigger watches that folder itself, and no
+snapshot holds it. See `knowledge.md` (oxwiki) and `extensions-permissions.md`
+"Declared folders".
 
 ### Config
 

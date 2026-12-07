@@ -1,7 +1,7 @@
 manifest: 2
 name: oxwiki
 namespace: oxwiki
-description: oxplow's own knowledge store, as an extension. A page is a markdown file in the project's .oxplow/oxwiki folder; its commands write the files, and a collector keeps the knowledge model in step with them, a hand edit included.
+description: oxplow's own knowledge store, as an extension. A page is a markdown file in the oxwiki folder of the project's local state on this machine; its commands write the files, and a collector keeps the knowledge model in step with them, a hand edit included.
 engine: ">=0.7"
 # On unless a settings level turns it off.
 enabled_when: always
@@ -10,10 +10,11 @@ permissions: [files.read, files.write, agent.write, 'commands:oxplow.extension_f
 intent:
   purpose: >-
     Hold oxplow's own knowledge store (oxwiki) as an ordinary extension: a
-    page is a markdown file in the project's .oxplow/oxwiki folder, named by
-    its slug. oxwiki.page.write and oxwiki.page.delete write and delete the
-    files (always in the primary checkout's folder, from any worktree),
-    refusing a page whose [[links]] don't resolve; a collector fills bundled's
+    page is a markdown file in the oxwiki folder of the project's local
+    state (root `local`: on this machine, never in a checkout, the same from
+    every worktree), named by its slug. oxwiki.page.write and
+    oxwiki.page.delete write and delete the files, refusing a page whose
+    [[links]] don't resolve; a collector fills bundled's
     knowledge_record model from the folder on start and on every change, so
     a page edited by hand converges.
   origin: null
@@ -28,23 +29,23 @@ intent:
       input: { collector: pages, trigger: start }
       expect: each valid page file is a row with its title from the first heading
 files:
-  - { path: .oxplow/oxwiki, access: write, watch: true }
+  - { root: local, path: oxwiki, access: write }
 fills:
   - model: oxplow/knowledge_record
     stores: [oxwiki]
     # `[[some-slug]]`: a bare kebab-case word is an oxwiki page.
     id_pattern: "[a-z0-9]+(-[a-z0-9]+)*"
-    files: { folder: .oxplow/oxwiki, suffix: .md }
+    files: { root: local, folder: oxwiki, suffix: .md }
 collectors:
   - id: pages
-    doc: States every page file of .oxplow/oxwiki as a row of the knowledge model, on start and whenever a file changes.
+    doc: States every page file of the oxwiki folder (in the project's local state) as a row of the knowledge model, on start and whenever a file changes.
     runtime: starlark
     entry: collectors/pages.star
     needs: [files.read]
-    on: [start, { files: ".oxplow/oxwiki/*.md" }]
+    on: [start, { files: "oxwiki/*.md", root: local }]
 commands:
   - name: page.write
-    summary: "Write a knowledge page in oxwiki (the project's .oxplow/oxwiki folder), whichever checkout you are in. `id` (kebab-case, topic-shaped, never dated) replaces or adds to that page; with only a `title` the id is made from it and a page already there is refused. Every `[[link]]` in the body must resolve: a dangling one is refused and named. The answer names the page (`id`, `page`). Undo restores the file as it was."
+    summary: "Write a knowledge page in oxwiki (the project's own wiki, kept on this machine and the same from every checkout). `id` (kebab-case, topic-shaped, never dated) replaces or adds to that page; with only a `title` the id is made from it and a page already there is refused. Every `[[link]]` in the body must resolve: a dangling one is refused and named. The answer names the page (`id`, `page`). Undo restores the file as it was."
     input_schema:
       type: object
       required: [body]

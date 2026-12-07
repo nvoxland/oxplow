@@ -157,25 +157,36 @@ impl ExtensionServices {
         Ok(json!({ "changes": answer.changes, "rows": answer.rows }))
     }
 
-    /// `oxplow.extension_files.write`.
-    pub fn write_file(&self, run: &RunContext, path: &str, body: &str) -> Result<Value, String> {
+    /// `oxplow.extension_files.write`: `path` relative to `root`.
+    pub fn write_file(
+        &self,
+        run: &RunContext,
+        root: &FolderRoot,
+        path: &str,
+        body: &str,
+    ) -> Result<Value, String> {
         let (_, storage) = self.file_composer(run, "oxplow.extension_files.write")?;
         files(
             self.bases(),
             &storage.folders,
             "files.write",
-            json!({ "path": path, "body": body }),
+            json!({ "root": root, "path": path, "body": body }),
         )
     }
 
-    /// `oxplow.extension_files.delete`.
-    pub fn delete_file(&self, run: &RunContext, path: &str) -> Result<Value, String> {
+    /// `oxplow.extension_files.delete`: `path` relative to `root`.
+    pub fn delete_file(
+        &self,
+        run: &RunContext,
+        root: &FolderRoot,
+        path: &str,
+    ) -> Result<Value, String> {
         let (_, storage) = self.file_composer(run, "oxplow.extension_files.delete")?;
         files(
             self.bases(),
             &storage.folders,
             "files.delete",
-            json!({ "path": path }),
+            json!({ "root": root, "path": path }),
         )
     }
 
@@ -309,7 +320,7 @@ pub fn check_path(folders: &[Folder], path: &str, write: bool) -> Result<String,
 }
 
 /// [`check_path`] for a path relative to `root`: only that root's folders
-/// hold it, and one outside the project is never written.
+/// hold it, and another tool's (`home`, `agent:`) is never written.
 pub fn check_root_path(
     folders: &[Folder],
     root: &FolderRoot,
@@ -325,20 +336,16 @@ pub fn check_root_path(
     if path.starts_with('/') || path.contains(['\\', ':']) || path.chars().nth(1) == Some(':') {
         return refuse("is absolute; use a path relative to its root");
     }
-    if write && !root.is_project() {
+    if write && !root.writable() {
         return refuse(&format!(
-            "is outside the project (`{root}`), which oxplow never writes"
+            "is another tool's folder (`{root}`), which oxplow never writes"
         ));
     }
     let trimmed = path.trim_end_matches('/');
     if !oxplow_domain::service::valid_path(trimmed) {
         return refuse("has `..`, `.` or an empty part, or is empty");
     }
-    // A watched folder lifts `.oxplow`'s reservation, never `.git`'s; a
-    // folder outside the project has no `.oxplow` of oxplow's.
-    let watched =
-        !root.is_project() || crate::extension::extensions::storage::in_watched(folders, trimmed);
-    if let Some(why) = crate::extension::extensions::storage::reserved(trimmed, watched) {
+    if let Some(why) = crate::extension::extensions::storage::reserved(root, trimmed) {
         return refuse(why);
     }
     let Some(folder) = folders.iter().find(|f| {
@@ -389,9 +396,9 @@ fn files(
     }
     let takes = match call {
         "files.read" => "takes { path, root?, lossy? }",
-        "files.delete" => "takes { path }",
+        "files.delete" => "takes { path, root? }",
         "files.list" => "takes { path, root?, glob? }",
-        _ => "takes { path, body }",
+        _ => "takes { path, root?, body }",
     };
     let args: Args = serde_json::from_value(args).map_err(|e| format!("{takes}: {e}"))?;
     let write = matches!(call, "files.write" | "files.delete");
@@ -506,13 +513,11 @@ mod tests {
                 path: "shelf".into(),
                 root: Default::default(),
                 access: FolderAccess::Write,
-                watch: false,
             },
             Folder {
                 path: "docs/notes".into(),
                 root: Default::default(),
                 access: FolderAccess::Read,
-                watch: false,
             },
         ]
     }
@@ -571,21 +576,30 @@ mod tests {
         );
     }
 
-    /// A watched folder lifts the `.oxplow` reservation, never git's.
+    /// Nothing under the project's `.oxplow` is an extension's, whatever it
+    /// declares; a folder in the local state keeps git's reservation.
     #[test]
-    fn a_watched_folder_keeps_gits_reservation() {
-        let f = vec![Folder {
-            path: ".oxplow/wiki".into(),
-            root: Default::default(),
-            access: FolderAccess::Write,
-            watch: true,
-        }];
+    fn oxplows_folder_is_closed_and_a_local_folder_keeps_gits_reservation() {
+        let f = vec![
+            Folder {
+                path: ".oxplow/wiki".into(),
+                root: Default::default(),
+                access: FolderAccess::Write,
+            },
+            Folder {
+                path: "wiki".into(),
+                root: FolderRoot::Local,
+                access: FolderAccess::Write,
+            },
+        ];
+        let error = check_path(&f, ".oxplow/wiki/a.md", true).unwrap_err();
+        assert!(error.contains("`.oxplow` is oxplow's own"), "{error}");
         assert_eq!(
-            check_path(&f, ".oxplow/wiki/a.md", true).unwrap(),
-            ".oxplow/wiki/a.md"
+            check_root_path(&f, &FolderRoot::Local, "wiki/a.md", true).unwrap(),
+            "wiki/a.md"
         );
-        for path in [".oxplow/wiki/.git/config", ".oxplow/wiki/.GIT/x"] {
-            let error = check_path(&f, path, true).unwrap_err();
+        for path in ["wiki/.git/config", "wiki/.GIT/x"] {
+            let error = check_root_path(&f, &FolderRoot::Local, path, true).unwrap_err();
             assert!(error.contains("`.git` is git's"), "{error}");
         }
     }
@@ -741,13 +755,11 @@ mod tests {
                 path: "memory".into(),
                 root: agent("claude"),
                 access: FolderAccess::Read,
-                watch: true,
             },
             Folder {
                 path: "memory".into(),
                 root: agent("gone"),
                 access: FolderAccess::Read,
-                watch: false,
             },
         ];
         let run = |call: &str, args: Value| files(&bases, &f, call, args);
@@ -791,8 +803,49 @@ mod tests {
             json!({ "root": "agent:claude", "path": "memory/c.md", "body": "x" }),
         )
         .unwrap_err();
-        assert!(error.contains("outside the project"), "{error}");
+        assert!(error.contains("another tool's folder"), "{error}");
         assert!(!memory.join("c.md").exists());
+    }
+
+    /// A folder in the project's local state is written, listed and read
+    /// under the `local` root's folder, never the project's.
+    #[test]
+    fn a_local_folder_is_written_under_the_local_root() {
+        let project = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let bases = Bases {
+            project: project.path().to_path_buf(),
+            outside: outside.path().to_path_buf(),
+        };
+        let f = vec![Folder {
+            path: "wiki".into(),
+            root: FolderRoot::Local,
+            access: FolderAccess::Write,
+        }];
+        let run = |call: &str, args: Value| files(&bases, &f, call, args);
+        run(
+            "files.write",
+            json!({ "root": "local", "path": "wiki/a.md", "body": "page" }),
+        )
+        .unwrap();
+        assert!(outside.path().join("local/wiki/a.md").is_file());
+        assert!(!project.path().join("wiki").exists());
+        let listed = run("files.list", json!({ "root": "local", "path": "wiki" })).unwrap();
+        assert_eq!(listed["files"][0]["path"], "wiki/a.md");
+        let read = run(
+            "files.read",
+            json!({ "root": "local", "path": "wiki/a.md" }),
+        )
+        .unwrap();
+        assert_eq!(read["body"], "page");
+        // No root: the project's, where no folder is declared.
+        assert!(run("files.write", json!({ "path": "wiki/b.md", "body": "x" })).is_err());
+        let deleted = run(
+            "files.delete",
+            json!({ "root": "local", "path": "wiki/a.md" }),
+        )
+        .unwrap();
+        assert_eq!(deleted, json!({ "deleted": true }));
     }
 
     #[cfg(unix)]

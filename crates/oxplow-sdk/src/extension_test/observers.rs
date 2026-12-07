@@ -2,11 +2,12 @@ use super::*;
 use oxplow_app::collector_runner::{FileChange, RunCollectorError, RunTrigger};
 use oxplow_config::collectors::ObserverSource;
 
-/// Where a files step's paths are: the project, or with `root:` (`home`,
-/// `agent:<harness id>`) that root's folder in the test's oxplow — never
-/// the person's own.
+/// Where a files step's paths are: the project, or with `root:` (`local`,
+/// `home`, `agent:<harness id>`) that root's folder in the test's oxplow —
+/// never the person's own.
 pub(super) fn root_base(host: &Host, root: Option<&Value>) -> Result<std::path::PathBuf, String> {
-    let fix = "`root: home` or `root: \"agent:claude\"` (the project's when left out)";
+    let fix =
+        "`root: local`, `root: home` or `root: \"agent:claude\"` (the project's when left out)";
     let root = match root {
         None => return Ok(host.root.clone()),
         Some(Value::String(root)) => root

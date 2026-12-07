@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { listBacklinks, listPageOutbound, type BacklinkEdge } from "../api.js";
 import { refTargetNow } from "./refOpener.js";
-import { contributionOf, fileUri, idOf, identityOf, keyOf, pageUri, paramOf, typeOf, knowledgeUri } from "../uri/uri.js";
+import { contributionOf, fileUri, identityOf, keyOf, pageUri, paramOf, typeOf } from "../uri/uri.js";
 import type { TabRef } from "./tabState.js";
 import type { BacklinkEntry } from "./backlinkTypes.js";
 
@@ -137,26 +137,18 @@ function entryFor(edge: BacklinkEdge, uri: string): BacklinkEntry {
 }
 
 /**
- * Collapse rows whose `ref` resolves to the same logical page.
- * Two cases that need this today:
+ * Collapse rows whose `ref` is the same target: several ref_types
+ * pointing at it (a record_mention edge AND a touched_file edge).
  *
- *  1. An oxwiki page is referenced both as its knowledge URI (via
- *     `record_mention`) and as `file:.oxplow/oxwiki/<slug>.md` (via
- *     `touched_file`). Same underlying entity, two rows.
- *  2. Multiple ref_types pointing at the same target (e.g. a
- *     record_mention edge AND a touched_file edge to the same slug).
- *
- * Strategy: bucket by canonical key, prefer the knowledge ref over the
- * file ref when both exist, prefer a non-fallback label, and merge
- * each contributor's subtitle into a `·`-separated chip line. Order
- * within the input is preserved across the first appearance of each
- * key.
+ * Strategy: bucket by target, keep the first entry, and merge each
+ * contributor's subtitle into a `·`-separated chip line. Order within
+ * the input is preserved across the first appearance of each target.
  */
 export function dedupeEntriesByTarget(entries: BacklinkEntry[]): BacklinkEntry[] {
   const buckets = new Map<string, BacklinkEntry[]>();
   const order: string[] = [];
   for (const e of entries) {
-    const key = canonicalEntryKey(e);
+    const key = e.target;
     if (!buckets.has(key)) {
       buckets.set(key, []);
       order.push(key);
@@ -166,10 +158,7 @@ export function dedupeEntriesByTarget(entries: BacklinkEntry[]): BacklinkEntry[]
   return order.map((key) => {
     const group = buckets.get(key)!;
     if (group.length === 1) return group[0];
-    // Pick the "best" base entry: knowledge kind wins over file when the
-    // file is the on-disk shadow of the same oxwiki page.
-    const knowledgeMember = group.find((g) => typeOf(g.target) === "oxplow/knowledge");
-    const base = knowledgeMember ?? group[0];
+    const base = group[0];
     // Combine subtitles, dropping empties and duplicates while
     // preserving first-seen order.
     const seen = new Set<string>();
@@ -185,22 +174,6 @@ export function dedupeEntriesByTarget(entries: BacklinkEntry[]): BacklinkEntry[]
       subtitle: subs.length > 0 ? subs.join(" · ") : undefined,
     };
   });
-}
-
-/**
- * Identity key for dedup. Same key ⇒ same logical page.
- *
- * `file:.oxplow/oxwiki/<slug>.md` is treated as the oxwiki page `<slug>` so the
- * on-disk shadow of a page doesn't render as a sibling row to
- * the page's tab itself.
- */
-function canonicalEntryKey(entry: BacklinkEntry): string {
-  const path = idOf(entry.target, "oxplow/file");
-  if (path !== null) {
-    const m = /^\.oxplow\/oxwiki\/(.+)\.md$/.exec(path);
-    if (m) return knowledgeUri("oxwiki", m[1]!);
-  }
-  return entry.target;
 }
 
 /**

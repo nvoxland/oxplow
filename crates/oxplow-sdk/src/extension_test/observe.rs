@@ -45,7 +45,7 @@ use super::*;
 ///   from now: payloads past their keep are expired, envelopes stay.
 /// - `detail_compaction: { keep }`: old run detail compacted, as the daily
 ///   pass does, keeping each producer's newest `keep` captures' whole.
-/// - `turn: { prompt?, during?: [{ command, input?, as? }], tools?: [{ name, kind, paths?, command?, detail?,
+/// - `turn: { prompt?, during?: [{ command, input?, as? }], tools?: [{ name, kind, paths?, root?, command?, detail?,
 ///   ok?, exit_code? }], write?: { path, body } | [{ path, body }], answer?, compactions?: n,
 ///   context?: { tokens, window? }, thread?, session?, subagent?, peer?, open? }`:
 ///   one turn on `thread` (thr1), in `session`, as
@@ -53,7 +53,9 @@ use super::*;
 ///   the turn wrote (a snapshot of the worktree is taken after it), the
 ///   context compactions, and the turn's end with the agent's last message
 ///   and how full its context was (none with `open: true`: it is still
-///   running).
+///   running). A tool's `root` (`local`, `home`, `agent:<id>`) makes its
+///   `paths` absolute under that root's folder in the test's oxplow, as an
+///   agent names a file outside its worktree.
 pub(super) async fn observe(host: &Host, ext: &Extension, observed: &Value) -> Result<(), String> {
     let Some(map) = observed.as_object().filter(|m| m.len() == 1) else {
         return Err("name one kind — fix: `observe: { turn: { .. } }`".into());
@@ -1648,6 +1650,17 @@ pub(super) async fn observe_turn(host: &Host, body: &Value) -> Result<(), String
             .and_then(|m| m.remove("pre"))
             .and_then(|p| p.as_bool())
             .unwrap_or(false);
+        if let Some(root) = tool.as_object_mut().and_then(|m| m.remove("root")) {
+            let base = super::observers::root_base(host, Some(&root))
+                .map_err(|e| format!("a tool's `root`: {e}"))?;
+            if let Some(paths) = tool.get_mut("paths").and_then(Value::as_array_mut) {
+                for path in paths {
+                    if let Some(rel) = path.as_str() {
+                        *path = Value::String(base.join(rel).display().to_string());
+                    }
+                }
+            }
+        }
         let used: oxplow_domain::agent::tool::ToolUse =
             serde_json::from_value(tool).map_err(|e| format!("a tool: {e}"))?;
         let mut call = envelope(

@@ -1253,15 +1253,15 @@ the HEAD parts as they were (`after_snapshot` 0): older snapshots read today's
 HEAD under their rows.
 
 A tree holds the real files: every file `WorkspaceFilter` tracks, not git's
-view, so it works without git and includes what git ignores, watched folders such
-as oxwiki and extension sources. Left out: `.git`, oxplow's own `.oxplow/`
+view, so it works without git and includes what git ignores, such as
+extension sources. Left out: `.git`, oxplow's own `.oxplow/`
 state (a file directly in it only when `.oxplow/.gitignore` un-ignores it),
 linked worktrees of the project's own repository (git-integration.md) and
 files of the `build-output` file kind (foundation's, an enabled extension's
 `file_kinds:`, the project's `oxplow.files.kinds`). `.gitignore` is not asked.
 The HEAD part follows the same filter, also when it changes. Every change of
-the filter rescans (the build-output kinds through `refilter`, a change of declared
-watched folders the same way, `.oxplow/.gitignore` through the watch), and every
+the filter rescans (the build-output kinds through `refilter`,
+`.oxplow/.gitignore` through the watch), and every
 sweep (`enqueue_tree_diff`) first restates the worktree's HEAD part through the
 filter as it is now (`HeadSync::sync(stream, restate: true)`: the same commit read
 again). So a HEAD file now generated leaves the HEAD part rather than reading as a

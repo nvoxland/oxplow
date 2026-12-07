@@ -635,32 +635,29 @@ migration, a write batch) also runs under an authorizer that refuses `ATTACH`,
 host's own statements (the migration record, the commit) run without it.
 
 **Declared folders (`files:`).** A folder is refused at load, and every path
-is refused at run time (`check_path`), when any part is `.git` (compared
-without case, at any depth), or when it is in `.oxplow` (also without case)
-unless it is a **watched folder**. `.oxplow` holds oxplow's own data (other
-extensions' store files in `extensions-data`, the extensions' sources, the
-database). An extension whose files live there declares
-`{ path: .oxplow/<name>, access: write, watch: true }`: one folder directly
-under `.oxplow/`, never one of oxplow's own (`extensions`, `extensions-data`,
-`runtime`, `logs`, `snapshots`, …). Oxplow then watches it though git ignores
-it (the extension's `files:` trigger hears a change in it) and snapshots it; a
-tree (a diff, the working tree) is still git's view and leaves it out. The host
-activates the enabled extensions' watched folders with each generation
-(`oxplow_fs_watch::set_declared_watched_folders`); core names no folder of
-its own.
+is refused at run time (`check_root_path`), when any part is `.git` (compared
+without case, at any depth), or, in the project, when it is in `.oxplow`
+(also without case): that is oxplow's own (the shared config, the
+extensions' sources). An extension's own files, which are this machine's and
+never a checkout's, are in the **`local` root**: `{ root: local, path: <name>,
+access: write }`, at `<state>/extension-files/<name>/` (`Layout::extension_files`;
+oxwiki's pages). A `local` folder is written like a project folder and needs
+no folder permission; it is the same folder from every worktree, oxplow
+snapshots none of it, and a `files` trigger with `root: local` watches it
+itself (`observer_triggers::follow_outside`), as for a folder outside the
+project. Several extensions may declare the same `local` folder.
 
 **Folders outside the project (`root:`).** A `files:` entry may name its
 `root` (`oxplow_domain::folder_root::FolderRoot`): `project` (the default),
-`home` (the person's home folder) or `agent:<harness id>` (that harness's own
+`local` (above), `home` (the person's home folder) or `agent:<harness id>` (that harness's own
 data folder for this project, `AgentHarness::project_data_dir`: Claude Code's
 is `<config dir>/projects/<project, encoded>`, where its memories are; Codex
 and opencode keep none oxplow reads). `path` stays relative under every root,
-so a manifest never writes an absolute path or a `..`. Such a folder is
-**read only** (`access: write` is a load error, and the run-time check refuses
+so a manifest never writes an absolute path or a `..`. A `home` or `agent:`
+folder is **read only** (`access: write` is a load error, and the run-time check refuses
 a write): oxplow observes another tool's files, it never writes them. `.git`
-stays closed in it; `.oxplow`'s rules are the project's only, so any outside
-folder may say `watch: true`, which only lets the extension's `files` trigger
-hear it (it is never snapshotted). Each one is a permission the person
+stays closed in it; `.oxplow`'s rules are the project's only. A `files`
+trigger with its `root` hears it (it is never snapshotted). Each one is a permission the person
 approves by name: loading the extension adds `folders:<root>/<path>`
 (`agent:claude/memory`) to its permissions, and a deploy that adds one asks
 "files — may read agent:claude/memory outside the project". Where a root is on

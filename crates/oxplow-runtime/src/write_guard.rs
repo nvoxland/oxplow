@@ -1,5 +1,5 @@
 //! The write guard: the two places no agent writes with a tool. A row a
-//! store keeps as a file (a fill's `files:`; an oxwiki page) is written by its
+//! store keeps as a file in the project (a fill's `files:`) is written by its
 //! extension's command from a worktree (only the primary checkout's folder is
 //! followed), and no thread changes another stream's
 //! worktree (the primary checkout included). Within its own worktree any
@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 /// kept by `extension`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RecordFolder {
-    /// Relative to the project root (`.oxplow/oxwiki`).
+    /// Relative to the project root (`docs/shelf`).
     pub folder: String,
     pub suffix: String,
     pub store: String,
@@ -25,8 +25,8 @@ pub struct RecordFolder {
 /// Why an agent may not write `raw_path` itself, when it is a row file of a
 /// store in the thread's own worktree and that worktree is not the primary
 /// checkout (`<worktree>/<folder>/<id><suffix>` of a [`RecordFolder`]).
-/// Only the primary checkout's folder is watched (`.oxplow` is git-ignored,
-/// so a worktree's copy is never committed or followed): a page written there
+/// Only the primary checkout's folder is followed (a store's `files`
+/// trigger hears the primary's tree): a row written in a worktree's copy
 /// would be silently lost. The store's extension's command writes it, to the
 /// primary checkout, from anywhere. In the primary checkout itself a direct
 /// write is fine: the store's collector converges it.
@@ -150,13 +150,13 @@ fn resolve(path: &Path) -> PathBuf {
 mod tests {
     use super::*;
 
-    fn oxwiki() -> Vec<RecordFolder> {
+    fn shelf() -> Vec<RecordFolder> {
         vec![RecordFolder {
-            folder: ".oxplow/oxwiki".into(),
+            folder: "docs/shelf".into(),
             suffix: ".md".into(),
-            store: "oxwiki".into(),
+            store: "shelves".into(),
             model: "oxplow/knowledge_record".into(),
-            extension: "oxwiki".into(),
+            extension: "shelves".into(),
         }]
     }
 
@@ -168,23 +168,23 @@ mod tests {
     fn a_path_that_reaches_the_folder_by_dotdot_or_a_symlink_is_refused() {
         let primary = tempfile::tempdir().unwrap();
         let worktree = tempfile::tempdir().unwrap();
-        std::fs::create_dir_all(worktree.path().join(".oxplow/oxwiki")).unwrap();
+        std::fs::create_dir_all(worktree.path().join("docs/shelf")).unwrap();
         std::fs::create_dir_all(worktree.path().join("elsewhere")).unwrap();
         std::os::unix::fs::symlink(
-            worktree.path().join(".oxplow/oxwiki"),
+            worktree.path().join("docs/shelf"),
             worktree.path().join("shortcut"),
         )
         .unwrap();
         for raw in [
-            "elsewhere/../.oxplow/oxwiki/new.md",
+            "elsewhere/../docs/shelf/new.md",
             "shortcut/new.md",
-            "./.oxplow/./oxwiki/new.md",
+            "./docs/./shelf/new.md",
         ] {
             let reason = record_file_reason(
                 Some(raw),
                 Some(worktree.path()),
                 Some(primary.path()),
-                &oxwiki(),
+                &shelf(),
             );
             assert!(reason.is_some(), "{raw} was allowed");
         }
@@ -193,7 +193,7 @@ mod tests {
             Some("elsewhere/../notes.md"),
             Some(worktree.path()),
             Some(primary.path()),
-            &oxwiki()
+            &shelf()
         )
         .is_none());
     }
@@ -202,18 +202,18 @@ mod tests {
     fn a_stores_row_file_in_a_worktree_is_written_by_its_extensions_command() {
         let primary = tempfile::tempdir().unwrap();
         let worktree = tempfile::tempdir().unwrap();
-        std::fs::create_dir_all(worktree.path().join(".oxplow/oxwiki")).unwrap();
-        let target = worktree.path().join(".oxplow/oxwiki/captured.md");
+        std::fs::create_dir_all(worktree.path().join("docs/shelf")).unwrap();
+        let target = worktree.path().join("docs/shelf/captured.md");
         std::fs::write(&target, "").unwrap();
         let reason = record_file_reason(
             target.to_str(),
             Some(worktree.path()),
             Some(primary.path()),
-            &oxwiki(),
+            &shelf(),
         )
         .expect("refused");
         assert!(
-            reason.contains("store `oxwiki`") && reason.contains("`oxwiki.*` commands"),
+            reason.contains("store `shelves`") && reason.contains("`shelves.*` commands"),
             "{reason}"
         );
         // The primary writes it itself; other files and non-rows are free.
@@ -221,13 +221,13 @@ mod tests {
             target.to_str(),
             Some(primary.path()),
             Some(primary.path()),
-            &oxwiki()
+            &shelf()
         )
         .is_none());
-        let other = worktree.path().join(".oxplow/oxwiki/notes.txt");
+        let other = worktree.path().join("docs/shelf/notes.txt");
         for p in [Some("src/a.rs"), other.to_str()] {
             assert!(
-                record_file_reason(p, Some(worktree.path()), Some(primary.path()), &oxwiki())
+                record_file_reason(p, Some(worktree.path()), Some(primary.path()), &shelf())
                     .is_none()
             );
         }

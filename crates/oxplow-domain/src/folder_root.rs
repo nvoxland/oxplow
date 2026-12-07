@@ -1,7 +1,7 @@
 //! Where a declared folder of an extension's `files:` lives
 //! (`.context/extensions-permissions.md` "Declared folders"): the project,
-//! the person's home folder, or an agent harness's own data folder for this
-//! project. Its `path` stays relative under every root, so a manifest never
+//! the project's local state on this machine, the person's home folder, or
+//! an agent harness's own data folder for this project. Its `path` stays relative under every root, so a manifest never
 //! names an absolute path or a `..`.
 
 use std::fmt;
@@ -15,6 +15,10 @@ pub enum FolderRoot {
     /// The project root (the primary checkout).
     #[default]
     Project,
+    /// The project's local state on this machine
+    /// (`<state>/extension-files/`): files that are the machine's own and
+    /// never in a checkout, the same from every worktree (oxwiki's pages).
+    Local,
     /// The person's home folder (a notes vault, `~/Notes`).
     Home,
     /// The data folder the harness with this id keeps for this project
@@ -27,12 +31,19 @@ impl FolderRoot {
     pub fn is_project(&self) -> bool {
         matches!(self, FolderRoot::Project)
     }
+
+    /// Whether oxplow writes folders of this root: the project's and its own
+    /// local state's. Another tool's folders it only reads.
+    pub fn writable(&self) -> bool {
+        matches!(self, FolderRoot::Project | FolderRoot::Local)
+    }
 }
 
 impl fmt::Display for FolderRoot {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             FolderRoot::Project => f.write_str("project"),
+            FolderRoot::Local => f.write_str("local"),
             FolderRoot::Home => f.write_str("home"),
             FolderRoot::Agent(id) => write!(f, "agent:{id}"),
         }
@@ -51,11 +62,12 @@ impl FromStr for FolderRoot {
         };
         match s {
             "project" => Ok(FolderRoot::Project),
+            "local" => Ok(FolderRoot::Local),
             "home" => Ok(FolderRoot::Home),
             _ => match s.strip_prefix("agent:") {
                 Some(id) if valid_id(id) => Ok(FolderRoot::Agent(id.to_string())),
                 _ => Err(format!(
-                    "`{s}` isn't a folder root: `project`, `home` or `agent:<harness id>`"
+                    "`{s}` isn't a folder root: `project`, `local`, `home` or `agent:<harness id>`"
                 )),
             },
         }
@@ -82,9 +94,9 @@ impl schemars::JsonSchema for FolderRoot {
 
     fn json_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
         schemars::json_schema!({
-            "description": "What the folder's `path` is relative to: `project` (the default), `home` (the person's home folder) or `agent:<harness id>` (that agent harness's own data folder for this project, such as Claude Code's). A folder outside the project is read only.",
+            "description": "What the folder's `path` is relative to: `project` (the default), `local` (the project's local state on this machine, never in a checkout and the same from every worktree), `home` (the person's home folder) or `agent:<harness id>` (that agent harness's own data folder for this project, such as Claude Code's). A `home` or `agent:` folder is read only.",
             "type": "string",
-            "pattern": "^(project|home|agent:[a-z0-9_-]+)$",
+            "pattern": "^(project|local|home|agent:[a-z0-9_-]+)$",
         })
     }
 }
@@ -119,6 +131,7 @@ mod tests {
         for (text, root) in [
             ("project", FolderRoot::Project),
             ("home", FolderRoot::Home),
+            ("local", FolderRoot::Local),
             ("agent:claude", FolderRoot::Agent("claude".into())),
         ] {
             assert_eq!(text.parse::<FolderRoot>(), Ok(root.clone()));
@@ -138,5 +151,15 @@ mod tests {
         ] {
             assert!(bad.parse::<FolderRoot>().is_err(), "{bad}");
         }
+    }
+
+    /// oxplow writes the project and its own local state; another tool's
+    /// folders it only reads.
+    #[test]
+    fn only_the_project_and_local_state_are_written() {
+        assert!(FolderRoot::Project.writable());
+        assert!(FolderRoot::Local.writable());
+        assert!(!FolderRoot::Home.writable());
+        assert!(!FolderRoot::Agent("claude".into()).writable());
     }
 }

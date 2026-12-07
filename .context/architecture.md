@@ -142,8 +142,8 @@ checkout under the home: `<OXPLOW_HOME>/projects/<local id>/`, written
 2026-12-06). The checkout keeps only what the team shares:
 `.oxplow/project.yaml`, `.oxplow/.gitignore`, extension sources, and
 snapshot marker files (they must sit in the watched tree and are trusted
-for nothing). Extension-declared watched folders (oxwiki's pages) are
-still under `.oxplow/`.
+for nothing). An extension's own files (oxwiki's pages) are in
+`<state>/extension-files/`, the `local` folder root.
 
 - **Every path comes from `Layout`** (`oxplow_config::layout`). Production
   builds it with `oxplow_app::boot::local_state_move`: `open` (the daemon and
@@ -157,8 +157,13 @@ still under `.oxplow/`.
   (`Layout::in_checkout`), pinned by the source guard
   `local_state_is_in_the_checkout_only_where_pinned`.
 - **The move.** The first `open` of a checkout moves an older oxplow's
-  local files from `.oxplow/` into `<state>/`, once (a marker records it;
-  a move cut short resumes). It takes only what git doesn't track: a file
+  local files from `.oxplow/` into `<state>/`, once (a marker records the
+  last step done; a move cut short resumes). Step 1 moves oxplow's own
+  files (`LOCAL_ITEMS`); step 2 moves every other folder directly in
+  `.oxplow/` (an extension's own, such as `oxwiki`) into
+  `<state>/extension-files/<name>/`. Neither touches what stays shared
+  (`extensions`, and the names `KEPT_DIRS` lists). A checkout an earlier
+  oxplow moved at step 1 gets step 2 on its next open. It takes only what git doesn't track: a file
   a commit put there is the repo's, never the person's state. It refuses
   while an older oxplow holds the checkout's own `instance.lock`. A file
   already in `<state>/` is kept and the checkout's copy stays, a stray;

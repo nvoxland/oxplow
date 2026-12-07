@@ -1253,14 +1253,13 @@ mod tests {
         assert!(deleted.is_empty(), "{deleted:?}");
     }
 
-    /// A tree is every file oxplow tracks: oxwiki's pages and a plan git
-    /// ignores are in the working tree. A diff from a commit to it is git's
+    /// A tree is every file oxplow tracks: a plan git ignores is in the
+    /// working tree. A diff from a commit to it is git's
     /// view: they are not new to git, but a change to a shared file is.
     #[tokio::test]
     async fn the_working_tree_has_what_git_ignores() {
         let f = services_with_thread().await;
         let ws = f.svc.layout.project_dir.clone();
-        std::fs::create_dir_all(ws.join(".oxplow/oxwiki")).unwrap();
         std::fs::write(
             ws.join(".oxplow/.gitignore"),
             "*\n!.gitignore\n!project.yaml\n",
@@ -1268,7 +1267,6 @@ mod tests {
         .unwrap();
         std::fs::write(ws.join(".gitignore"), "ideas/\n").unwrap();
         let c1 = commit_all(&ws, "c1");
-        std::fs::write(ws.join(".oxplow/oxwiki/notes.md"), "# Notes\n").unwrap();
         std::fs::create_dir_all(ws.join("ideas")).unwrap();
         std::fs::write(ws.join("ideas/plan.md"), "# Plan\n").unwrap();
         std::fs::write(
@@ -1277,11 +1275,7 @@ mod tests {
         )
         .unwrap();
         let files = f.svc.trees.files_at(&ws, &Revision::Working).await.unwrap();
-        for path in [
-            ".oxplow/oxwiki/notes.md",
-            "ideas/plan.md",
-            ".oxplow/project.yaml",
-        ] {
+        for path in ["ideas/plan.md", ".oxplow/project.yaml"] {
             assert!(files.iter().any(|f| f == path), "{path}: {files:?}");
         }
         let d = f
@@ -1291,7 +1285,6 @@ mod tests {
             .await
             .unwrap();
         let d = by_path(&d);
-        assert!(!d.contains_key(".oxplow/oxwiki/notes.md"), "{d:?}");
         assert!(!d.contains_key("ideas/plan.md"), "{d:?}");
         assert!(d.contains_key(".oxplow/project.yaml"), "{d:?}");
     }

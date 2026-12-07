@@ -9,7 +9,7 @@ given:
       turn:
         prompt: Check the notes
         tools:
-          - { name: Read, kind: read, paths: [".oxplow/oxwiki/greeting-notes.md"], ok: true }
+          - { name: Read, kind: read, root: local, paths: ["oxwiki/greeting-notes.md"], ok: true }
 when:
   sql: "SELECT uri, actor, via, thread_id IS NOT NULL AS threaded, turn_id IS NOT NULL AS turned FROM v_oxplow_knowledge_read"
 expect:

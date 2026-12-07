@@ -1,9 +1,10 @@
-# oxwiki.page.write { id?, title?, body }: write a page's file in the
-# primary checkout's .oxplow/oxwiki folder (a files service resolves against
-# the project root, never the caller's worktree), refusing a body whose
-# [[links]] don't resolve. The undo puts the file back as it was.
+# oxwiki.page.write { id?, title?, body }: write a page's file in the oxwiki
+# folder of the project's local state (root `local`: on this machine, never in
+# a checkout, the same from every worktree), refusing a body whose [[links]]
+# don't resolve. The undo puts the file back as it was.
 
-FOLDER = ".oxplow/oxwiki"
+ROOT = "local"
+FOLDER = "oxwiki"
 
 def slugify(title):
     out = ""
@@ -31,15 +32,15 @@ def page_of(target):
     return target[len("oxwiki:"):] if target.startswith("oxwiki:") else target
 
 def current(slug):
-    listed = scope("files.list", {"path": FOLDER, "glob": slug + ".md"})["files"]
+    listed = scope("files.list", {"root": ROOT, "path": FOLDER, "glob": slug + ".md"})["files"]
     if len(listed) == 0:
         return None
-    return scope("files.read", {"path": FOLDER + "/" + slug + ".md"})["body"]
+    return scope("files.read", {"root": ROOT, "path": FOLDER + "/" + slug + ".md"})["body"]
 
 # When the page was last written (its file's mtime, as its row's `updated_at`
 # states it), or None when there is no such page.
 def written_at(slug):
-    listed = scope("files.list", {"path": FOLDER, "glob": slug + ".md"})["files"]
+    listed = scope("files.list", {"root": ROOT, "path": FOLDER, "glob": slug + ".md"})["files"]
     if len(listed) == 0:
         return None
     return listed[0]["modified_at"]
@@ -76,7 +77,7 @@ def transform(x):
         return {"refuse": "a link doesn't resolve: " + "; ".join(["[[" + w["target"] + "]]: " + w["reason"] for w in warnings])}
     path = FOLDER + "/" + slug + ".md"
     return {
-        "commands": [{"name": "oxplow.extension_files.write", "input": {"path": path, "body": i["body"]}}],
+        "commands": [{"name": "oxplow.extension_files.write", "input": {"root": ROOT, "path": path, "body": i["body"]}}],
         "result": {"id": slug, "page": "oxplow:oxplow/knowledge?id=" + slug + "&store=oxwiki"},
         "inverse": {"commands": [{"name": "oxwiki.page.restore", "input": {"id": slug, "body": before}}]},
     }

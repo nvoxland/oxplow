@@ -7,7 +7,7 @@ given:
       turn:
         prompt: Fix the greeting
         tools:
-          - { name: Read, kind: read, paths: [".oxplow/oxwiki/greeting-notes.md"], ok: true }
+          - { name: Read, kind: read, root: local, paths: ["oxwiki/greeting-notes.md"], ok: true }
           - { name: Edit, kind: edit, paths: [a.txt], ok: true }
 when: { sql: "SELECT value FROM v_fact WHERE measure_key = 'knowledge.read_requests'" }
 expect: { rows: [{ value: 1.0 }] }

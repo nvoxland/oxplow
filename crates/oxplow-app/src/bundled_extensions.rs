@@ -509,7 +509,8 @@ mod tests {
             }
         };
 
-        // Write: the file is in the primary's folder, the answer names the page.
+        // Write: the file is in the project's local state, never the
+        // checkout; the answer names the page.
         let first = run(
             "oxwiki.page.write",
             serde_json::json!({ "title": "Gears", "body": "# Gears\n\nThe sprocket turns.\n" }),
@@ -521,7 +522,13 @@ mod tests {
             .unwrap_or_else(|| panic!("{first:?}"))
             .to_string();
         assert_eq!(page, "oxplow:oxplow/knowledge?id=gears&store=oxwiki");
-        assert!(dir.path().join(".oxplow/oxwiki/gears.md").is_file());
+        assert!(svc
+            .layout
+            .paths
+            .extension_files()
+            .join("oxwiki/gears.md")
+            .is_file());
+        assert!(!dir.path().join("oxwiki").exists());
 
         // Read: oxplow_read's row has the body, through the resource's own dataset.
         let read = crate::ref_read::read(&svc, &page, &crate::ref_read::Reader::default(), None)

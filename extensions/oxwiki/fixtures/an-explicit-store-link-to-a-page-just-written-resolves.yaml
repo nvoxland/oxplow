@@ -2,7 +2,8 @@
 # file is there but whose row isn't yet is no dangling link either.
 requires: [oxplow-bundled]
 given:
-  - files: { ".oxplow/oxwiki/first.md": "# First\n" }
+  - root: local
+    files: { "oxwiki/first.md": "# First\n" }
 when:
   command: oxwiki.page.write
   input: { id: second, body: "# Second\n\nAfter [[oxwiki:first]].\n" }

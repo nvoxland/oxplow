@@ -26,8 +26,7 @@ pub fn is_ignore_file(rel: &Path) -> bool {
 ///
 /// 1. what is under `.git`;
 /// 2. oxplow's own `.oxplow/`: its folders, but extension sources
-///    (`extensions/`) and the folders extensions declare watched (oxwiki's);
-///    its files, but those `.oxplow/.gitignore` un-ignores with a `!`
+///    (`extensions/`); its files, but those `.oxplow/.gitignore` un-ignores with a `!`
 ///    (`project.yaml`);
 /// 3. a folder that is another checkout of this very repository (a linked
 ///    worktree: its `.git` is a file whose `gitdir:` is in this repository's
@@ -85,32 +84,6 @@ fn read<T>(lock: &RwLock<T>) -> std::sync::RwLockReadGuard<'_, T> {
 
 fn write<T>(lock: &RwLock<T>) -> std::sync::RwLockWriteGuard<'_, T> {
     lock.write().unwrap_or_else(|e| e.into_inner())
-}
-
-/// The folders directly under `.oxplow/` that extensions declare watched
-/// (`files:` entries with `watch: true`), by name. Process-wide, like the
-/// extension catalog they come from: the host replaces it with each
-/// published generation, and every filter reads it.
-static DECLARED_FOLDERS: RwLock<Vec<String>> = RwLock::new(Vec::new());
-/// Counts the changes of [`DECLARED_FOLDERS`], so a filter forgets the
-/// folders it judged under the last set.
-static DECLARED_FOLDERS_GENERATION: AtomicU64 = AtomicU64::new(0);
-
-/// Replace the folders extensions declare watched (names under `.oxplow/`).
-/// Whether they changed: if so, each watch should look again.
-pub fn set_declared_watched_folders(names: impl IntoIterator<Item = String>) -> bool {
-    let names: Vec<String> = names.into_iter().collect();
-    let mut current = write(&DECLARED_FOLDERS);
-    if *current == names {
-        return false;
-    }
-    *current = names;
-    DECLARED_FOLDERS_GENERATION.fetch_add(1, Ordering::AcqRel);
-    true
-}
-
-fn is_watched_folder(name: &str) -> bool {
-    read(&DECLARED_FOLDERS).iter().any(|n| n == name)
 }
 
 /// One `build-output` file-kind rule: a glob, and optionally a file that
@@ -369,13 +342,10 @@ impl WorkspaceFilter {
         self.ignore(path, is_dir())
     }
 
-    /// What every remembered folder was judged under: the `build-output` globs
-    /// and the declared watched folders, each counting its changes.
+    /// What every remembered folder was judged under: the `build-output`
+    /// globs, counting their changes.
     fn rules_generation(&self) -> u64 {
-        self.shared
-            .build_output
-            .generation()
-            .wrapping_add(DECLARED_FOLDERS_GENERATION.load(Ordering::Acquire) << 32)
+        self.shared.build_output.generation()
     }
 
     fn dir_ignored(&self, dir: &Path) -> bool {
@@ -439,12 +409,12 @@ impl WorkspaceFilter {
                     // `.oxplow` itself is walked, or the files directly in it
                     // could never be seen.
                     None => false,
-                    // A folder an extension declares watched (oxwiki's), and
-                    // extension sources: the project's work.
-                    Some(name) if is_watched_folder(name) || name == "extensions" => self
-                        .shared
-                        .build_output
-                        .names(&self.shared.root, rel, is_dir),
+                    // Extension sources: the project's work.
+                    Some("extensions") => {
+                        self.shared
+                            .build_output
+                            .names(&self.shared.root, rel, is_dir)
+                    }
                     // A file directly in `.oxplow/` (the live database): out,
                     // unless `.oxplow/.gitignore` un-ignores it with a `!`.
                     Some(_) if directly_in && !is_dir => !self.oxplow_keeps(rel, is_dir),
@@ -530,11 +500,10 @@ mod tests {
     }
 
     /// `.git` anywhere and oxplow's state are out; the files directly in
-    /// `.oxplow/` that its policy un-ignores, extension sources (personal or
-    /// shared) and declared watched folders are in.
+    /// `.oxplow/` that its policy un-ignores and extension sources (personal
+    /// or shared) are in. No other folder of `.oxplow/` is anyone's work.
     #[test]
     fn oxplows_state_is_out_and_what_is_the_projects_is_in() {
-        set_declared_watched_folders(["oxwiki".to_string()]);
         let dir = tempdir().unwrap();
         let root = dir.path();
         oxplow_policy(root);
@@ -546,9 +515,11 @@ mod tests {
             ".oxplow/snapshots/ab/cd",
             ".oxplow/runtime/extensions/mine/0123/a.yaml",
             ".oxplow/notes/a.md",
+            ".oxplow/oxwiki/page.md",
         ] {
             assert!(f.ignore(Path::new(out), false), "{out}");
         }
+        assert!(f.ignore(Path::new(".oxplow/oxwiki"), true), "pruned whole");
         assert!(
             f.ignore(Path::new(".oxplow/snapshots"), true),
             "pruned whole"
@@ -556,7 +527,6 @@ mod tests {
         for kept in [
             ".oxplow/project.yaml",
             ".oxplow/team-shared.toml",
-            ".oxplow/oxwiki/page.md",
             ".oxplow/extensions/project/pages/a.yaml",
             ".oxplow/extensions/my-pages/pages/a.yaml",
             "src/main.rs",
@@ -566,7 +536,6 @@ mod tests {
         }
         for walked in [
             ".oxplow",
-            ".oxplow/oxwiki",
             ".oxplow/extensions",
             ".oxplow/extensions/my-pages",
         ] {
@@ -577,12 +546,11 @@ mod tests {
     /// No `.oxplow/.gitignore` at all: oxplow's files stay out.
     #[test]
     fn without_a_policy_oxplows_files_are_out() {
-        set_declared_watched_folders(["oxwiki".to_string()]);
         let dir = tempdir().unwrap();
         std::fs::create_dir_all(dir.path().join(".oxplow")).unwrap();
         let f = WorkspaceFilter::for_project(dir.path(), &BuildOutputGlobs::default());
         assert!(f.ignore(Path::new(".oxplow/project.yaml"), false));
-        assert!(!f.ignore(Path::new(".oxplow/oxwiki/page.md"), false));
+        assert!(f.ignore(Path::new(".oxplow/oxwiki/page.md"), false));
     }
 
     /// Only the root's `.oxplow` is oxplow's state folder: one deeper down
@@ -593,33 +561,6 @@ mod tests {
         let f = WorkspaceFilter::for_project(Path::new("/nowhere"), &build_output);
         assert!(!f.ignore(Path::new(".agents/skills/x/.oxplow"), false));
         assert!(!f.ignore(Path::new("docs/.oxplow/a.md"), false));
-    }
-
-    /// A declared watched folder follows the declarations as they change.
-    #[test]
-    fn a_declared_folder_is_watched_while_declared() {
-        let f = WorkspaceFilter::default();
-        let page = Path::new(".oxplow/notes/a.md");
-        assert!(f.ignore(page, false), "undeclared: oxplow's own");
-        set_declared_watched_folders(["notes".to_string()]);
-        assert!(!f.ignore(page, false));
-        assert!(!f.ignore(Path::new(".oxplow/notes"), true));
-        set_declared_watched_folders(Vec::new());
-        assert!(f.ignore(page, false), "undeclared again");
-    }
-
-    /// A folder a watch already judged follows a change of the declared
-    /// watched folders: a burst under it is heard once it is declared.
-    #[test]
-    fn a_declared_folder_reaches_a_judged_change() {
-        let f = WorkspaceFilter::default();
-        let page = Path::new(".oxplow/jotter/a.md");
-        set_declared_watched_folders(Vec::new());
-        assert!(f.ignore_change(page, || false), "oxplow's own");
-        set_declared_watched_folders(["jotter".to_string()]);
-        assert!(!f.ignore_change(page, || false), "declared: heard");
-        set_declared_watched_folders(Vec::new());
-        assert!(f.ignore_change(page, || false), "undeclared again");
     }
 
     /// A rule with a `beside` file names a folder only where the folder

@@ -39,21 +39,16 @@ pub enum FolderAccess {
 pub struct FolderFile {
     /// A folder relative to its `root`, without `..`.
     pub path: String,
-    /// What `path` is relative to: the project (the default), the person's
-    /// home folder (`home`) or an agent harness's own data folder for this
-    /// project (`agent:<harness id>`). A folder outside the project is read
-    /// only: oxplow observes another tool's files, it never writes them.
+    /// What `path` is relative to: the project (the default), the project's
+    /// local state on this machine (`local`: never in a checkout, the same
+    /// from every worktree), the person's home folder (`home`) or an agent
+    /// harness's own data folder for this project (`agent:<harness id>`). A
+    /// `home` or `agent:` folder is read only: oxplow observes another tool's
+    /// files, it never writes them.
     #[serde(default)]
     pub root: FolderRoot,
     /// `read` for `files.read`; `write` also allows `files.write`.
     pub access: FolderAccess,
-    /// A folder oxplow watches, so the extension's `files` trigger hears
-    /// it. In the project it is one folder directly under `.oxplow/`, not
-    /// one of oxplow's own, which oxplow also snapshots though git ignores
-    /// it: the extension's own store of files, as oxwiki's pages are.
-    /// Outside the project any folder may be watched.
-    #[serde(default)]
-    pub watch: bool,
 }
 
 /// A folder the extension may use, its `path` relative to its `root`
@@ -64,9 +59,6 @@ pub struct Folder {
     #[serde(default)]
     pub root: FolderRoot,
     pub access: FolderAccess,
-    /// See [`FolderFile::watch`].
-    #[serde(default)]
-    pub watch: bool,
 }
 
 /// What an extension declares for the store and file services. Host-side
@@ -80,92 +72,30 @@ pub struct ExtensionStorage {
     pub folders: Vec<Folder>,
 }
 
-/// The folders directly under `.oxplow/` that are oxplow's own: no extension
-/// may declare one as its watched folder.
-const OXPLOW_OWN_DIRS: &[&str] = &[
-    "extensions",
-    "extensions-data",
-    "runtime",
-    "logs",
-    "snapshots",
-    "blobs",
-    "objects",
-    "lsp",
-    "lsp-cache",
-    "global-config",
-];
-
-/// Why no extension may declare (or reach) `path`: `.git` at any depth, in
-/// any case (macOS is case-insensitive), is git's; `.oxplow` is oxplow's own
-/// data (other extensions' store files in `extensions-data`, the extensions'
-/// sources in `extensions`, the database ...) — except, when `watched`, a
-/// folder directly under it that an extension declares `watch: true`
-/// ([`watched_problem`]); `.git` is git's there too. `path` is already a
-/// valid path.
-pub(crate) fn reserved(path: &str, watched: bool) -> Option<&'static str> {
+/// Why no extension may declare (or reach) `path` of `root`: `.git` at any
+/// depth, in any case (macOS is case-insensitive), is git's; in the project,
+/// `.oxplow` is oxplow's own (the shared config, the extensions' sources; an
+/// extension's own files are in the `local` root). `path` is already a valid
+/// path.
+pub(crate) fn reserved(root: &FolderRoot, path: &str) -> Option<&'static str> {
     let parts: Vec<&str> = path.trim_end_matches('/').split('/').collect();
     if parts.iter().any(|p| p.eq_ignore_ascii_case(".git")) {
         return Some("`.git` is git's");
     }
-    if !watched && parts[0].eq_ignore_ascii_case(".oxplow") {
-        return Some(
-            "`.oxplow` is oxplow's own data (declare a folder under it with `watch: true`)",
-        );
+    if root.is_project() && parts[0].eq_ignore_ascii_case(".oxplow") {
+        return Some("`.oxplow` is oxplow's own (keep an extension's own files in `root: local`)");
     }
     None
 }
 
-/// Why `path` can't be a watched folder: it is one folder directly under
-/// `.oxplow/`, not one of oxplow's own, and not `.git`'s.
-pub(crate) fn watched_problem(path: &str) -> Option<&'static str> {
-    let parts: Vec<&str> = path.trim_end_matches('/').split('/').collect();
-    if parts.iter().any(|p| p.eq_ignore_ascii_case(".git")) {
-        return Some("`.git` is git's");
-    }
-    if parts.len() != 2 || parts[0] != ".oxplow" {
-        return Some("a watched folder is one folder directly under `.oxplow/`");
-    }
-    if OXPLOW_OWN_DIRS
-        .iter()
-        .any(|d| d.eq_ignore_ascii_case(parts[1]))
-    {
-        return Some("that folder of `.oxplow/` is oxplow's own");
-    }
-    None
-}
-
-/// The names (under `.oxplow/`) of the folders the enabled `extensions`
-/// declare watched: what the file watch and the snapshots follow.
-pub(crate) fn watched_names(extensions: &[super::Extension]) -> Vec<String> {
-    let mut names: Vec<String> = extensions
-        .iter()
-        .filter(|e| e.enabled)
-        .flat_map(|e| e.storage.folders.iter())
-        .filter(|f| f.watch && f.root.is_project())
-        .filter_map(|f| f.path.strip_prefix(".oxplow/").map(str::to_string))
-        .collect();
-    names.sort();
-    names.dedup();
-    names
-}
-
-/// The folders outside the project, as their permission names them
-/// (`agent:claude/memory`).
+/// The folders another tool keeps (a `home` or `agent:` root), as their
+/// permission names them (`agent:claude/memory`).
 pub(crate) fn outside_folders(folders: &[Folder]) -> Vec<String> {
     folders
         .iter()
-        .filter(|f| !f.root.is_project())
+        .filter(|f| !f.root.writable())
         .map(|f| format!("{}/{}", f.root, f.path))
         .collect()
-}
-
-/// Whether `path` (of the project) lies in a declared watched folder.
-pub(crate) fn in_watched(folders: &[Folder], path: &str) -> bool {
-    folders.iter().any(|f| {
-        f.watch
-            && f.root.is_project()
-            && (path == f.path || path.starts_with(&format!("{}/", f.path)))
-    })
 }
 
 /// Read and check the two keys. `files` is the extension's own folder, for
@@ -185,19 +115,11 @@ pub(crate) fn load(
     let line = key_line(manifest, "files");
     for folder in folders {
         let path = folder.path.trim_end_matches('/');
-        let outside = !folder.root.is_project();
         let problem = if !oxplow_domain::service::valid_path(path) {
             Some("a folder is relative to its root, with no `..`, `.` or empty parts")
-        } else if outside && folder.access == FolderAccess::Write {
-            Some("a folder outside the project is read only (`access: read`)")
-        } else if let Some(why) = if outside {
-            // Another tool's folder: only git's own is closed.
-            reserved(path, true)
-        } else if folder.watch {
-            watched_problem(path)
-        } else {
-            reserved(path, false)
-        } {
+        } else if !folder.root.writable() && folder.access == FolderAccess::Write {
+            Some("a `home` or `agent:` folder is another tool's: read only (`access: read`)")
+        } else if let Some(why) = reserved(&folder.root, path) {
             Some(why)
         } else if out
             .folders
@@ -219,7 +141,6 @@ pub(crate) fn load(
                 path: path.to_string(),
                 root: folder.root.clone(),
                 access: folder.access,
-                watch: folder.watch,
             }),
         }
     }
@@ -283,7 +204,7 @@ mod tests {
             ".oxplow/oxwiki/../extensions",
             ".oxplow/oxwikix",
             ".oxplow/oxwiki2/a",
-            // Without `watch: true` nothing under `.oxplow` is open.
+            // Nothing under `.oxplow` is an extension's.
             ".oxplow/oxwiki",
             ".oxplow/oxwiki/pages",
         ] {
@@ -302,72 +223,54 @@ mod tests {
         }
     }
 
-    /// A folder directly under `.oxplow/` is declared watched with `watch:
-    /// true`; nothing else under `.oxplow` is, and oxplow's own folders are
-    /// not.
+    /// A folder of the project's local state (`root: local`) is written
+    /// like a project folder and needs no folder permission: it is oxplow's
+    /// own, on this machine. Git's reservation holds there too.
     #[test]
-    fn a_watched_folder_is_one_folder_under_oxplow_that_is_not_oxplows() {
-        for (path, kept) in [
-            (".oxplow/oxwiki", true),
-            (".oxplow/notes/", true),
-            (".oxplow/extensions", false),
-            (".oxplow/extensions-data", false),
-            (".oxplow/logs", false),
-            (".OXPLOW/Runtime", false),
-            (".oxplow", false),
-            (".oxplow/a/b", false),
-            ("docs", false),
-            (".oxplow/.git", false),
-        ] {
-            let ext = load_tree(
-                &format!("files:\n  - {{ path: '{path}', access: write, watch: true }}\n"),
-                &[],
-            );
-            assert_eq!(ext.storage.folders.len(), usize::from(kept), "{path}");
-            if kept {
-                assert!(ext.storage.folders[0].watch);
-            }
-        }
-    }
-
-    /// The folders the enabled extensions declare watched reach the file
-    /// watch's filter when a generation is activated, and leave with the
-    /// extension.
-    #[tokio::test]
-    async fn an_activated_watched_folder_reaches_the_file_watch() {
-        let dir = tempfile::tempdir().unwrap();
-        crate::test_fixtures::init_git_repo(dir.path());
-        let write = |rel: &str, body: &str| {
-            let p = dir.path().join(rel);
-            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
-            std::fs::write(p, body).unwrap();
-        };
-        write(
-            ".oxplow/extensions/acme/extension.yaml",
-            "manifest: 2\nname: acme\nintent:\n  purpose: p\nfiles:\n  - { path: .oxplow/jotter, access: write, watch: true }\n",
+    fn a_local_folder_is_writable_and_needs_no_approval() {
+        let ext = load_tree(
+            "files:\n  - { root: local, path: oxwiki, access: write }\n",
+            &[],
         );
-        let svc = crate::Services::in_memory(dir.path()).await.unwrap();
-        let problems = crate::test_fixtures::activate_with_problems(&svc).await;
-        assert!(problems.is_empty(), "{problems:?}");
-        let filter = oxplow_fs_watch::WorkspaceFilter::default();
-        let page = std::path::Path::new(".oxplow/jotter/a.md");
-        assert!(!filter.ignore(page, false), "declared, so watched");
-        std::fs::write(
-            dir.path().join(".oxplow/local.yaml"),
-            "oxplow.extensions.acme.enabled: false\n",
-        )
-        .unwrap();
-        crate::test_fixtures::activate(&svc).await;
-        assert!(filter.ignore(page, false), "off with the extension");
+        assert!(ext.errors.is_empty(), "{:?}", ext.errors);
+        assert_eq!(
+            ext.storage.folders,
+            [Folder {
+                path: "oxwiki".into(),
+                root: FolderRoot::Local,
+                access: FolderAccess::Write,
+            }]
+        );
+        assert!(ext.permissions.folders.is_empty());
+        let ext = load_tree(
+            "files:\n  - { root: local, path: notes/.git, access: read }\n",
+            &[],
+        );
+        assert!(ext.storage.folders.is_empty());
     }
 
-    /// A folder outside the project is read only, may be watched wherever
-    /// it is, keeps git's reservation, and is another folder than the same
-    /// path in the project. It never reaches the project's file watch.
+    /// `watch:` is gone: a `files` trigger watches its folder, wherever it
+    /// is, and nothing under `.oxplow/` is an extension's.
+    #[test]
+    fn watch_is_no_key_of_a_folder() {
+        let ext = load_tree(
+            "files:\n  - { root: local, path: oxwiki, access: write, watch: true }\n",
+            &[],
+        );
+        assert!(ext.storage.folders.is_empty());
+        assert!(
+            format!("{:?}", ext.errors).contains("watch"),
+            "{:?}",
+            ext.errors
+        );
+    }
+
+    /// A folder outside the project is read only, keeps git's reservation,
+    /// and is another folder than the same path in the project.
     #[test]
     fn a_folder_outside_the_project_is_read_only() {
         let ext = load_tree(
-            "files:\n  - { root: 'agent:claude', path: memory, access: read, watch: true }\n  - { path: memory, access: read }\n  - { root: home, path: Notes/vault, access: read }\n",
+            "files:\n  - { root: 'agent:claude', path: memory, access: read }\n  - { path: memory, access: read }\n  - { root: home, path: Notes/vault, access: read }\n",
             &[],
         );
         assert!(ext.errors.is_empty(), "{:?}", ext.errors);
@@ -377,11 +280,9 @@ mod tests {
                 path: "memory".into(),
                 root: FolderRoot::Agent("claude".into()),
                 access: FolderAccess::Read,
-                watch: true,
             }
         );
         assert_eq!(ext.storage.folders.len(), 3);
-        assert!(watched_names(std::slice::from_ref(&ext)).is_empty());
         // Each is a permission a person approves by name.
         assert_eq!(
             ext.permissions.folders,
@@ -413,10 +314,9 @@ mod tests {
     #[test]
     fn the_run_time_path_check_refuses_the_same_places() {
         let f = [Folder {
-            path: ".oxplow/oxwiki".into(),
-            root: Default::default(),
+            path: "oxwiki".into(),
+            root: FolderRoot::Local,
             access: FolderAccess::Write,
-            watch: true,
         }];
         // Even a folder that slipped through never opens these.
         let all = [
@@ -424,19 +324,16 @@ mod tests {
                 path: ".GIT".into(),
                 root: Default::default(),
                 access: FolderAccess::Write,
-                watch: false,
             },
             Folder {
                 path: "sub".into(),
                 root: Default::default(),
                 access: FolderAccess::Write,
-                watch: false,
             },
             Folder {
                 path: ".oxplow".into(),
                 root: Default::default(),
                 access: FolderAccess::Write,
-                watch: false,
             },
         ];
         for path in [
@@ -450,10 +347,23 @@ mod tests {
                 "{path}"
             );
         }
-        assert!(
-            crate::extension::extension_services::check_path(&f, ".oxplow/oxwiki/a.md", true)
-                .is_ok()
-        );
+        assert!(crate::extension::extension_services::check_root_path(
+            &f,
+            &FolderRoot::Local,
+            "oxwiki/a.md",
+            true
+        )
+        .is_ok());
+        for path in ["oxwiki/.git/config", "oxwiki/.GIT/x"] {
+            let error = crate::extension::extension_services::check_root_path(
+                &f,
+                &FolderRoot::Local,
+                path,
+                true,
+            )
+            .unwrap_err();
+            assert!(error.contains("`.git` is git's"), "{error}");
+        }
     }
 
     #[test]
@@ -475,13 +385,11 @@ mod tests {
                     path: "shelf".into(),
                     root: Default::default(),
                     access: FolderAccess::Write,
-                    watch: false
                 },
                 Folder {
                     path: "docs".into(),
                     root: Default::default(),
                     access: FolderAccess::Read,
-                    watch: false
                 },
             ]
         );

@@ -97,25 +97,27 @@ from the running generation's fills; `agent-model.md` "Isolation".
 
 oxwiki is an extension (`extensions/oxwiki`, on by default, requires
 oxplow-bundled), oxplow's own knowledge store: one markdown file per page,
-`.oxplow/oxwiki/<slug>.md`, filling `oxplow/knowledge_record` as the store
-`oxwiki`.
+`oxwiki/<slug>.md` in the project's local state
+(`<state>/extension-files/oxwiki/`), filling `oxplow/knowledge_record` as the
+store `oxwiki`. Pages are this machine's (decided by the person): never in a
+checkout, the same folder from every worktree, in no snapshot.
 
-- **Files.** `files: [{ path: .oxplow/oxwiki, access: write, watch: true }]`:
-  the folder is watched and snapshotted though git ignores it
+- **Files.** `files: [{ root: local, path: oxwiki, access: write }]`
   (`extensions-permissions.md` "Declared folders"), and the fill's `files: {
-  folder, suffix: .md }` makes an agent's read of a page's file a read of the
-  row (`record.read`).
+  root: local, folder: oxwiki, suffix: .md }` makes an agent's read of a
+  page's file (an absolute path under the state folder) a read of the row
+  (`record.read`).
 - **Commands.** `oxwiki.page.write { id?, title?, body }` and
-  `oxwiki.page.delete { id }` write and delete `.oxplow/oxwiki/<slug>.md`
-  through `oxplow.extension_files.write`/`delete`; the files service resolves
-  against the project root, so a write from any worktree lands in the primary
-  checkout's folder. Slugs are kebab-case; a title makes one; a title naming an
+  `oxwiki.page.delete { id }` write and delete `oxwiki/<slug>.md` through
+  `oxplow.extension_files.write`/`delete` with `root: local`, so a write from
+  any worktree lands in the one folder. Slugs are kebab-case; a title makes one; a title naming an
   existing page is refused. `expect_updated_at` (the page's `updated_at` as it
   was read; the edit page sends it) refuses a write over a page that changed
   since. `[[oxwiki:id]]` counts as `[[id]]` for a page whose file is there before
   its row. `oxwiki.page.restore` is their undo. A write joins
   `oxplow/knowledge.new`, a delete `oxplow/knowledge.delete`.
-- **The collector** `pages` (`on: [start, { files: ".oxplow/oxwiki/*.md" }]`)
+- **The collector** `pages` (`on: [start, { files: "oxwiki/*.md", root: local }]`,
+  which watches the folder itself)
   states every page file as a snapshot of the store's rows (`id`, `title` from
   the first heading outside a code fence, `body`, `kind: note`, `updated_at`
   from the file's mtime), so a hand edit, a new file and a deleted one
@@ -127,6 +129,10 @@ oxplow-bundled), oxplow's own knowledge store: one markdown file per page,
 - **Off.** Turn it off with its extension; there is no setting of its own.
   Its pages are hidden and its files left alone; on again, the collector
   rescans.
+- **History.** A page has no snapshots: a write's undo (`page.restore` with
+  the body before it) and the command log are its history. An older oxplow's
+  `.oxplow/oxwiki/` moves into the state folder once
+  (`architecture.md` "Local state never lives in the checkout").
 - Fixtures: `extensions/oxwiki/fixtures`.
 
 ## Claude Code's memories

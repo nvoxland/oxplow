@@ -2,7 +2,8 @@
 # the undo of a delete writes it back.
 requires: [oxplow-bundled]
 given:
-  - files: { ".oxplow/oxwiki/arch.md": "# Original\n" }
+  - root: local
+    files: { "oxwiki/arch.md": "# Original\n" }
 when: { collector: pages, trigger: start }
 expect: { ok: true }
 steps:

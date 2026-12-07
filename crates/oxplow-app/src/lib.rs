@@ -1030,6 +1030,7 @@ impl Services {
         let harnesses = oxplow_domain::agent::registry::HarnessRegistry::new();
         let folder_roots = Arc::new(folder_roots::FolderRoots::new(
             layout.project_dir.clone(),
+            layout.paths.extension_files(),
             machine.outside.clone(),
             harnesses.clone(),
         ));

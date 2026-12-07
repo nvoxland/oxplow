@@ -3,11 +3,12 @@
 # is no heading: the title is the first heading outside the fence, else the id.
 requires: [oxplow-bundled]
 given:
-  - files:
-      ".oxplow/oxwiki/top.md": "```sh\n# not a heading\n```\n\n# The real heading\n"
-      ".oxplow/oxwiki/only-code.md": "```\n# still not\n```\n"
-      ".oxplow/oxwiki/sub/deep.md": "# Deep\n"
-      ".oxplow/oxwiki/sub/deeper/more.md": "# More\n"
+  - root: local
+    files:
+      "oxwiki/top.md": "```sh\n# not a heading\n```\n\n# The real heading\n"
+      "oxwiki/only-code.md": "```\n# still not\n```\n"
+      "oxwiki/sub/deep.md": "# Deep\n"
+      "oxwiki/sub/deeper/more.md": "# More\n"
 when: { collector: pages, trigger: start }
 expect: { ok: true, problems: [] }
 steps:

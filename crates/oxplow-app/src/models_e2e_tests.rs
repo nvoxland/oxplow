@@ -740,3 +740,68 @@ async fn a_link_to_any_models_record_is_checked_through_its_resolve_dataset() {
         "{warnings:?}"
     );
 }
+
+const LOCAL_STORE: &str = "manifest: 2\nname: shelfnotes\nintent:\n  purpose: p\nrequires: [shelf]\npermissions: [files.write, 'commands:oxplow.extension_files.write']\nfiles:\n  - { root: local, path: notes, access: write }\nfills:\n  - model: shelf/book\n    stores: [shelfnotes]\n    files: { root: local, folder: notes, suffix: .md }\ncollectors:\n  - id: books\n    runtime: starlark\n    entry: books.star\n    needs: [files.read]\n    on: [{ files: \"notes/*.md\", root: local }]\ncommands:\n  - name: book.add\n    summary: Add a book.\n    input_schema: { type: object }\n    entry: handlers/add.star\n";
+
+/// A store that keeps its rows as files in the project's local state
+/// (`root: local`): its command writes the file there, never in the
+/// checkout, and its collector observes the write at once, so the row is
+/// there when the command returns; an agent's read of the file (an
+/// absolute path, outside every worktree) is a read of the row.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_local_folders_write_shows_in_the_model_when_its_command_returns() {
+    let (fx, agent) = shelfdb_with_an_agent_mid_turn().await;
+    let root = fx._dir.path();
+    write(
+        root,
+        ".oxplow/extensions/shelfnotes/extension.yaml",
+        LOCAL_STORE,
+    );
+    write(
+        root,
+        ".oxplow/extensions/shelfnotes/books.star",
+        "def transform(x):\n    rows = []\n    for f in scope(\"files.list\", {\"root\": \"local\", \"path\": \"notes\", \"glob\": \"*.md\"})[\"files\"]:\n        rows.append({\"id\": f[\"path\"][len(\"notes/\"):-3], \"title\": scope(\"files.read\", {\"root\": \"local\", \"path\": f[\"path\"]})[\"body\"]})\n    return {\"models\": [{\"model\": \"shelf/book\", \"store\": \"shelfnotes\", \"snapshot\": rows}]}\n",
+    );
+    write(
+        root,
+        ".oxplow/extensions/shelfnotes/handlers/add.star",
+        "def transform(x):\n    return {\"commands\": [{\"name\": \"oxplow.extension_files.write\", \"input\": {\"root\": \"local\", \"path\": \"notes/\" + x[\"input\"][\"id\"] + \".md\", \"body\": x[\"input\"][\"title\"]}}], \"result\": {}}\n",
+    );
+    let problems = crate::test_fixtures::activate_with_problems(&fx.svc).await;
+    assert!(problems.is_empty(), "{problems:?}");
+    fx.svc
+        .commands
+        .run(
+            &agent,
+            "shelfnotes.book.add",
+            json!({ "id": "dune", "title": "Dune" }),
+            true,
+        )
+        .await
+        .unwrap();
+    let file = fx.svc.layout.paths.extension_files().join("notes/dune.md");
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "Dune");
+    assert!(!root.join("notes").exists(), "nothing in the checkout");
+    let title: String = fx
+        .svc
+        .db
+        .read(|tx| {
+            tx.query_row(
+                "SELECT title FROM v_shelf_book WHERE store = 'shelfnotes'",
+                [],
+                |r| r.get(0),
+            )
+            .map_err(oxplow_db::map_sql_err)
+        })
+        .await
+        .unwrap();
+    assert_eq!(title, "Dune", "the row is there when the command returns");
+    let registry = fx.svc.models.current();
+    assert_eq!(
+        registry.row_of_file(&*fx.svc.folder_roots, &file),
+        Some((
+            "shelf/book".to_string(),
+            "oxplow:shelf/book?id=dune&store=shelfnotes".to_string()
+        ))
+    );
+}

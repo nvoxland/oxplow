@@ -5,9 +5,10 @@ description: Writing a knowledge page in oxwiki, the project's own wiki of markd
 
 # Writing oxwiki pages
 
-oxwiki keeps a page as a markdown file, `.oxplow/oxwiki/<id>.md`, whichever
-checkout you work in (the command always writes the primary's folder). Find
-before you create (the `knowledge` skill says how), then write:
+oxwiki keeps a page as a markdown file, `<id>.md`, in the project's local
+state on this machine: never in a checkout, and the same pages from every
+worktree. Find before you create (the `knowledge` skill says how), then
+write:
 
 `run_command oxwiki.page.write { id?, title?, body }` — the whole page.
 
@@ -21,13 +22,11 @@ before you create (the `knowledge` skill says how), then write:
   referenced: [[src/foo.ts]], …`.
 - Every `[[link]]` must resolve: a dangling one is refused and named; fix or
   drop it and run again. A bare `[[some-page]]` is an oxwiki page.
-- The answer names the page (`id`, `page`, its uri). The page shows up as a
-  row a moment later (the file is watched), and so does a direct edit of the
-  file in the primary checkout. In a worktree, never write the folder's files
-  yourself: only the primary checkout's folder is watched, so a page written
-  into a worktree's own `.oxplow/oxwiki` is lost (the write is refused);
-  `oxwiki.page.write` writes to the primary checkout from anywhere. Use it
-  by default: it checks links and can be undone.
+- The answer names the page (`id`, `page`, its uri); the page's row is
+  there when the command returns. Read a page with `oxplow_read` of its uri,
+  and write it only with `oxwiki.page.write`: it checks links and can be
+  undone. (A hand edit of the file converges too, but the file is outside
+  your checkout.)
 
 `oxwiki.page.delete { id }` deletes a page (the person confirms); both undo.
 

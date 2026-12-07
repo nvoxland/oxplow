@@ -1,9 +1,10 @@
-# oxwiki's pages are the markdown files of .oxplow/oxwiki: on start and
-# whenever one changes, state them all as the rows of the knowledge model's
-# `oxwiki` store (a snapshot: a file that is gone is a page that is gone).
+# oxwiki's pages are the markdown files of the oxwiki folder in the project's
+# local state (root `local`): on start and whenever one changes, state them
+# all as the rows of the knowledge model's `oxwiki` store (a snapshot: a file that is gone is a page that is gone).
 # A file whose name isn't a slug (`Notes.md`) is no page.
 
-FOLDER = ".oxplow/oxwiki"
+ROOT = "local"
+FOLDER = "oxwiki"
 
 def valid(slug):
     if slug == "":
@@ -38,7 +39,7 @@ MAX_BYTES = 1048576
 def transform(x):
     rows = []
     problems = []
-    for f in scope("files.list", {"path": FOLDER, "glob": "*.md"})["files"]:
+    for f in scope("files.list", {"root": ROOT, "path": FOLDER, "glob": "*.md"})["files"]:
         parts = f["path"].split("/")
         # Only a file directly in the folder is a page.
         if len(parts) != len(FOLDER.split("/")) + 1:
@@ -49,7 +50,7 @@ def transform(x):
         if f["size"] > MAX_BYTES:
             problems.append("`%s` is bigger than %d bytes: skipped" % (f["path"], MAX_BYTES))
             continue
-        read = scope("files.read", {"path": f["path"], "lossy": True})
+        read = scope("files.read", {"root": ROOT, "path": f["path"], "lossy": True})
         if read["lossy"]:
             problems.append("`%s` is not UTF-8 text: skipped" % f["path"])
             continue

@@ -343,8 +343,10 @@ dataset the SQL reads and the command it runs. Prefer `answers:` on pages.
      "<body>" } }` writes them (`"<path>": { repeat: "<text>", times: n }`
      writes a large one without spelling it out), `- { remove_files: ["<path>"] }` removes
      them, `- { rename_files: [{ from, to }] }` moves them (paths from the
-     project root; with `root: "agent:claude"` or `root: home` on the step,
-     from that folder root, the test's own and never the person's). A store that follows its own SQLite file
+     project root; with `root: local`, `root: "agent:claude"` or `root:
+     home` on the step, from that folder root, the test's own and never the
+     person's; an observed turn's tool takes the same `root` for its
+     `paths`). A store that follows its own SQLite file
      (`on: [{ sqlite: own }]`) is written from outside with `- { store_sql: {
      extension: <name>, sql: "INSERT …", params: [..] } }` — one statement on
      that extension's file (the fixture's own or a required one with `storage:

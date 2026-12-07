@@ -1337,12 +1337,12 @@ commands:
     op: write
     example: {"batch": [{"sql": "INSERT INTO book (id, title) VALUES (?1, ?2)", "params": ["b1", "Dune"]}]}
   - name: extension_files.write
-    summary: "Write a file in a folder the composing extension declares with `access: write` under `files:` (and `permissions: [files.write]`). Only an extension's own script can compose it. The body is not recorded."
+    summary: "Write a file in a folder the composing extension declares with `access: write` under `files:` (and `permissions: [files.write]`): `path` relative to `root` (`project`, the default, or `local`, the project's local state), as the folder declares it. Only an extension's own script can compose it. The body is not recorded."
     scope: files.write
     op: extension_write
     example: {"path": "shelf/dune.md", "body": "# Dune"}
   - name: extension_files.delete
-    summary: "Delete a file in a folder the composing extension declares with `access: write` under `files:` (and `permissions: [files.write]`). Only an extension's own script can compose it. Returns `{ deleted }`."
+    summary: "Delete a file in a folder the composing extension declares with `access: write` under `files:` (and `permissions: [files.write]`): `path` relative to `root` (`project`, the default, or `local`). Only an extension's own script can compose it. Returns `{ deleted }`."
     scope: files.write
     op: extension_delete
     example: {"path": "shelf/dune.md"}

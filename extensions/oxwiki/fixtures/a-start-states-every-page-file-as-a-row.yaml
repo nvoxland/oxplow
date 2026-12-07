@@ -3,11 +3,12 @@
 # A file whose name isn't a slug, and one that isn't markdown, is no page.
 requires: [oxplow-bundled]
 given:
-  - files:
-      ".oxplow/oxwiki/auth-flow.md": "# Auth flow\n\nThe callback validates `next`.\n"
-      ".oxplow/oxwiki/no-heading.md": "Just prose.\n"
-      ".oxplow/oxwiki/Bad Name.md": "# Nope\n"
-      ".oxplow/oxwiki/notes.txt": "# Nope\n"
+  - root: local
+    files:
+      "oxwiki/auth-flow.md": "# Auth flow\n\nThe callback validates `next`.\n"
+      "oxwiki/no-heading.md": "Just prose.\n"
+      "oxwiki/Bad Name.md": "# Nope\n"
+      "oxwiki/notes.txt": "# Nope\n"
 when: { collector: pages, trigger: start }
 expect: { ok: true }
 steps:

@@ -3,7 +3,8 @@
 # dangling link; a page that is nowhere still is.
 requires: [oxplow-bundled]
 given:
-  - files: { ".oxplow/oxwiki/first.md": "# First\n" }
+  - root: local
+    files: { "oxwiki/first.md": "# First\n" }
 when:
   command: oxwiki.page.write
   input: { id: second, body: "# Second\n\nAfter [[first]].\n" }

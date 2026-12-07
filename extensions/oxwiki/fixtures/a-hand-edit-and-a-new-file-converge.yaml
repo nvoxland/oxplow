@@ -3,12 +3,13 @@
 # the store holds.
 requires: [oxplow-bundled]
 given:
-  - files:
-      ".oxplow/oxwiki/kept.md": "# Kept, edited\n"
-      ".oxplow/oxwiki/fresh.md": "# Fresh\n"
+  - root: local
+    files:
+      "oxwiki/kept.md": "# Kept, edited\n"
+      "oxwiki/fresh.md": "# Fresh\n"
 when:
   collector: pages
-  trigger: { files: [{ path: ".oxplow/oxwiki/kept.md", op: modified }, { path: ".oxplow/oxwiki/fresh.md", op: created }] }
+  trigger: { files: [{ path: "oxwiki/kept.md", op: modified }, { path: "oxwiki/fresh.md", op: created }] }
 expect: { ok: true }
 steps:
   - when: { sql: "SELECT id, title FROM v_oxplow_knowledge_record ORDER BY id" }

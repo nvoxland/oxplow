@@ -736,7 +736,7 @@
           "type": "string"
         },
         "root": {
-          "description": "What `path` is relative to: the project (the default), the person's\nhome folder (`home`) or an agent harness's own data folder for this\nproject (`agent:<harness id>`). A folder outside the project is read\nonly: oxplow observes another tool's files, it never writes them.",
+          "description": "What `path` is relative to: the project (the default), the project's\nlocal state on this machine (`local`: never in a checkout, the same\nfrom every worktree), the person's home folder (`home`) or an agent\nharness's own data folder for this project (`agent:<harness id>`). A\n`home` or `agent:` folder is read only: oxplow observes another tool's\nfiles, it never writes them.",
           "default": "project",
           "allOf": [
             {
@@ -751,11 +751,6 @@
               "$ref": "#/definitions/FolderAccess"
             }
           ]
-        },
-        "watch": {
-          "description": "A folder oxplow watches, so the extension's `files` trigger hears\nit. In the project it is one folder directly under `.oxplow/`, not\none of oxplow's own, which oxplow also snapshots though git ignores\nit: the extension's own store of files, as oxwiki's pages are.\nOutside the project any folder may be watched.",
-          "type": "boolean",
-          "default": false
         }
       },
       "additionalProperties": false,
@@ -765,9 +760,9 @@
       ]
     },
     "FolderRoot": {
-      "description": "What the folder's `path` is relative to: `project` (the default), `home` (the person's home folder) or `agent:<harness id>` (that agent harness's own data folder for this project, such as Claude Code's). A folder outside the project is read only.",
+      "description": "What the folder's `path` is relative to: `project` (the default), `local` (the project's local state on this machine, never in a checkout and the same from every worktree), `home` (the person's home folder) or `agent:<harness id>` (that agent harness's own data folder for this project, such as Claude Code's). A `home` or `agent:` folder is read only.",
       "type": "string",
-      "pattern": "^(project|home|agent:[a-z0-9_-]+)$"
+      "pattern": "^(project|local|home|agent:[a-z0-9_-]+)$"
     },
     "FolderAccess": {
       "description": "What a folder of `files:` allows.",
@@ -3038,7 +3033,7 @@
       "type": "object",
       "properties": {
         "root": {
-          "description": "What `folder` is relative to: the project (the default) or a folder\nroot outside it (`agent:claude`), as a `files:` entry names it.",
+          "description": "What `folder` is relative to: the project (the default), the\nproject's local state (`local`) or another tool's folder\n(`agent:claude`), as a `files:` entry names it.",
           "default": "project",
           "allOf": [
             {
@@ -3047,7 +3042,7 @@
           ]
         },
         "folder": {
-          "description": "A folder relative to its root (`.oxplow/oxwiki`).",
+          "description": "A folder relative to its root (`oxwiki`).",
           "type": "string"
         },
         "suffix": {

@@ -644,7 +644,7 @@ fills:
 # The folder Claude Code keeps this project's memories in (its own data
 # folder for the project; sessions in a worktree write there too).
 files:
-  - { root: "agent:claude", path: memory, access: read, watch: true }
+  - { root: "agent:claude", path: memory, access: read }
 models:
   - name: request_task
     resource: request_task
