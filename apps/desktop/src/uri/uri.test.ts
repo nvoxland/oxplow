@@ -6,7 +6,7 @@ import { LOCAL_FS } from "../filesystem.js";
 import { dirUri, fileLinesUri, fileUri, formatUri, identityOf, isExternal, paramOf, parseUri, resourceUri, typeOf, uriProblem } from "./uri.js";
 
 // oxplow's URI grammar against the golden fixture the Rust parser asserts
-// too (crates/oxplow-domain/tests/oxplow_uri.rs), so the two can't drift.
+// too (crates/oxplow-domain/tests/it/oxplow_uri.rs), so the two can't drift.
 const fixture = JSON.parse(
   readFileSync(join(import.meta.dir, "../../../../crates/oxplow-domain/tests/fixtures/uri.json"), "utf8"),
 ) as {

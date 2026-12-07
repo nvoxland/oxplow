@@ -1,7 +1,7 @@
 //! The corpus generators are deterministic, the right size and shape, and
 //! their output is what the collector paths read.
 
-mod fixtures;
+use crate::fixtures;
 
 use fixtures::{lcov, tree};
 

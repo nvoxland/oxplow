@@ -21,5 +21,5 @@ User docs: [Extensions](../../docs/reference/extensions.md) and
 notes for contributors: `.context/extensions-sdk.md` "The SDK" and
 `.context/providers.md` "The conformance kit".
 
-Tests: `bun run test:fast -p oxplow-sdk`. `tests/just_works.rs` checks
+Tests: `bun run test:fast -p oxplow-sdk`. `tests/it/just_works.rs` checks
 that every scaffold checks clean and passes `test` as written.

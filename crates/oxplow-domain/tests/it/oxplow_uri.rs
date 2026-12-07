@@ -8,7 +8,7 @@ use oxplow_domain::uri::oxplow_uri::{AnyUri, OxplowUri, ResourceName};
 use serde_json::Value;
 
 fn fixture() -> Value {
-    serde_json::from_str(include_str!("fixtures/uri.json")).expect("the fixture is JSON")
+    serde_json::from_str(include_str!("../fixtures/uri.json")).expect("the fixture is JSON")
 }
 
 fn map(v: &Value) -> BTreeMap<String, String> {

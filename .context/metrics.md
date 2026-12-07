@@ -2052,7 +2052,7 @@ name with `_` for `-`):
   facts: [...] }`, each fact compared on the keys the expectation names).
 
 It checks with no warnings and tests clean as written
-(`crates/oxplow-sdk/tests/just_works.rs`), and the whole loop — capture,
+(`crates/oxplow-sdk/tests/it/just_works.rs`), and the whole loop — capture,
 carry-forward across a delta, slicing by area, the page rows, the refusals
 and an oversized file — is held by `metrics_authoring_tests.rs` in
 `oxplow-app`. Edit the collector, the fixture and the page; the

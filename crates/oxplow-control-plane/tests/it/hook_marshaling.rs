@@ -13,7 +13,7 @@
 // fns in integration-test crates).
 #![allow(clippy::unwrap_used)]
 
-mod common;
+use crate::common;
 
 use common::boot;
 

@@ -371,7 +371,7 @@ commands, effects and policies. A script that uses a service it doesn't
 declare is a load error. Discovery is the `v_scope` model, `oxplow
 extension check --services` and the generated reference table.
 `examples/extensions/triage` combines all three and runs end to end
-(`crates/oxplow-sdk/tests/examples.rs`). Not here:
+(`crates/oxplow-sdk/tests/it/examples.rs`). Not here:
 - A command's script reads the semantic layer, metric functions
   included, but not the tree: it decides what runs, and an effect or a
   collector reads the tree.
@@ -757,7 +757,7 @@ friction found): a review extension (a job started by an effect when
 a piece of work finished, its tool reading that work's evidence, streamed,
 cancelled through `oxplow.job.cancel`, commented on the task and
 exported as a dataset); triage's workflow state surviving restart
-and an edited bundle (`crates/oxplow-sdk/tests/trials.rs`, the
+and an edited bundle (`crates/oxplow-sdk/tests/it/trials.rs`, the
 browser spec); review-badges importing the review extension's dataset and
 degrading when it is disabled, missing or exports another version.
 Shared services added for them: a job's intent key as its subject

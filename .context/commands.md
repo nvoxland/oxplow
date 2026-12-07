@@ -1130,7 +1130,7 @@ query — names the caller. A transport with no HTTP parts (stdio, a unit
 test) is an anonymous agent: it may list, and `run_command` refuses it —
 no run without an actor to record it to. `OxplowMcp::verified_actor` still
 resolves the thread, refusing one that no longer exists.
-The wire test `crates/oxplow-control-plane/tests/mcp_wire.rs` proves the
+The wire test `crates/oxplow-control-plane/tests/it/mcp_wire.rs` proves the
 headers reach `command.executed`'s `source = agent:thr…`.
 
 ## Adding a command

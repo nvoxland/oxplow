@@ -1584,7 +1584,7 @@ never an internal enum whose doc comments and variants (a derived-only
 
 **Golden schemas.** Each core `type@v`'s JSON Schema is checked in at
 `crates/oxplow-domain/schemas/events/<type>@<v>.json`;
-`tests/event_schemas.rs` regenerates it from the Rust type and fails on
+`tests/it/event_schemas.rs` regenerates it from the Rust type and fails on
 any difference. A published event shape is a contract, so a change is a
 new version — `V + 1` with an `upcast` from the old shape — never an edit
 of the old file. **Core keeps only each type's newest version:** when core

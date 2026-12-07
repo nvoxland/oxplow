@@ -223,7 +223,7 @@ plugin namespacing, hence `oxplow-` instead of Claude's `/oxplow:`.
   that opens its thread, or a file it was given
   (JSON values searched inside). What a launch doesn't deliver is pinned
   in `KNOWN_GAPS` (empty), and the test fails when a gap opens or closes.
-- **Hook half:** `crates/oxplow-control-plane/tests/hook_goldens.rs` pins
+- **Hook half:** `crates/oxplow-control-plane/tests/it/hook_goldens.rs` pins
   the hook answers byte for byte (`UPDATE_GOLDENS=1` rewrites them; a
   changed golden is a changed agent contract), including the deny every
   built-in renders, a harness without channels being acked and keeping
@@ -352,7 +352,7 @@ private`, since what a caller is offered depends on who it is). rmcp can change 
 our copy following (rmcp 3 added `result_type` / `ttl_ms` /
 `cache_scope` and made `call_tool` return `CallToolResponse`). On an rmcp
 upgrade, diff the three methods against `rmcp-macros/src/tool_handler.rs`.
-`crates/oxplow-control-plane/tests/mcp_wire.rs` runs a real
+`crates/oxplow-control-plane/tests/it/mcp_wire.rs` runs a real
 Streamable-HTTP session (initialize → tools/list → tools/call) against
 `/mcp`, the only test that crosses rmcp's protocol layer.
 
@@ -2345,7 +2345,7 @@ completed, and the exported tokens were read (`agent.tokens.reported`).
 No findings passes.
 
 - **Live, over the fake harness** (`crates/oxplow-harness-fake`; `-fake`
-  keeps it off every shipped binary). `tests/observe_conformance.rs` in
+  keeps it off every shipped binary). `tests/it/observe_conformance.rs` in
   the control plane registers it, opens a session, runs its `launch()`
   command, and its binary posts a scripted session to the live hook route
   and OTLP receiver with its launch's identity. The fake renders its own
@@ -2361,7 +2361,7 @@ No findings passes.
   `claude/subagent.jsonl` is a background-subagent session,
   `claude/background_shell.jsonl` a background shell, `claude/cross_session.jsonl`
 a cross-session exchange; its ListAgents listing is an invented stub).
-  `tests/replayed_harnesses.rs` posts each in order to a live route as a
+  `tests/it/replayed_harnesses.rs` posts each in order to a live route as a
   session of its harness, its own mapping and answers running, and the
   suite checks the record (tokens aren't replayed). When an agent's hook
   shapes change, record a new session, filter it by its `session_id`, and

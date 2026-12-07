@@ -221,7 +221,7 @@ unavailable import withholds the page (and its slot mounts), and
 a review extension under `examples/extensions/` (producer: `exports` its `reviews`
 dataset) and `examples/extensions/review-badges` (consumer: an optional
 import read by its pages and a slot mount) are the working pair; the
-review-badges test in `crates/oxplow-sdk/tests/examples.rs` covers available,
+review-badges test in `crates/oxplow-sdk/tests/it/examples.rs` covers available,
 disabled, missing and another version. `extension check` and `extension test` print one line per binding from
 `public_contracts.bindings` (`oxplow_sdk::import_lines`: available, or the
 `UnavailableReason::describe`, the one wording the load warning uses

@@ -13,7 +13,7 @@
 //! (`state.unwrap()` panics, type mismatches between renderer and
 //! Rust signatures, etc.).
 
-mod harness;
+use crate::harness;
 
 use harness::TestApp;
 use oxplow_domain::StreamId;
