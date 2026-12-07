@@ -141,20 +141,29 @@ pub fn get_commits_ahead_of(
 }
 
 /// Append a line to `.gitignore`, creating it if needed. Idempotent —
-/// duplicate entries are skipped.
+/// duplicate entries are skipped. The file is bytes (a comment in another
+/// encoding is still a comment): only a missing file is empty, and one that
+/// can't be read is an error, never replaced.
 pub fn append_to_gitignore(repo_path: &Path, entry: &str) -> std::io::Result<()> {
     let path = repo_path.join(".gitignore");
-    let existing = std::fs::read_to_string(&path).unwrap_or_default();
-    let trimmed = entry.trim();
-    if existing.lines().any(|line| line.trim() == trimmed) {
+    let existing = match std::fs::read(&path) {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+        Err(e) => return Err(e),
+    };
+    let trimmed = entry.trim().as_bytes();
+    if existing
+        .split(|b| *b == b'\n')
+        .any(|line| line.trim_ascii() == trimmed)
+    {
         return Ok(());
     }
     let mut next = existing;
-    if !next.is_empty() && !next.ends_with('\n') {
-        next.push('\n');
+    if !next.is_empty() && !next.ends_with(b"\n") {
+        next.push(b'\n');
     }
-    next.push_str(trimmed);
-    next.push('\n');
+    next.extend_from_slice(trimmed);
+    next.push(b'\n');
     std::fs::write(path, next)
 }
 

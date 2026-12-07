@@ -127,6 +127,10 @@ it has one rule: every file of the project is tracked except
   from its own `.git` file);
 - files of the `build-output` file kind (below).
 
+`append_to_gitignore` works on bytes: a `.gitignore` that is not UTF-8 keeps
+every rule, and only a missing file counts as empty (any other read error is
+returned, the file is not replaced).
+
 **`.gitignore` does not count.** Not the root one, nested ones,
 `.git/info/exclude` or git's global excludes: a `.gitignore` says what git
 commits, not what oxplow tracks, so a local plan file git ignores is tracked.
