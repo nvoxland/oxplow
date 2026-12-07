@@ -636,6 +636,39 @@ mod tests {
         assert!(read(subject, new[..7].to_string()).await.is_empty());
     }
 
+    /// A run bounded to some datasets can't make another's rows: a query
+    /// naming a commit's sha under a policy that refuses `v_commit` is
+    /// refused before anything is indexed.
+    #[tokio::test]
+    async fn an_ungranted_query_makes_nothing_on_demand() {
+        let f = crate::test_fixtures::services_with_thread().await;
+        let svc = &f.svc;
+        let root = svc.layout.project_dir.clone();
+        std::fs::write(root.join("a.txt"), "a\n").unwrap();
+        let sha = crate::test_fixtures::commit_all(&root, "not yet indexed");
+        let stream = svc.streams.ensure_primary().await.unwrap().id.value();
+        let mut query = oxplow_db::SqlQuery::new("SELECT subject FROM v_commit WHERE sha = ?1")
+            .positional(vec![oxplow_db::SqlCell::Text(sha.clone())])
+            .stream(Some(stream));
+        query.dataset_policy = Some(oxplow_db::semantic_layer::DatasetReadPolicy::new(|_| {
+            Err("not granted".into())
+        }));
+        assert!(svc.sql.run(query).await.is_err());
+        let logged = svc
+            .sql
+            .query_sql(
+                "SELECT count(*) FROM v_event WHERE type = 'vcs.commit.indexed' \
+                 AND json_extract(payload, '$.commit') = ?1",
+                vec![oxplow_db::SqlCell::Text(sha)],
+                None,
+            )
+            .await
+            .unwrap()
+            .rows[0][0]
+            .clone();
+        assert_eq!(logged, oxplow_db::SqlCell::Int(0), "nothing was indexed");
+    }
+
     #[tokio::test]
     async fn every_stream_head_is_indexed_and_history_reads_from_its_head() {
         let f = crate::test_fixtures::services_with_thread().await;
