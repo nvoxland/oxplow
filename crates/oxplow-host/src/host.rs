@@ -627,6 +627,7 @@ pub(crate) mod tests {
         pub(crate) fn project(&self, name: &str) -> String {
             let dir = self.dir.path().join(name);
             std::fs::create_dir_all(dir.join(".oxplow")).unwrap();
+            std::fs::write(dir.join(".oxplow/project.yaml"), "").unwrap();
             self.host.registry().add(&dir).unwrap().id
         }
 

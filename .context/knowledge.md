@@ -130,9 +130,9 @@ checkout, the same folder from every worktree, in no snapshot.
   Its pages are hidden and its files left alone; on again, the collector
   rescans.
 - **History.** A page has no snapshots: a write's undo (`page.restore` with
-  the body before it) and the command log are its history. An older oxplow's
-  `.oxplow/oxwiki/` moves into the state folder once
-  (`architecture.md` "Local state never lives in the checkout").
+  the body before it) and the command log are its history. Pages are files in
+  `<state>/extension-files/oxwiki/` (`architecture.md` "Local state never lives
+  in the checkout").
 - Fixtures: `extensions/oxwiki/fixtures`.
 
 ## Claude Code's memories

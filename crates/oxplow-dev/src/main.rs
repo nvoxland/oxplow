@@ -42,6 +42,10 @@ oxplow-dev extension test [<name> …] [--only <example,…>] [--require-ui] [--
                                              fail, not skip;
                                              --junit writes JUnit to F
 
+oxplow-dev state path                        the project's local-state folder under
+                                             oxplow's home (its database, logs,
+                                             daemon.json); makes and moves nothing
+
 oxplow-dev --help                            this
 
 <id> is a task's id (tsk12) or ref (task:oxplow:tsk12); a link's
@@ -90,13 +94,14 @@ async fn run(
     }
     let home = home.ok_or("this machine has no config folder to keep oxplow's state in")?;
     // `extension test` runs on a throwaway and reads only the project's
-    // settings, so it runs beside any oxplow and moves nothing. The rest
+    // settings, so it runs beside any oxplow and moves nothing; so does
+    // `state path`. The rest
     // read or write the project's state: an older oxplow's local files move
     // out of the checkout first, as the daemon would move them.
     let reads_only = matches!(
         args.as_slice(),
         [extension, test, ..] if extension == "extension" && test == "test"
-    );
+    ) || matches!(args.as_slice(), [state, path] if state == "state" && path == "path");
     let layout = if reads_only {
         oxplow_app::boot::local_state_move::layout_in(&project, home)
     } else {
@@ -118,6 +123,9 @@ async fn run(
             file.run(&args[1..], USAGE)
         }
         Some("extension") => extension(&layout, &args[1..]).await,
+        Some("state") if args.len() == 2 && args[1] == "path" => {
+            Ok(layout.state_dir().display().to_string())
+        }
         _ => Err(format!("usage:\n{USAGE}")),
     }
 }
@@ -849,6 +857,25 @@ mod tests {
             .await
             .unwrap_err();
         assert!(err.contains("no example `two`"), "{err}");
+    }
+
+    /// `state path` names the project's local-state folder, for a script to
+    /// read files from it, and makes and moves nothing: a checkout no oxplow
+    /// opened has no folder after it, and an opened one is named as it is.
+    #[tokio::test]
+    async fn state_path_names_the_local_state_folder_and_makes_nothing() {
+        let unopened = checkout();
+        let named = dev(unopened.path(), &["state", "path"]).await.unwrap();
+        assert!(Path::new(&named).starts_with(home(unopened.path()).join("projects")));
+        assert!(!Path::new(&named).exists(), "{named} was made");
+
+        let opened = project().await;
+        let named = dev(opened.path(), &["state", "path"]).await.unwrap();
+        assert_eq!(
+            PathBuf::from(&named),
+            layout(opened.path()).paths.state_dir()
+        );
+        assert!(Path::new(&named).join("local.sqlite").is_file());
     }
 
     fn store_file(p: &Path) -> PathBuf {

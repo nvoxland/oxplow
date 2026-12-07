@@ -8,7 +8,7 @@
 //!
 //! Run against a consistent copy, never the live file (second arg = the repo
 //! the DB describes, for the ancestry resolver; defaults to the cwd):
-//!     sqlite3 .oxplow/local.sqlite "VACUUM INTO '/tmp/cube-eq.sqlite'"
+//!     sqlite3 "$(cargo run -q -p oxplow-dev -- state path)/local.sqlite" "VACUUM INTO '/tmp/cube-eq.sqlite'"
 //!     cargo run -p oxplow-app --example cube_equivalence --release -- /tmp/cube-eq.sqlite
 //!
 //! Opening the copy migrates it — the migrations clear the cube, so the oracle

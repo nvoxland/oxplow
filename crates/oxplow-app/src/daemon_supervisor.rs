@@ -10,7 +10,7 @@
 //! `127.0.0.1:0` (an ephemeral port — no port-picking races between
 //! projects) and prints `oxplow-daemon listening on http://ADDR`, which
 //! [`parse_listening_line`] reads. A [`DaemonInfo`] file is written
-//! beside it in `.oxplow/daemon.json`, so a shell that didn't spawn it
+//! in the project's local-state folder (`<state>/daemon.json`), so a shell that didn't spawn it
 //! can tell the project already has a backend ([`live_daemon`]).
 //!
 //! A daemon doesn't outlive its app: the app holds its stdin open, and the

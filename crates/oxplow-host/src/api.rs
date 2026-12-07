@@ -1453,6 +1453,7 @@ mod tests {
         let http = reqwest::Client::new();
         let dir = fx.dir.path().join("beta");
         std::fs::create_dir_all(dir.join(".oxplow")).unwrap();
+        std::fs::write(dir.join(".oxplow/project.yaml"), "").unwrap();
         let add = || {
             http.post(format!("{url}/host/projects"))
                 .bearer_auth(TOKEN)

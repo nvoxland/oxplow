@@ -81,7 +81,7 @@ source directly: an edit changes nothing until it is deployed.
   Starlark, datasets, component bundles, provider entries, skills — comes
   from that folder. Its `Extension.path` is the folder's absolute path, so
   every `root.join(ext.path)` reader finds it. The file watcher never looks
-  under `.oxplow/runtime/`; it does watch `.oxplow/extensions/` (an agent's
+  under the state folder; it does watch `.oxplow/extensions/` (an agent's
   edits to a source are its work, snapshotted like any edit), and
   watching never activates anything. The Uncommitted page is git's view
   (`Trees::diff_from_status`): a personal source, which `.oxplow/.gitignore`

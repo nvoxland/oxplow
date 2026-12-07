@@ -7,7 +7,7 @@
 //! time the runtime restarts.
 //!
 //! Design notes:
-//!   - One install dir per project (`.oxplow/lsp/`). Worktrees stay
+//!   - One install dir per project (`<state>/lsp/`). Worktrees stay
 //!     isolated per the architecture rule. We pay the install cost
 //!     per stream — fine for the prototype.
 //!   - Mason language strings (e.g. "Rust") are folded to lowercase
@@ -135,7 +135,7 @@ impl LspInstallerService {
     }
 
     /// Install (or reinstall) a Mason package by name. Downloads from
-    /// the registry, extracts under `.oxplow/lsp/<name>/`, registers
+    /// the registry, extracts under `<state>/lsp/<name>/`, registers
     /// with the session manager, and persists the manifest.
     pub async fn install(
         &self,

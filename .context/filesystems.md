@@ -103,7 +103,7 @@ means the extension's **running** deployment. Read-only.
 ### `oxplow:temp` (`filesystems/temp.rs`)
 
 `TempFs` is scratch space oxplow's own code writes: a flat folder,
-`<project>/.oxplow/runtime/temp/<name>`, so a restart keeps what a window
+`<state>/runtime/temp/<name>`, so a restart keeps what a window
 shows. A name is `^[A-Za-z0-9_-]+\.[A-Za-z0-9]+$` (no folders; anything
 else is `Invalid`), and there are **no revisions** (a `rev` is `Invalid`).
 It is not `writable`, so `oxplow.file.save` never touches it; the code

@@ -3,8 +3,8 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { closeWindow, setupProject } from "../api.js";
 import { logUi } from "../logger.js";
 
-/// First-run confirmation shown when a directory without an `.oxplow/`
-/// dir is opened (see the setup launch mode in `.context/
+/// First-run confirmation shown when a directory without an `.oxplow/project.yaml`
+/// is opened (see the setup launch mode in `.context/
 /// architecture.md`). Create initializes the project and relaunches
 /// into it; Cancel closes this window. Enter submits, Escape cancels.
 export function ProjectSetup({ dir }: { dir: string }) {
@@ -57,8 +57,9 @@ export function ProjectSetup({ dir }: { dir: string }) {
         </p>
         <code style={pathStyle}>{dir}</code>
         <p style={bodyStyle}>
-          Create one here? Oxplow will add a <code>.oxplow</code> directory to
-          store its state.
+          Create one here? Oxplow will add an <code>.oxplow</code> directory for the
+          project's shared settings and extensions. Its other files stay under
+          Oxplow's own folder, not in your project.
         </p>
 
         {error ? (

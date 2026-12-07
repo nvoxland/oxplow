@@ -1,6 +1,6 @@
 //! Language servers (P8.A9): `oxplow.lsp.install_server` downloads a Mason package
 //! and registers its binary; `oxplow.lsp.remove_server` deletes it. `External`
-//! (the network and `.oxplow/lsp/`) and `Confirm::Always`: what binaries
+//! (the network and `<state>/lsp/`) and `Confirm::Always`: what binaries
 //! oxplow downloads and runs is a person's call — an agent's run becomes a
 //! proposal. Each pushes `LspServersChanged` so the settings list
 //! refreshes (the server list isn't a dataset).

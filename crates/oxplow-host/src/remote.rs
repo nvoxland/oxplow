@@ -220,6 +220,7 @@ mod tests {
 
         let dir = fx.dir.path().join("alpha");
         std::fs::create_dir_all(dir.join(".oxplow")).unwrap();
+        std::fs::write(dir.join(".oxplow/project.yaml"), "").unwrap();
         let id = fx.host.registry().add(&dir).unwrap().id;
         let remote = client(&secrets, &url).unwrap();
         remote.hold_project(&id).await.unwrap();

@@ -61,10 +61,10 @@ pub async fn remove_recent_project(
     Ok(())
 }
 
-/// Whether `dir` has been initialized as an Oxplow project — i.e. it
-/// has a `.oxplow/` **directory** (a plain `.oxplow` file doesn't count).
+/// Whether `dir` has been initialized as an Oxplow project: it has an
+/// `.oxplow/project.yaml` (a bare `.oxplow` folder or file doesn't count).
 fn is_project_dir(dir: &Path) -> bool {
-    dir.join(".oxplow").is_dir()
+    oxplow_config::is_project(dir)
 }
 
 /// Resolve `path` for **opening**: an existing directory that is already
@@ -80,7 +80,7 @@ fn resolve_open_target(path: &str) -> Result<&Path, IpcError> {
     }
     if !is_project_dir(dir) {
         return Err(IpcError::invalid(format!(
-            "\"{path}\" is not an Oxplow project (no .oxplow directory). Use File ▸ New Project… to create one."
+            "\"{path}\" is not an Oxplow project (no .oxplow/project.yaml). Use File ▸ New Project… to create one."
         )));
     }
     Ok(dir)
@@ -134,7 +134,7 @@ pub async fn open_project(
 pub async fn create_project(window: tauri::Window, path: String) -> Result<(), IpcError> {
     super::local_window_only(&window)?;
     let dir = resolve_create_target(&path)?;
-    oxplow_app::ensure_state_dir(&dir.join(".oxplow"))
+    oxplow_app::init_project(dir)
         .map_err(|e| IpcError::internal(format!("create .oxplow: {e}")))?;
     open_and_maybe_replace(window, PathBuf::from(&path), true).await
 }
@@ -151,7 +151,7 @@ pub async fn setup_project(window: tauri::Window, path: String) -> Result<(), Ip
             "project path is not a directory: {path}"
         )));
     }
-    oxplow_app::ensure_state_dir(&dir.join(".oxplow"))
+    oxplow_app::init_project(dir)
         .map_err(|e| IpcError::internal(format!("create .oxplow: {e}")))?;
     open_and_maybe_replace(window, PathBuf::from(&path), false).await
 }
@@ -357,8 +357,19 @@ mod tests {
     #[test]
     fn open_accepts_an_initialized_project() {
         let tmp = tempfile::TempDir::new().unwrap();
-        std::fs::create_dir(tmp.path().join(".oxplow")).unwrap();
+        oxplow_app::init_project(tmp.path()).unwrap();
         assert!(resolve_open_target(&tmp.path().to_string_lossy()).is_ok());
+    }
+
+    /// A bare `.oxplow/` folder (a local file left behind, an older
+    /// checkout's) is not a project: it has no `project.yaml`.
+    #[test]
+    fn a_folder_without_a_project_yaml_is_not_a_project() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        std::fs::create_dir(tmp.path().join(".oxplow")).unwrap();
+        let path = tmp.path().to_string_lossy().into_owned();
+        assert!(resolve_open_target(&path).is_err());
+        assert!(resolve_create_target(&path).is_ok());
     }
 
     /// Creating never adopts: a folder that is already a project is
@@ -366,7 +377,7 @@ mod tests {
     #[test]
     fn create_refuses_a_folder_that_is_already_a_project() {
         let tmp = tempfile::TempDir::new().unwrap();
-        std::fs::create_dir(tmp.path().join(".oxplow")).unwrap();
+        oxplow_app::init_project(tmp.path()).unwrap();
         let err = resolve_create_target(&tmp.path().to_string_lossy()).unwrap_err();
         let msg = format!("{err:?}");
         assert!(

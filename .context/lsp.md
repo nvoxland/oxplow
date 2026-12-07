@@ -90,8 +90,8 @@ manager owns:
 ## Installer (`crates/oxplow-app/src/lsp_installer.rs`)
 
 Wraps `crates/oxplow-lsp-installer/` (mason-org/mason-registry;
-github-release sources only). Installs land in `.oxplow/lsp/<name>/`,
-manifest at `.oxplow/lsp/installed.json` replays into the session
+github-release sources only). Installs land in `<state>/lsp/<name>/`,
+manifest at `<state>/lsp/installed.json` replays into the session
 manager on boot. The manifest is written beside and renamed over; an install extracts to a staging folder and swaps in on success; a package name must be one folder name. `remove()` reverses install (dir + manifest +
 registrations). Install/remove emit `OxplowEvent::LspServersChanged`.
 

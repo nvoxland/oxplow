@@ -1123,7 +1123,7 @@ its right-click menu.
   of the off-Mac in-window `Menubar`).
 - **The File menu keeps creating and opening apart**: `New
   Project…` (`project.new`) is the only command that initializes a
-  folder — it picks a dir, creates `.oxplow/`, and opens it in a new
+  folder — it picks a dir, makes it a project (`.oxplow/project.yaml`), and opens it in a new
   window. `Open Project…` / `Open Project in New Window…` / `Open
   Recent` only ever open a folder that already is a project; an
   uninitialized dir errors with a message pointing at New Project…

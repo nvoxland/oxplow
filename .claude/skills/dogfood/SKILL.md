@@ -34,7 +34,7 @@ selectors; screenshot when looks matter, and read the image.
 
 - The daemon holds the per-project instance lock — the desktop app
   can't run against the same project simultaneously. If startup says
-  "project already open", `lsof .oxplow/instance.lock` to find the
+  "project already open", `lsof .oxplow/instance.lock` (the checkout's lock) to find the
   holder before assuming staleness (it's an advisory flock; only a
   live process can hold it).
 - You own the servers: restart freely. Rust change → rebuild + restart
@@ -164,7 +164,7 @@ Drive these like a user would, not just the agent terminal:
   baskets empty.
 - **Query/investigation threads + wiki.** Point a second thread at a
   question ("trace subsystem X end to end") and have it write a wiki
-  page; verify it saved (`.oxplow/wiki/<slug>.md`) and that **⌘K BM25
+  page; verify it saved (`<state>/extension-files/oxwiki/<slug>.md`; `cargo run -q -p oxplow-dev -- state path` prints `<state>`) and that **⌘K BM25
   search** surfaces it across tasks/wiki/files.
 - **The observed turn model.** A turn's files (`v_turn_file`) are claimed
   (an edit tool named them) or observed (they changed in the stream's

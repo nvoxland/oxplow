@@ -9,7 +9,7 @@ Capture does not require an open task.
 Oxplow observes file changes within each stream's worktree. Agent turn
 boundaries request captures; startup and background capture also pick up
 changes made outside a turn. A snapshot groups the changed files, and
-available content is stored under `.oxplow/snapshots/`.
+available content is stored in the project's local-state folder under oxplow's home.
 
 Each stream has its own history. A snapshot is evidence of observed
 state, rather than a declaration by the agent of what it edited.

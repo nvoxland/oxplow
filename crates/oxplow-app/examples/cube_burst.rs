@@ -5,7 +5,7 @@
 //! pays.
 //!
 //! Run against a consistent copy, never the live file:
-//!     sqlite3 .oxplow/local.sqlite "VACUUM INTO '/tmp/cube-burst.sqlite'"
+//!     sqlite3 "$(cargo run -q -p oxplow-dev -- state path)/local.sqlite" "VACUUM INTO '/tmp/cube-burst.sqlite'"
 //!     cargo run -p oxplow-app --example cube_burst --release -- /tmp/cube-burst.sqlite
 //!
 //! It catches the copy's cube up first (a no-op on a copy of a running

@@ -380,7 +380,7 @@ suggestion exists, the banner shows an "Install <package>" button that
 calls `installLspPackage` (an IPC into `oxplow-app::lsp_installer`).
 The install runs against the Mason registry
 (`mason-org/mason-registry`) and lands the binary in
-`.oxplow/lsp/<name>/`; on success the server list refreshes and the
+`<state>/lsp/<name>/`; on success the server list refreshes and the
 cached `LspClient` for that language is dropped so the next request
 retries with the new binary.
 

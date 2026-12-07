@@ -30,17 +30,18 @@ pub use atomic::{lock_path, write_atomic};
 pub mod session;
 pub use session::SessionProjects;
 
-/// Project-relative state directory holding oxplow's per-project config
-/// and local data (DB, snapshots, oxwiki, …).
+/// The checkout's folder for what the team shares: `project.yaml`, extension
+/// sources, snapshot marker files. Machine-local state is not here: it is in
+/// the project's local-state folder under oxplow's home ([`layout::Layout`]).
 pub const OXPLOW_STATE_DIR: &str = ".oxplow";
 
 /// Config file name, inside [`OXPLOW_STATE_DIR`]
 /// (`<project>/.oxplow/project.yaml`).
 pub const OXPLOW_CONFIG_FILE: &str = "project.yaml";
 
-/// Local overrides for every registered setting, inside [`OXPLOW_STATE_DIR`].
-/// `.oxplow/local.yaml` is ignored by Git and takes precedence over shared
-/// project and machine-global overrides.
+/// Local overrides for every registered setting, inside the project's
+/// local-state folder (`<state>/local.yaml`, never in the checkout). It takes
+/// precedence over shared project and machine-global overrides.
 pub const LOCAL_CONFIG_FILE: &str = "local.yaml";
 
 /// Absolute path to a project's config file:
@@ -50,6 +51,12 @@ pub fn config_path(project_dir: impl AsRef<Path>) -> std::path::PathBuf {
         .as_ref()
         .join(OXPLOW_STATE_DIR)
         .join(OXPLOW_CONFIG_FILE)
+}
+
+/// Whether `dir` is an oxplow project: it has a `.oxplow/project.yaml`. A
+/// folder with only a `.oxplow/` (a local file, a leftover) is not one.
+pub fn is_project(dir: impl AsRef<Path>) -> bool {
+    config_path(dir).is_file()
 }
 
 /// Reverse-DNS app identifier. Mirrors `identifier` in
@@ -2540,6 +2547,19 @@ mod global_config_dir_tests {
 mod tests {
     use super::*;
 
+    /// A project is a folder with `.oxplow/project.yaml`: a bare `.oxplow/`
+    /// folder or a local file in it does not make one.
+    #[test]
+    fn a_project_is_a_folder_with_a_project_yaml() {
+        let tmp = tempfile::tempdir().unwrap();
+        assert!(!is_project(tmp.path()));
+        std::fs::create_dir_all(tmp.path().join(".oxplow")).unwrap();
+        std::fs::write(tmp.path().join(".oxplow/local.sqlite"), "").unwrap();
+        assert!(!is_project(tmp.path()));
+        std::fs::write(tmp.path().join(".oxplow/project.yaml"), "").unwrap();
+        assert!(is_project(tmp.path()));
+    }
+
     /// Flat settings YAML (`oxplow.snapshots.retentionDays: …`) as the typed config, with no
     /// file and no layering: what a single level's values make.
     fn config_from_yaml(yaml: &str) -> Result<OxplowConfig, ConfigError> {
@@ -2653,7 +2673,7 @@ mod tests {
         assert!(parse("").unwrap().active_providers.is_empty());
     }
 
-    /// A person's own choice (`.oxplow/local.yaml`, which git ignores)
+    /// A person's own choice (`<state>/local.yaml`, never in the checkout)
     /// layers over the project's: the same `activeProviders` shape, and
     /// nothing else. Every choosable capability may be named; one core
     /// doesn't let a project choose may not.

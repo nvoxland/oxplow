@@ -18,7 +18,7 @@ fn usage(name: &str) -> ! {
     eprintln!(
         "usage: {name} --project <dir> [--bind 127.0.0.1:7420] [--init] [--token-stdin]\n\
          \n\
-         --init creates the project (`.oxplow/`) if it doesn't exist yet,\n\
+         --init creates the project (`.oxplow/project.yaml`) if it doesn't exist yet,\n\
          instead of refusing — handy for scripting / profiling a fresh\n\
          project without opening the desktop setup flow first.\n\
          \n\
@@ -37,7 +37,7 @@ fn usage(name: &str) -> ! {
 struct Args {
     project_dir: PathBuf,
     bind: SocketAddr,
-    /// Create `.oxplow/` if the target dir isn't a project yet.
+    /// Make the project (`.oxplow/project.yaml`) if the target dir isn't a project yet.
     init: bool,
     /// Read the UI token from stdin instead of generating one.
     token_stdin: bool,
@@ -108,19 +108,18 @@ pub async fn run_main(name: &str, secrets: Arc<dyn oxplow_ai::secrets::SecretSto
         );
         std::process::exit(1);
     });
-    let shared_dir = project_dir.join(oxplow_config::OXPLOW_STATE_DIR);
-    if !shared_dir.is_dir() {
+    if !oxplow_config::is_project(&project_dir) {
         if args.init {
-            if let Err(e) = std::fs::create_dir_all(&shared_dir) {
+            if let Err(e) = oxplow_app::init_project(&project_dir) {
                 eprintln!(
-                    "{name}: could not create .oxplow/ in {}: {e}",
+                    "{name}: could not make a project in {}: {e}",
                     project_dir.display()
                 );
                 std::process::exit(1);
             }
         } else {
             eprintln!(
-                "{name}: {} is not an oxplow project (no .oxplow/). \
+                "{name}: {} is not an oxplow project (no .oxplow/project.yaml). \
                  Pass --init to create it, or open it once in the desktop app.",
                 project_dir.display()
             );
@@ -145,7 +144,7 @@ pub async fn run_main(name: &str, secrets: Arc<dyn oxplow_ai::secrets::SecretSto
     init_logging(&layout.paths.logs());
     log_panics();
     if args.init {
-        tracing::info!(project = %project_dir.display(), "--init: the project's .oxplow/ is ready");
+        tracing::info!(project = %project_dir.display(), "--init: the project is ready");
     }
     tracing::info!(pid = std::process::id(), project = %project_dir.display(), "{name} starting");
     if args.token_stdin {

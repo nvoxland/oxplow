@@ -333,10 +333,12 @@ Boot flow (`apps/desktop/src-tauri/src/main.rs` — one path, no modes):
   path-traversal guard (`resolve_workspace_path` in oxplow-git), making
   every subdirectory read false-positive as an escape and killing file
   listings.
-- `Some(dir)` with a `.oxplow/` dir → open it (`Startup::Project`).
-- `Some(dir)` **without** `.oxplow/` → the setup window
+- `Some(dir)` with an `.oxplow/project.yaml` (`oxplow_config::is_project`) → open
+  it (`Startup::Project`).
+- `Some(dir)` **without** one → the setup window
   (`Startup::Setup`): a "Create an Oxplow project here?" confirmation
-  (`<ProjectSetup>`). Confirm → `setup_project` creates `.oxplow/` and
+  (`<ProjectSetup>`). Confirm → `setup_project` makes the project
+  (`oxplow_app::init_project`: `.oxplow/`, its `.gitignore` and `project.yaml`) and
   opens it, replacing the setup window; decline → `close_window` closes
   the window. Nothing is recorded into recents until setup is confirmed.
   `--init` skips the question and creates the project.
@@ -392,9 +394,9 @@ the last one brings the launcher back (`on_window_closed` counts it as
 its project's).
 
 **Creating and opening are separate doors**. `open_project`
-refuses a dir with no `.oxplow/` — it never initializes one — and the
+refuses a dir with no `.oxplow/project.yaml` — it never initializes one — and the
 error names File ▸ New Project…. Creating is `create_project`: it
-validates the dir is *not* already a project, creates `.oxplow/`, and
+validates the dir is *not* already a project, makes it (`init_project`), and
 opens it. Creating always opens a new window and never closes the
 caller's, so it can't destroy the launcher or the window the command ran
 from. The two guards are the pure `resolve_open_target` /

@@ -14,6 +14,7 @@ fn a_daemon_stops_when_its_app_goes() {
     let dir = tempfile::tempdir().unwrap();
     let (project, home) = (dir.path().join("project"), dir.path().join("home"));
     std::fs::create_dir_all(project.join(".oxplow")).unwrap();
+    std::fs::write(project.join(".oxplow/project.yaml"), "").unwrap();
     std::fs::create_dir_all(&home).unwrap();
     for args in [
         &["init", "-q"][..],

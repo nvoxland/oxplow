@@ -8,7 +8,7 @@
 //! returns the new snapshot ids.
 //!
 //! Bytes are persisted to a content-addressed blob store under
-//! `<project>/.oxplow/snapshots/<aa>/<aaaa...>`, keyed by the
+//! `<state>/snapshots/<aa>/<aaaa...>`, keyed by the
 //! content hash. The `local_blame` overlay and `snapshot_files`
 //! (read / restore) both read through `BlobStore::read` to recover past
 //! file content.

@@ -268,22 +268,32 @@ impl AppLayout {
     }
 }
 
-/// Ensure the `.oxplow/` state directory exists and carries a `.gitignore`
-/// that keeps the project config tracked but ignores oxplow's local state.
+/// Ensure the checkout's `.oxplow/` exists and carries a `.gitignore` that
+/// keeps only what the team shares.
 ///
 /// Creates `state_dir` (recursively) and drops a `.gitignore` that ignores
-/// everything in the directory except `project.yaml` (the shareable config)
-/// and the `.gitignore` itself — so a project can commit its oxplow config
-/// while the DB / snapshots / oxwiki / runtime files stay local. Idempotent:
-/// an existing `.gitignore` is left untouched. Whether the directory as a
-/// whole is tracked is the host repo's call (its root `.gitignore`); oxplow
-/// doesn't manage that.
+/// everything in it except `project.yaml` and the `.gitignore` itself:
+/// extension sources stay ignored until shared (`extension_deploy::share`
+/// adds their lines), and the marker files and the checkout's
+/// `instance.lock` are never tracked. Idempotent: an existing `.gitignore`
+/// is left untouched. Whether the folder as a whole is tracked is the host
+/// repo's call (its root `.gitignore`); oxplow doesn't manage that.
 pub fn ensure_state_dir(state_dir: &std::path::Path) -> std::io::Result<()> {
     std::fs::create_dir_all(state_dir)?;
     let gitignore = state_dir.join(".gitignore");
     if !gitignore.exists() {
         std::fs::write(gitignore, "*\n!.gitignore\n!project.yaml\n")?;
     }
+    Ok(())
+}
+
+/// Make `checkout` an oxplow project (`oxplow_config::is_project`): its
+/// `.oxplow/` with the `.gitignore`, and a `project.yaml` that names the
+/// project. Idempotent.
+pub fn init_project(checkout: &std::path::Path) -> std::io::Result<()> {
+    ensure_state_dir(&checkout.join(oxplow_config::OXPLOW_STATE_DIR))?;
+    oxplow_config::local_state::ensure_project_id(checkout)
+        .map_err(|e| std::io::Error::other(format!("cannot name the project: {e}")))?;
     Ok(())
 }
 
@@ -466,7 +476,7 @@ mod instance_lock_tests {
     #[test]
     fn unopened_project_is_not_locked() {
         let dir = tempfile::tempdir().unwrap();
-        // No .oxplow/instance.lock yet.
+        // No instance lock yet.
         assert!(!is_project_locked(
             &oxplow_config::layout::Layout::in_checkout(dir.path())
         ));
@@ -532,6 +542,24 @@ mod instance_lock_tests {
         let gitignore = std::fs::read_to_string(state_dir.join(".gitignore")).unwrap();
         // Ignore everything except the shareable config (and the gitignore).
         assert_eq!(gitignore, "*\n!.gitignore\n!project.yaml\n");
+    }
+
+    /// Making a project leaves a `project.yaml` that names it, so the folder
+    /// is a project, and a second call changes nothing.
+    #[test]
+    fn init_project_makes_a_folder_a_project() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(!oxplow_config::is_project(dir.path()));
+
+        init_project(dir.path()).unwrap();
+
+        assert!(oxplow_config::is_project(dir.path()));
+        let id = oxplow_config::local_state::project_id(dir.path()).unwrap();
+        init_project(dir.path()).unwrap();
+        assert_eq!(
+            oxplow_config::local_state::project_id(dir.path()).as_deref(),
+            Some(id.as_str())
+        );
     }
 
     #[test]
@@ -2517,7 +2545,7 @@ mod tests {
                 "oxplow.host.remove_device",
                 "oxplow.host.rename_device",
                 "oxplow.host.set_settings",
-                // A download into .oxplow/lsp/, a person's call (P8.A9).
+                // A download into <state>/lsp/, a person's call (P8.A9).
                 "oxplow.lsp.install_server",
                 "oxplow.lsp.remove_server",
                 // The language server is a process on this machine.

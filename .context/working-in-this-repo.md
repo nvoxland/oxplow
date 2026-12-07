@@ -124,8 +124,14 @@ cargo run -q -p oxplow-dev -- knowledge search burrows [--store S]
 cargo run -q -p oxplow-dev -- extension status
 cargo run -q -p oxplow-dev -- extension deploy                     # everything on whose source changed
 cargo run -q -p oxplow-dev -- extension deploy oxplow-foundation   # one extension
+cargo run -q -p oxplow-dev -- state path                           # the project's <state>/ folder (reads only)
 cargo run -q -p oxplow-dev -- --help
 ```
+
+`state path` prints the project's local-state folder, so a script or a person
+can reach its database, logs or `daemon.json`
+(`sqlite3 "$(cargo run -q -p oxplow-dev -- state path)/local.sqlite"`). It makes
+and moves nothing: a checkout no oxplow opened prints the folder it will get.
 
 **What `task` works on.** Only oxtask's own file
 (`<state>/extensions-data/oxtask.sqlite`, created and migrated with oxtask's

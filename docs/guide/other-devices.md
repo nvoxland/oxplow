@@ -82,7 +82,7 @@ the arrows), and the code editor has selection keys under it.
 ## Run Oxplow on a server
 
 On the server (an EC2 box, a homelab machine), with a project that is
-already an Oxplow project (it has a `.oxplow/` folder):
+already an Oxplow project (it has an `.oxplow/project.yaml`):
 
 ```bash
 oxplow host project add ~/src/myproject

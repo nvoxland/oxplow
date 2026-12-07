@@ -322,10 +322,10 @@ fn absolutize_project_dir(p: PathBuf) -> PathBuf {
 
 fn resolve_startup() -> Startup {
     match resolve_project_dir() {
-        Some(dir) if dir.join(".oxplow").is_dir() => Startup::Project(dir),
+        Some(dir) if oxplow_config::is_project(&dir) => Startup::Project(dir),
         // `--init` creates the project and boots straight in (scripting
         // / profiling a fresh dir) rather than asking.
-        Some(dir) if init_flag() => match oxplow_app::ensure_state_dir(&dir.join(".oxplow")) {
+        Some(dir) if init_flag() => match oxplow_app::init_project(&dir) {
             Ok(()) => Startup::Project(dir),
             Err(e) => {
                 eprintln!(
@@ -495,7 +495,7 @@ fn open_startup_windows(app: &tauri::AppHandle, startup: Startup) {
         Startup::Restore => {
             let entries = app.state::<windows::ShellWindows>().session_entries();
             let dirs =
-                windows::ShellWindows::restorable(&entries, &|dir| dir.join(".oxplow").is_dir());
+                windows::ShellWindows::restorable(&entries, &|dir| oxplow_config::is_project(dir));
 
             let mut opened = 0;
             for dir in dirs {

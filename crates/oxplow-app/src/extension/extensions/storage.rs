@@ -17,8 +17,8 @@ pub const MIGRATIONS_DIR: &str = "storage/migrations";
 #[derive(Debug, Clone, PartialEq, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct StorageFile {
-    /// Give the extension an SQLite file of its own,
-    /// `.oxplow/extensions-data/<name>.sqlite`, migrated by
+    /// Give the extension an SQLite file of its own, `<name>.sqlite` in the
+    /// project's local-state folder under oxplow's home, migrated by
     /// `storage/migrations/V<n>__<name>.sql` and reached with the
     /// `store.sql` service (`needs: [store.sql]`).
     #[serde(default)]

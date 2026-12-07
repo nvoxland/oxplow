@@ -2,7 +2,7 @@
 // own global config (`OXPLOW_HOME`), home, shell and git config, so nothing
 // reaches the person's real config, keychain, rc files or shell history.
 import { spawn, execFileSync, type ChildProcess } from "node:child_process";
-import { chmodSync, cpSync, createWriteStream, existsSync, mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, createWriteStream, existsSync, mkdtempSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -40,14 +40,15 @@ function projectYaml(): string {
 
 /** Put the suite's test extension's source (`tests-e2e/fixtures/extension`)
  *  into `project`, with the wrapper that runs the fake provider this checkout
- *  built: its service's state in the project's `.oxplow/`, one file per
- *  instance, as the provider tests keep it. */
+ *  built: its service's state beside the project (not in the checkout), one
+ *  file per instance, as the provider tests keep it. */
 function installTestExtension(project: string, providerFake: string): void {
   const fixture = join(dirname(fileURLToPath(import.meta.url)), "..", "fixtures", "extension");
   const dir = join(project, ".oxplow", "extensions", "e2e");
   cpSync(fixture, dir, { recursive: true });
   mkdirSync(join(dir, "bin"), { recursive: true });
-  const state = join(project, ".oxplow");
+  const state = join(dirname(project), "fake-state");
+  mkdirSync(state, { recursive: true });
   const script = join(dir, "bin", "provider");
   writeFileSync(
     script,
@@ -245,6 +246,24 @@ export async function ipc<T = unknown>(daemon: Calls, name: string, args: Record
 /** Run a bus command as the person, confirmed. */
 export function run<T = unknown>(daemon: Calls, name: string, input: Record<string, unknown>): Promise<T> {
   return ipc<T>(daemon, "run_command", { id: name, input, confirmed: true });
+}
+
+/** The project's local-state folder: this machine's own files for it (its
+ *  database, logs, temp files, oxwiki's pages) under the daemon's home, never
+ *  in the checkout. The daemon makes it when it starts; the folder whose
+ *  `checkout.json` names the project is the one. */
+export function stateDir(daemon: Pick<Daemon, "project">): string {
+  const projects = join(dirname(daemon.project), "home", "projects");
+  const project = realpathSync(daemon.project);
+  for (const id of readdirSync(projects)) {
+    try {
+      const record = JSON.parse(readFileSync(join(projects, id, "checkout.json"), "utf8")) as { path: string };
+      if (record.path === project) return join(projects, id);
+    } catch {
+      // not a state folder
+    }
+  }
+  throw new Error(`no local-state folder for ${project} in ${projects}`);
 }
 
 /** Where extension `name`'s source goes in `daemon`'s project. */

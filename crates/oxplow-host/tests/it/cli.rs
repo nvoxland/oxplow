@@ -102,6 +102,7 @@ fn the_cli_adds_lists_and_removes_projects_with_or_without_a_host() {
     let folder = |name: &str| {
         let dir = work.path().join(name);
         std::fs::create_dir_all(dir.join(".oxplow")).unwrap();
+        std::fs::write(dir.join(".oxplow/project.yaml"), "").unwrap();
         dir.to_string_lossy().into_owned()
     };
     let id_of = |said: &str| said.split_whitespace().next().unwrap().to_string();

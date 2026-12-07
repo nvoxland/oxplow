@@ -1,6 +1,6 @@
 //! `oxplow:temp`: scratch files oxplow keeps for a while
 //! (`.context/filesystems.md`). A flat folder on disk,
-//! `<project>/.oxplow/runtime/temp/<name>`, so a restart keeps a file a
+//! `<state>/runtime/temp/<name>`, so a restart keeps a file a
 //! window still shows. A name is `<stem>.<ext>` (`[A-Za-z0-9_-]+` then
 //! `[A-Za-z0-9]+`): no folders, and no revisions — a file is its latest
 //! content.

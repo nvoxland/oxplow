@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 )]
 #[serde(rename_all = "lowercase")]
 pub enum Level {
-    /// This person's override for this project (`.oxplow/local.yaml`).
+    /// This person's override for this project (`<state>/local.yaml`).
     Local,
     /// The project's shared value (`.oxplow/project.yaml`).
     Project,

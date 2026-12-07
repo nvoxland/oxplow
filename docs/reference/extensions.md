@@ -43,10 +43,10 @@ until you deploy it.
 
 - The source is `.oxplow/extensions/<name>/`, or the folder that
   `extensionSources: { <name>: <folder> }` names in `.oxplow/project.yaml`
-  or `.oxplow/local.yaml`. `.oxplow/.gitignore` keeps a source out of
+  or your local settings. `.oxplow/.gitignore` keeps a source out of
   git, so a new extension is personal.
 - `oxplow.extension.deploy { name }` (or `oxplow extension deploy <name>`)
-  copies the source into `.oxplow/runtime/extensions/<name>/<hash>/` and
+  copies the source into the project's local-state folder under oxplow's home and
   makes it live. It returns once the extension runs. If the extension does
   not load, the deploy fails and the old deployment keeps running.
   `oxplow.extension.rollback { name, to? }` makes an earlier one live.

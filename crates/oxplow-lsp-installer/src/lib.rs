@@ -5,7 +5,7 @@
 //! to install language servers on demand. Mason packages each ship a
 //! `package.yaml` describing where to fetch the binary; this crate parses
 //! that subset, downloads the release asset for the current host, and
-//! drops it under `.oxplow/lsp/<name>/` so callers (LspSessionManager)
+//! drops it under `<state>/lsp/<name>/` so callers (LspSessionManager)
 //! can spawn it.
 //!
 //! Scope is intentionally narrow for the prototype:

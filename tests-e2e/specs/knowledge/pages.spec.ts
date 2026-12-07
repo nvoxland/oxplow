@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 
-import { fileTask, run, searchable } from "../../support/daemon.js";
+import { fileTask, run, searchable, stateDir } from "../../support/daemon.js";
 import { expect, test } from "../../support/fixtures.js";
 import { open, reload, shown, taskIdOf, tabOf } from "../../support/ui.js";
 
@@ -10,7 +10,7 @@ import { open, reload, shown, taskIdOf, tabOf } from "../../support/ui.js";
 // does: the markdown editor, its links, its toolbar, and the Save button.
 
 const uriOf = (id: string) => `oxplow:oxplow/knowledge?id=${id}&store=oxwiki`;
-const fileOf = (daemon: { project: string }, id: string) => join(daemon.project, ".oxplow", "oxwiki", `${id}.md`);
+const fileOf = (daemon: { project: string }, id: string) => join(stateDir(daemon), "extension-files", "oxwiki", `${id}.md`);
 
 test("a written page renders, and a task link in it opens the task", async ({ page, daemon }) => {
   const created = await fileTask(daemon, "Wombat follow-up");

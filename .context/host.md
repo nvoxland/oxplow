@@ -38,7 +38,7 @@ or nobody is connected:
   (`oxplow_config::local_state`, [architecture.md](./architecture.md) "Local
   state never lives in the checkout"): adding a project makes that folder,
   and a row that held the id under another path is stale and follows it.
-  `oxplow-host project add <dir>` refuses a folder with no `.oxplow/`.
+  `oxplow-host project add <dir>` refuses a folder with no `.oxplow/project.yaml`.
   `project add|list|remove` go through the running host over `host.sock`
   (`POST|GET /host/projects`, `DELETE /host/projects/<id>`, which refuses a
   project a device holds open), and open `host.db` themselves only when no

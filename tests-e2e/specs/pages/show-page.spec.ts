@@ -2,7 +2,7 @@ import { rmSync } from "node:fs";
 import { join } from "node:path";
 import type { Page } from "@playwright/test";
 import { expect, test } from "../../support/fixtures.js";
-import { fileTask, run } from "../../support/daemon.js";
+import { fileTask, run, stateDir } from "../../support/daemon.js";
 import { open, shown, load, reload, panelsReady, tabOf } from "../../support/ui.js";
 
 type Daemon = Parameters<typeof run>[0];
@@ -68,7 +68,7 @@ test("Definition in About on a view opens Definition of its temp file", async ({
 test("a view whose file is gone says so, and the tab stays", async ({ page, daemon }) => {
   const uri = await show(page, daemon, source("Gone Numbat Count", "Gone Numbat "));
   const id = uri.slice(uri.lastIndexOf("/") + 1);
-  rmSync(join(daemon.project, ".oxplow", "runtime", "temp", `${id}.yaml`));
+  rmSync(join(stateDir(daemon), "runtime", "temp", `${id}.yaml`));
   await reload(page);
   await expect(tabOf(page, uri)).toBeVisible();
   await expect(shown(page).getByTestId("view-gone")).toContainText("This view is gone");

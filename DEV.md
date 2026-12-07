@@ -203,6 +203,7 @@ metric/measure/dimension manifests.
 Each checkout's local state (database, local settings, deployments) is in
 its state folder under the home (`<OXPLOW_HOME>/projects/<local id>/`), so
 another home has its own copy of each project's state.
+`cargo run -q -p oxplow-dev -- state path` prints a project's state folder.
 
 One thing it does **not** move: **Tauri's `app_config_dir()`** (webview
 storage, etc.) still uses the platform location.
@@ -267,7 +268,7 @@ the way the shell does. A build never carries it.
 
 Notes:
 
-- The project dir must already contain `.oxplow/`.
+- The project dir must already contain `.oxplow/project.yaml`.
 - A daemon takes the per-project instance lock, so the Mac app and a
   headless host can't run the same project at once (the host says which
   process has it).
@@ -377,7 +378,7 @@ build, and it runs on whatever project and home you start it with.
    ```
 
 5. **To update,** pull, then do steps 2 and 3 again. Your projects'
-   data (`.oxplow/` in each project) and the global state do not
+   data (each project's local-state folder under the home) and the global state do not
    change when you replace the app. Each project migrates its database
    when the new build first opens it.
 

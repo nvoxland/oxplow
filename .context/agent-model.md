@@ -197,8 +197,8 @@ is injected as it happens, while no turn runs.
 
 | | Claude Code | Codex | opencode |
 |---|---|---|---|
-| Launch prompt | `--append-system-prompt` | The thread's `developerInstructions` on `thread/start` / `resume` / `fork`, which Codex puts at the head of its developer message | A per-session instructions file (`.oxplow/runtime/opencode-plugin/prompts/<ses>.md`) named by `OPENCODE_CONFIG_CONTENT`'s `instructions` |
-| Skills | Plugin dir `.oxplow/runtime/claude-plugin/skills/` (`--plugin-dir`) | The worktree's `.agents/skills/<name>/` | `.oxplow/runtime/opencode-plugin/skills/`, named by the config's `skills.paths` |
+| Launch prompt | `--append-system-prompt` | The thread's `developerInstructions` on `thread/start` / `resume` / `fork`, which Codex puts at the head of its developer message | A per-session instructions file (`<state>/runtime/opencode-plugin/prompts/<ses>.md`) named by `OPENCODE_CONFIG_CONTENT`'s `instructions` |
+| Skills | Plugin dir `<state>/runtime/claude-plugin/skills/` (`--plugin-dir`) | The worktree's `.agents/skills/<name>/` | `<state>/runtime/opencode-plugin/skills/`, named by the config's `skills.paths` |
 | Slash commands | Plugin `commands/`, run as `/oxplow:<name>` | A skill per command, `oxplow-<name>`, run as `$oxplow-<name>` | Inline config `command` key, run as `/oxplow-<name>` |
 | Hooks | HTTP hooks (`hooks.json`) | None: the thread's notifications, in-process (`ServicesObserverHost`) | A JS bridge plugin posting Claude-shaped bodies |
 | Context channels | Both, as `additionalContext` | Prompt context only, as a developer item injected into the thread between turns (`thread/inject_items`); no tool channel | Prompt: a `synthetic` text part on the user's message; tool: appended to the tool's result |
@@ -504,7 +504,7 @@ registered harness at boot, after each extension activation and on a
 the current text. A skill folder oxplow wrote carries an `.oxplow` marker;
 one no longer offered is removed, a person's own stay.
 
-- **Claude Code** writes `.oxplow/runtime/claude-plugin/` (manifest
+- **Claude Code** writes `<state>/runtime/claude-plugin/` (manifest
   `oxplow`, `hooks/hooks.json`, `skills/`, `commands/`) and a per-session
   `mcp-config.<ses>.json` holding the session's bearer (owner-only; its
   MCP config can't interpolate env). It runs `claude --plugin-dir <abs>
@@ -527,7 +527,7 @@ one no longer offered is removed, a person's own stay.
   made Claude Code discard answers the server was about to give. Its OTEL
   env points the metrics exporter at `/v1/metrics` with the bearer in
   `OTEL_EXPORTER_OTLP_HEADERS` (10 s interval).
-- **Codex** keeps nothing under `.oxplow/runtime/`: its launch is the
+- **Codex** keeps nothing under `<state>/runtime/`: its launch is the
   request that opens the session's thread on Codex's shared daemon, its
   MCP server and system prompt in the thread's own config, and the TUI
   that attaches through a session-scoped relay ("Codex: its TUI on a
@@ -537,7 +537,7 @@ one no longer offered is removed, a person's own stay.
   `~/.codex/config.toml`). Its skills (and
   commands, as skills) go to the worktree's `.agents/skills/`
   (`shared::write_worktree_skills`).
-- **opencode** writes `.oxplow/runtime/opencode-plugin/`
+- **opencode** writes `<state>/runtime/opencode-plugin/`
   (`plugin/oxplow-hooks.js`, `skills/`, `prompts/`) and runs `opencode [-m
   <model>] [-s <id>]`, the model only from `oxplow.agents.opencode.model`
   (blank: no `-m`, opencode's own default). oxplow used to force
@@ -2310,7 +2310,7 @@ For a dev sample, quit the running app and use this command.
 RUST_LOG='info,rmcp=warn,oxplow::agent_overhead=debug' bun run run:dev
 ```
 
-Filter `.oxplow/logs/daemon.*.log` for `oxplow::agent_overhead`. This
+Filter `<state>/logs/daemon.*.log` for `oxplow::agent_overhead`. This
 target is off at the default log level. Records carry byte counts, timings
 in microseconds, and routing labels such as harness and reactor name.
 They carry no prompt, tool, or context contents.

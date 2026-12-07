@@ -3126,7 +3126,7 @@ export type LauncherCategory = "Work" | "Code" | "Git" | "Activity" | "Knowledge
  *  value lives in. The one level type for storage, commands and events.
  */
 export type Level =
-/**  This person's override for this project (`.oxplow/local.yaml`). */
+/**  This person's override for this project (`<state>/local.yaml`). */
 "local" |
 /**  The project's shared value (`.oxplow/project.yaml`). */
 "project" |
@@ -5228,7 +5228,7 @@ export type SnapshotStats = {
  *  oversize?)` 2-bit encoding. The `blob_hash` column means different
  *  things per variant:
  *  - [`Oxplow`](SnapshotStorage::Oxplow): `blob_hash` is an xxh3-128, bytes
- *    in `.oxplow/snapshots/objects/`.
+ *    in `<state>/snapshots/objects/`.
  *  - [`Git`](SnapshotStorage::Git): `blob_hash` is a **git blob OID**, bytes
  *    recovered on demand from the git object db (`git cat-file` / libgit2
  *    `find_blob`). The capture path never copied them — a clean checkout

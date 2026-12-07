@@ -32,7 +32,7 @@ pub enum RegistryError {
 }
 
 /// Fetcher with on-disk caching. `cache_dir` should be a long-lived
-/// directory under the project (e.g. `.oxplow/lsp-cache/`).
+/// directory in the project's local state (e.g. `<state>/lsp-cache/`).
 pub struct Registry {
     cache_dir: PathBuf,
     http: reqwest::Client,

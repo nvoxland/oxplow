@@ -1,7 +1,6 @@
 //! `oxplow-dev task …` over oxtask's own file, for a project that has the
-//! oxtask extension enabled: written to
-//! `.oxplow/extensions-data/oxtask.sqlite` (created with the extension's first
-//! migration). Every write is one statement through the
+//! oxtask extension enabled: written to `<state>/extensions-data/oxtask.sqlite`
+//! (created with the extension's first migration). Every write is one statement through the
 //! file's own triggers (`seq`, the delete guard), so the app's collector sees
 //! it on its next `sqlite` trigger.
 //!

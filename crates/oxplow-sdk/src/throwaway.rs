@@ -638,7 +638,7 @@ mod tests {
     /// oxplow has, whoever runs it: its `requires:` (and theirs) are on, a
     /// sibling source it doesn't name is not — so a broken one is no noise
     /// in its report — and the person's own `oxplow.extensions.<name>.enabled: false` (here in
-    /// the main checkout, as a worktree has no `local.yaml`) turns
+    /// the main checkout, as a worktree has no local settings) turns
     /// nothing off.
     #[tokio::test]
     async fn a_test_runs_an_extension_with_what_it_declares_and_nothing_else() {

@@ -720,7 +720,7 @@
       "type": "object",
       "properties": {
         "sqlite": {
-          "description": "Give the extension an SQLite file of its own,\n`.oxplow/extensions-data/<name>.sqlite`, migrated by\n`storage/migrations/V<n>__<name>.sql` and reached with the\n`store.sql` service (`needs: [store.sql]`).",
+          "description": "Give the extension an SQLite file of its own, `<name>.sqlite` in the\nproject's local-state folder under oxplow's home, migrated by\n`storage/migrations/V<n>__<name>.sql` and reached with the\n`store.sql` service (`needs: [store.sql]`).",
           "type": "boolean",
           "default": false
         }

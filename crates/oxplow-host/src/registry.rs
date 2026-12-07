@@ -29,7 +29,7 @@ pub struct Project {
 #[derive(Debug, thiserror::Error)]
 pub enum RegistryError {
     #[error(
-        "{0} is not an oxplow project (it has no .oxplow/ folder); open it once in oxplow first"
+        "{0} is not an oxplow project (it has no .oxplow/project.yaml); open it once in oxplow first"
     )]
     NotAProject(PathBuf),
     #[error("cannot read {0}: {1}")]
@@ -112,7 +112,7 @@ impl Registry {
         let path = dir
             .canonicalize()
             .map_err(|e| RegistryError::Unreadable(dir.to_path_buf(), e))?;
-        if !path.join(".oxplow").is_dir() {
+        if !oxplow_config::is_project(&path) {
             return Err(RegistryError::NotAProject(path));
         }
         let home = self.db.home();
@@ -204,6 +204,7 @@ mod tests {
     fn project_dir(root: &Path, name: &str) -> PathBuf {
         let dir = root.join(name);
         std::fs::create_dir_all(dir.join(".oxplow")).unwrap();
+        std::fs::write(dir.join(".oxplow/project.yaml"), "").unwrap();
         dir
     }
 

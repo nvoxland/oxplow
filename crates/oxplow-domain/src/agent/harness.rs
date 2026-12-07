@@ -2,7 +2,7 @@
 //!
 //! Its **Launch** seam (`launch`) says how the session's process comes to
 //! exist — a PTY command — writing whatever
-//! runtime files its agent reads under `.oxplow/runtime/` (never the
+//! runtime files its agent reads under `<state>/runtime/` (never the
 //! worktree). Starting a session only spawns: nothing here prompts.
 
 use std::path::{Path, PathBuf};

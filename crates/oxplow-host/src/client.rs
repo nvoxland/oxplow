@@ -595,6 +595,7 @@ pub(crate) mod tests {
         let url = run_host(&fx, TOKEN).await;
         let dir = fx.dir.path().join("alpha");
         std::fs::create_dir_all(dir.join(".oxplow")).unwrap();
+        std::fs::write(dir.join(".oxplow/project.yaml"), "").unwrap();
         let client = HostClient::new(&url, TOKEN);
 
         let opened = client.open(&dir, "dev-mac").await.unwrap();
@@ -612,6 +613,7 @@ pub(crate) mod tests {
         let url = run_host(&fx, TOKEN).await;
         let dir = fx.dir.path().join("alpha");
         std::fs::create_dir_all(dir.join(".oxplow")).unwrap();
+        std::fs::write(dir.join(".oxplow/project.yaml"), "").unwrap();
         let err = HostClient::new(&url, TOKEN)
             .open(&dir, "dev-mac")
             .await

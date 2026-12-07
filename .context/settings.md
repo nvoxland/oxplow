@@ -263,7 +263,7 @@ start while the first waits on the person's keychain answer get that answer,
 not a prompt each. A presence check the keychain can't answer by search falls
 back to that cached read. Each real keychain read logs `reading a secret from
 the keychain` with the item's name (never its value) to the daemon log
-(`.oxplow/logs/daemon.<date>.log`), so a prompt can be traced to its read. macOS prompts twice for one read
+(`<state>/logs/daemon.<date>.log`), so a prompt can be traced to its read. macOS prompts twice for one read
 by an unsigned build, and again after each rebuild; dev builds signed with a
 stable local identity (`DEV.md` "Sign dev builds") are trusted across rebuilds. OS credential access may still fail, in which case only that row/level is
 unavailable. Unknown harness preferences remain stored through bootstrap until

@@ -4,7 +4,7 @@
 //! daemon's memory jumps by gigabytes then.
 //!
 //! Run against a copy, never the live file:
-//!     sqlite3 .oxplow/local.sqlite "VACUUM INTO '/tmp/ra.sqlite'"
+//!     sqlite3 "$(cargo run -q -p oxplow-dev -- state path)/local.sqlite" "VACUUM INTO '/tmp/ra.sqlite'"
 //!     cargo run -p oxplow-app --example request_analysis_memory -- /tmp/ra.sqlite [requests]
 //!
 //! It analyses the most recent requests whose turns made a `tests`

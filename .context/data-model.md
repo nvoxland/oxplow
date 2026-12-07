@@ -1078,7 +1078,7 @@ differently per class. Replaces the old implicit `(blob_hash NULL?,
 oversize?)` 2-bit encoding (the dropped `oversize` boolean):
 
 - `oxplow` — `blob_hash` is an **xxh3-128**; bytes live in oxplow's
-  content-addressed blob store at `.oxplow/snapshots/objects/xx/yyyy…`
+  content-addressed blob store at `<state>/snapshots/objects/xx/yyyy…`
   (shared across streams for dedup). xxh3-128 (not SHA-256/blake3) was
   chosen because it's a local non-adversarial cache and ~30–50× faster
   on Apple silicon (`crates/oxplow-app/src/blob_store.rs`).
@@ -1123,7 +1123,7 @@ parent `snapshot` rows' git stamps — and they only weigh bytes. (The
 earlier row prune rotted the fold's replay inputs out from under
 durable captures; deleting rows to save disk was aiming at the wrong
 mass.) The daily cleanup (`SnapshotCaptureService::run_cleanup`, boot +
-every 24h) GCs `.oxplow/snapshots/objects/` down to
+every 24h) GCs `<state>/snapshots/objects/` down to
 `retained_blob_hashes(cutoff)`: every row inside the retention window
 (default 7 days, `snapshotRetentionDays` in `.oxplow/project.yaml`)
 plus each `(stream, path)`'s newest row at ANY age — so every

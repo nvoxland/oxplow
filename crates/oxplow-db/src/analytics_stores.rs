@@ -782,7 +782,7 @@ impl SqliteCodeQualityStore {
 /// oversize?)` 2-bit encoding. The `blob_hash` column means different
 /// things per variant:
 /// - [`Oxplow`](SnapshotStorage::Oxplow): `blob_hash` is an xxh3-128, bytes
-///   in `.oxplow/snapshots/objects/`.
+///   in `<state>/snapshots/objects/`.
 /// - [`Git`](SnapshotStorage::Git): `blob_hash` is a **git blob OID**, bytes
 ///   recovered on demand from the git object db (`git cat-file` / libgit2
 ///   `find_blob`). The capture path never copied them — a clean checkout

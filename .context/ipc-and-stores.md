@@ -477,7 +477,7 @@ schema.
 
 `SnapshotStore` (`crates/oxplow-db/src/analytics_stores.rs`) is a hybrid: a
 SQLite-indexed table (`file_snapshot`) plus an on-disk content-
-addressed blob store at `.oxplow/snapshots/objects/xx/yyyy…`. A take
+addressed blob store at `<state>/snapshots/objects/xx/yyyy…`. A take
 is one transaction (`record_take`: the snapshot row, its file rows, a
 `snapshot_op` row and `snapshot.taken@3`), except a take of more than
 `TAKE_BATCH_ROWS` (2,000) rows: that stores the snapshot, then its rows in
@@ -543,9 +543,9 @@ UI). Active producers:
   wires them to `start`/`complete`. Indeterminate.
 - **LSP install** — `crates/oxplow-app/src/lsp_installer.rs` wraps
   `crates/oxplow-lsp-installer/` (Mason-registry-backed). The
-  `oxplow.lsp.install_server` command (P8.A9, `Confirm::Always`) downloads a release asset, drops it under `.oxplow/lsp/<name>/`,
+  `oxplow.lsp.install_server` command (P8.A9, `Confirm::Always`) downloads a release asset, drops it under `<state>/lsp/<name>/`,
   and registers the binary with `LspSessionManager`'s
-  `InstalledServers` overlay. Manifest at `.oxplow/lsp/installed.json`
+  `InstalledServers` overlay. Manifest at `<state>/lsp/installed.json`
   replays into the session manager on boot. `oxplow.lsp.remove_server`
   reverses all of that. Both emit `LspServersChanged` on the oxplow
   event bus so the renderer refetches `list_lsp_servers`. The shared
@@ -891,7 +891,7 @@ person ("A read on both front doors").
 
 - [data-model.md](./data-model.md) — the actual schemas, including
   the `page_ref` graph and its column conventions; plus the global
-  `recent-projects.json` / `instance.lock` state.
+  `recent-projects.json` state and each project's `<state>/instance.lock`.
 - [agent-model.md](./agent-model.md) — how the agent calls into MCP
   tools that wrap these stores; the page-ref graph is read with
   `oxplow_query_sql` over `v_page_ref`.

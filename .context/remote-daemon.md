@@ -235,14 +235,14 @@ Logs, tab reports, the client host and the socket use the same `uiClientId.ts` i
   take the first app's backend down that way (`live_daemon`).
   `oxplow --version` / `--help` print and exit rather than launch.
 - **Logs.** The daemon logs to its app's stderr and to
-  `.oxplow/logs/daemon.<date>.log` (daily, a week kept, written
+  `<state>/logs/daemon.<date>.log` (daily, a week kept, written
   synchronously): a packaged app's stderr goes nowhere. Every exit says
   why — the server stopping, SIGTERM/SIGINT/SIGHUP, the app going, a
   panic (with its thread and backtrace).
 - **Stalls.** A plain OS thread watches a heartbeat the runtime bumps
   every second (`diagnostics::spawn_watchdog`). 20 s of no progress —
   every worker busy or blocked — logs a warning and, on macOS, saves every
-  thread's stack (`sample`) to `.oxplow/logs/stall-<unix secs>.txt` (the
+  thread's stack (`sample`) to `<state>/logs/stall-<unix secs>.txt` (the
   newest five kept); the recovery is logged too.
 
 ## Deployment model (v1)

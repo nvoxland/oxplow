@@ -118,7 +118,7 @@ find-references work against the workspace root.
 
 Servers are installed explicitly — from Settings → **Language
 Servers**, or by the agent's `oxplow.lsp.install_server`, which you approve. They land in
-`.oxplow/lsp/` and the proxy hands the right binary to whichever
+the project's local-state folder under oxplow's home and the proxy hands the right binary to whichever
 stream asked. Nothing installs merely because you opened a file.
 See [Settings](../reference/settings.md#lsp-servers).
 

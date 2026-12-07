@@ -795,7 +795,7 @@ export async function createProject(path: string): Promise<void> {
   unwrap(await commands.createProject(path));
 }
 
-/// Create the `.oxplow/` project structure in `path` and relaunch into
+/// Create the `.oxplow/` project (its `project.yaml`) in `path` and relaunch into
 /// it. Called from the setup-confirmation screen.
 export async function setupProject(path: string): Promise<void> {
   unwrap(await commands.setupProject(path));

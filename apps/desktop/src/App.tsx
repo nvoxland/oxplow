@@ -537,7 +537,7 @@ export function App() {
       }
       // Dynamic "Open Recent ▸ <project>" entries aren't menu items:
       // `oxplow.project.open`'s operation opens the trailing path in a
-      // new window. A recent whose `.oxplow/` has since been deleted
+      // new window. A recent whose `.oxplow/project.yaml` has since been deleted
       // errors rather than re-creating it.
       if (commandId.startsWith(OPEN_RECENT_PREFIX)) {
         const path = commandId.slice(OPEN_RECENT_PREFIX.length);

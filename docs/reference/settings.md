@@ -9,7 +9,7 @@ same commands as the app.
 
 A setting resolves from the first level that provides a value:
 
-1. **Local** — `.oxplow/local.yaml`, ignored by Git, for this person and project.
+1. **Local** — `local.yaml` in the project's local-state folder under oxplow's home (never in the project), for this person and project.
 2. **Project** — `.oxplow/project.yaml`, shared with the team.
 3. **Global** — `global.yaml` in oxplow's user configuration directory.
 4. The registered default.
@@ -57,11 +57,13 @@ files when converting an existing project.
 
 ## Project state
 
-The database (`.oxplow/local.sqlite`), snapshots, extension runtime state,
-installed language servers and oxwiki pages remain under `.oxplow/`. They are
-separate from settings. Keep `.oxplow/project.yaml` committed and
-`.oxplow/local.yaml` ignored. Do not ignore all of `.oxplow/`: oxplow's own
-`.gitignore` keeps the shared project file visible while ignoring local state.
+The database, snapshots, local settings (`local.yaml`), extension runtime
+state, installed language servers and oxwiki pages live in the project's
+local-state folder under oxplow's home, not in the project. They are separate
+from settings. The project keeps only what the team shares: `.oxplow/project.yaml`
+(commit it), `.oxplow/.gitignore` and extension sources. Do not ignore all of
+`.oxplow/`: oxplow's own `.gitignore` keeps `project.yaml` visible and ignores
+the rest until you share an extension.
 
 ## Settings worth knowing
 
@@ -99,7 +101,7 @@ available on `PATH`. See [Agents](../guide/agents.md).
 ### Snapshot retention
 
 Snapshot **content** is expired on a 24-hour schedule
-(orphaned blobs in `.oxplow/snapshots/` are GC'd at the same
+(orphaned blobs in the project's local-state folder are GC'd at the same
 time). Tune the retention window from the project's settings
 page if the default doesn't fit (most users never touch this).
 
@@ -202,7 +204,7 @@ disable it; a capture is compacted if *either* bound matches.
 ### Generated paths
 
 Oxplow tracks every file in your project, with three exceptions: anything
-under `.git/`, oxplow's own state under `.oxplow/` (your extensions and
+under `.git/`, oxplow's own `.oxplow/` folder (your extensions and
 knowledge pages are still tracked), and files you or a language pack mark as
 **generated**.
 
@@ -333,8 +335,8 @@ the `oxplow.lsp.install_server` command, and the install runs once you
 approve it. Nothing is fetched just because
 you opened a file.
 
-Servers install into `.oxplow/lsp/` (downloads are cached
-separately in `.oxplow/lsp-cache/`), and the proxy hands the right
+Servers install into the project's local-state folder under oxplow's home
+(downloads are cached separately there), and the proxy hands the right
 binary to whichever stream asked. Which server serves a file is
 resolved by language id, not by root markers.
 
@@ -360,7 +362,9 @@ Ask for a specific level when it matters, such as “use this just for me”
 
 ## Resetting
 
-Wipe `.oxplow/` to reset a project. Wipe the user-config
+Remove the project's local-state folder under oxplow's home
+(`projects/<id>/`; the `checkout.json` in it names the project) to reset a
+project. Wipe the user-config
 directory to reset everything. Both are safe; oxplow rebuilds
 what it needs on next launch (your task history goes with
 the project state, though, so don't do it casually).

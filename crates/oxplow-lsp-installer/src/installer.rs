@@ -53,7 +53,7 @@ pub struct Installed {
 
 pub struct Installer {
     /// Root directory for installs. Each package gets its own subdir.
-    /// Typical value: `<project>/.oxplow/lsp/`.
+    /// Typical value: `<state>/lsp/`.
     root: PathBuf,
     http: reqwest::Client,
 }
