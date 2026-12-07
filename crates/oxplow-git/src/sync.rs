@@ -124,11 +124,36 @@ pub fn commit(repo: &Path, message: &str, include_untracked: bool) -> std::io::R
                 .join(", ")
         )));
     }
+    // Git would refuse an empty message after the staging; refuse it before.
+    if message.trim().is_empty() {
+        return Ok(refused("a commit needs a message"));
+    }
+    // What was staged before: put back if the commit doesn't happen, so
+    // what the person staged and what they didn't stay apart.
+    let before = run(&["write-tree"], repo)?;
+    if !before.success {
+        return Ok(before);
+    }
     let staged = run(&["add", if include_untracked { "-A" } else { "-u" }], repo)?;
     if !staged.success {
+        restore_index(repo, before.stdout.trim());
         return Ok(staged);
     }
-    run(&["commit", "-m", message], repo)
+    let committed = run(&["commit", "-m", message], repo)?;
+    if !committed.success {
+        restore_index(repo, before.stdout.trim());
+    }
+    Ok(committed)
+}
+
+/// Make the index `tree` again (the working tree is untouched). Best
+/// effort: the commit's own failure is what the caller is told.
+fn restore_index(repo: &Path, tree: &str) {
+    if let Ok(r) = run(&["read-tree", tree], repo) {
+        if !r.success {
+            tracing::warn!(stderr = %r.stderr, "couldn't put the index back after a refused commit");
+        }
+    }
 }
 
 /// Take back the commit `sha` that `parent` precedes: a soft reset, so

@@ -554,7 +554,10 @@ invoked as a separate binary, never linked as a library.
   `repo.revparse_single`, which expands against the object DB. Same rule
   applies anywhere else a sha is turned into an OID.
 - `oxplow.vcs.commit` runs `git add -u` (or `git add -A` with
-  `include_untracked`) then `git commit -m`. Only the Files panel and the
+  `include_untracked`) then `git commit -m`. An empty message is refused
+  before anything is staged, and a commit that fails (a hook, no identity)
+  puts the index back as it was (`write-tree` before, `read-tree` after).
+  Only the Files panel and the
   uncommitted-changes page run it; no MCP tool commits. Its result carries an
   inverse, `oxplow.vcs.uncommit` (soft reset to the prior head, changes stay
   staged; refused, nothing changed, once pushed, built on, mid-merge, or when
