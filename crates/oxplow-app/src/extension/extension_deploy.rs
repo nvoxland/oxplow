@@ -1468,13 +1468,35 @@ pub async fn set_enabled(
         deploy(svc, name, confirmed).await?;
         return Ok(());
     }
-    write_enabled(
-        svc,
-        name,
-        Some(enabled),
-        oxplow_config::settings::Level::Local,
-    )?;
-    Ok(activate(svc, &LiveChanges::new()).await?)
+    let turned_on = if enabled {
+        turn_on(svc, name)?
+    } else {
+        write_enabled(
+            svc,
+            name,
+            Some(false),
+            oxplow_config::settings::Level::Local,
+        )?;
+        None
+    };
+    if let Err(e) = activate(svc, &LiveChanges::new()).await {
+        undo_turn_on(svc, name, turned_on);
+        return Err(e.into());
+    }
+    // A deployment that doesn't activate is held, not refused: the switch
+    // is on and the extension isn't running. Say so, as a deploy does.
+    if enabled {
+        if let Some(why) = svc.extension_activation.problems().get(name).cloned() {
+            undo_turn_on(svc, name, turned_on);
+            let _ = activate(svc, &LiveChanges::new()).await;
+            return Err(problems_of(
+                svc,
+                TxError::Aborted(VocabularyErrors::from([(name.to_string(), why)])),
+            )
+            .into());
+        }
+    }
+    Ok(())
 }
 
 /// Take `name` out of both lists, stop running it, and forget its

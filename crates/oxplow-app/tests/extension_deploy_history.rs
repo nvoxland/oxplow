@@ -141,3 +141,28 @@ async fn a_confirmed_deploy_of_an_off_extension_returns_with_it_running() {
         page_title(&svc)
     );
 }
+
+/// 4. Turning on an extension whose deployment doesn't activate says so,
+/// as a deploy or a rollback does.
+#[tokio::test(flavor = "multi_thread")]
+async fn enabling_an_extension_that_is_held_is_an_error() {
+    let (_dir, svc) = project().await;
+    let root = svc.layout.project_dir.clone();
+    source(&root, PLAIN, "One");
+    let first = deploy(&svc, "acme", true).await.unwrap();
+    set_enabled(&svc, "acme", false, false).await.unwrap();
+    // Its deployment stops activating while it is off (here: its folder
+    // is gone from the store; a core upgrade or a changed dependency does
+    // the same).
+    std::fs::remove_dir_all(extension_store::deployment_dir(&root, "acme", &first.hash)).unwrap();
+    let enabled = set_enabled(&svc, "acme", true, true).await;
+    assert!(
+        enabled.is_err() || runs(&svc, "acme"),
+        "enable said {:?} but `acme` doesn't run; problems: {:?}",
+        enabled.map_err(|e| e.to_string()),
+        svc.extension_activation
+            .problems()
+            .get("acme")
+            .map(|why| why.iter().map(|d| d.message.clone()).collect::<Vec<_>>())
+    );
+}
