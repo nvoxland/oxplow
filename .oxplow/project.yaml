@@ -82,3 +82,4 @@ oxplow.extensionSources:
 
 # Agent-managed tasks are this repository’s workflow.
 oxtask.tasks.workflow: agent_tracks
+oxplow.projectId: 054bbf01-221b-478a-9052-76f8813e7fef
