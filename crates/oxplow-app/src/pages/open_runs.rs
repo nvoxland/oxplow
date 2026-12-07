@@ -191,9 +191,11 @@ struct OpenRun {
     /// re-run meanwhile runs every loader too, as the old run still holds
     /// the loaders the hidden-time change reached.
     catching_up: bool,
-    /// Its last re-run failed (a deploy took its page away, or changed its
-    /// params): why. What it shows is from a page no longer live, so nothing
-    /// of it is pressed until a re-run succeeds.
+    /// Its last re-run of the request it holds failed (a deploy took its
+    /// page away, or changed the page's params so they no longer fit): why.
+    /// What it shows is from a page no longer live, so nothing of it is
+    /// pressed until a re-run succeeds. A refused ask for new params is
+    /// not this: it leaves the run and its request as they were.
     defunct: Option<String>,
 }
 
@@ -585,11 +587,14 @@ impl PageRuns {
         changed: Option<Changed<'_>>,
         shared: Option<&mut SharedMemos>,
     ) -> Result<(PageRun, RunChange), DomainError> {
-        let (revision, req, seed) = {
+        // Params a caller asks for; a refused ask is undone below.
+        let asked = !params.is_empty();
+        let (revision, req, seed, before) = {
             let mut runs = self.runs.lock();
             let open = runs
                 .get_mut(id)
                 .ok_or_else(|| DomainError::Invalid(format!("no open page run `{id}`")))?;
+            let before = open.req.params.clone();
             // Merge desired params, reserve this request and capture its
             // memo under one lock. A concurrent refresh cannot reserve a
             // newer ticket with a stale request copied before this update.
@@ -601,7 +606,7 @@ impl PageRuns {
                 }
                 _ => HashMap::new(),
             };
-            (open.revision, open.req.clone(), seed)
+            (open.revision, open.req.clone(), seed, before)
         };
         // What is active now, not at open: a capability turned on since
         // lets a page that needs it run.
@@ -628,9 +633,22 @@ impl PageRuns {
             Err(error) => {
                 // The change that asked for this run is spent: the next one
                 // runs every loader, as the old run missed it.
-                if let Some(open) = self.runs.lock().get_mut(id) {
+                // A newer request owns the run: its outcome decides.
+                if let Some(open) = self
+                    .runs
+                    .lock()
+                    .get_mut(id)
+                    .filter(|o| o.revision == revision)
+                {
                     open.catching_up = true;
-                    open.defunct = Some(error.to_string());
+                    if asked {
+                        // The page refused the params asked for: the run
+                        // stays as it was, its request too.
+                        open.req.params = before;
+                    } else {
+                        // The request it holds no longer runs.
+                        open.defunct = Some(error.to_string());
+                    }
                 }
                 tracing::warn!(%error, run = %id, "a page re-run failed; the next one runs every loader");
                 return Err(error);

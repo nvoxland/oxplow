@@ -459,7 +459,7 @@ impl<'a> PageRunner<'a> {
             let skipped = if only.is_some() {
                 Vec::new()
             } else {
-                hidden_loaders(&page, &params)
+                hidden_loaders(&page, &params, &|id| self.find(id).ok())
             };
             let chain = only.map(|l| page.loader_chain(l));
             let mut loaders: BTreeMap<String, LoaderRun> = BTreeMap::new();
@@ -1699,11 +1699,35 @@ fn in_view<'n>(
         .or_else(|| children.first())
 }
 
+/// The column loaders `args` take (an embed's or action point's params).
+fn column_loaders(args: &BTreeMap<String, ArgSource>, out: &mut Vec<String>) {
+    for arg in args.values() {
+        if let ArgSource::Column { from } = arg {
+            out.push(from.split('.').next().unwrap_or(from).to_string());
+        }
+    }
+}
+
+/// What the shown part of a page reads: the loaders its nodes show, the
+/// columns its embeds take, its actions' option lists; and whether an
+/// embedded page takes a param by name from the host's rows (a shown slot
+/// may), which any loader can hold.
+#[derive(Default)]
+struct ShownReads {
+    loaders: Vec<String>,
+    by_name: bool,
+}
+
 /// The loaders this run needn't run: the ones only nodes under a switch's
-/// hidden children show. A loader no node shows still runs (it feeds an
+/// hidden children read. A loader no node shows still runs (it feeds an
 /// embed by name, the badge or a later loader), and so does one something
-/// besides a node reads ([`pinned_loaders`]).
-fn hidden_loaders(page: &Page, params: &BTreeMap<String, SqlCell>) -> Vec<String> {
+/// besides a node reads ([`pinned_loaders`]). `child` finds an embedded
+/// page, to see which params it takes by name.
+fn hidden_loaders(
+    page: &Page,
+    params: &BTreeMap<String, SqlCell>,
+    child: &dyn Fn(&str) -> Option<Page>,
+) -> Vec<String> {
     fn shown(node: &Node, out: &mut Vec<String>) {
         if let NodeKind::Viz { from: Some(f), .. } = &node.kind {
             out.push(f.clone());
@@ -1712,29 +1736,54 @@ fn hidden_loaders(page: &Page, params: &BTreeMap<String, SqlCell>) -> Vec<String
             shown(c, out);
         }
     }
-    fn visible(node: &Node, params: &BTreeMap<String, SqlCell>, out: &mut Vec<String>) {
+    fn visible(
+        page: &Page,
+        node: &Node,
+        params: &BTreeMap<String, SqlCell>,
+        child: &dyn Fn(&str) -> Option<Page>,
+        out: &mut ShownReads,
+    ) {
         if !node_shown(node, params) {
             return;
         }
         match &node.kind {
-            NodeKind::Viz { from: Some(f), .. } => out.push(f.clone()),
+            NodeKind::Viz { from, config } => {
+                out.loaders.extend(from.iter().cloned());
+                out.loaders
+                    .extend(config.actions.iter().filter_map(|a| a.options_from.clone()));
+            }
             NodeKind::Switch { param, children } => {
                 if let Some(c) = in_view(param, children, params) {
-                    visible(c, params, out);
+                    visible(page, c, params, child, out);
                 }
+                return;
             }
-            _ => {
-                for c in node.children() {
-                    visible(c, params, out);
-                }
+            NodeKind::Embed {
+                page: id,
+                params: args,
+            } => {
+                column_loaders(args, &mut out.loaders);
+                // A param it isn't given and the host has none of flows
+                // from the first host loader whose row holds that column.
+                out.by_name |= child(id).is_some_and(|c| {
+                    c.params.iter().any(|p| {
+                        !args.contains_key(&p.name) && !page.params.iter().any(|h| h.name == p.name)
+                    })
+                });
             }
+            NodeKind::ActionPoint { context: args, .. } => column_loaders(args, &mut out.loaders),
+            NodeKind::Slot { .. } => out.by_name = true,
+            _ => {}
+        }
+        for c in node.children() {
+            visible(page, c, params, child, out);
         }
     }
     let mut all = Vec::new();
-    let mut seen = Vec::new();
+    let mut seen = ShownReads::default();
     for root in std::iter::once(&page.view).chain(page.rail.as_ref()) {
         shown(root, &mut all);
-        visible(root, params, &mut seen);
+        visible(page, root, params, child, &mut seen);
     }
     // A loader only a choice's list names (`options_from: '#x'`, a form's
     // `choices` or `from`) runs when that list is asked for, not with the
@@ -1744,7 +1793,7 @@ fn hidden_loaders(page: &Page, params: &BTreeMap<String, SqlCell>) -> Vec<String
     let mut needed: Vec<String> = page
         .loaders
         .iter()
-        .filter(|l| !all.contains(&l.name) || seen.contains(&l.name))
+        .filter(|l| seen.by_name || !all.contains(&l.name) || seen.loaders.contains(&l.name))
         .filter(|l| !on_demand.contains(&l.name))
         .map(|l| l.name.clone())
         .chain(pinned_loaders(page))
@@ -1761,39 +1810,24 @@ fn hidden_loaders(page: &Page, params: &BTreeMap<String, SqlCell>) -> Vec<String
         .collect()
 }
 
-/// The loaders of `page` that something besides a node showing it reads,
-/// whatever tab is shown: the one an alert watches (the badge's, else the
-/// first), the badge's, a see-also's rows, a column an embed or action point
-/// takes, and the first's one row a whole-page action binds.
+/// The loaders of `page` that something besides its nodes reads, whatever
+/// tab is shown: the one an alert watches (the badge's, else the first),
+/// the badge's, a see-also's rows or the columns its link takes, the first's
+/// one row a whole-page action binds, and a whole-page action's options.
 fn pinned_loaders(page: &Page) -> Vec<String> {
     use super::schema::SeeAlsoDecl;
-    fn embed_columns(node: &Node, out: &mut Vec<String>) {
-        if let NodeKind::Embed { params: args, .. } | NodeKind::ActionPoint { context: args, .. } =
-            &node.kind
-        {
-            for arg in args.values() {
-                if let ArgSource::Column { from } = arg {
-                    out.push(from.split('.').next().unwrap_or(from).to_string());
-                }
-            }
-        }
-        for c in node.children() {
-            embed_columns(c, out);
-        }
-    }
     let mut pinned: Vec<String> = Vec::new();
     if page.alert.is_some() || page.actions.iter().any(|a| a.one_row) {
         pinned.extend(page.first_loader().map(|l| l.name.clone()));
     }
     pinned.extend(page.badge.iter().map(|b| b.loader.clone()));
     for decl in &page.see_also {
-        if let SeeAlsoDecl::Rows { from } = decl {
-            pinned.push(from.clone());
+        match decl {
+            SeeAlsoDecl::Rows { from } => pinned.push(from.clone()),
+            SeeAlsoDecl::Page { params, .. } => column_loaders(params, &mut pinned),
         }
     }
-    for root in std::iter::once(&page.view).chain(page.rail.as_ref()) {
-        embed_columns(root, &mut pinned);
-    }
+    pinned.extend(page.actions.iter().filter_map(|a| a.options_from.clone()));
     pinned
 }
 
@@ -1815,7 +1849,20 @@ fn on_demand_loaders(page: &Page, shown: &[String]) -> Vec<String> {
             }
         }
     }
+    fn embed_columns(node: &Node, out: &mut Vec<String>) {
+        if let NodeKind::Embed { params: args, .. } | NodeKind::ActionPoint { context: args, .. } =
+            &node.kind
+        {
+            column_loaders(args, out);
+        }
+        for c in node.children() {
+            embed_columns(c, out);
+        }
+    }
     let mut pinned = pinned_loaders(page);
+    for root in std::iter::once(&page.view).chain(page.rail.as_ref()) {
+        embed_columns(root, &mut pinned);
+    }
     for l in &page.loaders {
         pinned.extend(l.reads_loaders.iter().cloned());
     }
