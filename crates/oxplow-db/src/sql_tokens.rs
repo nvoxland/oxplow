@@ -874,7 +874,17 @@ pub fn cte_names(sql: &str) -> Result<std::collections::BTreeSet<String>, Domain
             TokenKind::Word => sig[i].text.to_string(),
             TokenKind::QuotedIdent => {
                 let t = sig[i].text;
-                t[1..t.len() - 1].replace("\"\"", "\"")
+                let inner = &t[1..t.len() - 1];
+                match t.as_bytes()[0] {
+                    b'"' => inner.replace("\"\"", "\""),
+                    b'`' => inner.replace("``", "`"),
+                    _ => inner.to_string(),
+                }
+            }
+            // SQLite takes a string as a CTE's name: `WITH 'x' AS (…)`.
+            TokenKind::Str if sig[i].text.starts_with('\'') && sig[i].text.len() >= 2 => {
+                let t = sig[i].text;
+                t[1..t.len() - 1].replace("''", "'")
             }
             _ => continue,
         };

@@ -1037,10 +1037,16 @@ An extension entity `<entity>` owned by extension `<ext>` is exposed as
     (`LIVE_READ_DEADLINE`). `metric_grid()` and `metric_findings()` are
     computed before it too, with no deadline: they run through the
     gateway again, and a wrapper there breaks the compiler's `Send` proof.
+    Making a stored dataset on demand (`OnDemand::ensure`: a commit indexed,
+    a change analysed) has no deadline either.
   - A run bounded to some datasets (`dataset_policy`) has its policy asked
     before the gateway reads a live dataset or makes a stored one on demand
     (`v_commit` by sha, `v_change`), so a dataset it isn't granted costs
     nothing: no commit indexed, no analysis started.
+  - An accessor counts as inside a view only when it is a view or a CTE
+    some stored view defines (`view_cte_names`); any other, a CTE the
+    statement spelled so the tokenizer missed (a string name, `WITH 'x'
+    AS (…)`), is the statement's own and its table reads are refused.
   - Whose rows a query may read: a query with a `reader` (a page's
     extension, an advisory's, an agent context's, a script's) is refused
     another extension's unshared file-derived dataset. A page has no
