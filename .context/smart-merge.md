@@ -65,9 +65,9 @@ path as a Tier-1.5 fallback (see "Wiring" below). Two layers:
   The byte span includes any directly-attached leading doc-comment. Parse
   failure (error/missing node) → `None` (never operate on an untrusted
   tree). Items on the **Generic text fallback** (Rust/TS `const`/`let`/
-  `var`, Go grouped `type`/`var`/`const`, unnamed items) commute on *add*
-  but have a known soundness gap on *divergent same-item edit* — see
-  "Text-identity divergent-edit gap" below (tracked as).
+  `var`, Go grouped `type`/`var`/`const`, Rust `impl`, Python top-level
+  assignments, unnamed items) commute on *add*; an edit of one by both
+  sides is a conflict — see "Text-identity items" below.
 - **3-way merge:** `merge_top_level(base, ours, theirs, Language)
   -> AstMerge` where `AstMerge` is `Resolved(String)` | `Conflict(keys)`
   | `Bail(BailReason)`. Per-key classify lifts the spike's rule (take the
@@ -150,16 +150,17 @@ constraint (hard)" section) is to **build our own and stop there** — no
 mergiraf integration, library *or* subprocess. If a future need arises,
 re-open it as a fresh decision rather than reviving the dropped task half.
 
-### Text-identity divergent-edit gap
+### Text-identity items
 
-Items on the `Generic` **text-fallback** key (`kind + normalized-text`)
-encode their body into the key. When *both* sides edit the same such item
-differently, `classify` reads it as base-deleted-by-both + two independent
-adds and keeps **both** divergent versions rather than refusing — the
-re-parse guard misses it (duplicate decls parse fine). This violates the
-reduce-only "never silently resolve a true overlap" invariant for those
-items only (named decls, C-family declarator keys, and Clojure head+name
-keys are safe). Pre-existing since; tracked + scoped in.
+Items on the **text-fallback** key (`text::<kind>::<normalized text>`,
+`text_key`) encode their body into the key, so an edit reads as "drop the
+old item, add a new one". When a text-keyed base item is gone from both
+sides and either side added a text-keyed item of the same kind that the
+other side lacks, `edited_unnamed` reports a conflict: that is an edit
+against an edit (or a delete), and keeping both versions would resolve a
+true overlap (the re-parse guard can't see it: duplicate declarations
+parse). Imports (`import::`) and named keys are not text keys and still
+commute.
 
 ## Tier 2 — AST structural merge (SCOPED)
 
