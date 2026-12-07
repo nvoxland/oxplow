@@ -88,10 +88,13 @@ path as a Tier-1.5 fallback (see "Wiring" below). Two layers:
   additions inserted after their nearest surviving base anchor (ours
   before theirs; pre-anchor additions go to a front bucket, ours first).
   Reconstruction reuses each item's verbatim span text (no reflow), joins
-  with single newlines, and is gated by a **re-parse guard** —
+  each item to the one before with the whitespace that preceded it in its
+  own source (`gap_before`: blank lines and CRLF kept; one line ending when
+  it has none), and is gated by a **re-parse guard** —
   reconstructed source that doesn't re-parse → `Bail(ReparseFailed)`. A
   side that doesn't parse → `Bail(SideParseFailed)`; a duplicate identity
-  key within one side → `Bail(DuplicateKeys)`.
+  key within one side → `Bail(DuplicateKeys)`; a side that reordered items
+  the merge keeps → `Bail(Reordered)` (base order would undo the move).
 
 Note a useful invariant the ordering relies on: because we preserve each
 side's relative order and only interleave *independent* additions, a
