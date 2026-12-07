@@ -338,7 +338,7 @@ page and the extension must still load with it, or the file is put back
 and the call fails with the loader's reason. With `deploy: true` it then
 deploys, like any deploy (it asks when the source gained a permission).
 `oxplow.extension.new_dashboard` writes an empty dashboard page the same
-way. A bundled extension is never written to
+way; a call that asked for approval leaves the page written, and the confirmed call over it (the same page text) goes on to deploy; a different page of that name is refused. A bundled extension is never written to
 (`extensions::writable_extension_dir`).
 
 A malformed extension shows an error for that extension only; it never

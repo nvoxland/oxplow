@@ -294,16 +294,19 @@ pub async fn new_dashboard(
     };
     let project = svc.layout.project_dir.clone();
     let dir = crate::extension::extensions::writable_extension_dir(&project, &project, extension)?;
-    if dir.join("pages").join(format!("{slug}.yaml")).exists() {
+    let spec = format!(
+        "title: {}\nicon: layout-dashboard\ncategory: Dashboards\nview:\n  grid: []\n",
+        serde_json::Value::String(title.trim().to_string())
+    );
+    // The page a call that asked for approval left written is this call's
+    // own: only another page of that name is in the way.
+    let file = dir.join("pages").join(format!("{slug}.yaml"));
+    if file.exists() && std::fs::read_to_string(&file).ok().as_deref() != Some(spec.as_str()) {
         return Err(invalid(format!(
             "`{extension}/{slug}` already exists; open it, or give the new one another title"
         ))
         .into());
     }
-    let spec = format!(
-        "title: {}\nicon: layout-dashboard\ncategory: Dashboards\nview:\n  grid: []\n",
-        serde_json::Value::String(title.trim().to_string())
-    );
     write_page(svc, extension, &slug, &spec, true, confirmed).await
 }
 

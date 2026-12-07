@@ -6,7 +6,9 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use oxplow_app::extension::extension_deploy::{deploy, rollback, set_enabled};
+use oxplow_app::extension::extension_deploy::{
+    deploy, new_dashboard, rollback, set_enabled, DeployError,
+};
 use oxplow_app::extension::extension_store;
 
 fn git_init(dir: &Path) {
@@ -164,5 +166,24 @@ async fn enabling_an_extension_that_is_held_is_an_error() {
             .problems()
             .get("acme")
             .map(|why| why.iter().map(|d| d.message.clone()).collect::<Vec<_>>())
+    );
+}
+/// 5. A new dashboard in an extension whose deploy asks first: the
+/// person's confirmed call makes it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_new_dashboard_that_asked_first_is_made_once_confirmed() {
+    let (_dir, svc) = project().await;
+    new_dashboard(&svc, "my-pages", "Team", true).await.unwrap();
+    set_enabled(&svc, "my-pages", false, false).await.unwrap();
+    let asked = new_dashboard(&svc, "my-pages", "Second", false).await;
+    assert!(
+        matches!(asked, Err(DeployError::NeedsApproval { .. })),
+        "{asked:?}"
+    );
+    let confirmed = new_dashboard(&svc, "my-pages", "Second", true).await;
+    assert!(
+        confirmed.is_ok(),
+        "the confirmed call: {}",
+        confirmed.err().map(|e| e.to_string()).unwrap_or_default()
     );
 }
