@@ -41,6 +41,10 @@ pub enum ClientError {
     Slow(String, Duration),
     #[error("the host could not be reached: {0}")]
     Http(#[from] reqwest::Error),
+    /// The person must answer this before the project opens
+    /// ([`HostClient::open_answering`]).
+    #[error("{}", .0.text)]
+    Ask(Box<oxplow_config::local_state::Question>),
 }
 
 /// A project the app opened: its id and the base its window drives.
@@ -217,12 +221,33 @@ impl HostClient {
     /// Open `dir` for `device`: register it, hold it, and wait until its
     /// daemon runs. A daemon that does not start is let go of again.
     pub async fn open(&self, dir: &Path, device: &str) -> Result<OpenedProject, ClientError> {
+        self.open_with(device, serde_json::json!({ "path": dir }))
+            .await
+    }
+
+    /// [`open`](Self::open) with the person's answer to the question an
+    /// earlier open was refused with ([`ClientError::Ask`]).
+    pub async fn open_answering(
+        &self,
+        dir: &Path,
+        device: &str,
+        asked: &oxplow_config::local_state::Question,
+        answer: oxplow_config::local_state::Answer,
+    ) -> Result<OpenedProject, ClientError> {
+        let body = serde_json::json!({
+            "path": dir,
+            "answer": { "question": asked, "answer": answer },
+        });
+        self.open_with(device, body).await
+    }
+
+    async fn open_with(
+        &self,
+        device: &str,
+        body: serde_json::Value,
+    ) -> Result<OpenedProject, ClientError> {
         let project: Project = self
-            .send(
-                self.http
-                    .post(self.url("/host/projects"))
-                    .json(&serde_json::json!({ "path": dir })),
-            )
+            .send(self.http.post(self.url("/host/projects")).json(&body))
             .await?
             .json()
             .await?;
@@ -413,6 +438,15 @@ impl HostClient {
         }
         let status = res.status();
         let text = res.text().await.unwrap_or_default();
+        if status == reqwest::StatusCode::CONFLICT {
+            #[derive(serde::Deserialize)]
+            struct Asked {
+                question: oxplow_config::local_state::Question,
+            }
+            if let Ok(asked) = serde_json::from_str::<Asked>(&text) {
+                return Err(ClientError::Ask(Box::new(asked.question)));
+            }
+        }
         Err(ClientError::Refused(if text.is_empty() {
             status.to_string()
         } else {

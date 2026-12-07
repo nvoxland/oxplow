@@ -84,6 +84,8 @@ struct Opening {
     label: String,
     dir: PathBuf,
     failure: Option<String>,
+    /// What the host asked before it starts the project.
+    question: Option<oxplow_config::local_state::Question>,
 }
 
 impl OpeningWindows {
@@ -103,6 +105,7 @@ impl OpeningWindows {
             label: label.clone(),
             dir,
             failure: None,
+            question: None,
         });
         Ok(label)
     }
@@ -128,6 +131,33 @@ impl OpeningWindows {
             .and_then(|o| o.failure.clone())
     }
 
+    /// The host asked `q` before it starts the project: the window shows it.
+    pub fn ask(&self, label: &str, q: oxplow_config::local_state::Question) {
+        if let Some(o) = self.lock().iter_mut().find(|o| o.label == label) {
+            o.question = Some(q);
+        }
+    }
+
+    /// The question the window shows, if any.
+    pub fn question(&self, label: &str) -> Option<oxplow_config::local_state::Question> {
+        self.lock()
+            .iter()
+            .find(|o| o.label == label)
+            .and_then(|o| o.question.clone())
+    }
+
+    /// The question to answer and the folder it is about, once: the window
+    /// is starting again.
+    pub fn take_question(
+        &self,
+        label: &str,
+    ) -> Option<(PathBuf, oxplow_config::local_state::Question)> {
+        let mut all = self.lock();
+        let o = all.iter_mut().find(|o| o.label == label)?;
+        let q = o.question.take()?;
+        Some((o.dir.clone(), q))
+    }
+
     /// Forget it (its window closed). Whether it was one.
     pub fn remove(&self, label: &str) -> bool {
         let mut all = self.lock();
@@ -139,6 +169,18 @@ impl OpeningWindows {
     fn lock(&self) -> std::sync::MutexGuard<'_, Vec<Opening>> {
         self.lock.lock().unwrap_or_else(|e| e.into_inner())
     }
+}
+
+/// The host's question before an open and the person's answer to it.
+type Answered = (
+    oxplow_config::local_state::Question,
+    oxplow_config::local_state::Answer,
+);
+
+/// Why an open did not finish: a question for the person, or a failure.
+enum OpenFailure {
+    Ask(Box<oxplow_config::local_state::Question>),
+    Failed(String),
 }
 
 /// Which project each open project window is showing.
@@ -523,15 +565,7 @@ impl ShellWindows {
             self.opening.remove(&opening);
             return Err(format!("could not create the window: {e}"));
         }
-        let app = app.clone();
-        let label = opening.clone();
-        std::thread::spawn(move || {
-            let shell = app.state::<ShellWindows>();
-            if let Err(e) = shell.finish_open(&app, &dir, &label, &device) {
-                tracing::warn!(project = %dir.display(), error = %e, "could not open project");
-                shell.opening.fail(&label, &e);
-            }
-        });
+        self.go_on_opening(app, dir, opening.clone(), device, None);
         Ok(opening)
     }
 
@@ -543,10 +577,12 @@ impl ShellWindows {
         dir: &Path,
         opening: &str,
         device: &oxplow_config::ThisDevice,
-    ) -> Result<(), String> {
+        answered: Option<Answered>,
+    ) -> Result<(), OpenFailure> {
         use tauri::Manager;
 
-        let (host, opened) = tauri::async_runtime::block_on(self.open_on_host(dir, device))?;
+        let (host, opened) =
+            tauri::async_runtime::block_on(self.open_on_host(dir, device, answered))?;
         // The person closed the opening window meanwhile: they let it go.
         let Some(placeholder) = app.get_webview_window(opening) else {
             // Unless the project was opened again meanwhile: that open (or
@@ -575,7 +611,9 @@ impl ShellWindows {
         if let Err(e) = built {
             // No window means nothing will ever let go of this hold.
             self.release(opened.id);
-            return Err(format!("could not create the window: {e}"));
+            return Err(OpenFailure::Failed(format!(
+                "could not create the window: {e}"
+            )));
         }
         self.registry.insert(&label, dir, &opened.id);
         app.state::<crate::state::RecentProjectsState>().record(dir);
@@ -586,24 +624,75 @@ impl ShellWindows {
         Ok(())
     }
 
+    /// The person answered the opening window `label`'s question: its open
+    /// goes on with the answer.
+    pub fn answer_opening(
+        &self,
+        app: &tauri::AppHandle,
+        label: &str,
+        answer: oxplow_config::local_state::Answer,
+    ) -> Result<(), String> {
+        let device = self
+            .device
+            .clone()
+            .ok_or("this install has no device (its config folder can't be written)")?;
+        let (dir, q) = self
+            .opening
+            .take_question(label)
+            .ok_or("this window has no question to answer")?;
+        self.go_on_opening(app, dir, label.to_string(), device, Some((q, answer)));
+        Ok(())
+    }
+
+    /// Finish the open of `dir` in the opening window `label` off the main
+    /// thread: its project window, a failure, or the host's question.
+    fn go_on_opening(
+        &self,
+        app: &tauri::AppHandle,
+        dir: PathBuf,
+        label: String,
+        device: oxplow_config::ThisDevice,
+        answered: Option<Answered>,
+    ) {
+        use tauri::Manager;
+        let app = app.clone();
+        std::thread::spawn(move || {
+            let shell = app.state::<ShellWindows>();
+            match shell.finish_open(&app, &dir, &label, &device, answered) {
+                Ok(()) => {}
+                Err(OpenFailure::Ask(q)) => shell.opening.ask(&label, *q),
+                Err(OpenFailure::Failed(e)) => {
+                    tracing::warn!(project = %dir.display(), error = %e, "could not open project");
+                    shell.opening.fail(&label, &e);
+                }
+            }
+        });
+    }
+
     /// Hold `dir` on the app's host and wait for its daemon.
     async fn open_on_host(
         &self,
         dir: &Path,
         device: &oxplow_config::ThisDevice,
+        answered: Option<Answered>,
     ) -> Result<
         (
             oxplow_host::client::HostClient,
             oxplow_host::client::OpenedProject,
         ),
-        String,
+        OpenFailure,
     > {
-        let host = self.host()?;
-        let opened = host
-            .open(dir, device.id.as_str())
-            .await
-            .map_err(|e| e.to_string())?;
-        Ok((host, opened))
+        let host = self.host().map_err(OpenFailure::Failed)?;
+        let device = device.id.as_str();
+        let opened = match answered {
+            None => host.open(dir, device).await,
+            Some((q, answer)) => host.open_answering(dir, device, &q, answer).await,
+        };
+        match opened {
+            Ok(opened) => Ok((host, opened)),
+            Err(oxplow_host::client::ClientError::Ask(q)) => Err(OpenFailure::Ask(q)),
+            Err(e) => Err(OpenFailure::Failed(e.to_string())),
+        }
     }
 
     /// The app's host, started the first time it is needed, and again when
@@ -1173,6 +1262,38 @@ mod tests {
         assert!(!opening.remove(&first), "already gone");
         let again = opening.begin(tmp.path()).expect("gone: a new open starts");
         assert_ne!(again, first);
+    }
+
+    fn take_over_question(dir: &Path) -> oxplow_config::local_state::Question {
+        oxplow_config::local_state::Question {
+            kind: oxplow_config::local_state::QuestionKind::TakeOver,
+            checkout: dir.to_path_buf(),
+            state: "prj-00000001".into(),
+            recorded_path: PathBuf::from("/old/app"),
+            recorded_project: Some("p-1".into()),
+            text: "Take over the state of app from /old/app?".into(),
+            recommended: oxplow_config::local_state::Answer::Keep,
+        }
+    }
+
+    /// The host's question waits on the opening window until the person
+    /// answers; the answer takes it once, and the window is starting again.
+    #[test]
+    fn a_question_waits_on_the_opening_window_for_one_answer() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let opening = OpeningWindows::default();
+        let label = opening.begin(tmp.path()).unwrap();
+        let q = take_over_question(tmp.path());
+        opening.ask(&label, q.clone());
+        assert_eq!(opening.question(&label), Some(q.clone()));
+        assert_eq!(opening.failure(&label), None, "a question is no failure");
+        assert_eq!(
+            opening.take_question(&label),
+            Some((canonical(tmp.path()), q))
+        );
+        assert_eq!(opening.take_question(&label), None, "answered once");
+        assert_eq!(opening.question(&label), None);
+        assert!(opening.is_opening(tmp.path()), "still opening");
     }
 
     /// An open that finds its window gone lets go of the project only when

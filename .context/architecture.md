@@ -199,8 +199,34 @@ for nothing). An extension's own files (oxwiki's pages) are in
   written at the first boot and committed, so every clone and teammate
   names the project alike. It **names, never selects**: a repo can copy
   another project's id, so state is always found by path. Two clones of
-  one project have two state folders. A moved checkout's state is taken
-  over only when a person says so.
+  one project have two state folders.
+- **A person decides who takes a folder** (`local_state::question`,
+  `answer`; `resolve` stops on a question with `ResolveError::Ask`):
+  - *Moved checkout*: a checkout with no folder whose project id matches
+    a folder whose recorded checkout is gone (or that was unlinked) is
+    asked "Take over the state of <name> from <old path>?" (recommended:
+    take over). Taking over renames the folder to an id the new path
+    takes (so it is found by path like any other), rewrites
+    `checkout.json`, and writes `<state>/moved-from` with the old path;
+    the daemon's next `open_in` rewrites the database's absolute paths at
+    or under it (`CHECKOUT_PATH_COLUMNS`: `streams.worktree_path`,
+    `terminal.dir`, `report_read.path`) and removes the file. A folder an
+    oxplow holds open (its `instance.lock`) is refused. Starting fresh
+    makes a new folder; the old one stays.
+  - *Second clone*: a match whose recorded checkout still exists starts
+    fresh, with no question.
+  - *Same path, other project*: a folder recording another project id
+    than the checkout's asks "keep its local state, or start fresh?"
+    (recommended: start fresh). Fresh marks the old folder `unlinked` in
+    its record (no checkout's, findable by a moved checkout of its
+    project later) and makes a new one. A checkout naming no id yet is
+    not another project.
+  - *Who asks*: whoever opens a project for a person. The host asks at
+    `POST /host/projects` and before a hold starts a daemon (409 with the
+    question; [host.md](./host.md)); the Mac app's opening window shows it
+    (Enter gives the recommended answer, Escape cancels the open). A
+    process with no person (the daemon, `oxplow-dev`) never answers: it
+    stops and says to open the project in oxplow.
 
 ## Skeleton + semantic layer (direction, mostly built)
 

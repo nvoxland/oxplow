@@ -91,6 +91,9 @@ pub enum HostError {
     NoDevice,
     #[error("the holds store failed: {0}")]
     Store(#[from] rusqlite::Error),
+    /// A person must answer this before the project's daemon starts.
+    #[error("{}", .0.text)]
+    Ask(Box<oxplow_config::local_state::Question>),
 }
 
 struct Runtime {
@@ -242,6 +245,21 @@ impl Host {
         // Removed while this waited for the lock: nothing to hold.
         if self.registry.get(project).is_none() {
             return Err(HostError::UnknownProject(project.to_string()));
+        }
+        // A hold that would start the daemon asks first: a daemon has no
+        // person to ask (`local_state::question`).
+        let would_start = match inner.runtime.get(project).map(|rt| &rt.state) {
+            None | Some(DaemonState::Stopped) => true,
+            Some(DaemonState::Crashed { .. }) => !inner.holds.contains(&hold),
+            _ => false,
+        };
+        if would_start {
+            match self.registry.question(&known.path) {
+                Ok(Some(q)) => return Err(HostError::Ask(Box::new(q))),
+                Ok(None) => {}
+                // An unreadable checkout is the daemon's to report.
+                Err(e) => tracing::debug!(error = %e, project, "cannot ask about the checkout"),
+            }
         }
         if let Some(db) = &self.holds_db {
             db.conn().execute(
@@ -641,6 +659,29 @@ pub(crate) mod tests {
 
     fn running(s: &DaemonState) -> bool {
         *s == DaemonState::Running
+    }
+
+    /// The host asks before it starts a daemon: a registered checkout that
+    /// now holds another project is not started, and no hold is taken.
+    #[test]
+    fn a_hold_on_a_checkout_with_a_question_starts_nothing() {
+        let fx = Fixture::new(RUNS);
+        let dir = fx.dir.path().join("alpha");
+        std::fs::create_dir_all(dir.join(".oxplow")).unwrap();
+        std::fs::write(dir.join(".oxplow/project.yaml"), "oxplow.projectId: p-1\n").unwrap();
+        let id = fx.host.registry().add(&dir).unwrap().id;
+        std::fs::write(dir.join(".oxplow/project.yaml"), "oxplow.projectId: p-2\n").unwrap();
+        match fx.host.add_hold("dev-a", &id) {
+            Err(HostError::Ask(q)) => {
+                assert_eq!(
+                    q.kind,
+                    oxplow_config::local_state::QuestionKind::OtherProject
+                )
+            }
+            other => panic!("expected a question, got {other:?}"),
+        }
+        assert!(fx.host.holds().is_empty());
+        assert_eq!(fx.state(&id), DaemonState::Stopped);
     }
 
     /// A daemon that exits after it started but before the host moved its

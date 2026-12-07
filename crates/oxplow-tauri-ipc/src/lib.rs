@@ -42,6 +42,7 @@ pub const OXPLOW_EVENT_CHANNEL: &str = oxplow_app::event_channels::OXPLOW;
 ///   retired.
 pub const SHELL_ONLY_COMMANDS: &[&str] = &[
     "answer_oauth_redirect",
+    "answer_opening",
     "ask_host",
     "await_oauth_redirect",
     "clipboard_read_text",
@@ -55,7 +56,7 @@ pub const SHELL_ONLY_COMMANDS: &[&str] = &[
     "open_path",
     "open_project",
     "open_remote_project",
-    "opening_failure",
+    "opening_status",
     "remote_hosts",
     "remove_recent_project",
     "reveal_path",
@@ -262,7 +263,8 @@ pub fn specta_builder() -> Builder<tauri::Wry> {
             commands::launch::create_project,
             commands::launch::setup_project,
             commands::launch::close_window,
-            commands::launch::opening_failure,
+            commands::launch::opening_status,
+            commands::launch::answer_opening,
             // "Install `oxplow` command line…"
             commands::install_cli::install_cli,
             // the Devices window

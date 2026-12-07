@@ -16,6 +16,8 @@ import type {
   SymbolLocation,
   SnapshotTrigger,
   FsStat,
+  OpeningAnswer,
+  OpeningStatus,
 } from "./tauri-bridge/generated/bindings.js";
 import { listen, onRemoteReconnect, sendSocketFrame, triggerRemoteResync } from "./tauri-bridge/transport.js";
 
@@ -805,9 +807,15 @@ export async function closeWindow(): Promise<void> {
   unwrap(await commands.closeWindow());
 }
 
-/// Why this opening window's project didn't start; null while it starts.
-export async function openingFailure(): Promise<string | null> {
-  return unwrap(await commands.openingFailure());
+/// Where this opening window's project is: why it didn't start, or what the
+/// person must answer before it starts; both null while it starts.
+export async function openingStatus(): Promise<OpeningStatus> {
+  return unwrap(await commands.openingStatus());
+}
+
+/// The person's answer to this opening window's question; the open goes on.
+export async function answerOpening(answer: OpeningAnswer): Promise<void> {
+  unwrap(await commands.answerOpening(answer));
 }
 
 /** Switch the stream's workspace to `branch` (`create` makes it at the

@@ -645,11 +645,16 @@ export const commands = {
 	 */
 	closeWindow: (options?: InvokeOptions) => typedError<null, IpcError>(__TAURI_INVOKE("close_window", undefined, options)),
 	/**
-	 *  Why this opening window's project didn't start; `None` while it is
-	 *  starting. The opening window asks until its project's window takes its
-	 *  place or this says why.
+	 *  Where this opening window's project is. The opening window asks until
+	 *  its project's window takes its place, this says why it failed, or it
+	 *  has a question to answer ([`answer_opening`]).
 	 */
-	openingFailure: (options?: InvokeOptions) => typedError<string | null, IpcError>(__TAURI_INVOKE("opening_failure", undefined, options)),
+	openingStatus: (options?: InvokeOptions) => typedError<OpeningStatus, IpcError>(__TAURI_INVOKE("opening_status", undefined, options)),
+	/**
+	 *  The person's answer to this opening window's question: the open goes
+	 *  on with it.
+	 */
+	answerOpening: (answer: OpeningAnswer, options?: InvokeOptions) => typedError<null, IpcError>(__TAURI_INVOKE("answer_opening", { answer }, options)),
 	/**
 	 *  Make `oxplow` run this app: a symlink in `/usr/local/bin`, else in
 	 *  `~/.local/bin`.
@@ -3741,6 +3746,34 @@ export type OpenedRun = {
 	 *  again as it re-runs); none for a page.
 	 */
 	panel: PartView | null,
+};
+
+export type OpeningAnswer = "keep" | "fresh";
+
+/**
+ *  A question the host asks before it starts a checkout's daemon
+ *  (`oxplow_config::local_state::question`), as the window shows it.
+ */
+export type OpeningQuestion = {
+	kind: OpeningQuestionKind,
+	text: string,
+	/**  The answer Enter gives. */
+	recommended: OpeningAnswer,
+};
+
+export type OpeningQuestionKind =
+/**  A moved checkout: take over its old state? */
+"takeOver" |
+/**  Another project at a reused path: keep its state? */
+"otherProject";
+
+/**
+ *  Where an opening window's project is: why it didn't start, or what the
+ *  person must answer before it starts; neither while it starts.
+ */
+export type OpeningStatus = {
+	failure: string | null,
+	question: OpeningQuestion | null,
 };
 
 /**

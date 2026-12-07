@@ -71,9 +71,16 @@ or nobody is connected:
   `failed { error }`),
   `GET /host/projects` (each with `held_by_you` for a device), `POST
   /host/projects` (JSON `{ path }`: register that folder, or find it
-  registered; 400 for a folder that is not a project), `POST|DELETE
+  registered; 400 for a folder that is not a project; 409 `{ question }`
+  when a person must say first whether the checkout takes over a moved
+  checkout's state or keeps another project's (architecture.md "Local
+  state never lives in the checkout"): the client asks and sends `{ path,
+  answer: { question, answer: "keep" | "fresh" } }`; a take-over drops the
+  old path's row), `POST|DELETE
   /host/holds` (JSON `{ device, project }`; each answers the project's view;
-  404 for an unknown project, 400 for no device), `POST /host/shutdown` (202;
+  404 for an unknown project, 400 for no device; a hold that would start
+  the daemon of a checkout with a question is a 409 `{ question }` and
+  holds nothing), `POST /host/shutdown` (202;
   the host stops, its daemons with it), `POST /host/pair`, `GET
   /host/pair/<request>`, `POST /host/pair/approve`, `GET
   /host/pair/waiting` (see "Pairing"), `GET /host/devices`, `PATCH|DELETE /host/devices/<id>`, `GET
@@ -113,7 +120,10 @@ The app's host is a child of the app, as a daemon is a child of the host
 - **Open** (`HostClient::open`): `POST /host/projects` with the folder, a hold
   for the app's device, then a poll until the daemon runs. A daemon that does
   not start is released again and its message is the open's error. The window
-  gets `<host>/p/<id>` as its base and the host token.
+  gets `<host>/p/<id>` as its base and the host token. A 409 question is
+  `ClientError::Ask`: the opening window shows it (`opening_status`), and
+  the person's answer (`answer_opening`) goes on with
+  `HostClient::open_answering`.
 - **Close** of a window releases its hold (in the background). A tablet that
   holds the project keeps it running.
 - **Quit** drops the lifeline and waits for nothing: the host stops its daemons

@@ -74,6 +74,24 @@ struct Status {
 #[derive(Deserialize)]
 struct AddProject {
     path: PathBuf,
+    /// The person's answer to the question an earlier add asked.
+    #[serde(default)]
+    answer: Option<Answered>,
+}
+
+#[derive(Deserialize)]
+struct Answered {
+    question: oxplow_config::local_state::Question,
+    answer: oxplow_config::local_state::Answer,
+}
+
+/// `409` with the question a person must answer first: `{ question }`.
+fn ask(q: &oxplow_config::local_state::Question) -> Response {
+    (
+        StatusCode::CONFLICT,
+        Json(serde_json::json!({ "question": q })),
+    )
+        .into_response()
 }
 
 #[derive(Deserialize)]
@@ -362,8 +380,16 @@ async fn add_project(
 ) -> Response {
     check!(owner(&s, &headers));
     let req: AddProject = check!(body(&bytes));
-    match s.host.registry().add(&req.path) {
+    let added = match &req.answer {
+        None => s.host.registry().add(&req.path),
+        Some(a) => s
+            .host
+            .registry()
+            .add_answering(&req.path, &a.question, a.answer),
+    };
+    match added {
         Ok(project) => Json(project).into_response(),
+        Err(crate::registry::RegistryError::Ask(q)) => ask(&q),
         Err(
             e @ (crate::registry::RegistryError::NotAProject(_)
             | crate::registry::RegistryError::Unreadable(..)),
@@ -712,6 +738,7 @@ fn answer(result: Result<ProjectView, HostError>) -> Response {
             (StatusCode::NOT_FOUND, e.to_string()).into_response()
         }
         Err(e @ HostError::NoDevice) => (StatusCode::BAD_REQUEST, e.to_string()).into_response(),
+        Err(HostError::Ask(q)) => ask(&q),
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
     }
 }
@@ -1456,6 +1483,66 @@ mod tests {
             .await
             .unwrap()
             .contains("not an oxplow project"));
+    }
+
+    /// A moved checkout is a question, not a project: `409` with the
+    /// question; the same request with the answer registers it. A hold on
+    /// a project with a question is a `409` too.
+    #[tokio::test]
+    async fn a_question_is_asked_and_answered_over_the_api() {
+        let fx = Fixture::new(RUNS);
+        let url = serve(&fx).await;
+        let http = reqwest::Client::new();
+        let old = fx.dir.path().join("alpha");
+        std::fs::create_dir_all(old.join(".oxplow")).unwrap();
+        std::fs::write(old.join(".oxplow/project.yaml"), "oxplow.projectId: p-1\n").unwrap();
+        let old_id = fx.host.registry().add(&old).unwrap().id;
+        let new = fx.dir.path().join("beta");
+        std::fs::rename(&old, &new).unwrap();
+
+        let asked = http
+            .post(format!("{url}/host/projects"))
+            .bearer_auth(TOKEN)
+            .json(&json!({ "path": new }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(asked.status(), 409);
+        let body: serde_json::Value = asked.json().await.unwrap();
+        let question = body["question"].clone();
+        assert_eq!(question["kind"], "takeOver", "{body}");
+        assert_eq!(question["recommended"], "keep");
+        assert!(
+            question["text"].as_str().unwrap().contains("Take over"),
+            "{body}"
+        );
+
+        let answered: serde_json::Value = http
+            .post(format!("{url}/host/projects"))
+            .bearer_auth(TOKEN)
+            .json(&json!({ "path": new, "answer": { "question": question, "answer": "keep" } }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(answered["name"], "beta", "{answered}");
+        assert_ne!(answered["id"], old_id.as_str());
+
+        // Another project cloned at the path: the hold asks.
+        let id = answered["id"].as_str().unwrap().to_string();
+        std::fs::write(new.join(".oxplow/project.yaml"), "oxplow.projectId: p-2\n").unwrap();
+        let held = http
+            .post(format!("{url}/host/holds"))
+            .bearer_auth(TOKEN)
+            .json(&json!({ "device": "dev-a", "project": id }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(held.status(), 409);
+        let body: serde_json::Value = held.json().await.unwrap();
+        assert_eq!(body["question"]["kind"], "otherProject", "{body}");
     }
 
     /// A client ends a headless host this way.

@@ -156,17 +156,96 @@ pub async fn setup_project(window: tauri::Window, path: String) -> Result<(), Ip
     open_and_maybe_replace(window, PathBuf::from(&path), false).await
 }
 
-/// Why this opening window's project didn't start; `None` while it is
-/// starting. The opening window asks until its project's window takes its
-/// place or this says why.
+/// Where an opening window's project is: why it didn't start, or what the
+/// person must answer before it starts; neither while it starts.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct OpeningStatus {
+    pub failure: Option<String>,
+    pub question: Option<OpeningQuestion>,
+}
+
+/// A question the host asks before it starts a checkout's daemon
+/// (`oxplow_config::local_state::question`), as the window shows it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct OpeningQuestion {
+    pub kind: OpeningQuestionKind,
+    pub text: String,
+    /// The answer Enter gives.
+    pub recommended: OpeningAnswer,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum OpeningQuestionKind {
+    /// A moved checkout: take over its old state?
+    TakeOver,
+    /// Another project at a reused path: keep its state?
+    OtherProject,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum OpeningAnswer {
+    Keep,
+    Fresh,
+}
+
+impl From<OpeningAnswer> for oxplow_config::local_state::Answer {
+    fn from(a: OpeningAnswer) -> Self {
+        match a {
+            OpeningAnswer::Keep => Self::Keep,
+            OpeningAnswer::Fresh => Self::Fresh,
+        }
+    }
+}
+
+fn status_of(opening: &crate::windows::OpeningWindows, label: &str) -> OpeningStatus {
+    OpeningStatus {
+        failure: opening.failure(label),
+        question: opening.question(label).map(|q| OpeningQuestion::from(&q)),
+    }
+}
+
+impl From<&oxplow_config::local_state::Question> for OpeningQuestion {
+    fn from(q: &oxplow_config::local_state::Question) -> Self {
+        use oxplow_config::local_state::{Answer, QuestionKind};
+        OpeningQuestion {
+            kind: match q.kind {
+                QuestionKind::TakeOver => OpeningQuestionKind::TakeOver,
+                QuestionKind::OtherProject => OpeningQuestionKind::OtherProject,
+            },
+            text: q.text.clone(),
+            recommended: match q.recommended {
+                Answer::Keep => OpeningAnswer::Keep,
+                Answer::Fresh => OpeningAnswer::Fresh,
+            },
+        }
+    }
+}
+
+/// Where this opening window's project is. The opening window asks until
+/// its project's window takes its place, this says why it failed, or it
+/// has a question to answer ([`answer_opening`]).
 #[tauri::command]
 #[specta::specta]
-pub async fn opening_failure(window: tauri::Window) -> Result<Option<String>, IpcError> {
-    Ok(window
-        .app_handle()
-        .state::<ShellWindows>()
-        .opening
-        .failure(window.label()))
+pub async fn opening_status(window: tauri::Window) -> Result<OpeningStatus, IpcError> {
+    Ok(status_of(
+        &window.app_handle().state::<ShellWindows>().opening,
+        window.label(),
+    ))
+}
+
+/// The person's answer to this opening window's question: the open goes
+/// on with it.
+#[tauri::command]
+#[specta::specta]
+pub async fn answer_opening(window: tauri::Window, answer: OpeningAnswer) -> Result<(), IpcError> {
+    let app = window.app_handle().clone();
+    app.state::<ShellWindows>()
+        .answer_opening(&app, window.label(), answer.into())
+        .map_err(IpcError::invalid)
 }
 
 /// Close the window that asks: the setup screen's Cancel, an opening
@@ -207,6 +286,48 @@ async fn open_and_maybe_replace(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The opening window shows the host's question as kind, text and the
+    /// answer Enter gives; a failure is told as before.
+    #[test]
+    fn the_opening_status_carries_the_hosts_question() {
+        use oxplow_config::local_state::{Answer, Question, QuestionKind};
+        let tmp = tempfile::TempDir::new().unwrap();
+        let opening = crate::windows::OpeningWindows::default();
+        let label = opening.begin(tmp.path()).unwrap();
+        assert_eq!(status_of(&opening, &label), OpeningStatus::default());
+        opening.ask(
+            &label,
+            Question {
+                kind: QuestionKind::OtherProject,
+                checkout: tmp.path().to_path_buf(),
+                state: "prj-00000001".into(),
+                recorded_path: tmp.path().to_path_buf(),
+                recorded_project: Some("p-1".into()),
+                text:
+                    "This folder held another project (p-1); keep its local state, or start fresh?"
+                        .into(),
+                recommended: Answer::Fresh,
+            },
+        );
+        assert_eq!(
+            status_of(&opening, &label),
+            OpeningStatus {
+                failure: None,
+                question: Some(OpeningQuestion {
+                    kind: OpeningQuestionKind::OtherProject,
+                    text: "This folder held another project (p-1); keep its local state, or start fresh?".into(),
+                    recommended: OpeningAnswer::Fresh,
+                }),
+            }
+        );
+        opening.take_question(&label);
+        opening.fail(&label, "no host");
+        assert_eq!(
+            status_of(&opening, &label).failure.as_deref(),
+            Some("no host")
+        );
+    }
 
     /// A `.oxplow` *file* (not a directory) doesn't count as an
     /// initialized project — `is_dir()` must drive both decisions, or

@@ -11,6 +11,8 @@ use std::sync::Arc;
 use rusqlite::{params, OptionalExtension};
 use serde::{Deserialize, Serialize};
 
+use oxplow_config::local_state::{self, Answer, Question, QuestionKind, ResolveError};
+
 use crate::db::HostDb;
 
 /// One project the host can start a daemon for.
@@ -36,6 +38,10 @@ pub enum RegistryError {
     UnknownProject(String),
     #[error("the projects store failed: {0}")]
     Store(#[from] rusqlite::Error),
+    /// A person must answer this before the folder is a project here
+    /// (`oxplow_config::local_state::question`).
+    #[error("{}", .0.text)]
+    Ask(Box<Question>),
 }
 
 pub struct Registry {
@@ -81,20 +87,70 @@ impl Registry {
             })
     }
 
-    /// Add the project at `dir`, or return the entry it already has.
+    /// Add the project at `dir`, or return the entry it already has. A
+    /// folder a person must be asked about first is [`RegistryError::Ask`]:
+    /// the caller asks and calls [`add_answering`](Self::add_answering).
     pub fn add(&self, dir: &Path) -> Result<Project, RegistryError> {
+        self.add_with(dir, None)
+    }
+
+    /// [`add`](Self::add) with the person's answer to the question it asked.
+    pub fn add_answering(
+        &self,
+        dir: &Path,
+        asked: &Question,
+        answer: Answer,
+    ) -> Result<Project, RegistryError> {
+        self.add_with(dir, Some((asked, answer)))
+    }
+
+    fn add_with(
+        &self,
+        dir: &Path,
+        answered: Option<(&Question, Answer)>,
+    ) -> Result<Project, RegistryError> {
         let path = dir
             .canonicalize()
             .map_err(|e| RegistryError::Unreadable(dir.to_path_buf(), e))?;
         if !path.join(".oxplow").is_dir() {
             return Err(RegistryError::NotAProject(path));
         }
-        let id = oxplow_config::local_state::resolve(self.db.home(), &path)
-            .map_err(|e| RegistryError::Unreadable(path.clone(), e))?
-            .id;
+        let home = self.db.home();
+        let resolved = match answered {
+            None => local_state::resolve(home, &path),
+            Some((asked, answer)) => local_state::answer(home, &path, asked, answer),
+        };
+        let id = match resolved {
+            Ok(state) => state.id,
+            Err(ResolveError::Ask(q)) => return Err(RegistryError::Ask(q)),
+            Err(ResolveError::Io(e)) => return Err(RegistryError::Unreadable(path, e)),
+        };
         let text = path.to_string_lossy().into_owned();
         let mut conn = self.db.conn();
         let tx = conn.transaction()?;
+        // Rows whose state folder is no longer theirs: this path's under
+        // another id (the person started fresh), and the row of a folder a
+        // moved checkout took over.
+        let mut stale = vec![(text.clone(), id.clone())];
+        if let Some((asked, Answer::Keep)) = answered {
+            if asked.kind == QuestionKind::TakeOver {
+                stale.push((
+                    asked.recorded_path.to_string_lossy().into_owned(),
+                    String::new(),
+                ));
+            }
+        }
+        for (gone_path, keep_id) in &stale {
+            tx.execute(
+                "DELETE FROM hold WHERE project IN
+                   (SELECT id FROM project WHERE path = ?1 AND id != ?2)",
+                [gone_path, keep_id],
+            )?;
+            tx.execute(
+                "DELETE FROM project WHERE path = ?1 AND id != ?2",
+                [gone_path, keep_id],
+            )?;
+        }
         let known = tx
             .query_row(
                 "SELECT id, path, name FROM project WHERE path = ?1",
@@ -103,6 +159,7 @@ impl Registry {
             )
             .optional()?;
         if let Some(known) = known {
+            tx.commit()?;
             return Ok(known);
         }
         let name = path
@@ -118,6 +175,11 @@ impl Registry {
         )?;
         tx.commit()?;
         Ok(Project { id, path, name })
+    }
+
+    /// What a person must answer before the project at `path` starts.
+    pub fn question(&self, path: &Path) -> std::io::Result<Option<Question>> {
+        local_state::question(self.db.home(), path)
     }
 
     pub fn remove(&self, id: &str) -> Result<Project, RegistryError> {
@@ -257,6 +319,73 @@ mod tests {
             (id.as_str(), "alpha")
         );
         assert_eq!(reg.list(), vec![added]);
+    }
+
+    fn with_id(root: &Path, name: &str, id: &str) -> PathBuf {
+        let dir = project_dir(root, name);
+        std::fs::write(
+            dir.join(".oxplow/project.yaml"),
+            format!("oxplow.projectId: {id}\n"),
+        )
+        .unwrap();
+        dir.canonicalize().unwrap()
+    }
+
+    fn asked(reg: &Registry, dir: &Path) -> Question {
+        match reg.add(dir) {
+            Err(RegistryError::Ask(q)) => *q,
+            other => panic!("expected a question, got {other:?}"),
+        }
+    }
+
+    /// A moved checkout is asked about before it is registered; taking over
+    /// its old state replaces the old path's row with the new one.
+    #[test]
+    fn a_moved_checkout_is_asked_and_its_row_follows_the_take_over() {
+        let tmp = tempfile::tempdir().unwrap();
+        let reg = Registry::new(HostDb::open(&tmp.path().join("home")).unwrap());
+        let old = reg.add(&with_id(tmp.path(), "alpha", "p-1")).unwrap();
+        std::fs::rename(tmp.path().join("alpha"), tmp.path().join("beta")).unwrap();
+        let new = tmp.path().join("beta").canonicalize().unwrap();
+
+        let q = asked(&reg, &new);
+        assert_eq!(
+            (q.kind, q.state.as_str()),
+            (QuestionKind::TakeOver, old.id.as_str())
+        );
+        assert_eq!(reg.list(), vec![old.clone()], "nothing registered yet");
+
+        let taken = reg.add_answering(&new, &q, Answer::Keep).unwrap();
+        assert_eq!(
+            (taken.path.as_path(), taken.name.as_str()),
+            (new.as_path(), "beta")
+        );
+        assert_eq!(
+            reg.list(),
+            vec![taken.clone()],
+            "the old path's row is gone"
+        );
+        assert_eq!(reg.add(&new).unwrap(), taken, "asked once");
+    }
+
+    /// Another project cloned at a registered path is asked about; starting
+    /// fresh gives the path a new id, and the row follows it.
+    #[test]
+    fn another_project_at_a_registered_path_is_asked() {
+        let tmp = tempfile::tempdir().unwrap();
+        let reg = Registry::new(HostDb::open(&tmp.path().join("home")).unwrap());
+        let dir = with_id(tmp.path(), "alpha", "p-1");
+        let old = reg.add(&dir).unwrap();
+        with_id(tmp.path(), "alpha", "p-2");
+        let q = asked(&reg, &dir);
+        assert_eq!(
+            (q.kind, q.recommended),
+            (QuestionKind::OtherProject, Answer::Fresh)
+        );
+        let fresh = reg.add_answering(&dir, &q, Answer::Fresh).unwrap();
+        assert_ne!(fresh.id, old.id);
+        assert_eq!(reg.list(), vec![fresh.clone()]);
+        assert_eq!(reg.add(&dir).unwrap(), fresh);
     }
 
     #[test]

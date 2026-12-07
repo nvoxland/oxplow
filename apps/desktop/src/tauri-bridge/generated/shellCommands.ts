@@ -7,6 +7,7 @@
 
 export const SHELL_COMMANDS = [
   "answer_oauth_redirect",
+  "answer_opening",
   "ask_host",
   "await_oauth_redirect",
   "clipboard_read_text",
@@ -20,7 +21,7 @@ export const SHELL_COMMANDS = [
   "open_path",
   "open_project",
   "open_remote_project",
-  "opening_failure",
+  "opening_status",
   "remote_hosts",
   "remove_recent_project",
   "reveal_path",
