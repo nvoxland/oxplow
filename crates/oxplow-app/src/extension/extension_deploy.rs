@@ -1695,19 +1695,14 @@ async fn stage(
     let shipped = shipped_of(svc, name);
     let hash = {
         let (project, owned, source) = (
-            svc.layout.project_dir.clone(),
+            svc.layout.paths.clone(),
             name.to_string(),
             source.to_path_buf(),
         );
         tokio::task::spawn_blocking(move || {
             let hash = extension_store::source_hash(&source)?;
             if target_of(shipped, &hash).is_some() {
-                extension_store::copy_into_store(
-                    &oxplow_config::layout::Layout::in_checkout(&project),
-                    &owned,
-                    &source,
-                    &hash,
-                )?;
+                extension_store::copy_into_store(&project, &owned, &source, &hash)?;
             }
             Ok::<_, std::io::Error>(hash)
         })

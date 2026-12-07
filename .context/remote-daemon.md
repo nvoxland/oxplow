@@ -228,7 +228,7 @@ Logs, tab reports, the client host and the socket use the same `uiClientId.ts` i
     extension builds, Starlark `exec` programs). One registry serves all
     of them: `oxplow_script::process_group` (`external_process`
     re-exports it), because `oxplow-script` sits below `oxplow-app`.
-- **A second app defers.** `.oxplow/daemon.json` names the running
+- **A second app defers.** `<state>/daemon.json` names the running
   daemon. Opening a project whose daemon is alive waits a few seconds
   (one whose app just quit is on its way out), then refuses: "already
   open in another Oxplow". It never kills it — a second launch used to

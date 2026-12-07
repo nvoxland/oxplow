@@ -264,7 +264,8 @@ writes. Read a setting with `scope("config.read", {key, level?})` in a script,
 `config('/pointer')` in SQL, or `v_config_value` in a page. Private runtime state still uses the
 `state.read` / `state.write` protocol above.
 
-Ordinary overrides are flat fully qualified keys in `.oxplow/local.yaml`,
+Ordinary overrides are flat fully qualified keys in the person's local
+settings (`local.yaml` in the project's state folder outside the checkout),
 `.oxplow/project.yaml` and the user-global `global.yaml`. Secret settings use
 secure storage behind the same API; inventory SQL exposes only presence and
 origin. No secret value belongs in a page, an event or a command's result.

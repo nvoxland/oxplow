@@ -32,7 +32,7 @@ Read a collector's last outcome, run time and error in `v_collector`
 
 - **Deploy:** nothing runs a source. After an edit is right, run
   `oxplow.extension.deploy { name }` (`run_command`). It copies the source
-  into `.oxplow/runtime/extensions/<name>/<hash>/`, makes that copy live and
+  into a deployment in the project's local state folder, makes that copy live and
   returns once it runs, replacing what ran: no restart. If the extension
   does not prepare, the deploy fails with the problems and the old
   deployment keeps running. Boot deploys nothing, so a restart never

@@ -576,7 +576,7 @@ command** the script composes, which the host runs after policy and
 confirmation.
 
 **An extension's own SQLite file.** `storage: { sqlite: true }` in the
-manifest makes the host open `.oxplow/extensions-data/<extension name>.sqlite`
+manifest makes the host open `<state>/extensions-data/<extension name>.sqlite`
 (created when missing; its own pool of two connections, like
 `Database::attach`; never attached to the main connection) and run the
 extension's migration files (`storage/migrations/V<n>__<name>.sql`, in order

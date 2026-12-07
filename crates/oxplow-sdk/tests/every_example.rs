@@ -123,7 +123,7 @@ async fn scaffolds_checks_and_tests_clean(example: &'static Example) {
     let report = check(
         dir.path(),
         example.name,
-        &ExtensionCatalog::new(),
+        &ExtensionCatalog::with_state_in_checkout(),
         None,
         None,
         None,
@@ -186,7 +186,7 @@ async fn renames_and_tests_clean(example: &'static Example) {
     let report = check(
         dir.path(),
         &name,
-        &ExtensionCatalog::new(),
+        &ExtensionCatalog::with_state_in_checkout(),
         None,
         None,
         None,

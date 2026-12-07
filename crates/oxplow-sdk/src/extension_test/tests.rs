@@ -239,7 +239,7 @@ async fn extension_test_reports_how_each_import_resolved() {
     let checked = crate::check(
         dir.path(),
         "reader",
-        &oxplow_app::extension::extension_catalog::ExtensionCatalog::new(),
+        &oxplow_app::extension::extension_catalog::ExtensionCatalog::with_state_in_checkout(),
         None,
         None,
         None,

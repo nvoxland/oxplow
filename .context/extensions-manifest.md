@@ -327,7 +327,7 @@ category ids are core's. `x-ui` has one hint, `{ editor: multiline }`
 (a text area for a string); any other key or value is an error at check. Titles, descriptions, schema and defaults
 come from the declaration. A secret has no default and uses the same config
 APIs and precedence, with its values in the host's secure backend. Ordinary
-values are flat namespaced maps in `.oxplow/local.yaml`, `.oxplow/project.yaml`
+values are flat namespaced maps in `<state>/local.yaml`, `.oxplow/project.yaml`
 and the machine's `global.yaml`; see [settings.md](./settings.md). Schema
 `version` describes the declaration, not a stored override stamp. There is no
 configuration CAS, layer revision, schema carry-forward or migration runner.

@@ -8,9 +8,16 @@ use std::path::Path;
 use oxplow_sdk::{check, render_findings, scaffold, ExtensionCatalog, Format, Kind};
 
 async fn checked(root: &Path, name: &str) {
-    let report = check(root, name, &ExtensionCatalog::new(), None, None, None)
-        .await
-        .unwrap();
+    let report = check(
+        root,
+        name,
+        &ExtensionCatalog::with_state_in_checkout(),
+        None,
+        None,
+        None,
+    )
+    .await
+    .unwrap();
     assert!(
         report.ok,
         "{name}: {}",

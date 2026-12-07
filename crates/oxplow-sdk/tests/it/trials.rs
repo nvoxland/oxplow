@@ -55,7 +55,7 @@ impl Project {
     /// live in the machine's config dir, here the project's.
     async fn open(&self) -> Arc<oxplow_app::Services> {
         std::env::set_var("OXPLOW_HOME", self.dir.path().join(".oxplow/global-config"));
-        let layout = oxplow_app::AppLayout::for_project(self.dir.path());
+        let layout = oxplow_app::AppLayout::in_checkout(self.dir.path());
         let svc =
             Arc::new(oxplow_app::Services::boot(layout, self.secrets.clone()).expect("it works"));
         common::deploy_sources(&svc, self.dir.path()).await;

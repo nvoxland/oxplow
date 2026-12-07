@@ -3,7 +3,8 @@
 //! token usage rides its OTEL exporter; a stale resume id is caught before
 //! launch by looking for the session's transcript.
 //!
-//! The plugin (`.oxplow/runtime/claude-plugin/`) has two surfaces:
+//! The plugin (`claude-plugin/` in the project's harness runtime folder) has
+//! two surfaces:
 //!
 //! 1. **HTTP hooks** — `hooks/hooks.json` registers PreToolUse,
 //!    UserPromptSubmit, Stop, etc. as HTTP POSTs back to the
@@ -715,7 +716,8 @@ fn build_mcp_config(mcp_endpoint_url: &str, hook_token: &str) -> serde_json::Val
     // config schema does not env-var-interpolate `headers` (unlike hooks,
     // which opt in via `allowedEnvVars`), so `"Bearer $VAR"` would be sent
     // verbatim and the control plane would 401. The file lives under
-    // `.oxplow/runtime/claude-plugin/` (gitignored, owner-only) and is
+    // `claude-plugin/` in the harness runtime folder (outside the checkout,
+    // owner-only) and is
     // rewritten per launch, so it holds the session's current bearer.
     json!({
         "mcpServers": {

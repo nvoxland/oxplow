@@ -1204,9 +1204,7 @@ pub async fn check(
         _ => None,
     };
     // What a deploy would refuse (a symlink, a stray `node_modules`).
-    let source =
-        oxplow_config::extension_settings(&oxplow_config::layout::Layout::in_checkout(root))
-            .source(root, name);
+    let source = oxplow_config::extension_settings(&local_layout(root)).source(root, name);
     let mut errors = extension.errors.clone();
     if source.join("extension.yaml").is_file() {
         if let Err(why) = oxplow_app::extension::extension_store::source_size(&source) {
@@ -1428,7 +1426,14 @@ pub fn profile_warnings(ext: &Extension, ai: &oxplow_ai::config::AiConfig) -> Ve
 
 /// The AI bindings a call from `root` would use, from the settings. Never a key.
 fn ai_bindings(root: &Path) -> oxplow_ai::config::AiConfig {
-    oxplow_app::ai_service::role_bindings(&oxplow_config::layout::Layout::in_checkout(root))
+    oxplow_app::ai_service::role_bindings(&local_layout(root))
+}
+
+/// The paths of the project at `root` as they are: a check reads the
+/// person's settings and database but moves and makes nothing (the daemon
+/// moves an older oxplow's files; a folder never opened reads as empty).
+pub(crate) fn local_layout(root: &Path) -> oxplow_config::layout::Layout {
+    oxplow_app::boot::local_state_move::layout_for_reading(root)
 }
 
 pub fn render_services(report: &CheckReport) -> String {
@@ -1506,7 +1511,7 @@ pub fn render_findings(report: &CheckReport, format: Format) -> String {
 /// The project's local database, when the folder is an oxplow project
 /// that has been opened: what `check --impact` reviews a change over.
 pub fn project_database(root: &Path) -> Option<PathBuf> {
-    let path = oxplow_config::layout::Layout::in_checkout(root).db();
+    let path = local_layout(root).db();
     path.is_file().then_some(path)
 }
 
@@ -1686,7 +1691,7 @@ mod tests {
         let report = check(
             dir.path(),
             "relay",
-            &ExtensionCatalog::new(),
+            &ExtensionCatalog::with_state_in_checkout(),
             None,
             None,
             None,
@@ -1706,7 +1711,7 @@ mod tests {
         let report = check(
             dir.path(),
             "demo",
-            &ExtensionCatalog::new(),
+            &ExtensionCatalog::with_state_in_checkout(),
             None,
             None,
             None,
@@ -1742,7 +1747,7 @@ mod tests {
         let report = check(
             dir.path(),
             "demo",
-            &ExtensionCatalog::new(),
+            &ExtensionCatalog::with_state_in_checkout(),
             None,
             None,
             None,
@@ -1788,7 +1793,7 @@ mod tests {
             check(
                 dir.path(),
                 "bare",
-                &ExtensionCatalog::new(),
+                &ExtensionCatalog::with_state_in_checkout(),
                 None,
                 None,
                 None
@@ -1810,7 +1815,7 @@ mod tests {
         let report = check(
             dir.path(),
             "team",
-            &ExtensionCatalog::new(),
+            &ExtensionCatalog::with_state_in_checkout(),
             None,
             None,
             None,
@@ -1832,7 +1837,7 @@ mod tests {
             check(
                 dir.path(),
                 "nope",
-                &ExtensionCatalog::new(),
+                &ExtensionCatalog::with_state_in_checkout(),
                 None,
                 None,
                 None
@@ -1860,7 +1865,7 @@ mod tests {
         let report = check(
             dir.path(),
             "team",
-            &ExtensionCatalog::new(),
+            &ExtensionCatalog::with_state_in_checkout(),
             None,
             None,
             None,
@@ -1890,7 +1895,7 @@ mod tests {
         let report = check(
             dir.path(),
             "ord",
-            &ExtensionCatalog::new(),
+            &ExtensionCatalog::with_state_in_checkout(),
             None,
             None,
             None,
@@ -1924,7 +1929,7 @@ mod tests {
         let report = check(
             dir.path(),
             "prof",
-            &ExtensionCatalog::new(),
+            &ExtensionCatalog::with_state_in_checkout(),
             None,
             None,
             None,
@@ -1972,7 +1977,7 @@ mod tests {
         let team = check(
             dir.path(),
             "team",
-            &ExtensionCatalog::new(),
+            &ExtensionCatalog::with_state_in_checkout(),
             None,
             None,
             None,
@@ -2039,7 +2044,7 @@ mod tests {
                 let report = check(
                     dir.path(),
                     "user",
-                    &ExtensionCatalog::new(),
+                    &ExtensionCatalog::with_state_in_checkout(),
                     None,
                     None,
                     None,
@@ -2097,7 +2102,7 @@ mod tests {
         let report = check(
             dir.path(),
             "user",
-            &ExtensionCatalog::new(),
+            &ExtensionCatalog::with_state_in_checkout(),
             None,
             None,
             None,
@@ -2135,7 +2140,7 @@ mod tests {
         let report = check(
             dir.path(),
             "pairs",
-            &ExtensionCatalog::new(),
+            &ExtensionCatalog::with_state_in_checkout(),
             None,
             None,
             None,
@@ -2175,7 +2180,7 @@ mod tests {
         let report = check(
             dir.path(),
             "pairs",
-            &ExtensionCatalog::new(),
+            &ExtensionCatalog::with_state_in_checkout(),
             None,
             None,
             None,
@@ -2205,7 +2210,7 @@ mod tests {
         let report = check(
             dir.path(),
             "beta",
-            &ExtensionCatalog::new(),
+            &ExtensionCatalog::with_state_in_checkout(),
             None,
             None,
             None,

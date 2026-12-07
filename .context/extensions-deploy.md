@@ -49,7 +49,7 @@ source directly: an edit changes nothing until it is deployed.
   `extensionSources: { <name>: <folder> }` points the name elsewhere. The
   folder is relative to the checkout or absolute (`~/` is the home folder).
   The team's `extensionSources` is in `.oxplow/project.yaml`; a person's own,
-  which wins, is in `.oxplow/local.yaml`. This repo points
+  which wins, is in `<state>/local.yaml`. This repo points
   `oxplow-foundation` and `oxplow-bundled` at `extensions/…`, so their
   sources are ordinary repo files. A personal source outside every checkout
   (`~/oxplow-extensions/x`) is how an agent in any stream edits it: the write
@@ -67,7 +67,7 @@ source directly: an edit changes nothing until it is deployed.
   the running version: pages and commands added,
   removed and changed, and whether the checkout is a draft. A deploy that
   removes a page or command still goes, with a warning naming them.
-- **Deployment:** `.oxplow/runtime/extensions/<name>/<hash>/`, where
+- **Deployment:** `<state>/runtime/extensions/<name>/<hash>/`, where
   `<hash>` is the hash of the source (`extension_store::source_hash`: sha256
   over each file's relative path and bytes, dot entries skipped, cut to 16
   hex characters). The hash is the extension's identity; a deployment

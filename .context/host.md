@@ -52,7 +52,7 @@ or nobody is connected:
 - **Daemons** are started through `DaemonSupervisor` with `BundledDaemon` (the
   `oxplow-daemon` beside the host's binary), so each gets its UI token and its
   stdin lifeline from the host: the daemons stop when the host goes. A project
-  whose `.oxplow/daemon.json` names a live process of another oxplow (an older
+  whose `<state>/daemon.json` names a live process of another oxplow (an older
   app, a daemon started by hand) is not started: it is `crashed` with a message
   that names the process, after a short wait for one that is ending.
 - **States**, in memory: `starting | running | stopping | stopped |

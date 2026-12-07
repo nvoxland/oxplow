@@ -22,8 +22,9 @@ impl Layout {
         }
     }
 
-    /// A checkout whose local state is still in its own `.oxplow/`, as before
-    /// the move to the home.
+    /// A checkout whose local state is in its own `.oxplow/`: for tests and
+    /// the SDK's throwaway projects only, where no commit is trusted for
+    /// anything. A person's project keeps its state under the home.
     pub fn in_checkout(checkout: impl Into<PathBuf>) -> Self {
         let checkout = checkout.into();
         let state = checkout.join(crate::OXPLOW_STATE_DIR);

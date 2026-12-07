@@ -1,7 +1,8 @@
 //! The built-in agent harnesses (`agent_harness` implementations,
 //! `.context/agent-model.md`): Claude Code, Codex and opencode,
 //! each an `AgentHarness` that writes its own runtime under
-//! `.oxplow/runtime/` and launches its sessions. Core registers the ones a
+//! the project's harness runtime folder (outside the checkout) and launches
+//! its sessions. Core registers the ones a
 //! project's extensions declare, under the key each declaration gives.
 
 mod claude;

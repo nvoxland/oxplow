@@ -110,6 +110,9 @@ struct Inner {
 
 pub struct Host {
     registry: Registry,
+    /// The home whose projects this host runs: their local state is under
+    /// it, as the daemons it starts (which inherit `OXPLOW_HOME`) find it.
+    home: PathBuf,
     /// Where the holds are kept besides memory; `None` for the app's host.
     holds_db: Option<Arc<HostDb>>,
     supervisor: Arc<DaemonSupervisor>,
@@ -143,6 +146,7 @@ impl Host {
         };
         let (queue, jobs) = channel::<String>();
         let host = Arc::new(Self {
+            home: db.home().to_path_buf(),
             registry: Registry::new(db),
             holds_db,
             supervisor,
@@ -421,10 +425,12 @@ impl Host {
                 Step::Done => return,
                 Step::Start(path) => {
                     self.lock().early_exits.remove(&path);
-                    let started = match taken_elsewhere(&path) {
-                        Some(why) => Err(std::io::Error::other(why)),
-                        None => self.supervisor.start(&layout_of(&path)),
-                    };
+                    let started =
+                        self.layout_of(&path)
+                            .and_then(|layout| match taken_elsewhere(&layout) {
+                                Some(why) => Err(std::io::Error::other(why)),
+                                None => self.supervisor.start(&layout),
+                            });
                     #[cfg(test)]
                     if let Some(hook) = self.after_start.lock().unwrap().clone() {
                         hook();
@@ -457,7 +463,17 @@ impl Host {
                     self.changed();
                 }
                 Step::Stop(path) => {
-                    self.supervisor.stop(&layout_of(&path));
+                    // A checkout gone from disk has no state to find; its
+                    // daemon stops all the same.
+                    let layout = self.layout_of(&path).unwrap_or_else(|_| {
+                        oxplow_config::layout::Layout::new(
+                            &path,
+                            self.home
+                                .join(oxplow_config::local_state::PROJECTS_DIR)
+                                .join(".unlocated"),
+                        )
+                    });
+                    self.supervisor.stop(&layout);
                     tracing::info!(project = %id, "daemon stopped");
                     if let Some(rt) = self.lock().runtime.get_mut(id) {
                         rt.state = DaemonState::Stopped;
@@ -468,31 +484,32 @@ impl Host {
         }
     }
 
+    /// The paths of the project checked out at `path`, its local state under
+    /// this host's home. Nothing is moved: the daemon does that.
+    fn layout_of(&self, path: &Path) -> std::io::Result<oxplow_config::layout::Layout> {
+        oxplow_app::boot::local_state_move::layout_in(path, &self.home)
+    }
+
     fn lock(&self) -> MutexGuard<'_, Inner> {
         self.inner.lock().unwrap_or_else(|e| e.into_inner())
     }
 }
 
-/// The paths of the project checked out at `path`.
-fn layout_of(path: &Path) -> oxplow_config::layout::Layout {
-    oxplow_config::layout::Layout::in_checkout(path)
-}
-
 /// How long a daemon of an app that just quit gets to let go of its project.
 const OTHER_EXIT_WAIT: Duration = Duration::from_secs(5);
 
-/// Why `path` cannot be started here: another oxplow's daemon (an older app,
-/// one started by hand) has it. One on its way out is waited for.
-fn taken_elsewhere(path: &Path) -> Option<String> {
-    let layout = layout_of(path);
-    let running = oxplow_app::daemon_supervisor::live_daemon(&layout)?;
-    if oxplow_app::wait_for_project_unlock(&layout, OTHER_EXIT_WAIT) {
+/// Why the project at `layout` cannot be started here: another oxplow's
+/// daemon (an older app, one started by hand) has it. One on its way out is
+/// waited for.
+fn taken_elsewhere(layout: &oxplow_config::layout::Layout) -> Option<String> {
+    let running = oxplow_app::daemon_supervisor::live_daemon(layout)?;
+    if oxplow_app::wait_for_project_unlock(layout, OTHER_EXIT_WAIT) {
         return None;
     }
     Some(format!(
         "{} is already open in another Oxplow (its backend is process {}). \
          Use that window, or quit it first.",
-        path.display(),
+        layout.checkout().display(),
         running.pid
     ))
 }
@@ -670,15 +687,17 @@ pub(crate) mod tests {
     fn a_project_another_oxplow_runs_is_refused_with_its_process() {
         let fx = Fixture::new(RUNS);
         let id = fx.project("alpha");
+        let paths = fx.host.layout_of(&fx.dir.path().join("alpha")).unwrap();
+        assert!(paths.state_dir().starts_with(fx.db.home()));
         oxplow_app::daemon_supervisor::write_daemon_info(
-            &layout_of(&fx.dir.path().join("alpha")),
+            &paths,
             &oxplow_app::daemon_supervisor::DaemonInfo {
                 base_url: "http://127.0.0.1:1".into(),
                 pid: std::process::id(),
             },
         )
         .unwrap();
-        let layout = oxplow_app::AppLayout::for_project(fx.dir.path().join("alpha"));
+        let layout = oxplow_app::AppLayout::new(paths);
         let _held = oxplow_app::try_acquire_instance_lock(&layout).unwrap();
         fx.host.add_hold("dev-a", &id).unwrap();
         fx.wait_for(&id, |s| matches!(s, DaemonState::Crashed { .. }));

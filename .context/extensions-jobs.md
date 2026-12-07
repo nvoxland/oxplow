@@ -425,7 +425,7 @@ collectors:
   on one read-only connection kept for the file (`data_version` only
   compares on one connection); the first read is the baseline, a file that
   does not exist yet is opened when it appears. `own` is the extension's
-  own file (`.oxplow/extensions-data/<name>.sqlite`, needs `storage: {
+  own file (`<state>/extensions-data/<name>.sqlite`, needs `storage: {
   sqlite: true }`); a `<path>` is relative to the project root and must be
   inside a `files:` folder the extension declares. Input: `x["trigger"] =
   "sqlite"`. Reading the tool's database inside the run is the `files.sqlite`

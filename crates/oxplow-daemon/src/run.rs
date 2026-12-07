@@ -6,7 +6,7 @@ use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use oxplow_app::{AppLayout, Services};
+use oxplow_app::Services;
 
 use crate::{new_token, run_server, DaemonState};
 
@@ -108,10 +108,10 @@ pub async fn run_main(name: &str, secrets: Arc<dyn oxplow_ai::secrets::SecretSto
         );
         std::process::exit(1);
     });
-    let layout = AppLayout::for_project(&project_dir);
-    if !layout.paths.shared_dir().is_dir() {
+    let shared_dir = project_dir.join(oxplow_config::OXPLOW_STATE_DIR);
+    if !shared_dir.is_dir() {
         if args.init {
-            if let Err(e) = std::fs::create_dir_all(layout.paths.shared_dir()) {
+            if let Err(e) = std::fs::create_dir_all(&shared_dir) {
                 eprintln!(
                     "{name}: could not create .oxplow/ in {}: {e}",
                     project_dir.display()
@@ -127,6 +127,15 @@ pub async fn run_main(name: &str, secrets: Arc<dyn oxplow_ai::secrets::SecretSto
             std::process::exit(1);
         }
     }
+    // The daemon is the process that moves an older oxplow's local files
+    // out of the checkout, once.
+    let layout = oxplow_app::boot::local_state_move::open(&project_dir).unwrap_or_else(|e| {
+        eprintln!(
+            "{name}: could not open the local state of {}: {e}",
+            project_dir.display()
+        );
+        std::process::exit(1);
+    });
 
     init_logging(&layout.paths.logs());
     log_panics();
@@ -140,7 +149,7 @@ pub async fn run_main(name: &str, secrets: Arc<dyn oxplow_ai::secrets::SecretSto
     }
 
     // Same per-project single-instance guard as the desktop shell —
-    // two processes on one `.oxplow/local.sqlite` would double the
+    // two processes on one project database would double the
     // watchers and contend on SQLite's writer lock.
     match oxplow_app::try_acquire_instance_lock(&layout) {
         Ok(Some(lock)) => {

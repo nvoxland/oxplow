@@ -2590,7 +2590,7 @@ mod tests {
         let schema =
             move |name: &str| (name == "oxplow.thread.rename").then(|| rename_schema.clone());
         let layer = crate::sql_gateway::SqlGateway::new(oxplow_db::Database::in_memory());
-        let cat = crate::extension::extension_catalog::ExtensionCatalog::new();
+        let cat = crate::extension::extension_catalog::ExtensionCatalog::with_state_in_checkout();
         let check = |handler: &'static str, tail: &'static str| {
             let d = tempfile::tempdir().unwrap();
             write_ext(
@@ -4274,7 +4274,7 @@ def finish(x):
         let schema =
             move |name: &str| (name == "oxplow.thread.rename").then(|| rename_schema.clone());
         let layer = crate::sql_gateway::SqlGateway::new(oxplow_db::Database::in_memory());
-        let cat = crate::extension::extension_catalog::ExtensionCatalog::new();
+        let cat = crate::extension::extension_catalog::ExtensionCatalog::with_state_in_checkout();
         const SCRIPT: &str = "def transform(x):
     rows = scope(\"sql.read\", {\"sql\": \"SELECT uri FROM v_thread WHERE uri = :uri\", \"params\": {\"uri\": x[\"input\"][\"uri\"]}})
     if not rows:

@@ -1561,7 +1561,9 @@ fn parse_block<T: serde::de::DeserializeOwned>(
 /// ships with oxplow runs the copy built into it, so what it read is not
 /// where its problems get fixed.
 pub fn source_root(root: &Path, name: &str) -> Option<String> {
-    let source = oxplow_config::extension_settings(&Layout::in_checkout(root)).source(root, name);
+    let source =
+        oxplow_config::extension_settings(&crate::boot::local_state_move::layout_for_reading(root))
+            .source(root, name);
     source
         .join("extension.yaml")
         .is_file()
@@ -5682,7 +5684,7 @@ mod tests {
     use std::fs;
 
     fn cat() -> crate::extension::extension_catalog::ExtensionCatalog {
-        crate::extension::extension_catalog::ExtensionCatalog::new()
+        crate::extension::extension_catalog::ExtensionCatalog::with_state_in_checkout()
     }
 
     fn write(root: &Path, rel: &str, body: &str) {

@@ -215,6 +215,80 @@ fn ui_events_have_their_pinned_sources() {
     );
 }
 
+/// Where production code may put a project's local state in its checkout
+/// (`Layout::in_checkout`, `AppLayout::in_checkout`), and how many times:
+/// everywhere else it is under the home (`boot::local_state_move`), so no commit
+/// can write it (`.context/architecture.md` "Local state never lives in the
+/// checkout").
+const LOCAL_STATE_IN_CHECKOUT: [(&str, usize); 4] = [
+    // `AppLayout::in_checkout`, and `Services::on_machine_inactive`: the
+    // in-memory Services of tests and of the SDK's throwaway projects.
+    ("crates/oxplow-app/src/lib.rs", 2),
+    // `ExtensionCatalog::with_state_in_checkout`, for tests.
+    ("crates/oxplow-app/src/extension/extension_catalog.rs", 1),
+    // `load_extensions`: the loads of tests' and the profiling example's
+    // temp checkouts.
+    ("crates/oxplow-app/src/extension/extensions.rs", 1),
+    // A throwaway project is oxplow's own temp folder, and no daemon
+    // process ever opens it: every reader is in this process.
+    ("crates/oxplow-sdk/src/throwaway.rs", 2),
+];
+
+/// `text` without its `#[cfg(test)]` items (a function, an impl block, a
+/// module), each cut from its attribute to its closing brace or semicolon.
+fn without_test_items(text: &str) -> String {
+    let mut out = String::new();
+    let mut rest = text;
+    while let Some(i) = rest.find("#[cfg(test)]") {
+        out.push_str(&rest[..i]);
+        let item = &rest[i..];
+        let mut depth = 0usize;
+        let mut end = item.len();
+        for (at, c) in item.char_indices().skip("#[cfg(test)]".len()) {
+            match c {
+                '{' | '(' | '[' => depth += 1,
+                ')' | ']' => depth = depth.saturating_sub(1),
+                '}' => {
+                    depth = depth.saturating_sub(1);
+                    if depth == 0 {
+                        end = at + 1;
+                        break;
+                    }
+                }
+                ';' | ',' if depth == 0 => {
+                    end = at + 1;
+                    break;
+                }
+                _ => {}
+            }
+        }
+        rest = &item[end..];
+    }
+    out.push_str(rest);
+    out
+}
+
+#[test]
+fn local_state_is_in_the_checkout_only_where_pinned() {
+    let pinned: std::collections::BTreeMap<String, usize> = LOCAL_STATE_IN_CHECKOUT
+        .iter()
+        .map(|(f, n)| (f.to_string(), *n))
+        .collect();
+    let mut wrong = Vec::new();
+    for (path, text) in production_sources() {
+        let found = without_test_items(&text).matches("::in_checkout").count();
+        let allowed = pinned.get(&path).copied().unwrap_or(0);
+        if found != allowed {
+            wrong.push(format!("{path}: {found} (pinned {allowed})"));
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "production code keeps local state in the checkout where it isn't pinned \
+         (use `boot::local_state_move`, or pin it with a reason): {wrong:#?}"
+    );
+}
+
 /// The crates that only call into oxplow-app: the RPC dispatch, the MCP
 /// tools, the control plane (hooks, OTLP), the daemon and the desktop
 /// shell. A write from one of them is a command on the bus, or a

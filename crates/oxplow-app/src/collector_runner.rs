@@ -2917,7 +2917,9 @@ pub(crate) mod tests {
             db: db.clone(),
             vocabulary: VocabularyHandle::core(),
             layer: crate::sql_gateway::SqlGateway::new(db.clone()),
-            catalog: &Arc::new(crate::extension::extension_catalog::ExtensionCatalog::new()),
+            catalog: &Arc::new(
+                crate::extension::extension_catalog::ExtensionCatalog::with_state_in_checkout(),
+            ),
             ai: no_ai(),
             trees: None,
             changes: None,
@@ -3079,7 +3081,9 @@ pub(crate) mod tests {
             db: db.clone(),
             vocabulary: VocabularyHandle::core(),
             layer: crate::sql_gateway::SqlGateway::new(db.clone()),
-            catalog: &Arc::new(crate::extension::extension_catalog::ExtensionCatalog::new()),
+            catalog: &Arc::new(
+                crate::extension::extension_catalog::ExtensionCatalog::with_state_in_checkout(),
+            ),
             ai: no_ai(),
             trees: None,
             changes: None,
@@ -3115,7 +3119,9 @@ pub(crate) mod tests {
             db: db.clone(),
             vocabulary: VocabularyHandle::core(),
             layer: crate::sql_gateway::SqlGateway::new(db.clone()),
-            catalog: &Arc::new(crate::extension::extension_catalog::ExtensionCatalog::new()),
+            catalog: &Arc::new(
+                crate::extension::extension_catalog::ExtensionCatalog::with_state_in_checkout(),
+            ),
             ai: no_ai(),
             trees: None,
             changes: None,
@@ -3667,7 +3673,9 @@ pub(crate) mod tests {
             db: db.clone(),
             vocabulary: VocabularyHandle::core(),
             layer: crate::sql_gateway::SqlGateway::new(db.clone()),
-            catalog: &Arc::new(crate::extension::extension_catalog::ExtensionCatalog::new()),
+            catalog: &Arc::new(
+                crate::extension::extension_catalog::ExtensionCatalog::with_state_in_checkout(),
+            ),
             ai: no_ai(),
             trees: None,
             changes: None,
@@ -3784,7 +3792,9 @@ pub(crate) mod tests {
             db: db.clone(),
             vocabulary: VocabularyHandle::core(),
             layer: crate::sql_gateway::SqlGateway::new(db.clone()).with_activation(activation),
-            catalog: &Arc::new(crate::extension::extension_catalog::ExtensionCatalog::new()),
+            catalog: &Arc::new(
+                crate::extension::extension_catalog::ExtensionCatalog::with_state_in_checkout(),
+            ),
             ai: std::sync::Arc::new(crate::ai_compute::AiCompute::new(
                 ai,
                 oxplow_db::SqliteAiResultStore::new(db.clone()),
@@ -3850,7 +3860,9 @@ pub(crate) mod tests {
             db: db.clone(),
             vocabulary: VocabularyHandle::core(),
             layer: crate::sql_gateway::SqlGateway::new(db.clone()),
-            catalog: &Arc::new(crate::extension::extension_catalog::ExtensionCatalog::new()),
+            catalog: &Arc::new(
+                crate::extension::extension_catalog::ExtensionCatalog::with_state_in_checkout(),
+            ),
             ai: no_ai(),
             trees: None,
             changes: None,
@@ -3908,7 +3920,9 @@ pub(crate) mod tests {
             db: db.clone(),
             vocabulary: VocabularyHandle::core(),
             layer: crate::sql_gateway::SqlGateway::new(db.clone()),
-            catalog: &Arc::new(crate::extension::extension_catalog::ExtensionCatalog::new()),
+            catalog: &Arc::new(
+                crate::extension::extension_catalog::ExtensionCatalog::with_state_in_checkout(),
+            ),
             ai: no_ai(),
             trees: None,
             changes: None,
@@ -4039,7 +4053,9 @@ printf '{{"entities":{{"r":[{{"id":1,"declared":"%s","undeclared":"%s","direct":
             db: db.clone(),
             vocabulary: VocabularyHandle::core(),
             layer: crate::sql_gateway::SqlGateway::new(db.clone()),
-            catalog: &Arc::new(crate::extension::extension_catalog::ExtensionCatalog::new()),
+            catalog: &Arc::new(
+                crate::extension::extension_catalog::ExtensionCatalog::with_state_in_checkout(),
+            ),
             ai: no_ai(),
             trees: None,
             changes: None,

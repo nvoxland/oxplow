@@ -106,7 +106,8 @@ mod tests {
         std::fs::write(ext.join("sync.sh"), "#!/bin/sh\n").unwrap();
         let db = Database::in_memory();
         let layer = crate::sql_gateway::SqlGateway::new(db.clone());
-        let catalog = crate::extension::extension_catalog::ExtensionCatalog::new();
+        let catalog =
+            crate::extension::extension_catalog::ExtensionCatalog::with_state_in_checkout();
         let all = data_entities(&layer, &catalog, root.path()).await.unwrap();
         let get = |all: &[DataEntity], n: &str| {
             all.iter()

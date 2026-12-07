@@ -200,13 +200,12 @@ inherited by every window the instance spawns, so one export covers the
 whole tree — the dev build keeps its own session, recents, and global
 metric/measure/dimension manifests.
 
-Two things it does **not** move:
+Each checkout's local state (database, local settings, deployments) is in
+its state folder under the home (`<OXPLOW_HOME>/projects/<local id>/`), so
+another home has its own copy of each project's state.
 
-- **The project database.** Tasks, threads, and facts live in
-  `.oxplow/local.sqlite` inside the project, which is per-project and
-  untouched by `OXPLOW_HOME`. This only separates *global* state.
-- **Tauri's `app_config_dir()`** (webview storage, etc.) still uses the
-  platform location.
+One thing it does **not** move: **Tauri's `app_config_dir()`** (webview
+storage, etc.) still uses the platform location.
 
 #### Two apps and the tablet's port
 
@@ -215,13 +214,14 @@ Each home's app listens for other devices on its own port: `oxplow
 port on the Devices page, in that order (default 7400). Two apps on one machine
 that both allow other devices need two ports.
 
-#### The instance lock is per project, not per home
+#### The instance lock is per checkout and home
 
-`OXPLOW_HOME` separates global config; it does not let two builds hold
-the same project. The lock is `.oxplow/instance.lock` in the project
-dir, so a dev build and an installed build never contend **as long as
-they hold different projects** — but when you're dogfooding oxplow *on*
-oxplow, they want the same one.
+The lock is `<state>/instance.lock` in the checkout's state folder under
+the home. Two builds with one home never hold the same checkout. Two
+builds with two homes each have their own state folder, so nothing stops
+both from opening the same checkout: they would both watch it and write
+to its git. When you're dogfooding oxplow *on* oxplow, give the dev build
+its own worktree.
 
 To run both against this repo, give the dev build its own worktree:
 

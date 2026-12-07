@@ -98,10 +98,7 @@ pub(super) fn given_store_sql(host: &Host, spec: &Value) -> Result<(), String> {
             "`{extension}` has no SQLite file — fix: declare `storage: {{ sqlite: true }}` in it"
         ));
     }
-    let path = oxplow_app::extension::store_path(
-        &oxplow_config::layout::Layout::in_checkout(&host.root),
-        extension,
-    );
+    let path = oxplow_app::extension::store_path(&host.svc.layout.paths, extension);
     let store = oxplow_db::extension_store::ExtensionStore::open(&path)
         .map_err(|e| format!("`{extension}`: {e}"))?;
     store

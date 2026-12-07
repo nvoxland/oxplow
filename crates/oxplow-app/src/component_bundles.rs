@@ -315,7 +315,8 @@ mod tests {
     #[test]
     fn declaring_sql_is_a_new_version() {
         let dir = tempfile::tempdir().unwrap();
-        let catalog = crate::extension::extension_catalog::ExtensionCatalog::new();
+        let catalog =
+            crate::extension::extension_catalog::ExtensionCatalog::with_state_in_checkout();
         let snapshot = catalog.snapshot(dir.path());
         let ext = snapshot
             .extensions()
@@ -344,7 +345,8 @@ mod tests {
     #[test]
     fn a_bundled_component_is_staged_and_served_from_its_shipped_deployment() {
         let dir = tempfile::tempdir().unwrap();
-        let catalog = crate::extension::extension_catalog::ExtensionCatalog::new();
+        let catalog =
+            crate::extension::extension_catalog::ExtensionCatalog::with_state_in_checkout();
         let snapshot = catalog.snapshot(dir.path());
         let ext = snapshot
             .extensions()

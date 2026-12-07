@@ -14,7 +14,7 @@ mechanics and `.context/extensions-slots.md` the points.
 | Piece | Owner |
 |---|---|
 | The model `oxplow/task_record` (stage, title, body, parent, children `links` and `comments`), the `task` resource (`oxplow/task`), the read datasets (`task` → `v_oxplow_task`, `task_link`, `task_comment`, `search_task`, `request_link`, `commit_task`, `thread_tasks`, `deviation`, …), the pages, the Work board, assignment (`assignee`) and queue order (`rank`) fields, request links, the task points, the store-agnostic `tasks` skill | `oxplow-bundled` (it names no store's command) |
-| A store's own data, commands and forms | The store: oxtask keeps its own SQLite file (`.oxplow/extensions-data/oxtask.sqlite`), its commands `oxtask.task.*`, its `oxtask/new-task` form and an `edit-task` part |
+| A store's own data, commands and forms | The store: oxtask keeps its own SQLite file (`<state>/extensions-data/oxtask.sqlite`), its commands `oxtask.task.*`, its `oxtask/new-task` form and an `edit-task` part |
 | How a store's tasks are worked: the task workflow setting (`tasks.workflow`, `tasks.definitionOfDone`, `oxtask.tasks.set_workflow`, `v_oxtask_task_workflow`, Settings → Integrations), the ready queue (`v_oxtask_ready_queue`, the `next-task` page and `/next-task`), the skills `oxtask`, `track-work`, `work-tasks`, the agent context `task-state`, the `untracked-work` advisory | The store (oxtask); another store brings its own. See extensions-bundled.md |
 | The recognizers (loose ids) | Core (`ModelRegistry`, from each store's `fills.id_pattern`) |
 

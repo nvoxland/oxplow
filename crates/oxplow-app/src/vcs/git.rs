@@ -320,6 +320,30 @@ impl CleanBaseline for GitBaseline {
     }
 }
 
+impl GitProvider {
+    /// The paths git's index tracks under `prefix` in the checkout at
+    /// `checkout`, relative to it; none when it is no git repository. Sync:
+    /// it runs before a project's services (`boot::local_state_move`).
+    pub(crate) fn tracked_under(
+        checkout: &Path,
+        prefix: &Path,
+    ) -> std::collections::BTreeSet<PathBuf> {
+        let Ok(repo) = git2::Repository::open(checkout) else {
+            return Default::default();
+        };
+        let Ok(index) = repo.index() else {
+            return Default::default();
+        };
+        index
+            .iter()
+            .filter_map(|entry| {
+                let path = PathBuf::from(String::from_utf8_lossy(&entry.path).into_owned());
+                path.starts_with(prefix).then_some(path)
+            })
+            .collect()
+    }
+}
+
 /// Run `f` on the blocking pool; a panicked task is a failure, not a
 /// crash of the caller.
 /// Refuse a rev, branch or remote name that would read as an option on

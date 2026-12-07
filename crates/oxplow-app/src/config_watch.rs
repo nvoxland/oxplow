@@ -1,5 +1,6 @@
-//! Watches the project's `.oxplow/project.yaml` and hot-reloads the
-//! in-memory config when it changes on disk.
+//! Watches the project's `.oxplow/project.yaml`, its local settings (in its
+//! state folder, outside the checkout) and the global settings, and
+//! hot-reloads the in-memory config when one changes on disk.
 //!
 //! Without this, a config edit made out-of-band — most importantly the
 //! agent running `/oxplow:configure`, which writes a `testing:` block and
@@ -33,7 +34,7 @@ pub struct ConfigWatcher {
 }
 
 impl ConfigWatcher {
-    /// Follow the config. What is in the project comes through the primary
+    /// Follow the config. What is in the checkout comes through the primary
     /// stream's watch. Global settings follow their exact directory without
     /// recursion; only the metric library has a recursive watch. Missing
     /// directories are discovered by bounded polling of those known paths.
@@ -89,7 +90,7 @@ impl ConfigWatcher {
             });
         };
         follow(changes, services.clone());
-        let task = tokio::spawn(follow_global(services, global_dir));
+        let task = tokio::spawn(follow_outside(services, global_dir));
         Some(Self { _global: task })
     }
 }
@@ -119,12 +120,18 @@ fn config_stamp(path: &Path) -> Option<(std::time::SystemTime, u64)> {
     Some((metadata.modified().ok()?, metadata.len()))
 }
 
-async fn follow_global(services: Arc<Services>, dir: std::path::PathBuf) {
+/// Follow the settings files outside the checkout: the global settings in
+/// `dir` (and its metric library), and the project's local settings in its
+/// state folder. The local file is followed by its stamp alone: the state
+/// folder also holds the database and the logs, whose every write a watch
+/// of it would report.
+async fn follow_outside(services: Arc<Services>, dir: std::path::PathBuf) {
     let config = dir.join("global.yaml");
+    let local = services.layout.paths.local_settings();
     let metrics = dir.join("metrics");
     // Re-read once when the task first polls, including a file created
     // between spawn and the first OS registration.
-    let mut stamp = None;
+    let mut stamp = (None, None);
     let mut paths: Vec<(std::path::PathBuf, RecursiveMode)> = Vec::new();
     let mut watcher = None;
     let mut subscription: Option<Subscription> = None;
@@ -153,7 +160,7 @@ async fn follow_global(services: Arc<Services>, dir: std::path::PathBuf) {
             subscription = watcher.as_ref().map(FsWatcher::subscribe);
             paths = wanted;
         }
-        let next_stamp = config_stamp(&config);
+        let next_stamp = (config_stamp(&config), config_stamp(&local));
         let says = batch
             .as_ref()
             .map(|batch| {
@@ -171,7 +178,7 @@ async fn follow_global(services: Arc<Services>, dir: std::path::PathBuf) {
         if says.config || next_stamp != stamp {
             match services.reload_config_from_disk() {
                 Ok(()) => services.extension_activation.request(),
-                Err(e) => warn!(error = %e, "failed to reload global settings"),
+                Err(e) => warn!(error = %e, "failed to reload settings"),
             }
         }
         stamp = next_stamp;
@@ -325,6 +332,28 @@ mod tests {
         );
     }
 
+    /// The local settings live in the project's state folder, outside the
+    /// checkout's watch: a hand edit is still read.
+    #[tokio::test]
+    async fn a_hand_edit_of_the_local_settings_is_read() {
+        let fx = crate::test_fixtures::services_with_thread().await;
+        let global = fx.svc.global_config_dir.clone();
+        let _watcher = ConfigWatcher {
+            _global: tokio::spawn(follow_outside(fx.svc.clone(), global)),
+        };
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        std::fs::write(
+            fx.svc.layout.paths.local_settings(),
+            "oxplow.snapshots.retentionDays: 19\n",
+        )
+        .unwrap();
+        let changed = crate::test_fixtures::until_some(Duration::from_secs(3), || async {
+            (fx.svc.config.read().unwrap().snapshot_retention_days == 19).then_some(())
+        })
+        .await;
+        assert!(changed.is_some(), "the local settings were not read again");
+    }
+
     #[tokio::test]
     async fn a_global_directory_created_after_start_is_discovered_without_parent_watches() {
         let fx = crate::test_fixtures::services_with_thread().await;
@@ -333,7 +362,7 @@ mod tests {
             std::fs::remove_dir_all(&global).unwrap();
         }
         let _watcher = ConfigWatcher {
-            _global: tokio::spawn(follow_global(fx.svc.clone(), global.clone())),
+            _global: tokio::spawn(follow_outside(fx.svc.clone(), global.clone())),
         };
         assert!(global_watch_paths(&global).is_empty());
         std::fs::create_dir_all(&global).unwrap();

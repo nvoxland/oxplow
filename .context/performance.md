@@ -27,7 +27,7 @@ its own queries, and the biggest single hotspot ever measured here lived in it
 `cube_equivalence` is necessary, not sufficient — profile the live app too.
 
 ```sh
-sqlite3 .oxplow/local.sqlite "VACUUM INTO '/tmp/cube-eq.sqlite'"
+sqlite3 <state>/local.sqlite "VACUUM INTO '/tmp/cube-eq.sqlite'"
 # The example asserts a PRE-BUILD cube. A copy is already at the current
 # migration version, so opening it runs no migrations and clears nothing —
 # clear the cube tables by hand or the assert fires:
@@ -46,7 +46,7 @@ contention or lock waiting needs a different harness that fires many
 concurrent reads (the renderer's tile fan-out is the real-world shape).
 
 The old recipe of launching the Tauri app under samply and Cmd-Q'ing it still
-works, but it can't run while another instance holds `.oxplow/instance.lock`,
+works, but it can't run while another instance holds `<state>/instance.lock`,
 and **attach mode freezes the app** — always launch, never attach.
 
 ## Two traps that silently produce a wrong profile

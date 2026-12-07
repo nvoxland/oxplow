@@ -18,9 +18,16 @@ async fn the_triage_example_declares_its_services_and_contributes_its_parts() {
     let root = dir.path();
     oxplow_sdk::scaffold_example(root, "triage", None).unwrap();
 
-    let report = check(root, "triage", &ExtensionCatalog::new(), None, None, None)
-        .await
-        .unwrap();
+    let report = check(
+        root,
+        "triage",
+        &ExtensionCatalog::with_state_in_checkout(),
+        None,
+        None,
+        None,
+    )
+    .await
+    .unwrap();
     assert!(report.ok, "{}", render_findings(&report, Format::Text));
     assert_eq!(
         oxplow_sdk::render_services(&report),

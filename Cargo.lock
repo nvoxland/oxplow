@@ -5084,6 +5084,7 @@ dependencies = [
  "futures",
  "oxplow-ai",
  "oxplow-app",
+ "oxplow-config",
  "oxplow-control-plane",
  "oxplow-db",
  "oxplow-domain",

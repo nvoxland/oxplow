@@ -107,7 +107,7 @@ of a SQLite transaction.
 
 ## Storage
 
-Project database persistence lives in `.oxplow/local.sqlite`, opened
+Project database persistence lives in `<state>/local.sqlite`, opened
 through `Database::open` (`crates/oxplow-db/src/database.rs`). Every store is
 a thin class wrapping that connection. Schema changes go through versioned
 refinery migrations in `crates/oxplow-db/migrations/`, append-only; never
@@ -358,14 +358,15 @@ installed one — see [DEV.md](../DEV.md):
   host holds it in SQLite's exclusive locking mode for its whole life,
   which is also what keeps one host per home; everyone else goes through
   the host (`.context/host.md`).
-- **`.oxplow/instance.lock`** — a per-project advisory lock (fs2) held
+- **`<state>/instance.lock`** — a per-project advisory lock (fs2) held
   for the life of the project's `oxplow-daemon`, so a second daemon
   can't boot on the same `local.sqlite`. Helpers:
   `AppLayout::instance_lock_path` /
   `oxplow_app::{try_acquire_instance_lock, is_project_locked,
-  wait_for_project_unlock}`. It lives inside `.oxplow/` but is not part
-  of the SQLite schema.
-- **`.oxplow/daemon.json`** — `{ base_url, pid }` published by a running
+  wait_for_project_unlock}`. It lives in the checkout's state folder
+  (`<state>/`, architecture.md "Local state never lives in the
+  checkout") but is not part of the SQLite schema.
+- **`<state>/daemon.json`** — `{ base_url, pid }` published by a running
   daemon. The shell that spawned it learns the endpoint from its stdout;
   this file is for a shell that didn't spawn it: a live daemon named
   here means the project is open in another app process (or a daemon
@@ -2574,7 +2575,7 @@ the docs in one diff:
 ## Registered configuration overrides
 
 Core and extension configuration use the shared registry and `SettingsStore`.
-Ordinary values are flat fully qualified keys in `.oxplow/local.yaml`,
+Ordinary values are flat fully qualified keys in `<state>/local.yaml`,
 `.oxplow/project.yaml` and `global.yaml`; each registered value resolves local,
 project, global, then default. Objects and arrays are atomic. Secret values use
 the same levels and APIs, with the host routing storage to the OS keychain.

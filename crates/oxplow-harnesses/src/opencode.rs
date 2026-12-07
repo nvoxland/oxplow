@@ -1,8 +1,8 @@
 //! The `opencode` harness: opencode in a terminal. Its hooks, MCP server,
 //! slash commands, skills folder and the system prompt (an instructions
 //! file per session) all ride the `OPENCODE_CONFIG_CONTENT` env var; the
-//! files they name are under `.oxplow/runtime/opencode-plugin/`, so
-//! nothing lands in a checkout.
+//! files they name are under `opencode-plugin/` in the project's harness
+//! runtime folder, outside the checkout.
 
 use std::fs;
 use std::io;

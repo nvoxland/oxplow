@@ -127,6 +127,37 @@ pub fn find(home: &Path, checkout: &Path) -> std::io::Result<Option<LocalState>>
     unreachable!("an endless iterator ends only by returning")
 }
 
+/// `checkout`'s state folder, or the one [`resolve`] would make for it;
+/// makes nothing. For a reader that must leave nothing behind: a folder not
+/// made yet reads as empty.
+pub fn locate(home: &Path, checkout: &Path) -> std::io::Result<LocalState> {
+    let path = canonical(checkout)?;
+    let projects = home.join(PROJECTS_DIR);
+    for id in id_candidates(&path) {
+        let dir = projects.join(&id);
+        match read_record(&dir)? {
+            None => {
+                return Ok(LocalState {
+                    id,
+                    dir,
+                    project_id: project_id(&path),
+                    checkout: path,
+                })
+            }
+            Some(record) if record.path == path => {
+                return Ok(LocalState {
+                    id,
+                    dir,
+                    checkout: path,
+                    project_id: record.project_id,
+                })
+            }
+            Some(_) => continue,
+        }
+    }
+    unreachable!("an endless iterator ends only by returning")
+}
+
 /// `checkout`'s state folder, made the first time. Its record follows the
 /// project id the checkout names now.
 pub fn resolve(home: &Path, checkout: &Path) -> std::io::Result<LocalState> {
@@ -250,6 +281,22 @@ mod tests {
         assert_eq!(resolve(&home, &dir.join(".")).unwrap(), state);
         assert_eq!(find(&home, &dir).unwrap(), Some(state.clone()));
         assert_eq!(list(&home).unwrap(), vec![state]);
+    }
+
+    /// A reader learns where the folder is, or would be, and leaves nothing
+    /// behind; once made, it is the folder [`resolve`] made.
+    #[test]
+    fn locate_names_the_folder_and_makes_nothing() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path().join("home");
+        let dir = checkout(tmp.path(), "alpha", Some("p-1"));
+        let planned = locate(&home, &dir).unwrap();
+        assert!(!home.exists(), "nothing made");
+        assert_eq!(planned.checkout, dir);
+        assert_eq!(planned.project_id.as_deref(), Some("p-1"));
+        let made = resolve(&home, &dir).unwrap();
+        assert_eq!(planned, made);
+        assert_eq!(locate(&home, &dir).unwrap(), made);
     }
 
     /// Two clones of one project (same committed id) keep their own state.

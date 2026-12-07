@@ -994,7 +994,7 @@ mod tests {
             "<!doctype html><script>render()</script>",
         );
         let layer = crate::sql_gateway::SqlGateway::new(oxplow_db::Database::in_memory());
-        let cat = crate::extension::extension_catalog::ExtensionCatalog::new();
+        let cat = crate::extension::extension_catalog::ExtensionCatalog::with_state_in_checkout();
         let v = crate::extension::extensions::validate_extension(&layer, &cat, d.path(), "x", None)
             .await
             .unwrap();
@@ -1222,7 +1222,7 @@ mod tests {
              view:\n  from: burn\n  viz: custom\n  custom: { component: burndown }\n  chart: { x: day, y: remaining }\n",
         );
         let layer = crate::sql_gateway::SqlGateway::new(oxplow_db::Database::in_memory());
-        let cat = crate::extension::extension_catalog::ExtensionCatalog::new();
+        let cat = crate::extension::extension_catalog::ExtensionCatalog::with_state_in_checkout();
         let schema = |n: &str| {
             (n == "oxplow.task.transition").then(|| serde_json::json!({ "type": "object" }))
         };

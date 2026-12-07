@@ -28,9 +28,16 @@ async fn project() -> tempfile::TempDir {
 async fn scaffolded(root: &Path, kind: &str, name: &str) {
     let kind = Kind::parse(kind).unwrap_or_else(|| panic!("`extension new {kind}`"));
     scaffold(root, kind, name, Some("oxplow:oxplow/request?id=req1")).unwrap();
-    let report = check(root, name, &ExtensionCatalog::new(), None, None, None)
-        .await
-        .unwrap();
+    let report = check(
+        root,
+        name,
+        &ExtensionCatalog::with_state_in_checkout(),
+        None,
+        None,
+        None,
+    )
+    .await
+    .unwrap();
     assert!(report.ok, "{}", render_findings(&report, Format::Text));
     assert_eq!(report.warning_lines(), Vec::<String>::new(), "{name}");
 }
@@ -712,7 +719,7 @@ async fn a_scaffolded_script_implementation_is_red_until_its_verbs_are_written()
     let report = check(
         dir.path(),
         "shelf",
-        &ExtensionCatalog::new(),
+        &ExtensionCatalog::with_state_in_checkout(),
         None,
         None,
         None,
@@ -798,7 +805,7 @@ async fn recorded_agent_runs_still_check_and_test_clean() {
             let report = check(
                 dir.path(),
                 &name,
-                &ExtensionCatalog::new(),
+                &ExtensionCatalog::with_state_in_checkout(),
                 None,
                 None,
                 None,

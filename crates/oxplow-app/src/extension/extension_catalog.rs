@@ -316,6 +316,9 @@ pub struct ExtensionCatalog {
     /// `None` standalone (the CLI, the SDK's checks): each root is its own
     /// project, loaded from its sources.
     project: Option<Layout>,
+    /// Standalone, the paths of a root as its own project: its local state
+    /// under the home, read and never made ([`crate::boot::local_state_move`]).
+    own: fn(&Path) -> Layout,
     global: Option<PathBuf>,
     by_root: Mutex<HashMap<PathBuf, Entry>>,
     /// The deployed load and its key.
@@ -351,6 +354,7 @@ impl Default for ExtensionCatalog {
     fn default() -> Self {
         Self {
             project: None,
+            own: crate::boot::local_state_move::layout_for_reading,
             global: None,
             by_root: Mutex::default(),
             deployed: Mutex::default(),
@@ -372,6 +376,15 @@ impl ExtensionCatalog {
     /// Standalone: each root it reads is its own project.
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Standalone, each root's local state in its own `.oxplow/`: for tests
+    /// only, whose temp checkouts write their local settings there.
+    pub fn with_state_in_checkout() -> Self {
+        Self {
+            own: |root| Layout::in_checkout(root),
+            ..Self::default()
+        }
     }
 
     /// The daemon's: whatever root it is asked about, it loads
@@ -475,7 +488,7 @@ impl ExtensionCatalog {
     /// The project whose config governs a load of `root`.
     /// Standalone, `root` is its own project.
     pub fn project_of(&self, root: &Path) -> Layout {
-        self.project_layout(&Layout::in_checkout(root))
+        self.project_layout(&(self.own)(root))
     }
 
     /// The project's layout; standalone, `own`.
@@ -575,7 +588,7 @@ impl ExtensionCatalog {
     }
 
     fn source_snapshot(&self, root: &Path) -> Arc<CatalogSnapshot> {
-        let own = Layout::in_checkout(root);
+        let own = (self.own)(root);
         let fingerprint = fingerprint(&own);
         let mut cache = self.by_root.lock();
         if let Some(entry) = cache.get(root) {
@@ -682,7 +695,7 @@ impl ExtensionCatalog {
     pub fn generation(&self, root: &Path) -> String {
         match &self.project {
             Some(_) => self.snapshot(root).generation().to_string(),
-            None => fingerprint_generation(&fingerprint(&Layout::in_checkout(root))),
+            None => fingerprint_generation(&fingerprint(&(self.own)(root))),
         }
     }
 
@@ -909,7 +922,7 @@ mod tests {
             ".oxplow/extensions/edited/extension.yaml",
             &manifest("edited", "one"),
         );
-        let catalog = ExtensionCatalog::new();
+        let catalog = ExtensionCatalog::with_state_in_checkout();
         let (first, held) =
             catalog
                 .snapshot(dir.path())
@@ -965,7 +978,7 @@ mod tests {
     /// person's choice in the live set.
     #[test]
     fn a_failed_activation_restores_a_deployment_that_gave_way() {
-        let catalog = ExtensionCatalog::new();
+        let catalog = ExtensionCatalog::with_state_in_checkout();
         catalog.set_live([("acme".to_string(), "abc".to_string())].into());
         {
             let mut gave = catalog.gave_way(catalog.live());
@@ -1062,7 +1075,7 @@ mod tests {
                 &manifest(name, extra),
             );
         }
-        let catalog = ExtensionCatalog::new();
+        let catalog = ExtensionCatalog::with_state_in_checkout();
         let (admitted, held) =
             catalog
                 .snapshot(dir.path())
@@ -1095,12 +1108,12 @@ mod tests {
             ".oxplow/runtime/temp/v1.yaml",
             "title: One\nview: { markdown: hi }\n",
         );
-        let page = ExtensionCatalog::new()
+        let page = ExtensionCatalog::with_state_in_checkout()
             .find_page(dir.path(), "temp/v1")
             .unwrap();
         assert_eq!(page.title, "One");
         assert_eq!(page.id, "temp/v1");
-        let catalog = ExtensionCatalog::new();
+        let catalog = ExtensionCatalog::with_state_in_checkout();
         assert_eq!(
             catalog.find_page(dir.path(), "temp/v1").unwrap().title,
             "One"
@@ -1148,7 +1161,7 @@ mod tests {
             ".oxplow/extensions/review/pages/tasks.yaml",
             PAGE,
         );
-        let catalog = ExtensionCatalog::new();
+        let catalog = ExtensionCatalog::with_state_in_checkout();
         let first = catalog.get(dir.path());
         assert_eq!(catalog.loads(), 1);
         let again = catalog.get(dir.path());
@@ -1244,7 +1257,7 @@ mod tests {
             ".oxplow/local.yaml",
             "oxplow.extensions.oxplow-bundled.enabled: true\n",
         );
-        let catalog = ExtensionCatalog::new();
+        let catalog = ExtensionCatalog::with_state_in_checkout();
         assert!(catalog.named(a.path(), "review").is_ok());
         assert!(matches!(
             catalog.named(b.path(), "review"),

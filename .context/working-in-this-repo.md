@@ -128,7 +128,7 @@ cargo run -q -p oxplow-dev -- --help
 ```
 
 **What `task` works on.** Only oxtask's own file
-(`.oxplow/extensions-data/oxtask.sqlite`, created and migrated with oxtask's
+(`<state>/extensions-data/oxtask.sqlite`, created and migrated with oxtask's
 migrations, with its first migration built in), and only when the oxtask extension is
 enabled (the registered `oxplow.extensions.oxtask.enabled` scalar, resolved
 from local, project and global files;

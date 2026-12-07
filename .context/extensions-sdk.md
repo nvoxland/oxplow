@@ -75,7 +75,7 @@ contribution, message, fix, mismatch }`:
   the same code wherever it is found.
 - **`file`** is relative to the extension's own folder (`extension.yaml`,
   `pages/board.yaml`, `fixtures/decide.yaml`), never the copy that runs
-  (`.oxplow/runtime/extensions/<name>/<hash>`), a throwaway's temp dir or
+  (`<state>/runtime/extensions/<name>/<hash>`), a throwaway's temp dir or
   an absolute path. `line` is the real line or none, never a stand-in `1`.
 - **`contribution`** is the contribution's URI or a command's bus id, when
   it is about one; a problem of several (a cycle of `after:`) names none.
@@ -372,7 +372,7 @@ check already reported is not repeated.
   (the project is read off `…/.oxplow/extensions/<name>`). `check` never
   opens the project's database (`check_never_reads_the_project_database`);
   only `--impact`, a review of what a change does to the person's pages,
-  reads `<root>/.oxplow/local.sqlite` **read-only** (`Database::open_read_only`:
+  reads `<state>/local.sqlite` **read-only** (`Database::open_read_only`:
   no migrations, no writes). Exit 0 clean, 1 with errors (or an SDK error such as an unknown
   extension), 2 usage.
 - **`oxplow_validate_extension`** returns the `CheckReport`, not

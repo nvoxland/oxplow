@@ -102,7 +102,7 @@ machine until that person deploys it there.
   that needs more than it declares is a load error naming what to add.
   A narrower request asks nothing new.
 - **What runs is what was deployed.** A deployment is immutable
-  (`.oxplow/runtime/extensions/<name>/<hash>/`), so a program, its args and
+  (`<state>/runtime/extensions/<name>/<hash>/`), so a program, its args and
   every file it reads are the ones a person approved; a source edit
   changes nothing that runs until it is deployed. There is no approvals
   store and no hash per program ([providers.md](./providers.md)
@@ -137,12 +137,39 @@ What a commit or a branch switch can write, a repo controls. So every
 machine-local file (the database with the deployment approvals, local
 settings, deployed extensions, extension stores, logs, snapshots, oxwiki
 pages, harness runtimes) lives outside the checkout, in one folder per
-checkout under the home: `<OXPLOW_HOME>/projects/<local id>/`
-(`oxplow_config::local_state`; decided 2026-12-06). The checkout keeps
-only what the team shares: `.oxplow/project.yaml`, `.oxplow/.gitignore`,
-extension sources, and snapshot marker files (they must sit in the watched
-tree and are trusted for nothing). The move is under way: until it is
-done, `AppLayout` still reads most of these from `.oxplow/`.
+checkout under the home: `<OXPLOW_HOME>/projects/<local id>/`, written
+`<state>/` in these docs (`oxplow_config::local_state`; decided
+2026-12-06). The checkout keeps only what the team shares:
+`.oxplow/project.yaml`, `.oxplow/.gitignore`, extension sources, and
+snapshot marker files (they must sit in the watched tree and are trusted
+for nothing). Extension-declared watched folders (oxwiki's pages) are
+still under `.oxplow/`.
+
+- **Every path comes from `Layout`** (`oxplow_config::layout`). Production
+  builds it with `oxplow_app::boot::local_state_move`: `open` (the daemon and
+  `oxplow-dev`, which may move files), `layout` / `layout_in` (the host
+  and the shell: they make, move and write nothing), or
+  `layout_for_reading` (the SDK's checks and a standalone extension
+  catalog, which write a cache of the shipped extensions: before a daemon
+  moved into the state folder they get a stand-in folder in the temp
+  folder, so nothing is made under the home where the move goes). Only tests and
+  the SDK's throwaway projects keep state in the checkout
+  (`Layout::in_checkout`), pinned by the source guard
+  `local_state_is_in_the_checkout_only_where_pinned`.
+- **The move.** The first `open` of a checkout moves an older oxplow's
+  local files from `.oxplow/` into `<state>/`, once (a marker records it;
+  a move cut short resumes). It takes only what git doesn't track: a file
+  a commit put there is the repo's, never the person's state. It refuses
+  while an older oxplow holds the checkout's own `instance.lock`. A file
+  already in `<state>/` is kept and the checkout's copy stays, a stray;
+  only a copy across volumes that it marked whole lets it delete an
+  original it finds again.
+- **Strays.** Local files still in `.oxplow/` after the move are not read.
+  At boot the daemon logs them and raises one Alerts notice naming them
+  (`boot::local_state_move::report_strays`); the person deletes them.
+- **`local.yaml` edits** are followed by polling its stamp in the loop that
+  follows the global settings (`config_watch::follow_outside`), since the
+  checkout's watch doesn't see the state folder.
 
 - **The local id** is `prj-` and 8 hex digits of a hash of the checkout's
   canonical path; the folder's `checkout.json` records that path, and a
@@ -338,14 +365,14 @@ with the host's origin, and pairs first when it has no token.
 holds the host's, so a shell that dies without unwinding (crash,
 SIGKILL) takes its host and daemons with it. A daemon of another oxplow
 (an older app, one started by hand) still holds its project: each daemon
-publishes `.oxplow/daemon.json` (`{base_url, pid}`), and the host refuses
+publishes `<state>/daemon.json` (`{base_url, pid}`), and the host refuses
 to start that project, naming the process, after waiting briefly for one
 that is ending (`oxplow_app::wait_for_project_unlock`). It is never
 killed or adopted.
 
 **One instance per project** is still enforced by the lock, but now by
 the *daemon*, which is the thing that would actually collide (two
-`Services` on one `local.sqlite` = double watchers + a serialized
+`Services` on one `<state>/local.sqlite` = double watchers + a serialized
 SQLite writer). A second daemon for the same project exits at once, and
 the shell surfaces that as a failed open.
 

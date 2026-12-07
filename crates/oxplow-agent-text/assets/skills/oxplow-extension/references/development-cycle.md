@@ -2,8 +2,8 @@
 
 An extension has a **source** (the files you edit, in
 `.oxplow/extensions/<name>/` or where `extensionSources` points) and
-**deployments** (immutable copies oxplow runs, in
-`.oxplow/runtime/extensions/<name>/<hash>/`). Nothing runs a source. Your
+**deployments** (immutable copies oxplow runs, in the project's local
+state folder outside the checkout, never `.oxplow/`). Nothing runs a source. Your
 edits change nothing on the person's screen until you deploy.
 
 ## Fixture, edit, check, test, deploy

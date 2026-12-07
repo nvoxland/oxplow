@@ -52,7 +52,14 @@ the current directory's (or --project <dir>); the acting thread is
 #[tokio::main]
 async fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    match run(args, std::env::var("OXPLOW_THREAD_ID").ok()).await {
+    let home = oxplow_config::global_config_dir();
+    match run(
+        args,
+        std::env::var("OXPLOW_THREAD_ID").ok(),
+        home.as_deref(),
+    )
+    .await
+    {
         Ok(out) => println!("{out}"),
         Err(e) => {
             eprintln!("oxplow-dev: {e}");
@@ -63,8 +70,13 @@ async fn main() {
 
 /// Run `args`, acting as `--thread`, else `env_thread` (main passes
 /// `$OXPLOW_THREAD_ID`; read there, not here, so a test isn't acting as
-/// whatever thread its shell runs in).
-async fn run(mut args: Vec<String>, env_thread: Option<String>) -> Result<String, String> {
+/// whatever thread its shell runs in), over the project's local state
+/// under `home` (main passes the machine's; a test its own).
+async fn run(
+    mut args: Vec<String>,
+    env_thread: Option<String>,
+    home: Option<&Path>,
+) -> Result<String, String> {
     let project = take_flag(&mut args, "--project")
         .map(PathBuf::from)
         .unwrap_or(std::env::current_dir().map_err(|e| e.to_string())?);
@@ -76,7 +88,21 @@ async fn run(mut args: Vec<String>, env_thread: Option<String>) -> Result<String
     {
         return Ok(USAGE.to_string());
     }
-    let layout = Layout::in_checkout(&project);
+    let home = home.ok_or("this machine has no config folder to keep oxplow's state in")?;
+    // `extension test` runs on a throwaway and reads only the project's
+    // settings, so it runs beside any oxplow and moves nothing. The rest
+    // read or write the project's state: an older oxplow's local files move
+    // out of the checkout first, as the daemon would move them.
+    let reads_only = matches!(
+        args.as_slice(),
+        [extension, test, ..] if extension == "extension" && test == "test"
+    );
+    let layout = if reads_only {
+        oxplow_app::boot::local_state_move::layout_in(&project, home)
+    } else {
+        oxplow_app::boot::local_state_move::open_in(&project, home).map(|l| l.paths)
+    }
+    .map_err(|e| format!("opening the local state of {}: {e}", project.display()))?;
     match args.first().map(String::as_str) {
         Some("task") => {
             // The tasks are oxtask's file's.
@@ -358,19 +384,51 @@ mod tests {
     use rusqlite::Connection;
     use serde_json::Value;
 
-    /// A project the app has set up: its database migrated with its
-    /// models compiled, and its primary stream.
-    async fn project() -> tempfile::TempDir {
-        let dir = tempfile::tempdir().unwrap();
+    /// A checkout, `app` in a temp folder, with its own home beside it
+    /// (`home`): a test never reaches the machine's.
+    struct Checkout {
+        _tmp: tempfile::TempDir,
+        root: PathBuf,
+    }
+
+    impl Checkout {
+        fn path(&self) -> &Path {
+            &self.root
+        }
+    }
+
+    /// An empty git checkout.
+    fn checkout() -> Checkout {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("app");
+        std::fs::create_dir_all(&root).unwrap();
+        let root = root.canonicalize().unwrap();
         let ok = std::process::Command::new("git")
             .args(["init", "-q"])
-            .current_dir(dir.path())
+            .current_dir(&root)
             .status()
             .unwrap()
             .success();
         assert!(ok);
+        Checkout { _tmp: tmp, root }
+    }
+
+    /// The home of the checkout at `p`, beside it.
+    fn home(p: &Path) -> PathBuf {
+        p.parent().unwrap().join("home")
+    }
+
+    /// The paths of the checkout at `p`, its local state under its home.
+    fn layout(p: &Path) -> oxplow_app::AppLayout {
+        oxplow_app::boot::local_state_move::open_in(p, &home(p)).unwrap()
+    }
+
+    /// A project the app has set up: its database migrated with its
+    /// models compiled, and its primary stream.
+    async fn project() -> Checkout {
+        let dir = checkout();
         let svc = oxplow_app::Services::boot(
-            oxplow_app::AppLayout::for_project(dir.path()),
+            layout(dir.path()),
             Arc::new(oxplow_ai::secrets::MemorySecrets::default()),
         )
         .unwrap();
@@ -382,7 +440,7 @@ mod tests {
     /// Turn oxtask on for the project: the `task` subcommands reach its file.
     fn with_oxtask(dir: &Path) {
         std::fs::write(
-            dir.join(".oxplow/local.yaml"),
+            layout(dir).paths.local_settings(),
             "oxplow.extensions.oxtask.enabled: true\n",
         )
         .unwrap();
@@ -391,7 +449,7 @@ mod tests {
     async fn dev(dir: &Path, args: &[&str]) -> Result<String, String> {
         let mut all = vec!["--project".to_string(), dir.display().to_string()];
         all.extend(args.iter().map(|a| a.to_string()));
-        run(all, None).await
+        run(all, None, Some(&home(dir))).await
     }
 
     /// Tasks are filed, moved, commented on and listed through the task
@@ -490,16 +548,9 @@ mod tests {
     /// A project developing oxplow (a dev build with foundation's source
     /// here): foundation's source as it ships (it has no build step), set up by the app, and an older
     /// foundation recorded as its active deployment that no longer loads.
-    async fn developing_oxplow_with_a_stale_foundation() -> tempfile::TempDir {
-        let dir = tempfile::tempdir().unwrap();
+    async fn developing_oxplow_with_a_stale_foundation() -> Checkout {
+        let dir = checkout();
         let p = dir.path();
-        let ok = std::process::Command::new("git")
-            .args(["init", "-q"])
-            .current_dir(p)
-            .status()
-            .unwrap()
-            .success();
-        assert!(ok);
         let shipped = oxplow_app::bundled_extensions::find("oxplow-foundation").unwrap();
         let write_files = |to: &Path, edit: &dyn Fn(String) -> String| {
             for (rel, bytes) in shipped.files() {
@@ -516,7 +567,7 @@ mod tests {
         };
         write_files(&p.join(".oxplow/extensions/oxplow-foundation"), &|t| t);
         let svc = oxplow_app::Services::boot(
-            oxplow_app::AppLayout::for_project(p),
+            layout(p),
             Arc::new(oxplow_ai::secrets::MemorySecrets::default()),
         )
         .unwrap();
@@ -524,7 +575,7 @@ mod tests {
         let hash = "00000000000000ba";
         write_files(
             &oxplow_app::extension::extension_store::deployment_dir(
-                &Layout::in_checkout(p),
+                &layout(p).paths,
                 "oxplow-foundation",
                 hash,
             ),
@@ -575,8 +626,7 @@ mod tests {
             assert!(status.contains(said), "{said}: {status}");
         }
 
-        let layout = oxplow_app::AppLayout::for_project(p);
-        let held = oxplow_app::try_acquire_instance_lock(&layout)
+        let held = oxplow_app::try_acquire_instance_lock(&layout(p))
             .unwrap()
             .unwrap();
         let err = dev(p, &["extension", "deploy", "oxplow-foundation"])
@@ -722,18 +772,11 @@ mod tests {
     /// for them: deploying with no name deploys nothing, and succeeds.
     #[tokio::test]
     async fn deploy_with_no_name_skips_what_has_no_source() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = checkout();
         let p = dir.path();
-        let ok = std::process::Command::new("git")
-            .args(["init", "-q"])
-            .current_dir(p)
-            .status()
-            .unwrap()
-            .success();
-        assert!(ok);
         drop(
             oxplow_app::Services::boot(
-                oxplow_app::AppLayout::for_project(p),
+                layout(p),
                 Arc::new(oxplow_ai::secrets::MemorySecrets::default()),
             )
             .unwrap(),
@@ -747,7 +790,7 @@ mod tests {
     /// Tests panel reads; a failing extension fails the command.
     #[tokio::test(flavor = "multi_thread")]
     async fn extension_test_runs_an_extensions_tests_and_writes_junit() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = checkout();
         let p = dir.path();
         let write = |rel: &str, text: &str| {
             let path = p.join(rel);
@@ -809,7 +852,7 @@ mod tests {
     }
 
     fn store_file(p: &Path) -> PathBuf {
-        oxplow_app::extension::store_path(&Layout::in_checkout(p), "oxtask")
+        oxplow_app::extension::store_path(&layout(p).paths, "oxtask")
     }
 
     /// With oxtask off there is no task tracker to reach and its file is not
@@ -818,7 +861,7 @@ mod tests {
     async fn with_oxtask_off_there_is_no_tracker_and_its_file_is_not_made() {
         let dir = project().await;
         std::fs::write(
-            dir.path().join(".oxplow/local.yaml"),
+            layout(dir.path()).paths.local_settings(),
             "oxplow.extensions.oxtask.enabled: false\n",
         )
         .unwrap();
@@ -836,7 +879,7 @@ mod tests {
         let dir = project().await;
         let p = dir.path();
         std::fs::write(
-            p.join(".oxplow/local.yaml"),
+            layout(p).paths.local_settings(),
             "oxplow.extensions.oxtask.enabled: true\n",
         )
         .unwrap();
@@ -949,7 +992,7 @@ mod tests {
         let dir = project().await;
         let p = dir.path();
         std::fs::write(
-            p.join(".oxplow/local.yaml"),
+            layout(p).paths.local_settings(),
             "oxplow.extensions.oxtask.enabled: true\n",
         )
         .unwrap();

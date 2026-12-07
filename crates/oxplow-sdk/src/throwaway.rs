@@ -158,8 +158,7 @@ impl Host {
             .main_checkout(checkout)
             .await
             .unwrap_or_else(|| checkout.to_path_buf());
-        let settings =
-            oxplow_config::extension_settings(&oxplow_config::layout::Layout::in_checkout(project));
+        let settings = oxplow_config::extension_settings(&crate::local_layout(project));
         // Which are on: the required foundation, the one tested, and what
         // each of those `requires:` or imports from, in turn. Not the default
         // extensions: oxplow's own pages run complete without them, and an
@@ -262,11 +261,9 @@ impl Host {
     /// with oxplow, or a source in the checkout.
     pub(crate) fn knows(checkout: &Path, name: &str) -> bool {
         oxplow_app::bundled_extensions::find(name).is_some()
-            || oxplow_config::extension_settings(&oxplow_config::layout::Layout::in_checkout(
-                checkout,
-            ))
-            .source(checkout, name)
-            .is_dir()
+            || oxplow_config::extension_settings(&crate::local_layout(checkout))
+                .source(checkout, name)
+                .is_dir()
     }
 
     /// Another throwaway like this one as it was deployed, before anything
@@ -276,7 +273,7 @@ impl Host {
     pub(crate) async fn fork(&self) -> Result<Host, String> {
         let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
         let root = dir.path().to_path_buf();
-        let store = oxplow_config::layout::Layout::in_checkout(&self.root).deployments();
+        let store = self.svc.layout.paths.deployments();
         {
             let _files = self.files.lock().unwrap_or_else(|error| error.into_inner());
             copy_all(&self.root, &root, &store)

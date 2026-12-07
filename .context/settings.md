@@ -67,7 +67,7 @@ Absent values are distinct from an explicit null, when a schema permits null.
 
 Ordinary overrides are flat maps of registered keys:
 
-- local: `.oxplow/local.yaml`, ignored by Git;
+- local: `<state>/local.yaml`, in the checkout's state folder under the home (never in the checkout);
 - project: `.oxplow/project.yaml`, shared through Git;
 - global: `global_config_dir()/global.yaml`, shared across the person's projects.
 

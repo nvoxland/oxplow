@@ -248,8 +248,10 @@ pub struct AppLayout {
 }
 
 impl AppLayout {
-    /// The project at `project_dir`, its local state in its `.oxplow/`.
-    pub fn for_project(project_dir: impl Into<PathBuf>) -> Self {
+    /// The project at `project_dir`, its local state in its own `.oxplow/`:
+    /// for tests and the SDK's throwaway projects only. Everywhere else the
+    /// state is under the home ([`boot::local_state_move`]).
+    pub fn in_checkout(project_dir: impl Into<PathBuf>) -> Self {
         Self::new(oxplow_config::layout::Layout::in_checkout(project_dir))
     }
 
@@ -356,7 +358,7 @@ mod instance_lock_tests {
     #[test]
     fn lock_is_exclusive_and_releases() {
         let dir = tempfile::tempdir().unwrap();
-        let layout = AppLayout::for_project(dir.path());
+        let layout = AppLayout::in_checkout(dir.path());
 
         let held = try_acquire_instance_lock(&layout).unwrap();
         assert!(held.is_some(), "first acquire succeeds");
@@ -402,7 +404,7 @@ mod instance_lock_tests {
     #[test]
     fn waiting_on_a_held_lock_gives_up() {
         let dir = tempfile::tempdir().unwrap();
-        let layout = AppLayout::for_project(dir.path());
+        let layout = AppLayout::in_checkout(dir.path());
         let _held = try_acquire_instance_lock(&layout).unwrap().unwrap();
 
         assert!(!wait_for_project_unlock(
@@ -416,7 +418,7 @@ mod instance_lock_tests {
     #[test]
     fn waiting_returns_as_soon_as_the_lock_is_released() {
         let dir = tempfile::tempdir().unwrap();
-        let layout = AppLayout::for_project(dir.path());
+        let layout = AppLayout::in_checkout(dir.path());
         let held = try_acquire_instance_lock(&layout).unwrap().unwrap();
 
         let releaser = std::thread::spawn(move || {
@@ -2048,7 +2050,7 @@ impl Services {
         host_env: providers::host::HostEnv,
         db: Database,
     ) -> Result<Arc<Self>, AppInitError> {
-        let layout = AppLayout::for_project(project_dir);
+        let layout = AppLayout::in_checkout(project_dir);
         ensure_state_dir(&layout.paths.shared_dir())?;
         std::fs::create_dir_all(layout.paths.state_dir())?;
         let config =
@@ -2185,7 +2187,7 @@ mod tests {
         repo.commit(Some("HEAD"), &sig, &sig, "init", &tree, &[])
             .unwrap();
 
-        let layout = AppLayout::for_project(project.path());
+        let layout = AppLayout::in_checkout(project.path());
         let services = Services::boot(
             layout,
             Arc::new(oxplow_ai::secrets::MemorySecrets::default()),
@@ -2206,7 +2208,7 @@ mod tests {
 
         let project = tempdir().unwrap();
         init_git(project.path());
-        let layout = AppLayout::for_project(project.path());
+        let layout = AppLayout::in_checkout(project.path());
         ensure_state_dir(&layout.paths.shared_dir()).unwrap();
         {
             let db = Database::open(layout.paths.db()).unwrap();
