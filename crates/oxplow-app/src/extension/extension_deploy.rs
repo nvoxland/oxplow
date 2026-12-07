@@ -957,13 +957,19 @@ async fn stage_deploy(
     // names it, not the absolute path it was read from.
     loaded.source = Some(crate::extension::extensions::shown(&project, &source));
     let target = target_of(shipped_of(svc, name), &hash);
-    // Already the one that runs: chosen, and not held (a held deployment
+    // Already the one that runs: chosen, on, and not held (a held deployment
     // stays chosen; deploying it again activates it again).
     let live_now = svc.extension_catalog.live().get(name) == target.as_ref()
-        && running(svc, name).is_some_and(|e| match (&e.deployment, &target) {
-            (crate::extension::extensions::Deployment::Deployed { hash }, Some(t)) => hash == t,
-            (crate::extension::extensions::Deployment::Shipped { .. }, None) => true,
-            _ => false,
+        && running(svc, name).is_some_and(|e| {
+            // Off, it isn't what runs: a deploy that turns it on has work to do.
+            e.enabled
+                && match (&e.deployment, &target) {
+                    (crate::extension::extensions::Deployment::Deployed { hash }, Some(t)) => {
+                        hash == t
+                    }
+                    (crate::extension::extensions::Deployment::Shipped { .. }, None) => true,
+                    _ => false,
+                }
         });
     requirements_met(
         &svc.extension_catalog.settings(&svc.layout.project_dir),

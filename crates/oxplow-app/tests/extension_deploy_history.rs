@@ -6,7 +6,8 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use oxplow_app::extension::extension_deploy::{deploy, rollback};
+use oxplow_app::extension::extension_deploy::{deploy, rollback, set_enabled};
+use oxplow_app::extension::extension_store;
 
 fn git_init(dir: &Path) {
     let mut options = git2::RepositoryInitOptions::new();
@@ -117,6 +118,26 @@ async fn rollback_after_redeploying_an_earlier_source_goes_back_one() {
         back.is_ok() && page_title(&svc).as_deref() == Some("Two"),
         "rollback: {:?}; the page is now {:?}",
         back.map(|d| d.hash).map_err(|e| e.to_string()),
+        page_title(&svc)
+    );
+}
+/// 3. A deploy of an extension that is off, source unchanged, confirmed:
+/// it says done, so the extension runs when it returns.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_confirmed_deploy_of_an_off_extension_returns_with_it_running() {
+    let (_dir, svc) = project().await;
+    let root = svc.layout.project_dir.clone();
+    source(&root, PLAIN, "One");
+    deploy(&svc, "acme", true).await.unwrap();
+    set_enabled(&svc, "acme", false, false).await.unwrap();
+    assert!(!runs(&svc, "acme"));
+    let done = deploy(&svc, "acme", true).await.unwrap();
+    let at_once = runs(&svc, "acme");
+    tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
+    let later = runs(&svc, "acme");
+    assert!(
+        at_once,
+        "deploy returned {done:?}; running at once: {at_once}, 1.5 s later: {later}; page: {:?}",
         page_title(&svc)
     );
 }
