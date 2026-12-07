@@ -43,11 +43,16 @@ struct Record {
     project_id: Option<String>,
 }
 
+/// How many ids a path may take. A clash is rare (8 hex digits of a hash),
+/// so a few are plenty; all are looked at before a folder counts as missing,
+/// so deleting an earlier clashing folder never orphans a later one.
+const MAX_CANDIDATES: u32 = 16;
+
 /// The ids a path may take, best first; a clash with another checkout's
 /// folder moves on to the next.
 fn id_candidates(path: &Path) -> impl Iterator<Item = String> {
     let path = path.to_path_buf();
-    (0u32..).map(move |n| {
+    (0..MAX_CANDIDATES).map(move |n| {
         let mut hash = Sha256::new();
         hash.update(path.to_string_lossy().as_bytes());
         hash.update([0]);
@@ -69,12 +74,62 @@ fn read_record(dir: &Path) -> std::io::Result<Option<Record>> {
     }
 }
 
-fn record_bytes(record: &Record) -> Vec<u8> {
-    serde_json::to_vec_pretty(record).expect("a record serializes")
+/// [`read_record`], a record that doesn't parse read as no checkout's (it
+/// is logged): one damaged folder must not stop every checkout resolving.
+fn read_record_or_skip(dir: &Path) -> std::io::Result<Result<Option<Record>, ()>> {
+    match read_record(dir) {
+        Ok(record) => Ok(Ok(record)),
+        Err(e) if e.kind() == std::io::ErrorKind::InvalidData => {
+            tracing::warn!(error = %e, "local state: a folder's record doesn't parse; passing it over");
+            Ok(Err(()))
+        }
+        Err(e) => Err(e),
+    }
+}
+
+fn record_bytes(record: &Record) -> std::io::Result<Vec<u8>> {
+    serde_json::to_vec_pretty(record).map_err(|e| {
+        std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            format!("{}: {e}", record.path.to_string_lossy()),
+        )
+    })
 }
 
 fn canonical(checkout: &Path) -> std::io::Result<PathBuf> {
     checkout.canonicalize()
+}
+
+/// What the candidates of `path` under `projects` hold: the folder that is
+/// this checkout's, and the first id with no folder.
+struct Scan {
+    mine: Option<(String, Record)>,
+    free: Option<String>,
+}
+
+fn scan(projects: &Path, path: &Path) -> std::io::Result<Scan> {
+    let mut free = None;
+    for id in id_candidates(path) {
+        match read_record_or_skip(&projects.join(&id))? {
+            Ok(Some(record)) if record.path == path => {
+                return Ok(Scan {
+                    mine: Some((id, record)),
+                    free,
+                })
+            }
+            Ok(None) if free.is_none() => free = Some(id),
+            _ => {}
+        }
+    }
+    Ok(Scan { mine: None, free })
+}
+
+fn no_free_id(path: &Path, projects: &Path) -> std::io::Error {
+    std::io::Error::other(format!(
+        "{} has no free local-state folder in {}: {MAX_CANDIDATES} ids are taken",
+        path.display(),
+        projects.display()
+    ))
 }
 
 /// The project id `checkout`'s committed `project.yaml` names, if any. A file
@@ -109,22 +164,12 @@ pub fn ensure_project_id(checkout: &Path) -> Result<String, crate::settings::Set
 pub fn find(home: &Path, checkout: &Path) -> std::io::Result<Option<LocalState>> {
     let path = canonical(checkout)?;
     let projects = home.join(PROJECTS_DIR);
-    for id in id_candidates(&path) {
-        let dir = projects.join(&id);
-        match read_record(&dir)? {
-            None => return Ok(None),
-            Some(record) if record.path == path => {
-                return Ok(Some(LocalState {
-                    id,
-                    dir,
-                    checkout: path,
-                    project_id: record.project_id,
-                }))
-            }
-            Some(_) => continue,
-        }
-    }
-    unreachable!("an endless iterator ends only by returning")
+    Ok(scan(&projects, &path)?.mine.map(|(id, record)| LocalState {
+        dir: projects.join(&id),
+        id,
+        checkout: path,
+        project_id: record.project_id,
+    }))
 }
 
 /// `checkout`'s state folder, or the one [`resolve`] would make for it;
@@ -133,29 +178,24 @@ pub fn find(home: &Path, checkout: &Path) -> std::io::Result<Option<LocalState>>
 pub fn locate(home: &Path, checkout: &Path) -> std::io::Result<LocalState> {
     let path = canonical(checkout)?;
     let projects = home.join(PROJECTS_DIR);
-    for id in id_candidates(&path) {
-        let dir = projects.join(&id);
-        match read_record(&dir)? {
-            None => {
-                return Ok(LocalState {
-                    id,
-                    dir,
-                    project_id: project_id(&path),
-                    checkout: path,
-                })
-            }
-            Some(record) if record.path == path => {
-                return Ok(LocalState {
-                    id,
-                    dir,
-                    checkout: path,
-                    project_id: record.project_id,
-                })
-            }
-            Some(_) => continue,
-        }
+    match scan(&projects, &path)? {
+        Scan {
+            mine: Some((id, record)),
+            ..
+        } => Ok(LocalState {
+            dir: projects.join(&id),
+            id,
+            checkout: path,
+            project_id: record.project_id,
+        }),
+        Scan { free: Some(id), .. } => Ok(LocalState {
+            dir: projects.join(&id),
+            id,
+            project_id: project_id(&path),
+            checkout: path,
+        }),
+        Scan { free: None, .. } => Err(no_free_id(&path, &projects)),
     }
-    unreachable!("an endless iterator ends only by returning")
 }
 
 /// `checkout`'s state folder, made the first time. Its record follows the
@@ -165,60 +205,70 @@ pub fn resolve(home: &Path, checkout: &Path) -> std::io::Result<LocalState> {
     let named = project_id(&path);
     let projects = home.join(PROJECTS_DIR);
     std::fs::create_dir_all(&projects)?;
-    for id in id_candidates(&path) {
+    let found = match scan(&projects, &path)?.mine {
+        Some(found) => found,
+        None => make(&projects, &path, &named)?,
+    };
+    let (id, record) = found;
+    let dir = projects.join(&id);
+    if record.project_id != named {
+        let record = Record {
+            path: path.clone(),
+            project_id: named.clone(),
+        };
+        crate::write_atomic(&dir.join(RECORD_FILE), &record_bytes(&record)?)?;
+    }
+    Ok(LocalState {
+        id,
+        dir,
+        checkout: path,
+        project_id: named,
+    })
+}
+
+/// Make `path`'s folder at the first free id, or find the one another
+/// process made for it meanwhile.
+fn make(projects: &Path, path: &Path, named: &Option<String>) -> std::io::Result<(String, Record)> {
+    let record = Record {
+        path: path.to_path_buf(),
+        project_id: named.clone(),
+    };
+    let bytes = record_bytes(&record)?;
+    for id in id_candidates(path) {
         let dir = projects.join(&id);
-        let found = match read_record(&dir)? {
-            Some(record) => record,
-            None => {
-                // Stage the folder with its record, then rename it into place:
-                // a reader sees no folder or a whole one, and of two
-                // processes making it, the second finds the first's.
-                let staging = projects.join(format!(".new-{}", uuid::Uuid::new_v4()));
-                std::fs::create_dir_all(&staging)?;
-                let record = Record {
-                    path: path.clone(),
-                    project_id: named.clone(),
-                };
-                std::fs::write(staging.join(RECORD_FILE), record_bytes(&record))?;
-                match std::fs::rename(&staging, &dir) {
-                    Ok(()) => record,
-                    Err(_) if dir.is_dir() => {
-                        let _ = std::fs::remove_dir_all(&staging);
-                        match read_record(&dir)? {
-                            Some(record) => record,
-                            None => {
-                                return Err(std::io::Error::other(format!(
-                                    "{} has no {RECORD_FILE}",
-                                    dir.display()
-                                )))
-                            }
-                        }
+        match read_record_or_skip(&dir)? {
+            Ok(Some(found)) if found.path == path => return Ok((id, found)),
+            Ok(None) => {}
+            _ => continue,
+        }
+        // Stage the folder with its record, then rename it into place: a
+        // reader sees no folder or a whole one, and of two processes making
+        // it, the second finds the first's.
+        let staging = projects.join(format!(".new-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&staging)?;
+        std::fs::write(staging.join(RECORD_FILE), &bytes)?;
+        match std::fs::rename(&staging, &dir) {
+            Ok(()) => return Ok((id, record)),
+            Err(_) if dir.is_dir() => {
+                let _ = std::fs::remove_dir_all(&staging);
+                match read_record_or_skip(&dir)? {
+                    Ok(Some(found)) if found.path == path => return Ok((id, found)),
+                    Ok(None) => {
+                        return Err(std::io::Error::other(format!(
+                            "{} has no {RECORD_FILE}",
+                            dir.display()
+                        )))
                     }
-                    Err(e) => {
-                        let _ = std::fs::remove_dir_all(&staging);
-                        return Err(e);
-                    }
+                    _ => continue,
                 }
             }
-        };
-        if found.path != path {
-            continue;
+            Err(e) => {
+                let _ = std::fs::remove_dir_all(&staging);
+                return Err(e);
+            }
         }
-        if found.project_id != named {
-            let record = Record {
-                path: path.clone(),
-                project_id: named.clone(),
-            };
-            crate::write_atomic(&dir.join(RECORD_FILE), &record_bytes(&record))?;
-        }
-        return Ok(LocalState {
-            id,
-            dir,
-            checkout: path,
-            project_id: named,
-        });
     }
-    unreachable!("an endless iterator ends only by returning")
+    Err(no_free_id(path, projects))
 }
 
 /// Every checkout's state folder under `home`.
@@ -236,7 +286,7 @@ pub fn list(home: &Path) -> std::io::Result<Vec<LocalState>> {
         if !id.starts_with("prj-") {
             continue;
         }
-        if let Some(record) = read_record(&entry.path())? {
+        if let Ok(Some(record)) = read_record_or_skip(&entry.path())? {
             states.push(LocalState {
                 id,
                 dir: entry.path(),
@@ -325,7 +375,8 @@ mod tests {
             record_bytes(&Record {
                 path: PathBuf::from("/elsewhere"),
                 project_id: None,
-            }),
+            })
+            .unwrap(),
         )
         .unwrap();
         let state = resolve(&home, &dir).unwrap();
@@ -343,6 +394,69 @@ mod tests {
         let id = ensure_project_id(&dir).unwrap();
         assert_eq!(resolve(&home, &dir).unwrap().project_id, Some(id.clone()));
         assert_eq!(find(&home, &dir).unwrap().unwrap().project_id, Some(id));
+    }
+
+    /// After a clash, the earlier folder may go (its checkout deleted): the
+    /// later one is still found, never orphaned by a new folder at the
+    /// first id.
+    #[test]
+    fn a_later_candidate_is_found_when_an_earlier_one_is_gone() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path().join("home");
+        let dir = checkout(tmp.path(), "alpha", None);
+        let first = id_candidates(&dir).next().unwrap();
+        let taken = home.join(PROJECTS_DIR).join(&first);
+        std::fs::create_dir_all(&taken).unwrap();
+        std::fs::write(
+            taken.join(RECORD_FILE),
+            record_bytes(&Record {
+                path: PathBuf::from("/elsewhere"),
+                project_id: None,
+            })
+            .unwrap(),
+        )
+        .unwrap();
+        let state = resolve(&home, &dir).unwrap();
+        std::fs::remove_dir_all(&taken).unwrap();
+        assert_eq!(find(&home, &dir).unwrap(), Some(state.clone()));
+        assert_eq!(locate(&home, &dir).unwrap(), state);
+        assert_eq!(resolve(&home, &dir).unwrap(), state);
+    }
+
+    /// A candidate whose record doesn't parse is another checkout's, as far
+    /// as this one knows: it is passed over, not an error.
+    #[test]
+    fn a_corrupt_record_is_passed_over() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path().join("home");
+        let dir = checkout(tmp.path(), "alpha", None);
+        let first = id_candidates(&dir).next().unwrap();
+        let broken = home.join(PROJECTS_DIR).join(&first);
+        std::fs::create_dir_all(&broken).unwrap();
+        std::fs::write(broken.join(RECORD_FILE), "{ not json").unwrap();
+        assert_eq!(find(&home, &dir).unwrap(), None);
+        let state = resolve(&home, &dir).unwrap();
+        assert_ne!(state.id, first);
+        assert_eq!(find(&home, &dir).unwrap(), Some(state.clone()));
+        assert_eq!(locate(&home, &dir).unwrap(), state.clone());
+        assert_eq!(list(&home).unwrap(), vec![state]);
+    }
+
+    /// A path that is no UTF-8 can't be written in a record: an error, not
+    /// a panic.
+    #[test]
+    #[cfg(unix)]
+    fn a_path_that_is_no_utf8_is_an_error() {
+        use std::os::unix::ffi::OsStrExt;
+        let record = Record {
+            path: PathBuf::from(std::ffi::OsStr::from_bytes(b"/work/\xffapp")),
+            project_id: None,
+        };
+        let written = std::panic::catch_unwind(|| {
+            let _ = record_bytes(&record);
+        });
+        assert!(written.is_ok(), "panicked");
+        assert!(record_bytes(&record).is_err());
     }
 
     #[test]

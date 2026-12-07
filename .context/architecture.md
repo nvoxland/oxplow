@@ -146,29 +146,44 @@ for nothing). An extension's own files (oxwiki's pages) are in
 `<state>/extension-files/`, the `local` folder root.
 
 - **Every path comes from `Layout`** (`oxplow_config::layout`). Production
-  builds it with `oxplow_app::boot::local_state_move`: `open` (the daemon and
-  `oxplow-dev`, which may move files), `layout` / `layout_in` (the host
-  and the shell: they make, move and write nothing), or
+  builds it with `oxplow_app::boot::local_state_move`: `open_in` (the
+  daemon and `oxplow-dev`, which may move files, call it through
+  `oxplow_host::db::open_project`: it brings `host.db` up to date first,
+  so the leave to move is there whichever process opens first), `layout` / `layout_in` (the host
+  and the shell: they move and write nothing; the host's project list
+  makes a checkout's state folder when it adds the project), or
   `layout_for_reading` (the SDK's checks and a standalone extension
   catalog, which write a cache of the shipped extensions: before a daemon
-  moved into the state folder they get a stand-in folder in the temp
-  folder, so nothing is made under the home where the move goes). Only tests and
+  moved into the state folder they get a stand-in folder,
+  `<OXPLOW_HOME>/unopened/<local id>/`, so nothing is made where the move
+  goes). Only tests and
   the SDK's throwaway projects keep state in the checkout
   (`Layout::in_checkout`), pinned by the source guard
   `local_state_is_in_the_checkout_only_where_pinned`.
 - **The move.** The first `open` of a checkout moves an older oxplow's
   local files from `.oxplow/` into `<state>/`, once (a marker records the
-  last step done; a move cut short resumes). Step 1 moves oxplow's own
+  last step done; a move cut short resumes), and only for a checkout an
+  older oxplow on this machine opened in this home: at the upgrade the
+  host writes `<state>/adopt-from-checkout` for each project it listed
+  (`host.db` migration 3); the move removes it when done. Any other
+  checkout (a fresh clone) moves nothing. Step 1 moves oxplow's own
   files (`LOCAL_ITEMS`); step 2 moves every other folder directly in
   `.oxplow/` (an extension's own, such as `oxwiki`) into
   `<state>/extension-files/<name>/`. Neither touches what stays shared
-  (`extensions`, and the names `KEPT_DIRS` lists). A checkout an earlier
-  oxplow moved at step 1 gets step 2 on its next open. It takes only what git doesn't track: a file
-  a commit put there is the repo's, never the person's state. It refuses
-  while an older oxplow holds the checkout's own `instance.lock`. A file
-  already in `<state>/` is kept and the checkout's copy stays, a stray;
-  only a copy across volumes that it marked whole lets it delete an
-  original it finds again.
+  (`extensions`, and the names `KEPT_DIRS` lists). It takes only what git
+  doesn't track, names compared without case (the repository is found
+  from the checkout); a file a commit put there is the repo's, never the
+  person's state. It moves nothing when `.oxplow` is a link, git tracks
+  `.oxplow` itself, or git can't say what it tracks. It holds the
+  checkout's own `instance.lock` while it moves, and refuses while
+  another oxplow holds it. A link is copied as a link, never followed. A
+  file already in `<state>/` is kept and the checkout's copy stays, a
+  stray; only a copy across volumes that it marked whole lets it delete
+  an original it finds again.
+- **One oxplow per checkout.** The daemon holds `<state>/instance.lock`
+  and the checkout's `.oxplow/instance.lock` (trusted for nothing), so
+  two homes never open one checkout at once, and an older oxplow (which
+  held the checkout's lock) is seen.
 - **Strays.** Local files still in `.oxplow/` after the move are not read.
   At boot the daemon logs them and raises one Alerts notice naming them
   (`boot::local_state_move::report_strays`); the person deletes them.

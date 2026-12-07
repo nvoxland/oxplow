@@ -7,7 +7,8 @@
 #   bun run run:dev --no-deploy     # build and run; deploy nothing
 #   bun run run:dev --device-port 7401   # other devices' port, over the setting
 #
-# 1. Refuses while oxplow holds the project (its instance lock), or a
+# 1. Refuses while oxplow holds the project (the lock in its checkout,
+#    `.oxplow/instance.lock`, which the daemon holds), or a
 #    headless host runs for this home, before the build: the deploy needs
 #    oxplow quit, and so does a clean start.
 # 2. `bun run build:dev` — stages the sidecars, builds the frontend and

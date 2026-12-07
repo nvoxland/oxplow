@@ -129,13 +129,18 @@ pub async fn run_main(name: &str, secrets: Arc<dyn oxplow_ai::secrets::SecretSto
     }
     // The daemon is the process that moves an older oxplow's local files
     // out of the checkout, once.
-    let layout = oxplow_app::boot::local_state_move::open(&project_dir).unwrap_or_else(|e| {
-        eprintln!(
-            "{name}: could not open the local state of {}: {e}",
-            project_dir.display()
-        );
-        std::process::exit(1);
-    });
+    let layout = oxplow_config::global_config_dir()
+        .ok_or_else(|| {
+            std::io::Error::other("this machine has no config folder to keep oxplow's state in")
+        })
+        .and_then(|home| oxplow_host::db::open_project(&project_dir, &home))
+        .unwrap_or_else(|e| {
+            eprintln!(
+                "{name}: could not open the local state of {}: {e}",
+                project_dir.display()
+            );
+            std::process::exit(1);
+        });
 
     init_logging(&layout.paths.logs());
     log_panics();
@@ -148,16 +153,24 @@ pub async fn run_main(name: &str, secrets: Arc<dyn oxplow_ai::secrets::SecretSto
         oxplow_app::daemon_supervisor::stop_when_app_goes(layout.paths.clone());
     }
 
-    // Same per-project single-instance guard as the desktop shell —
-    // two processes on one project database would double the
-    // watchers and contend on SQLite's writer lock.
-    match oxplow_app::try_acquire_instance_lock(&layout) {
-        Ok(Some(lock)) => {
-            Box::leak(Box::new(lock));
+    // One process per project: two on one project database would double
+    // the watchers and contend on SQLite's writer lock. The checkout's own
+    // lock keeps out an oxplow with another home, or an older one.
+    match oxplow_app::try_acquire_project_locks(&layout) {
+        Ok(Ok(locks)) => {
+            Box::leak(Box::new(locks));
         }
-        Ok(None) => {
+        Ok(Err(oxplow_app::Taken::Here)) => {
             eprintln!(
                 "{name}: project already open in another oxplow process: {}",
+                layout.project_dir.display()
+            );
+            std::process::exit(1);
+        }
+        Ok(Err(oxplow_app::Taken::Checkout)) => {
+            eprintln!(
+                "{name}: {} is already open in another oxplow (one with another \
+                 OXPLOW_HOME, or an older one); quit it first",
                 layout.project_dir.display()
             );
             std::process::exit(1);

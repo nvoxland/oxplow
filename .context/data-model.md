@@ -360,10 +360,12 @@ installed one — see [DEV.md](../DEV.md):
   the host (`.context/host.md`).
 - **`<state>/instance.lock`** — a per-project advisory lock (fs2) held
   for the life of the project's `oxplow-daemon`, so a second daemon
-  can't boot on the same `local.sqlite`. Helpers:
-  `AppLayout::instance_lock_path` /
-  `oxplow_app::{try_acquire_instance_lock, is_project_locked,
-  wait_for_project_unlock}`. It lives in the checkout's state folder
+  can't boot on the same `local.sqlite`. The daemon also holds the
+  checkout's `.oxplow/instance.lock` (`Layout::checkout_lock`, trusted
+  for nothing), so an oxplow with another home, or an older one, can't
+  open the same checkout. Helpers: `AppLayout::instance_lock_path` /
+  `oxplow_app::{try_acquire_project_locks, is_project_locked,
+  is_checkout_locked, wait_for_project_unlock}`. It lives in the checkout's state folder
   (`<state>/`, architecture.md "Local state never lives in the
   checkout") but is not part of the SQLite schema.
 - **`<state>/daemon.json`** — `{ base_url, pid }` published by a running

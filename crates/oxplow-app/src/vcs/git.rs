@@ -322,25 +322,52 @@ impl CleanBaseline for GitBaseline {
 
 impl GitProvider {
     /// The paths git's index tracks under `prefix` in the checkout at
-    /// `checkout`, relative to it; none when it is no git repository. Sync:
-    /// it runs before a project's services (`boot::local_state_move`).
+    /// `checkout`, relative to it, as the index spells them. The repository
+    /// is found from the checkout (a project may be a folder of one), and
+    /// `prefix` is matched without case: on a disk that ignores case,
+    /// `.OXPLOW/x` is written as `.oxplow/x`. An entry that is `prefix`
+    /// itself (a link or a submodule) is one path of one part. An error when
+    /// git can't say: no repository, a bare one, an index it can't read.
+    /// Sync: it runs before a project's services (`boot::local_state_move`).
     pub(crate) fn tracked_under(
         checkout: &Path,
         prefix: &Path,
-    ) -> std::collections::BTreeSet<PathBuf> {
-        let Ok(repo) = git2::Repository::open(checkout) else {
-            return Default::default();
+    ) -> Result<std::collections::BTreeSet<PathBuf>, String> {
+        let repo = git2::Repository::discover(checkout).map_err(|e| e.message().to_string())?;
+        let workdir = repo
+            .workdir()
+            .ok_or("the repository has no working folder")?
+            .canonicalize()
+            .map_err(|e| e.to_string())?;
+        let checkout = checkout.canonicalize().map_err(|e| e.to_string())?;
+        let inside = checkout.strip_prefix(&workdir).map_err(|_| {
+            format!(
+                "{} is not inside the repository's folder {}",
+                checkout.display(),
+                workdir.display()
+            )
+        })?;
+        let parts = |p: &Path| -> Vec<String> {
+            p.components()
+                .map(|c| c.as_os_str().to_string_lossy().to_lowercase())
+                .collect()
         };
-        let Ok(index) = repo.index() else {
-            return Default::default();
-        };
-        index
+        let skip = inside.components().count();
+        let want = parts(&inside.join(prefix));
+        let index = repo.index().map_err(|e| e.message().to_string())?;
+        Ok(index
             .iter()
             .filter_map(|entry| {
-                let path = PathBuf::from(String::from_utf8_lossy(&entry.path).into_owned());
-                path.starts_with(prefix).then_some(path)
+                let path = String::from_utf8_lossy(&entry.path).into_owned();
+                let names: Vec<&str> = path.split('/').collect();
+                let under = names.len() >= want.len()
+                    && names
+                        .iter()
+                        .zip(&want)
+                        .all(|(name, want)| name.to_lowercase() == *want);
+                under.then(|| names[skip..].iter().collect::<PathBuf>())
             })
-            .collect()
+            .collect())
     }
 }
 

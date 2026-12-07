@@ -214,16 +214,14 @@ Each home's app listens for other devices on its own port: `oxplow
 port on the Devices page, in that order (default 7400). Two apps on one machine
 that both allow other devices need two ports.
 
-#### The instance lock is per checkout and home
+#### One oxplow per checkout, whatever the home
 
-The lock is `<state>/instance.lock` in the checkout's state folder under
-the home. Two builds with one home never hold the same checkout. Two
-builds with two homes each have their own state folder, so nothing stops
-both from opening the same checkout: they would both watch it and write
-to its git. When you're dogfooding oxplow *on* oxplow, give the dev build
-its own worktree.
-
-To run both against this repo, give the dev build its own worktree:
+A running project holds two locks: `<state>/instance.lock` in its state
+folder under the home, and `.oxplow/instance.lock` in the checkout.
+Two builds with two homes each have their own state folder, but the
+checkout's lock still lets only one of them open a checkout: the second
+refuses, naming the checkout. To run both against this repo, give the
+dev build its own worktree:
 
 ```bash
 git worktree add ../oxplow-dev

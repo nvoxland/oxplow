@@ -17,6 +17,7 @@ path = "src/main.rs"
 
 [dependencies]
 oxplow-app = { workspace = true }
+oxplow-host = { workspace = true }
 oxplow-config = { workspace = true }
 oxplow-ai = { workspace = true }
 oxplow-db = { workspace = true }

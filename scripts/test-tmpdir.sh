@@ -11,3 +11,9 @@ TMPDIR="${TMPDIR%/}/ox"
 export TMPDIR
 mkdir -p "$TMPDIR"
 find "$TMPDIR" -mindepth 1 -maxdepth 1 -mtime +0 -exec rm -rf {} + 2>/dev/null || true
+
+# Tests never use the machine's oxplow home (a developer's shell may export
+# the one their own oxplow runs on): code that reads or writes under the home
+# (a reader's stand-in state folder, global settings) gets a throwaway one.
+OXPLOW_HOME="$TMPDIR/home"
+export OXPLOW_HOME

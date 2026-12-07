@@ -259,6 +259,12 @@ oxplow-db, oxplow-provider-protocol, …), it skips `test-prereqs.sh`
 metric_expr` takes ~4 s instead of rebuilding the sidecars first. A
 crate that gains a dependency on one of those three leaves the list.
 
+**Tests never see your oxplow home.** `test:fast` and `test:collect` set
+`OXPLOW_HOME` to a throwaway folder (`scripts/test-tmpdir.sh`), so a test
+that reaches the machine's home (a reader's stand-in state folder, global
+settings) writes nothing into the home your own oxplow runs on. A bare
+`cargo test` gets no such folder: another reason not to use it.
+
 **Running oxplow from source: `bun run run:dev`** (`scripts/run-dev.sh`),
 with oxplow quit: `bun run build:dev`, then `oxplow-dev extension deploy`
 (what changed, foundation first), then `./target/debug/oxplow .`; it

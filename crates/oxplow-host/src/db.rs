@@ -71,9 +71,16 @@ impl HostDb {
             Err(e) if is_busy(&e) => return Err(DbError::Held(path)),
             Err(e) => return Err(unreadable(&e)),
         }
-        embedded::migrations::runner()
+        let report = embedded::migrations::runner()
             .run(&mut conn)
             .map_err(|e| unreadable(&e))?;
+        if report
+            .applied_migrations()
+            .iter()
+            .any(|m| i64::from(m.version()) == ADOPT_VERSION)
+        {
+            allow_moves(config_dir, &conn);
+        }
         Ok(Arc::new(Self {
             path,
             conn: Mutex::new(conn),
@@ -104,6 +111,99 @@ impl HostDb {
     /// The connection, for one store call.
     pub(crate) fn conn(&self) -> MutexGuard<'_, Connection> {
         self.conn.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
+/// Open the project at `checkout`, its local state under `home`, as a
+/// process that may move an older oxplow's local files does (the daemon,
+/// oxplow-dev): `home`'s `host.db` is brought up to date first, so the
+/// move sees the leave migration 3 gives ([`ADOPT_VERSION`]) whichever
+/// process opens first. A running host holds the file: one that brought it
+/// up to date is gone on with; an older one is an error, since the move
+/// would be marked done without the leave. A home with no `host.db` lists
+/// no project.
+pub fn open_project(checkout: &Path, home: &Path) -> std::io::Result<oxplow_app::AppLayout> {
+    if path(home).exists() {
+        match HostDb::open(home) {
+            Ok(db) => drop(db),
+            Err(DbError::Held(_)) => {
+                if held_version(home)? < ADOPT_VERSION {
+                    return Err(std::io::Error::other(format!(
+                        "an older oxplow host holds {}; quit it first",
+                        home.display()
+                    )));
+                }
+            }
+            Err(e) => return Err(std::io::Error::other(e.to_string())),
+        }
+    }
+    oxplow_app::boot::local_state_move::open_in(checkout, home)
+}
+
+/// The last migration applied to `home`'s `host.db` while a host holds it:
+/// read as an immutable file, which takes no lock (the holder's exclusive
+/// mode refuses every reader that does). 0 before any.
+fn held_version(home: &Path) -> std::io::Result<i64> {
+    let file = path(home);
+    let cannot = |e: &dyn std::fmt::Display| {
+        std::io::Error::other(format!(
+            "cannot read {} while a host holds it: {e}",
+            file.display()
+        ))
+    };
+    let mut uri = url::Url::from_file_path(&file).map_err(|()| cannot(&"not an absolute path"))?;
+    uri.set_query(Some("immutable=1"));
+    let conn = Connection::open_with_flags(
+        uri.as_str(),
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_URI,
+    )
+    .map_err(|e| cannot(&e))?;
+    let has_history: bool = conn
+        .query_row(
+            "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE name = 'refinery_schema_history')",
+            [],
+            |r| r.get(0),
+        )
+        .map_err(|e| cannot(&e))?;
+    if !has_history {
+        return Ok(0);
+    }
+    conn.query_row(
+        "SELECT COALESCE(MAX(version), 0) FROM refinery_schema_history",
+        [],
+        |r| r.get(0),
+    )
+    .map_err(|e| cannot(&e))
+}
+
+/// The migration of the upgrade that moved local state out of each checkout
+/// (`V3__adopt_from_checkout.sql`).
+const ADOPT_VERSION: i64 = 3;
+
+/// Once, as [`ADOPT_VERSION`] is applied: let the move take the local files
+/// of each checkout the host listed before the upgrade, which an older
+/// oxplow on this machine opened in this home
+/// (`oxplow_app::boot::local_state_move::ADOPT_FILE`). A checkout gone from
+/// disk is passed over. A failure here leaves that checkout's files in
+/// place, reported to the person: never moved on weaker evidence.
+fn allow_moves(home: &Path, conn: &Connection) {
+    let paths = conn
+        .prepare("SELECT path FROM project ORDER BY rowid")
+        .and_then(|mut q| {
+            q.query_map([], |r| r.get::<_, String>(0))?
+                .collect::<Result<Vec<_>, _>>()
+        });
+    let paths = match paths {
+        Ok(paths) => paths,
+        Err(error) => {
+            tracing::warn!(%error, "cannot list the projects whose local files may move");
+            return;
+        }
+    };
+    for path in paths.iter().map(Path::new).filter(|p| p.is_dir()) {
+        if let Err(error) = oxplow_app::boot::local_state_move::allow_move_in(home, path) {
+            tracing::warn!(%error, project = %path.display(), "cannot let a project's local files move");
+        }
     }
 }
 
@@ -166,6 +266,151 @@ mod tests {
             .unwrap();
         assert_eq!(tables, ["device", "hold", "other_devices", "project"]);
         assert_eq!(db.path(), home.path().join(FILE));
+    }
+
+    /// The upgrade to state under the home lets the move take the local
+    /// files of each checkout the host listed before it, an older oxplow's
+    /// own, and of no other (a fresh clone's are planted); once.
+    #[test]
+    fn the_upgrade_lets_only_the_projects_listed_before_it_move() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path().join("home");
+        let checkout = |name: &str, text: &str| {
+            let dir = tmp.path().join(name);
+            git2::Repository::init(&dir).unwrap();
+            std::fs::create_dir_all(dir.join(".oxplow")).unwrap();
+            std::fs::write(dir.join(".oxplow/local.sqlite"), text).unwrap();
+            dir.canonicalize().unwrap()
+        };
+        let known = checkout("known", "mine");
+        let fresh = checkout("fresh", "planted");
+        // The home as an older oxplow left it.
+        std::fs::create_dir_all(&home).unwrap();
+        {
+            let mut conn = Connection::open(path(&home)).unwrap();
+            embedded::migrations::runner()
+                .set_target(refinery::Target::Version(2))
+                .run(&mut conn)
+                .unwrap();
+            conn.execute(
+                "INSERT INTO project (id, path, name) VALUES ('old-id', ?1, 'known')",
+                [known.to_string_lossy()],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO project (id, path, name) VALUES ('gone', '/no/such/checkout', 'gone')",
+                [],
+            )
+            .unwrap();
+        }
+        drop(HostDb::open(&home).unwrap());
+
+        let open = |dir: &Path| {
+            oxplow_app::boot::local_state_move::open_in(dir, &home)
+                .unwrap()
+                .paths
+        };
+        let moved = open(&known);
+        assert_eq!(std::fs::read_to_string(moved.db()).unwrap(), "mine");
+        let kept = open(&fresh);
+        assert!(!kept.db().exists());
+        assert!(fresh.join(".oxplow/local.sqlite").is_file());
+
+        // Once: opening the file again lets nothing new move.
+        std::fs::write(known.join(".oxplow/local.yaml"), "later").unwrap();
+        drop(HostDb::open(&home).unwrap());
+        assert!(!open(&known).local_settings().exists());
+    }
+
+    /// The home as an older oxplow left it: `host.db` at migration 2, the
+    /// checkout at `known` listed.
+    fn older_home(home: &Path, known: &Path) {
+        std::fs::create_dir_all(home).unwrap();
+        let mut conn = Connection::open(path(home)).unwrap();
+        embedded::migrations::runner()
+            .set_target(refinery::Target::Version(2))
+            .run(&mut conn)
+            .unwrap();
+        conn.execute(
+            "INSERT INTO project (id, path, name) VALUES ('old-id', ?1, 'known')",
+            [known.to_string_lossy()],
+        )
+        .unwrap();
+    }
+
+    fn older_checkout(root: &Path, name: &str) -> PathBuf {
+        let dir = root.join(name);
+        git2::Repository::init(&dir).unwrap();
+        std::fs::create_dir_all(dir.join(".oxplow")).unwrap();
+        std::fs::write(dir.join(".oxplow/local.sqlite"), "mine").unwrap();
+        dir.canonicalize().unwrap()
+    }
+
+    /// The order doesn't matter: a process that opens a listed checkout
+    /// before any upgraded host ran (oxplow-dev's deploy in `run:dev`)
+    /// brings `host.db` up to date first, so the checkout's files move.
+    #[test]
+    fn a_listed_checkout_opened_before_any_host_ran_is_moved() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path().join("home");
+        let known = older_checkout(tmp.path(), "known");
+        older_home(&home, &known);
+
+        let layout = open_project(&known, &home).unwrap().paths;
+
+        assert_eq!(std::fs::read_to_string(layout.db()).unwrap(), "mine");
+    }
+
+    /// A running host holds `host.db` (it brought it up to date when it
+    /// opened it): opening a project goes on at once, without waiting.
+    #[test]
+    fn a_running_host_doesnt_hold_up_opening_a_project() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path().join("home");
+        let known = older_checkout(tmp.path(), "known");
+        older_home(&home, &known);
+        let _host = HostDb::open(&home).unwrap();
+        let asked = Instant::now();
+        let layout = open_project(&known, &home).unwrap().paths;
+        assert!(asked.elapsed() < Duration::from_secs(2));
+        assert_eq!(std::fs::read_to_string(layout.db()).unwrap(), "mine");
+    }
+
+    /// A host of an older oxplow holds a `host.db` that misses the leave to
+    /// move: opening a project stops and says so, and nothing is moved or
+    /// marked done, so the move still comes once that host is gone.
+    #[test]
+    fn an_older_host_holding_the_file_stops_opening_a_project() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path().join("home");
+        let known = older_checkout(tmp.path(), "known");
+        older_home(&home, &known);
+        let older = Connection::open(path(&home)).unwrap();
+        older
+            .pragma_update(None, "locking_mode", "EXCLUSIVE")
+            .unwrap();
+        older.execute_batch("BEGIN EXCLUSIVE; COMMIT;").unwrap();
+
+        let err = open_project(&known, &home).expect_err("refused");
+
+        assert!(err.to_string().contains("older oxplow host"), "{err}");
+        assert!(known.join(".oxplow/local.sqlite").is_file());
+        let state = oxplow_config::local_state::locate(&home, &known).unwrap();
+        assert!(!state.dir.join("moved-from-checkout").exists());
+        drop(older);
+        let layout = open_project(&known, &home).unwrap().paths;
+        assert_eq!(std::fs::read_to_string(layout.db()).unwrap(), "mine");
+    }
+
+    /// A home with no `host.db` has no list: none is made for it.
+    #[test]
+    fn opening_a_project_makes_no_host_db() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path().join("home");
+        let dir = older_checkout(tmp.path(), "fresh");
+        let layout = open_project(&dir, &home).unwrap().paths;
+        assert!(!path(&home).exists());
+        assert!(!layout.db().exists(), "no evidence: nothing moved");
     }
 
     /// A damaged file is never read as empty: the host stops and says why.

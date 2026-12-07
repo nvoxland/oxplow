@@ -308,25 +308,78 @@ pub fn try_acquire_instance_lock(layout: &AppLayout) -> std::io::Result<Option<s
     }
 }
 
-/// Non-destructive probe: is `layout`'s instance lock held — i.e.
-/// does it already have a live `oxplow-daemon`? Backs
-/// [`wait_for_project_unlock`]. Acquiring the lock here would itself
-/// succeed when nobody holds it, so we immediately drop it (releasing)
-/// and report the prior state.
-pub fn is_project_locked(layout: &oxplow_config::layout::Layout) -> bool {
-    use fs2::FileExt;
-    let lock_path = layout.instance_lock();
-    let Ok(file) = std::fs::OpenOptions::new().write(true).open(&lock_path) else {
-        return false; // no lock file → never opened (or not yet)
-    };
-    match file.try_lock_exclusive() {
-        // We took it → nobody else held it. Drop releases immediately.
-        Ok(()) => false,
-        Err(_) => true,
-    }
+/// The locks a process running a project holds for its whole life: its
+/// state folder's instance lock and the checkout's own
+/// (`Layout::checkout_lock`).
+pub struct ProjectLocks {
+    _instance: std::fs::File,
+    _checkout: Option<std::fs::File>,
 }
 
-/// Wait for `layout`'s instance lock to come free, up to `timeout`.
+/// Who holds a project's lock already.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Taken {
+    /// Another process with this home (its state folder's lock).
+    Here,
+    /// Another oxplow on the checkout: one with another home, or an older
+    /// one.
+    Checkout,
+}
+
+/// Take both of a project's locks ([`ProjectLocks`]), or say who holds one.
+pub fn try_acquire_project_locks(
+    layout: &AppLayout,
+) -> std::io::Result<Result<ProjectLocks, Taken>> {
+    use fs2::FileExt;
+    let Some(instance) = try_acquire_instance_lock(layout)? else {
+        return Ok(Err(Taken::Here));
+    };
+    let checkout = match layout.paths.checkout_lock() {
+        None => None,
+        Some(path) => {
+            let file = std::fs::OpenOptions::new()
+                .create(true)
+                .write(true)
+                .truncate(false)
+                .open(path)?;
+            match file.try_lock_exclusive() {
+                Ok(()) => Some(file),
+                Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                    return Ok(Err(Taken::Checkout))
+                }
+                Err(e) => return Err(e),
+            }
+        }
+    };
+    Ok(Ok(ProjectLocks {
+        _instance: instance,
+        _checkout: checkout,
+    }))
+}
+
+/// Whether another process holds the checkout's own lock
+/// (`Layout::checkout_lock`): an oxplow with another home, or an older one.
+pub fn is_checkout_locked(layout: &oxplow_config::layout::Layout) -> bool {
+    layout.checkout_lock().is_some_and(|path| is_locked(&path))
+}
+
+fn is_locked(path: &std::path::Path) -> bool {
+    use fs2::FileExt;
+    let Ok(file) = std::fs::OpenOptions::new().write(true).open(path) else {
+        return false; // no lock file → never opened (or not yet)
+    };
+    // Taken here → nobody else held it; dropping it releases it at once.
+    file.try_lock_exclusive().is_err()
+}
+
+/// Non-destructive probe: is `layout`'s project held — its instance lock,
+/// or the checkout's own lock ([`is_checkout_locked`])? Backs
+/// [`wait_for_project_unlock`].
+pub fn is_project_locked(layout: &oxplow_config::layout::Layout) -> bool {
+    is_locked(&layout.instance_lock()) || is_checkout_locked(layout)
+}
+
+/// Wait for `layout`'s locks to come free, up to `timeout`.
 /// Returns whether it did.
 ///
 /// Used before starting a daemon for a project whose previous one is
@@ -372,6 +425,42 @@ mod instance_lock_tests {
             !is_project_locked(&oxplow_config::layout::Layout::in_checkout(dir.path())),
             "probe is clear once the lock is released"
         );
+    }
+
+    /// Two homes give one checkout two state folders: the checkout's own
+    /// lock still lets only one of them run it, and an older oxplow
+    /// (which held only the checkout's lock) is seen.
+    #[test]
+    fn one_checkout_runs_in_one_home_at_a_time() {
+        let dir = tempfile::tempdir().unwrap();
+        let checkout = dir.path().join("app");
+        std::fs::create_dir_all(checkout.join(".oxplow")).unwrap();
+        let a = AppLayout::new(oxplow_config::layout::Layout::new(
+            &checkout,
+            dir.path().join("home-a/projects/prj-1"),
+        ));
+        let b = AppLayout::new(oxplow_config::layout::Layout::new(
+            &checkout,
+            dir.path().join("home-b/projects/prj-1"),
+        ));
+        let held = try_acquire_project_locks(&a).unwrap().unwrap();
+        assert!(matches!(
+            try_acquire_project_locks(&a).unwrap(),
+            Err(Taken::Here)
+        ));
+        assert!(matches!(
+            try_acquire_project_locks(&b).unwrap(),
+            Err(Taken::Checkout)
+        ));
+        assert!(is_project_locked(&b.paths), "another home's holder is seen");
+        drop(held);
+        assert!(!is_project_locked(&b.paths));
+        let _b = try_acquire_project_locks(&b).unwrap().unwrap();
+        // An in-checkout layout has one lock, which is both.
+        let own = tempfile::tempdir().unwrap();
+        let _own = try_acquire_project_locks(&AppLayout::in_checkout(own.path()))
+            .unwrap()
+            .unwrap();
     }
 
     #[test]

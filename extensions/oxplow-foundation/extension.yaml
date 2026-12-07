@@ -1215,7 +1215,7 @@ commands:
     op: set
     example: {"key": "oxplow.metrics.retentionDays", "value": 30, "level": "project"}
   - name: file.mark_build_output
-    summary: "Mark what a repo-relative glob names (`site/out/**`, `**/dist/**`, `**/*.min.js`) as build output, or with `build_output: false` take the mark off. Adds a `build-output` rule to `oxplow.files.kinds` in .oxplow/project.yaml, or .oxplow/local.yaml when that sets the key (logged as config.changed, undoable); build output is not tracked: no snapshot, tree or change view has it. (Code a tool wrote that the project commits, such as bindings, is `generated`: tracked, only left out of metrics.)"
+    summary: "Mark what a repo-relative glob names (`site/out/**`, `**/dist/**`, `**/*.min.js`) as build output, or with `build_output: false` take the mark off. Adds a `build-output` rule to `oxplow.files.kinds` in .oxplow/project.yaml, or in your local settings when they set the key (the project's local-state folder, outside the checkout) (logged as config.changed, undoable); build output is not tracked: no snapshot, tree or change view has it. (Code a tool wrote that the project commits, such as bindings, is `generated`: tracked, only left out of metrics.)"
     scope: config.write
     op: mark_build_output
     example: {"glob": "site/out/**"}
@@ -1372,7 +1372,7 @@ commands:
     example: {"name": "my-extension"}
   # extensions.deploy
   - name: extension.deploy
-    summary: "Deploy an extension from its source: check it, copy it into the store (`.oxplow/runtime/extensions/<name>/<hash>/`) and make that deployment the one oxplow runs. The source is the main stream's checkout (`.oxplow/extensions/<name>/`, or where `extensionSources` points), uncommitted changes included: deploy to let the person see a change, commit once they are happy. From another stream, a source inside the project is that stream's draft and is refused (check and test it there); a source outside the project deploys from any stream. Nothing runs an edit to a source until it is deployed. The same source again is `already: true`. A deployment that doesn't load or prepare changes nothing and its problems are the error. Turns the extension on for the person when nothing turns it on yet. A source whose `permissions:` add to what the extension runs with now asks a person first — an agent's deploy becomes a proposal naming each permission it adds, and runs once a person approves it. Returns `{ name, hash, already, warnings }` once the deployment runs."
+    summary: "Deploy an extension from its source: check it, copy it into the store (the project's local-state folder, outside the checkout, under `runtime/extensions/<name>/<hash>/`) and make that deployment the one oxplow runs. The source is the main stream's checkout (`.oxplow/extensions/<name>/`, or where `extensionSources` points), uncommitted changes included: deploy to let the person see a change, commit once they are happy. From another stream, a source inside the project is that stream's draft and is refused (check and test it there); a source outside the project deploys from any stream. Nothing runs an edit to a source until it is deployed. The same source again is `already: true`. A deployment that doesn't load or prepare changes nothing and its problems are the error. Turns the extension on for the person when nothing turns it on yet. A source whose `permissions:` add to what the extension runs with now asks a person first — an agent's deploy becomes a proposal naming each permission it adds, and runs once a person approves it. Returns `{ name, hash, already, warnings }` once the deployment runs."
     scope: extensions.deploy
     op: deploy
     example: {"name": "my-extension"}
@@ -1393,12 +1393,12 @@ commands:
     op: rollback
     example: {"name": "my-extension"}
   - name: extension.enable
-    summary: "Turn an extension on for you (`.oxplow/local.yaml`), over the project's list. One with no deployment here is deployed from the main checkout's source (asking first when it declares `permissions:`)."
+    summary: "Turn an extension on for you (your local settings, in the project's local-state folder outside the checkout), over the project's list. One with no deployment here is deployed from the main checkout's source (asking first when it declares `permissions:`)."
     scope: extensions.deploy
     op: enable
     example: {"name": "my-extension"}
   - name: extension.disable
-    summary: "Turn an extension off for you (`.oxplow/local.yaml`), whoever listed it. oxplow-foundation is always on."
+    summary: "Turn an extension off for you (your local settings, in the project's local-state folder outside the checkout), whoever listed it. oxplow-foundation is always on."
     scope: extensions.deploy
     op: disable
     example: {"name": "my-extension"}

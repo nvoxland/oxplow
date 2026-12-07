@@ -498,20 +498,31 @@ impl Host {
 /// How long a daemon of an app that just quit gets to let go of its project.
 const OTHER_EXIT_WAIT: Duration = Duration::from_secs(5);
 
-/// Why the project at `layout` cannot be started here: another oxplow's
-/// daemon (an older app, one started by hand) has it. One on its way out is
-/// waited for.
+/// Why the project at `layout` cannot be started here: another oxplow has
+/// it, a daemon of this home (an older app, one started by hand) or one
+/// holding the checkout's own lock (an oxplow with another home, an older
+/// one). One on its way out is waited for.
 fn taken_elsewhere(layout: &oxplow_config::layout::Layout) -> Option<String> {
-    let running = oxplow_app::daemon_supervisor::live_daemon(layout)?;
+    let running = oxplow_app::daemon_supervisor::live_daemon(layout);
+    if running.is_none() && !oxplow_app::is_checkout_locked(layout) {
+        return None;
+    }
     if oxplow_app::wait_for_project_unlock(layout, OTHER_EXIT_WAIT) {
         return None;
     }
-    Some(format!(
-        "{} is already open in another Oxplow (its backend is process {}). \
-         Use that window, or quit it first.",
-        layout.checkout().display(),
-        running.pid
-    ))
+    Some(match running {
+        Some(running) => format!(
+            "{} is already open in another Oxplow (its backend is process {}). \
+             Use that window, or quit it first.",
+            layout.checkout().display(),
+            running.pid
+        ),
+        None => format!(
+            "{} is already open in another Oxplow (one with another OXPLOW_HOME, or an \
+             older one). Use that window, or quit it first.",
+            layout.checkout().display()
+        ),
+    })
 }
 
 /// The holds a headless host kept.
@@ -713,6 +724,35 @@ pub(crate) mod tests {
             message.contains(&std::process::id().to_string()),
             "{message}"
         );
+        assert_eq!(fx.host.supervisor.running_count(), 0);
+    }
+
+    /// A checkout an oxplow with another home runs (its lock in the
+    /// checkout is held) is not started here: two homes never run one
+    /// checkout.
+    #[test]
+    fn a_checkout_another_home_runs_is_refused() {
+        let fx = Fixture::new(RUNS);
+        let id = fx.project("alpha");
+        let checkout = fx.dir.path().join("alpha");
+        let other = oxplow_app::AppLayout::new(oxplow_config::layout::Layout::new(
+            &checkout,
+            fx.dir.path().join("other-home/projects/prj-1"),
+        ));
+        let _held = oxplow_app::try_acquire_project_locks(&other)
+            .unwrap()
+            .unwrap();
+        fx.host.add_hold("dev-a", &id).unwrap();
+        fx.wait_for(&id, |s| matches!(s, DaemonState::Crashed { .. }));
+        let DaemonState::Crashed { message, .. } = fx.state(&id) else {
+            unreachable!()
+        };
+        let message = message.unwrap();
+        assert!(
+            message.contains("already open in another Oxplow"),
+            "{message}"
+        );
+        assert!(message.contains("alpha"), "{message}");
         assert_eq!(fx.host.supervisor.running_count(), 0);
     }
 

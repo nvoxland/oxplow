@@ -53,6 +53,7 @@ oxplow-unified-deps = { version = "0.1", path = "../oxplow-unified-deps" }
 
 [dev-dependencies]
 tempfile = { workspace = true }
+git2 = { workspace = true }
 reqwest = { workspace = true, features = ["json"] }
 
 [lints]

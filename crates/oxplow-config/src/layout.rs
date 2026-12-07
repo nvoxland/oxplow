@@ -53,6 +53,16 @@ impl Layout {
         self.checkout.join(crate::OXPLOW_STATE_DIR)
     }
 
+    /// The lock in the checkout's `.oxplow/` that the process running the
+    /// project holds beside its [`instance_lock`](Self::instance_lock), so
+    /// that two homes never open one checkout at once (and an older oxplow,
+    /// which held this one, is seen). Trusted for nothing. None when the
+    /// state is the checkout's own folder: the instance lock is that lock.
+    pub fn checkout_lock(&self) -> Option<PathBuf> {
+        let shared = self.shared_dir();
+        (self.state != shared).then(|| shared.join("instance.lock"))
+    }
+
     /// `.oxplow/project.yaml`.
     pub fn project_config(&self) -> PathBuf {
         crate::config_path(&self.checkout)
@@ -191,5 +201,21 @@ mod tests {
         let layout = Layout::in_checkout("/work/app");
         assert_eq!(layout.state_dir(), Path::new("/work/app/.oxplow"));
         assert_eq!(layout.db(), Path::new("/work/app/.oxplow/local.sqlite"));
+        assert_eq!(
+            layout.checkout_lock(),
+            None,
+            "the instance lock is that lock"
+        );
+    }
+
+    /// The checkout keeps a lock of its own, so two homes never open one
+    /// checkout at once.
+    #[test]
+    fn the_checkout_has_its_own_lock() {
+        let layout = Layout::new("/work/app", "/home/projects/prj-1");
+        assert_eq!(
+            layout.checkout_lock(),
+            Some(PathBuf::from("/work/app/.oxplow/instance.lock"))
+        );
     }
 }

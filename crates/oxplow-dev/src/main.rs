@@ -100,7 +100,7 @@ async fn run(
     let layout = if reads_only {
         oxplow_app::boot::local_state_move::layout_in(&project, home)
     } else {
-        oxplow_app::boot::local_state_move::open_in(&project, home).map(|l| l.paths)
+        oxplow_host::db::open_project(&project, home).map(|l| l.paths)
     }
     .map_err(|e| format!("opening the local state of {}: {e}", project.display()))?;
     match args.first().map(String::as_str) {
@@ -135,10 +135,10 @@ async fn deploy_from_outside(paths: &Layout, name: Option<&String>) -> Result<St
     if oxplow_app::is_project_locked(paths) {
         return Err(running.into());
     }
-    // Held while this boots and deploys, as a daemon holds it.
-    let _lock = oxplow_app::try_acquire_instance_lock(&layout)
+    // Held while this boots and deploys, as a daemon holds them.
+    let _locks = oxplow_app::try_acquire_project_locks(&layout)
         .map_err(|e| e.to_string())?
-        .ok_or(running)?;
+        .map_err(|_| running)?;
     let svc = Arc::new(
         oxplow_app::Services::boot(
             layout,
