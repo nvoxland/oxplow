@@ -267,7 +267,8 @@ A param (`PageParam`) takes `name`, `label`, `default`, `options`,
   chain runs, with the params the source declares, so an `end` picker's
   query can leave out what `start` is; the desktop's `OptionsSource.list`
   asks for the page and param and sends the page's values whole. A form's
-  `choices` and field `from` resolve the same way (`source_rows`). A page's
+  `choices` and field `from` resolve the same way (`source_rows`), in the
+  view of the run the form opened from (its stream, thread, device). A page's
   own options loader does not run in the page's run (below, "Running
   one"): only the rail's `page_options` and a form's open run it, and a
   fixture tests it as `when: { query: <page>#<loader> }`, `expect: { rows }`. No `default` is needed and none is
@@ -457,7 +458,11 @@ button; authors write nothing for it). `title`,
 author] }` shows the node only while every listed param is empty (absent,
 null or blank text), `when: { not_empty: [..] }` only while one is set
 (`NodeWhen`, `pages/schema.rs`). A hidden node is not in the run, so its
-loaders don't run (`hidden_loaders`), and the one node shown of a stack
+loaders don't run (`hidden_loaders`), unless something besides a node reads
+them, whatever is shown (`pinned_loaders`: the alert's, the badge's, a
+see-also's rows, a column an embed or action point takes, the first's row a
+whole-page action binds), and a loader another page borrows runs its chain
+whatever that page's tabs show. The one node shown of a stack
 counts as the whole page (`railHas.ts` `wholeNode`). Each name is one of the
 page's params, or the page doesn't load. Git History is the case: the graph
 while nothing filters, the table of matches while something does. An embedded page's nodes are

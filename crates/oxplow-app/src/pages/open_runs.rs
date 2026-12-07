@@ -191,6 +191,10 @@ struct OpenRun {
     /// re-run meanwhile runs every loader too, as the old run still holds
     /// the loaders the hidden-time change reached.
     catching_up: bool,
+    /// Its last re-run failed (a deploy took its page away, or changed its
+    /// params): why. What it shows is from a page no longer live, so nothing
+    /// of it is pressed until a re-run succeeds.
+    defunct: Option<String>,
 }
 
 /// Where a pass sends each run's change as soon as it is ready.
@@ -432,6 +436,7 @@ impl PageRuns {
                     // A change landed during the second read too: the run
                     // goes in and is run again, every loader, as a change.
                     catching_up: reached,
+                    defunct: None,
                 },
             );
             if reached {
@@ -449,6 +454,27 @@ impl PageRuns {
 
     pub fn get(&self, id: &str) -> Option<PageRun> {
         self.runs.lock().get(id).map(|r| r.run.clone())
+    }
+
+    /// Run `id` as a press or a form reads it: `Err` names why not, when
+    /// there is no such run or its page is no longer what it shows.
+    pub fn pressable(&self, id: &str) -> Result<PageRun, String> {
+        match self.runs.lock().get(id) {
+            None => Err(format!("no open page run `{id}`")),
+            Some(open) => match &open.defunct {
+                Some(why) => Err(format!(
+                    "page `{}` changed under this view and can't run now ({why}); open it again",
+                    open.run.page.id
+                )),
+                None => Ok(open.run.clone()),
+            },
+        }
+    }
+
+    /// The view run `id` was opened in (its stream, thread, device): what a
+    /// form opened from it reads its choices in.
+    pub fn context(&self, id: &str) -> Option<ViewContext> {
+        self.runs.lock().get(id).map(|r| r.req.ctx.clone())
     }
 
     pub fn snapshot(&self, id: &str) -> Option<RunSnapshot> {
@@ -604,6 +630,7 @@ impl PageRuns {
                 // runs every loader, as the old run missed it.
                 if let Some(open) = self.runs.lock().get_mut(id) {
                     open.catching_up = true;
+                    open.defunct = Some(error.to_string());
                 }
                 tracing::warn!(%error, run = %id, "a page re-run failed; the next one runs every loader");
                 return Err(error);
@@ -633,6 +660,7 @@ impl PageRuns {
         change.seq = open.seq;
         open.req = req;
         open.run = fresh.clone();
+        open.defunct = None;
         // A run that ran every loader catches the open one up.
         if seed_was_empty {
             open.catching_up = false;

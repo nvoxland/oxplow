@@ -363,3 +363,191 @@ async fn an_empty_row_names_no_row() {
         run_page_action(&svc, &runs, call(&id, Some("names"), "add-row", Some(&[]))).await;
     assert!(outcome.is_err(), "ran on a row: {:?}", titles(&svc).await);
 }
+
+/// An embed in the shown tab takes a column of a loader whose only view is in the hidden tab: that loader runs.
+#[tokio::test]
+async fn an_embed_takes_a_column_of_a_loader_shown_in_a_hidden_tab() {
+    let (_dir, svc) = fixture().await;
+    let runs = PageRuns::default();
+    let page = page_of(
+        "tabs",
+        r#"
+title: Tabs
+params: [{ name: tab, role: filter, default: list }]
+loaders:
+  items: { sql: "SELECT 7 AS total" }
+view:
+  switch:
+    param: tab
+    children:
+      - { id: list, title: List, viz: table, from: items }
+      - { id: detail, title: Detail, embed: { page: acme/picked, params: { total: { from: items.total } } } }
+"#,
+    );
+    let (_, run) = open_target(
+        &svc,
+        &runs,
+        page,
+        &[("tab", "detail")],
+        ViewContext::default(),
+    )
+    .await;
+    let embed = run.tree.children[0].embed.as_ref().expect("the embed ran");
+    assert_eq!(
+        embed.loaders["echo"].result.rows,
+        vec![vec![SqlCell::Int(7)]],
+        "host loaders that ran: {:?}",
+        run.loaders.keys().collect::<Vec<_>>()
+    );
+}
+
+/// A page's alert watches its first loader whichever tab is shown.
+#[tokio::test]
+async fn an_alert_fires_whichever_tab_is_shown() {
+    let (_dir, svc) = fixture().await;
+    let runs = PageRuns::default();
+    let yaml = r#"
+title: Alerting
+params: [{ name: tab, role: filter, default: a }]
+alert: { min_rows: 1, label: Rows }
+loaders:
+  first: { sql: "SELECT 1 AS n" }
+  second: { sql: "SELECT 2 AS n" }
+view:
+  switch:
+    param: tab
+    children:
+      - { id: a, title: A, viz: list, from: first }
+      - { id: b, title: B, viz: list, from: second }
+"#;
+    let (_, shown) = open_target(
+        &svc,
+        &runs,
+        page_of("alerting", yaml),
+        &[],
+        ViewContext::default(),
+    )
+    .await;
+    assert!(
+        shown.alert.as_ref().is_some_and(|a| a.firing),
+        "control: {:?}",
+        shown.alert
+    );
+    let (_, other) = open_target(
+        &svc,
+        &runs,
+        page_of("alerting", yaml),
+        &[("tab", "b")],
+        ViewContext::default(),
+    )
+    .await;
+    assert!(
+        other.alert.as_ref().is_some_and(|a| a.firing),
+        "tab b: {:?}",
+        other.alert
+    );
+}
+
+/// A loader borrowed from another page runs whatever that page's default tab shows.
+#[tokio::test]
+async fn a_page_loader_borrows_a_loader_of_a_hidden_tab() {
+    let (_dir, svc) = fixture().await;
+    let runs = PageRuns::default();
+    let page = page_of(
+        "borrower",
+        r#"
+title: Borrower
+loaders:
+  one: { page: acme/areas, loader: one }
+  two: { page: acme/areas, loader: two }
+view:
+  stack:
+    - { title: One, viz: list, from: one }
+    - { title: Two, viz: list, from: two }
+"#,
+    );
+    let (_, run) = open_target(&svc, &runs, page, &[], ViewContext::default()).await;
+    assert_eq!(run.loaders["one"].error, None, "control");
+    assert_eq!(run.loaders["two"].error, None);
+    assert_eq!(
+        run.loaders["two"].result.rows,
+        vec![vec![SqlCell::Text("two".into())]]
+    );
+}
+
+/// A form's choices query reads the view's stream, as the page does.
+#[tokio::test]
+async fn a_forms_choices_read_the_views_stream() {
+    let (dir, svc) = fixture().await;
+    super::test_support::write(
+        dir.path(),
+        ".oxplow/extensions/acme/queries/streams.yaml",
+        "title: Streams\nparams: [{ name: stream_id }]\nloaders:\n  here: { sql: \"SELECT :stream_id AS value, 'here' AS label\" }\n",
+    );
+    let problems = crate::test_fixtures::activate_with_problems(&svc).await;
+    assert!(problems.is_empty(), "{problems:?}");
+    let runs = PageRuns::default();
+    let ctx = ViewContext {
+        stream_id: Some(1),
+        ..Default::default()
+    };
+    // Control: the same query as a param's options gets the view's stream.
+    let direct = super::options::source_rows(
+        &svc,
+        "acme/streams",
+        &BTreeMap::new(),
+        &ctx,
+        &Actor::Human,
+        Some("acme"),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        direct.rows,
+        vec![vec![SqlCell::Int(1), SqlCell::Text("here".into())]]
+    );
+    let page = page_of(
+        "pick",
+        r#"
+title: Pick
+view:
+  viz: form
+  form:
+    command: oxplow.thread.create
+    defaults: { stream: str1, title: x }
+    choices: { title: acme/streams }
+"#,
+    );
+    let (id, _) = open_target(&svc, &runs, page, &[], ctx).await;
+    let start = page_form(&svc, &runs, &id, "view").await.unwrap();
+    let values: Vec<&str> = start.choices["title"]
+        .iter()
+        .map(|c| c.value.as_str())
+        .collect();
+    assert_eq!(values, ["1"]);
+}
+
+/// After a deploy removes a page, an open run of it no longer presses.
+#[tokio::test]
+async fn an_open_run_of_a_removed_page_presses_nothing() {
+    let (dir, svc) = fixture().await;
+    let runs = PageRuns::default();
+    let id = open(&svc, &runs, "acme/acts").await;
+    std::fs::remove_file(dir.path().join(".oxplow/extensions/acme/pages/acts.yaml")).unwrap();
+    let problems = crate::test_fixtures::activate_with_problems(&svc).await;
+    assert!(problems.is_empty(), "{problems:?}");
+    // Control: the page is gone from the live set.
+    assert!(svc
+        .extension_catalog
+        .find_page(&svc.layout.project_dir, "acme/acts")
+        .is_err());
+    let changes = runs.all_changed(&svc).await;
+    let outcome = run_page_action(&svc, &runs, call(&id, None, "add", None)).await;
+    assert!(
+        outcome.is_err(),
+        "pressed an action of a page no longer live; changes told to the window: {changes:?}; \
+         run still held: {}; threads: {:?}",
+        runs.get(&id).is_some(),
+        titles(&svc).await
+    );
+}

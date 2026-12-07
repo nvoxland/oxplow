@@ -454,7 +454,13 @@ impl<'a> PageRunner<'a> {
                     }),
                 });
             }
-            let skipped = hidden_loaders(&page, &params);
+            // A borrowed chain runs whatever tab the page shows: no view of
+            // it is drawn.
+            let skipped = if only.is_some() {
+                Vec::new()
+            } else {
+                hidden_loaders(&page, &params)
+            };
             let chain = only.map(|l| page.loader_chain(l));
             let mut loaders: BTreeMap<String, LoaderRun> = BTreeMap::new();
             for decl in &page.loaders {
@@ -1692,7 +1698,8 @@ fn in_view<'n>(
 
 /// The loaders this run needn't run: the ones only nodes under a switch's
 /// hidden children show. A loader no node shows still runs (it feeds an
-/// embed by name, the badge or a later loader).
+/// embed by name, the badge or a later loader), and so does one something
+/// besides a node reads ([`pinned_loaders`]).
 fn hidden_loaders(page: &Page, params: &BTreeMap<String, SqlCell>) -> Vec<String> {
     fn shown(node: &Node, out: &mut Vec<String>) {
         if let NodeKind::Viz { from: Some(f), .. } = &node.kind {
@@ -1737,7 +1744,7 @@ fn hidden_loaders(page: &Page, params: &BTreeMap<String, SqlCell>) -> Vec<String
         .filter(|l| !all.contains(&l.name) || seen.contains(&l.name))
         .filter(|l| !on_demand.contains(&l.name))
         .map(|l| l.name.clone())
-        .chain(page.badge.iter().map(|b| b.loader.clone()))
+        .chain(pinned_loaders(page))
         .collect();
     for l in page.loaders.iter().rev() {
         if needed.contains(&l.name) {
@@ -1751,12 +1758,11 @@ fn hidden_loaders(page: &Page, params: &BTreeMap<String, SqlCell>) -> Vec<String
         .collect()
 }
 
-/// The loaders of `page` that only an option, choice or sub-field list
-/// of the page itself names: no node shows one, no other loader reads it,
-/// and it is not the one an alert watches, a see-also's, the badge's or a
-/// column an embed takes.
-fn on_demand_loaders(page: &Page, shown: &[String]) -> Vec<String> {
-    use super::refs::{refs, split, RefSite};
+/// The loaders of `page` that something besides a node showing it reads,
+/// whatever tab is shown: the one an alert watches (the badge's, else the
+/// first), the badge's, a see-also's rows, a column an embed or action point
+/// takes, and the first's one row a whole-page action binds.
+fn pinned_loaders(page: &Page) -> Vec<String> {
     use super::schema::SeeAlsoDecl;
     fn embed_columns(node: &Node, out: &mut Vec<String>) {
         if let NodeKind::Embed { params: args, .. } | NodeKind::ActionPoint { context: args, .. } =
@@ -1772,6 +1778,28 @@ fn on_demand_loaders(page: &Page, shown: &[String]) -> Vec<String> {
             embed_columns(c, out);
         }
     }
+    let mut pinned: Vec<String> = Vec::new();
+    if page.alert.is_some() || page.actions.iter().any(|a| a.one_row) {
+        pinned.extend(page.first_loader().map(|l| l.name.clone()));
+    }
+    pinned.extend(page.badge.iter().map(|b| b.loader.clone()));
+    for decl in &page.see_also {
+        if let SeeAlsoDecl::Rows { from } = decl {
+            pinned.push(from.clone());
+        }
+    }
+    for root in std::iter::once(&page.view).chain(page.rail.as_ref()) {
+        embed_columns(root, &mut pinned);
+    }
+    pinned
+}
+
+/// The loaders of `page` that only an option, choice or sub-field list
+/// of the page itself names: no node shows one, no other loader reads it,
+/// and it is not the one an alert watches, a see-also's, the badge's or a
+/// column an embed takes.
+fn on_demand_loaders(page: &Page, shown: &[String]) -> Vec<String> {
+    use super::refs::{refs, split, RefSite};
     let mut named: Vec<String> = Vec::new();
     for (site, target) in refs(page) {
         let list = matches!(
@@ -1784,20 +1812,7 @@ fn on_demand_loaders(page: &Page, shown: &[String]) -> Vec<String> {
             }
         }
     }
-    let mut pinned: Vec<String> = Vec::new();
-    // The alert watches the badge's loader, else the first.
-    if page.alert.is_some() {
-        pinned.extend(page.first_loader().map(|l| l.name.clone()));
-    }
-    pinned.extend(page.badge.iter().map(|b| b.loader.clone()));
-    for decl in &page.see_also {
-        if let SeeAlsoDecl::Rows { from } = decl {
-            pinned.push(from.clone());
-        }
-    }
-    for root in std::iter::once(&page.view).chain(page.rail.as_ref()) {
-        embed_columns(root, &mut pinned);
-    }
+    let mut pinned = pinned_loaders(page);
     for l in &page.loaders {
         pinned.extend(l.reads_loaders.iter().cloned());
     }

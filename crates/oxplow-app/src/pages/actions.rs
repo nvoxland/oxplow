@@ -124,8 +124,8 @@ pub async fn run_page_action(
     call: PageActionCall,
 ) -> Result<CommandOutcome, CommandError> {
     let run = runs
-        .get(&call.run_id)
-        .ok_or_else(|| invalid("/runId", format!("no open page run `{}`", call.run_id)))?;
+        .pressable(&call.run_id)
+        .map_err(|why| invalid("/runId", why))?;
     // A whole-page action: the page's own, or an embedded page's named by
     // its embed node.
     let whole = match &call.node {
@@ -295,25 +295,20 @@ fn pressed_option(
 
 /// The rows a form's choice or object field reads: `source` is a page
 /// file (`<extension>/<slug>`, its default loader, `…#<loader>`, or the
-/// form's own page's loader), run with the form's params it declares
+/// form's own page's loader), run with the form's params it declares and
+/// the view of the run the form is opened from (its stream, thread, device)
 /// (`pages::options::source_rows`: only that loader's chain).
 async fn page_rows(
     svc: &crate::Services,
     source: &str,
     params: &BTreeMap<String, SqlCell>,
+    ctx: &crate::pages::spec::ViewContext,
     viewer: &Actor,
     reader: Option<&str>,
 ) -> Result<oxplow_db::SqlQueryResult, CommandError> {
-    super::options::source_rows(
-        svc,
-        source,
-        params,
-        &crate::pages::spec::ViewContext::default(),
-        viewer,
-        reader,
-    )
-    .await
-    .map_err(|e| invalid("/source", e.to_string()))
+    super::options::source_rows(svc, source, params, ctx, viewer, reader)
+        .await
+        .map_err(|e| invalid("/source", e.to_string()))
 }
 
 /// What a form's sources read: each choice field's choices (and which of
@@ -335,9 +330,11 @@ async fn form_sources(
     fields: &[crate::pages::spec::FormField],
     params: &BTreeMap<String, SqlCell>,
     row: Option<&BTreeMap<String, SqlCell>>,
-    viewer: &Actor,
+    ctx: &crate::pages::spec::ViewContext,
     reader: Option<&str>,
 ) -> Result<FormSources, CommandError> {
+    // A form is a person's: its sources read as one.
+    let viewer = &Actor::Human;
     let mut out_choices = BTreeMap::new();
     let mut open_choices = Vec::new();
     for (field, source) in choices {
@@ -349,7 +346,7 @@ async fn form_sources(
                 bound.insert(name.clone(), json_cell(value));
             }
         }
-        let rows = page_rows(svc, source.from(), &bound, viewer, reader).await?;
+        let rows = page_rows(svc, source.from(), &bound, ctx, viewer, reader).await?;
         out_choices.insert(
             field.clone(),
             crate::viz_actions::choices_from(&rows, field, source.from())?,
@@ -362,7 +359,7 @@ async fn form_sources(
     let mut reads = Vec::new();
     for field in fields {
         let Some(source) = field.from() else { continue };
-        let rows = page_rows(svc, source, params, viewer, reader).await?;
+        let rows = page_rows(svc, source, params, ctx, viewer, reader).await?;
         reads.push(rows.reads.clone());
         subfields.insert(
             field.name().to_string(),
@@ -402,8 +399,9 @@ pub async fn page_form(
     node_path: &str,
 ) -> Result<crate::viz_actions::FormStart, CommandError> {
     let run = runs
-        .get(run_id)
-        .ok_or_else(|| invalid("/runId", format!("no open page run `{run_id}`")))?;
+        .pressable(run_id)
+        .map_err(|why| invalid("/runId", why))?;
+    let ctx = runs.context(run_id).unwrap_or_default();
     let (holder, id) = locate(&run, node_path)
         .ok_or_else(|| invalid("/node", format!("no node `{node_path}`")))?;
     let def =
@@ -466,7 +464,7 @@ pub async fn page_form(
         form.fields.as_deref().unwrap_or_default(),
         &holder.params,
         None,
-        &Actor::Human,
+        &ctx,
         holder.page.reader(),
     )
     .await?;
@@ -496,8 +494,8 @@ pub async fn submit_page_form(
     caller: Option<&oxplow_domain::Caller>,
 ) -> Result<CommandOutcome, CommandError> {
     let run = runs
-        .get(run_id)
-        .ok_or_else(|| invalid("/runId", format!("no open page run `{run_id}`")))?;
+        .pressable(run_id)
+        .map_err(|why| invalid("/runId", why))?;
     let (holder, id) = locate(&run, node_path)
         .ok_or_else(|| invalid("/node", format!("no node `{node_path}`")))?;
     let def =
@@ -541,8 +539,9 @@ pub async fn page_action_form(
     row: Option<BTreeMap<String, SqlCell>>,
 ) -> Result<crate::viz_actions::FormStart, CommandError> {
     let run = runs
-        .get(run_id)
-        .ok_or_else(|| invalid("/runId", format!("no open page run `{run_id}`")))?;
+        .pressable(run_id)
+        .map_err(|why| invalid("/runId", why))?;
+    let ctx = runs.context(run_id).unwrap_or_default();
     let (actions, params, rows, reader): (
         Vec<crate::pages::spec::PageAction>,
         BTreeMap<String, SqlCell>,
@@ -569,6 +568,7 @@ pub async fn page_action_form(
                     action,
                     &target.params,
                     one.as_ref(),
+                    &ctx,
                     target.page.reader(),
                 )
                 .await;
@@ -625,7 +625,15 @@ pub async fn page_action_form(
         _ => None,
     };
     if one_row.is_some() {
-        return form_start(svc, action, &params, one_row.as_ref(), reader.as_deref()).await;
+        return form_start(
+            svc,
+            action,
+            &params,
+            one_row.as_ref(),
+            &ctx,
+            reader.as_deref(),
+        )
+        .await;
     }
     // A row the presser names must be one the run holds.
     let row = match (row, rows) {
@@ -651,7 +659,7 @@ pub async fn page_action_form(
         }
         (None, _) => None,
     };
-    form_start(svc, action, &params, row.as_ref(), reader.as_deref()).await
+    form_start(svc, action, &params, row.as_ref(), &ctx, reader.as_deref()).await
 }
 
 /// A form action's form: its input bound over `params` and `row`, its
@@ -661,19 +669,11 @@ async fn form_start(
     action: crate::pages::spec::PageAction,
     params: &BTreeMap<String, SqlCell>,
     row: Option<&BTreeMap<String, SqlCell>>,
+    ctx: &crate::pages::spec::ViewContext,
     reader: Option<&str>,
 ) -> Result<crate::viz_actions::FormStart, CommandError> {
     let values = crate::viz_actions::bind_input(&action.input, params, row, None, None)?;
-    let sources = form_sources(
-        svc,
-        &action.choices,
-        &[],
-        params,
-        row,
-        &Actor::Human,
-        reader,
-    )
-    .await?;
+    let sources = form_sources(svc, &action.choices, &[], params, row, ctx, reader).await?;
     let name = action
         .command
         .clone()

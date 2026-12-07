@@ -202,7 +202,10 @@ the user guide is `docs/guide/pages.md`.
     the page again; `anchors:` keep a loader's own whole read of the captured
     files whole. A loader that failed is run again by any change (never
     seeded from the old run, and its run is reached by every change), a re-run
-    that fails leaves the run `catching_up` so the next one runs every loader,
+    that fails leaves the run `catching_up` so the next one runs every loader
+    and marks it defunct: what it shows is from a page that no longer runs
+    (a deploy removed it or changed its params), so a press, a form or a
+    drop on it is refused (`PageRuns::pressable`) until a re-run succeeds,
     and a page opening retries its first read once when changes landed during
     it, then goes in `catching_up` and is run again through the change loop. A host that opens onto a paused run (a page drawn
     again by a new host while its run stays open) tells the daemon too,
