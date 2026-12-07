@@ -120,6 +120,14 @@ export function offeredWholePage(action: PageAction, result: Pick<VizRun["result
   return actionOffered(action, rowRecord(result.columns, result.rows[0]!));
 }
 
+/** The row a whole-page button presses on: the one row the viz drew, for an
+ *  action that reads it (`oneRow`), so the server runs it only if it still
+ *  holds that row; none for any other action. */
+export function drawnRow(action: Pick<PageAction, "oneRow">, result: Pick<VizRun["result"], "columns" | "rows"> | undefined): Record<string, SqlCell> | null {
+  if (!action.oneRow || !result || result.rows.length !== 1) return null;
+  return rowRecord(result.columns, result.rows[0]!);
+}
+
 /** Whether a button `offeredWholePage` can be pressed now: it has no
  *  `enabled`, or that column of the viz's one row is truthy. The server
  *  checks the same when it runs. */

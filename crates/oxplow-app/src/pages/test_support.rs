@@ -330,6 +330,17 @@ view:
 "#,
     ),
     (
+        "moving",
+        r#"
+title: Moving
+loaders:
+  row: { sql: "SELECT title AS t FROM v_thread WHERE title LIKE 'pick-%' ORDER BY title LIMIT 1" }
+actions:
+  - { id: go, label: Go, command: oxplow.thread.create, input: { stream: str1, title: "go {{row.t}}" } }
+view: { viz: detail, from: row }
+"#,
+    ),
+    (
         "session",
         r#"
 title: Session

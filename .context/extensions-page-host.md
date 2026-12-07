@@ -395,8 +395,11 @@ the user guide is `docs/guide/pages.md`.
       names `when:` or `{{row.*}}`, on a page or node that holds one row. The
       server reads the row itself (`pages::actions::page_row`, and the node's
       row for a viz node): it refuses unless the loader has exactly one row
-      ("its first loader has N rows") and refuses a `row` the caller passes,
-      then binds and checks `when` as for a row action. A person's press, a
+      ("its first loader has N rows"), then binds and checks `when` as for a
+      row action. A press may name the row it drew (`row`, the window's
+      `drawnRow`); the press is refused unless the run holds that row now
+      (`held_row`), so it never runs on a row the person didn't see. A press
+      that names none (an agent, a script) runs on the row held now. A person's press, a
       form's prefill (a Rename… starting from the name) and
       `oxplow_run_page_action` are the one path. The window shows such a
       button only while the result has exactly one row and `when` holds

@@ -23,7 +23,7 @@ import { VizActionRunnerContext } from "../viz/vizActionRunner.js";
 import { ActionForm, VizView, useVizActions } from "../viz/VizView.js";
 import { actionOptionsOf } from "../viz/vizModel.js";
 import { CollapsibleSections } from "../components/CollapsibleSections.js";
-import { actionHelp, actionEnabled, offeredWholePage } from "../viz/vizActions.js";
+import { actionHelp, actionEnabled, drawnRow, offeredWholePage } from "../viz/vizActions.js";
 import { CommandConfirm } from "../components/CommandConfirm.js";
 import { hasOpenLayer } from "../kit/openLayer.js";
 import { useTabVisible } from "../tabs/TabVisible.js";
@@ -436,7 +436,7 @@ function EmbeddedActions({ embed, node, runId, streamId }: { embed: PageRun; nod
       {offered.length > 0 ? (
         <div data-testid="viz-part-actions" className="ox-toolbar">
           {offered.map((a) => (
-            <button key={a.id} type="button" data-testid={`viz-action-${a.id}`} disabled={actions.busy !== null || !actionEnabled(a, firstResult)} title={actionHelp(a)} onClick={() => actions.run(a, null)}>
+            <button key={a.id} type="button" data-testid={`viz-action-${a.id}`} disabled={actions.busy !== null || !actionEnabled(a, firstResult)} title={actionHelp(a)} onClick={() => actions.run(a, drawnRow(a, firstResult))}>
               {actions.busy === a.id ? `${a.label}…` : a.label}
             </button>
           ))}

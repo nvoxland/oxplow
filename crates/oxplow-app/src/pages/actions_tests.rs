@@ -551,3 +551,56 @@ async fn an_open_run_of_a_removed_page_presses_nothing() {
         titles(&svc).await
     );
 }
+
+/// A press on a page's or a node's one row names the row the window drew,
+/// and is refused when the run holds another now. A press that names none
+/// (an agent) runs on the row the server holds.
+#[tokio::test]
+async fn a_one_row_press_is_refused_when_the_row_moved_on() {
+    let (_dir, svc) = fixture().await;
+    let make = |title: &'static str| {
+        let svc = svc.clone();
+        async move {
+            svc.commands
+                .run(
+                    &Actor::Human,
+                    "oxplow.thread.create",
+                    serde_json::json!({ "stream": "str1", "title": title }),
+                    false,
+                )
+                .await
+                .unwrap();
+        }
+    };
+    make("pick-b").await;
+    let runs = PageRuns::default();
+    let id = open(&svc, &runs, "acme/moving").await;
+    make("pick-a").await;
+    runs.rerun(&svc, &id).await.unwrap();
+
+    // The window drew row b; the run holds a now.
+    let err = run_page_action(&svc, &runs, call(&id, None, "go", Some(&[("t", "pick-b")])))
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(&err, CommandError::Invalid { message, .. } if message.contains("isn't one")),
+        "{err:?}"
+    );
+    assert!(!titles(&svc).await.iter().any(|t| t.starts_with("go ")));
+
+    // The row it drew is the row held: it runs. So does a press naming none.
+    run_page_action(&svc, &runs, call(&id, None, "go", Some(&[("t", "pick-a")])))
+        .await
+        .unwrap();
+    run_page_action(&svc, &runs, call(&id, None, "go", None))
+        .await
+        .unwrap();
+    assert_eq!(
+        titles(&svc)
+            .await
+            .iter()
+            .filter(|t| *t == "go pick-a")
+            .count(),
+        2
+    );
+}

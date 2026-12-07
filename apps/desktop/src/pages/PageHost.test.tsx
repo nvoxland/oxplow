@@ -172,7 +172,9 @@ test("an `open` page action is offered by `when` and opens the URI the press ans
   fireEvent.click(await view.findByTestId("page-nav-menu"));
   fireEvent.click(await view.findByTestId("menu-item-action-page-action-current"));
   await waitFor(() => expect(opened).toEqual(["oxplow:oxplow/file?path=a.rs"]));
-  expect(calls).toEqual([["run-1", null, "current", null, null, null, null, false]]);
+  // The press names the one row the page drew, so the daemon refuses it if
+  // the page now holds another.
+  expect(calls).toEqual([["run-1", null, "current", { id: "a", title: "Alpha", current_uri: "oxplow:oxplow/file?path=a.rs" }, null, null, null, false]]);
 });
 
 test("a whole-page form action opens its form from page_action_form and submits it as a press", async () => {
