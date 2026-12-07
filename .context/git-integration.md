@@ -613,10 +613,17 @@ invoked as a separate binary, never linked as a library.
   names `branch` asks a person first, as a merge does (the push op's
   `with_confirm_for`, `a_push_to_a_named_remote_branch_asks_first`); a push
   to the branch's own upstream (the Git menu's Push Changes) doesn't.
-- `remove_workspace` is `git worktree remove --force` then `git worktree
-  prune`: a removal that fails (a directory already gone, a locked
-  worktree) leaves a stale admin entry in `.git/worktrees/` that a later
-  `worktree add` of the same path trips on, and prune clears it.
+- `remove_workspace` never loses work, and `Vcs::removable` (what archive
+  asks first) is the same check (`oxplow_git::check_removable`, decided by
+  the git CLI, not libgit2, whose status can't read a split index): it
+  refuses (`VcsError::Refused`, with why) a tree with changed or untracked
+  files, a merge, rebase, cherry-pick or revert in progress, a detached HEAD
+  whose commits no branch holds, or ignored files (which `git worktree
+  remove` would delete unasked: `.env`, `ideas/`), and anything git can't
+  answer. It runs `git worktree remove` without `--force`, then prune. A
+  directory already gone is `prune_worktrees` alone, which deletes no file:
+  a removal that fails leaves a stale admin entry in `.git/worktrees/` that
+  a later `worktree add` of the same path trips on, and prune clears it.
 
 ### Merging into another stream's branch
 

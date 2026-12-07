@@ -973,7 +973,21 @@ impl Vcs for GitProvider {
         let (repo, at) = (repo.to_path_buf(), at.to_path_buf());
         blocking(move || {
             repo_check(&repo)?;
-            oxplow_git::remove_worktree(&repo, &at).map_err(VcsError::Failed)
+            if at.exists() {
+                oxplow_git::remove_worktree(&repo, &at).map_err(VcsError::Refused)
+            } else {
+                // A directory already gone is only forgotten.
+                oxplow_git::prune_worktrees(&repo).map_err(VcsError::Failed)
+            }
+        })
+        .await
+    }
+
+    async fn removable(&self, ws: &Path) -> Result<(), VcsError> {
+        let ws = ws.to_path_buf();
+        blocking(move || {
+            repo_check(&ws)?;
+            oxplow_git::check_removable(&ws).map_err(VcsError::Refused)
         })
         .await
     }

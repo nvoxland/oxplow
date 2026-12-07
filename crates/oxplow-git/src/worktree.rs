@@ -207,42 +207,141 @@ pub fn ensure_worktree(
     Ok(())
 }
 
-/// Remove the worktree at `worktree_path` (`git worktree remove
-/// --force`, so uncommitted changes go with it) and prune the repo's
-/// worktree records. A path already gone is only pruned: git keeps a
-/// stale admin entry in `.git/worktrees/` until pruned, and a later
-/// `worktree add` of the same path would trip on it.
+/// Why `worktree` may not be removed now, or `Ok` when nothing in it would
+/// be lost: no changed or untracked file, no merge, rebase, cherry-pick or
+/// revert in progress, no commits on a detached HEAD that no branch holds,
+/// and no ignored file (which `git worktree remove` would delete without
+/// asking). Decided by git itself, not libgit2 (which can't read every
+/// index format); anything git can't answer is a refusal.
+pub fn check_removable(worktree: impl AsRef<Path>) -> Result<(), String> {
+    let worktree = worktree.as_ref();
+    let run = |args: &[&str]| -> Result<std::process::Output, String> {
+        crate::cli::git()
+            .arg("-C")
+            .arg(worktree)
+            .args(args)
+            .bounded_output()
+            .map_err(|e| format!("couldn't run git in {}: {e}", worktree.display()))
+    };
+    let lines = |out: &std::process::Output| -> Vec<String> {
+        String::from_utf8_lossy(&out.stdout)
+            .lines()
+            .map(str::to_string)
+            .collect()
+    };
+    let git_dir = run(&["rev-parse", "--absolute-git-dir"])?;
+    let git_dir = std::path::PathBuf::from(String::from_utf8_lossy(&git_dir.stdout).trim());
+    for (marker, what) in [
+        ("MERGE_HEAD", "merge"),
+        ("rebase-merge", "rebase"),
+        ("rebase-apply", "rebase"),
+        ("CHERRY_PICK_HEAD", "cherry-pick"),
+        ("REVERT_HEAD", "revert"),
+    ] {
+        if git_dir.join(marker).exists() {
+            return Err(format!(
+                "{} has a {what} in progress: finish or abort it first",
+                worktree.display()
+            ));
+        }
+    }
+    let status = run(&["status", "--porcelain=v1", "--untracked-files=all"])?;
+    if !status.status.success() {
+        return Err(format!(
+            "git couldn't say whether {} holds uncommitted work: {}",
+            worktree.display(),
+            String::from_utf8_lossy(&status.stderr).trim()
+        ));
+    }
+    if !status.stdout.is_empty() {
+        return Err(format!(
+            "{} has uncommitted changes: commit or discard them first",
+            worktree.display()
+        ));
+    }
+    if !run(&["symbolic-ref", "-q", "HEAD"])?.status.success() {
+        let held = run(&["for-each-ref", "--contains", "HEAD", "--count=1"])?;
+        if held.stdout.is_empty() {
+            return Err(format!(
+                "{} is on a detached HEAD whose commits are on no branch: \
+                 create a branch for them first",
+                worktree.display()
+            ));
+        }
+    }
+    let ignored = run(&[
+        "ls-files",
+        "--others",
+        "--ignored",
+        "--exclude-standard",
+        "--directory",
+        "--no-empty-directory",
+    ])?;
+    if !ignored.status.success() {
+        return Err(format!(
+            "git couldn't list the ignored files of {}",
+            worktree.display()
+        ));
+    }
+    let ignored = lines(&ignored);
+    if !ignored.is_empty() {
+        let shown: Vec<_> = ignored.iter().take(5).cloned().collect();
+        return Err(format!(
+            "{} holds ignored files git would delete with it ({}{}): move or delete them first",
+            worktree.display(),
+            shown.join(", "),
+            if ignored.len() > shown.len() {
+                ", …"
+            } else {
+                ""
+            }
+        ));
+    }
+    Ok(())
+}
+
+/// Remove the worktree at `worktree_path` and prune the repo's worktree
+/// records, after [`check_removable`] finds nothing in it to lose. Never
+/// `--force`: git itself refuses a tree it finds dirty. A path already gone
+/// is [`prune_worktrees`]'s, not this function's.
 pub fn remove_worktree(
     repo_root: impl AsRef<Path>,
     worktree_path: impl AsRef<Path>,
 ) -> Result<(), String> {
     let repo_root = repo_root.as_ref();
     let worktree_path = worktree_path.as_ref();
-    let git = |args: &[&std::ffi::OsStr]| -> Result<(), String> {
-        let out = crate::cli::git()
-            .arg("-C")
-            .arg(repo_root)
-            .args(args)
-            .bounded_output()
-            .map_err(|e| format!("spawn git: {e}"))?;
-        if out.status.success() {
-            Ok(())
-        } else {
-            Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
-        }
-    };
-    let removed = if worktree_path.exists() {
-        git(&[
+    check_removable(worktree_path)?;
+    git_in(
+        repo_root,
+        &[
             "worktree".as_ref(),
             "remove".as_ref(),
-            "--force".as_ref(),
             worktree_path.as_os_str(),
-        ])
-    } else {
+        ],
+    )?;
+    prune_worktrees(repo_root)
+}
+
+/// Forget the worktrees whose directories are gone (`git worktree prune`):
+/// git keeps a stale admin entry in `.git/worktrees/` until pruned, and a
+/// later `worktree add` of the same path would trip on it. Deletes no
+/// working file.
+pub fn prune_worktrees(repo_root: impl AsRef<Path>) -> Result<(), String> {
+    git_in(repo_root.as_ref(), &["worktree".as_ref(), "prune".as_ref()])
+}
+
+fn git_in(repo_root: &Path, args: &[&std::ffi::OsStr]) -> Result<(), String> {
+    let out = crate::cli::git()
+        .arg("-C")
+        .arg(repo_root)
+        .args(args)
+        .bounded_output()
+        .map_err(|e| format!("spawn git: {e}"))?;
+    if out.status.success() {
         Ok(())
-    };
-    git(&["worktree".as_ref(), "prune".as_ref()])?;
-    removed
+    } else {
+        Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
+    }
 }
 
 #[cfg(test)]

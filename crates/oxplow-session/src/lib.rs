@@ -608,19 +608,16 @@ impl StreamService {
     }
 
     /// Whether `stream`'s working copy may be removed: not while it holds
-    /// uncommitted work, which removing it would lose. A copy already gone
+    /// work removing it would lose (`Vcs::removable`). A copy already gone
     /// holds none.
     pub async fn removable(&self, stream: &Stream) -> Result<(), SessionError> {
         let path = Path::new(&stream.worktree_path);
         if !path.exists() {
             return Ok(());
         }
-        let status = self.vcs.status(path).await?;
-        if status.entries.is_empty() {
-            Ok(())
-        } else {
-            Err(SessionError::UncommittedWork(stream.worktree_path.clone()))
-        }
+        // The VCS says what in the copy would be lost, or refuses when it
+        // can't tell.
+        Ok(self.vcs.removable(path).await?)
     }
 
     pub async fn archive_stream(

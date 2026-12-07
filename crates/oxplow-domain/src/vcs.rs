@@ -297,12 +297,15 @@ pub enum VcsError {
     UnknownRevision(String),
     #[error("{0}")]
     Failed(String),
+    /// The VCS declined, saying why (a removal that would lose work).
+    #[error("{0}")]
+    Refused(String),
 }
 
 impl From<VcsError> for crate::DomainError {
     fn from(e: VcsError) -> Self {
         match e {
-            VcsError::NotARepository(_) | VcsError::UnknownRevision(_) => {
+            VcsError::NotARepository(_) | VcsError::UnknownRevision(_) | VcsError::Refused(_) => {
                 crate::DomainError::Invalid(e.to_string())
             }
             VcsError::Failed(m) => crate::DomainError::Invariant(m),
@@ -558,8 +561,14 @@ pub trait Vcs: Send + Sync {
     async fn list_workspaces(&self, repo: &Path) -> Result<Vec<VcsWorkspace>, VcsError>;
     /// The repository's remotes, by name (none for a provider without).
     async fn list_remotes(&self, repo: &Path) -> Result<Vec<VcsRemote>, VcsError>;
-    /// Remove the working copy at `at` (uncommitted changes and all) and
-    /// forget it. Removing one already gone just forgets it.
+    /// Whether the working copy at `ws` may be removed without losing work:
+    /// `Refused` says what it holds (uncommitted or ignored files, an
+    /// operation in progress, commits on no branch). A VCS that can't tell
+    /// refuses.
+    async fn removable(&self, ws: &Path) -> Result<(), VcsError>;
+    /// Remove the working copy at `at` and forget it, after the same check
+    /// as [`Self::removable`]: it never removes what it can't prove safe.
+    /// One already gone is only forgotten.
     async fn remove_workspace(&self, repo: &Path, at: &Path) -> Result<(), VcsError>;
 }
 

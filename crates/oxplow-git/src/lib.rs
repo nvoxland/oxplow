@@ -70,6 +70,6 @@ pub use sync::{
 };
 pub use tree::{blob_at, git_blob_oid, tree_at_commit};
 pub use worktree::{
-    ensure_worktree, list_adoptable_worktrees, list_existing_worktrees, remove_worktree,
-    EnsureWorktreeError, GitWorktreeEntry,
+    check_removable, ensure_worktree, list_adoptable_worktrees, list_existing_worktrees,
+    prune_worktrees, remove_worktree, EnsureWorktreeError, GitWorktreeEntry,
 };
