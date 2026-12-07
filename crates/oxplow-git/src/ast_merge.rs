@@ -177,6 +177,20 @@ fn push_comment_item(items: &mut Vec<Item>, src: &str, start: usize, end: usize)
 /// place.
 const COMMENT_KEY_PREFIX: &str = "#comment::";
 
+/// The key of an item with no name: [`TEXT_KEY`], its kind and its
+/// normalized text, so identical items match and edited ones differ.
+fn text_key(kind: &str, node: Node, src: &str) -> String {
+    format!("{TEXT_KEY}{kind}::{}", normalize_ws(&node_text(node, src)))
+}
+
+/// What a [`text_key`] starts with.
+const TEXT_KEY: &str = "text::";
+
+/// The kind of a [`text_key`], else `None`.
+fn text_key_kind(key: &str) -> Option<&str> {
+    key.strip_prefix(TEXT_KEY)?.split("::").next()
+}
+
 /// Compute an item's identity key per the spec's rules.
 fn item_key(
     node: Node,
@@ -227,7 +241,7 @@ fn generic_item_key(node: Node, src: &str, spec: &MergeSpec) -> String {
     // Unnamed item (bare `impl`, const/var declarator lists, …): fall
     // back to kind + normalized text so identical blocks match and
     // divergent ones stay distinct.
-    format!("{kind}::{}", normalize_ws(&node_text(node, src)))
+    text_key(kind, node, src)
 }
 
 /// C/C++ identity key. Functions key by their declarator (name +
@@ -269,7 +283,7 @@ fn c_family_item_key(node: Node, src: &str) -> String {
         }
         _ => {}
     }
-    format!("{}::{}", node.kind(), normalize_ws(&node_text(node, src)))
+    text_key(node.kind(), node, src)
 }
 
 /// First `function_definition`/`*_specifier`/`declaration` child of a C++
@@ -323,7 +337,7 @@ fn clojure_item_key(
             }
         }
     }
-    format!("{}::{}", node.kind(), normalize_ws(&node_text(node, src)))
+    text_key(node.kind(), node, src)
 }
 
 /// First child reachable through the spec's `inner_decl_fields`.
@@ -443,7 +457,7 @@ fn merge_with_reconstruct(
     all_keys.dedup();
 
     let mut resolved: BTreeMap<&str, &Item> = BTreeMap::new();
-    let mut conflicts: Vec<String> = Vec::new();
+    let mut conflicts = edited_unnamed(&bmap, &omap, &tmap);
     for &key in &all_keys {
         match classify(
             bmap.get(key).copied(),
@@ -469,6 +483,30 @@ fn merge_with_reconstruct(
         return AstMerge::Bail(BailReason::ReparseFailed);
     }
     AstMerge::Resolved(text)
+}
+
+/// The unnamed base items both sides may have edited. An item with no name
+/// is keyed by its text, so an edit reads as "drop it, add another". When
+/// both sides dropped one and a side added another of its kind that the
+/// other side lacks, that is an edit against an edit or a delete: a true
+/// overlap, not two new items.
+fn edited_unnamed(
+    bmap: &BTreeMap<&str, &Item>,
+    omap: &BTreeMap<&str, &Item>,
+    tmap: &BTreeMap<&str, &Item>,
+) -> Vec<String> {
+    let added = |side: &BTreeMap<&str, &Item>, other: &BTreeMap<&str, &Item>, kind: &str| {
+        side.keys().any(|k| {
+            text_key_kind(k) == Some(kind) && !bmap.contains_key(k) && !other.contains_key(k)
+        })
+    };
+    bmap.keys()
+        .filter(|k| !omap.contains_key(*k) && !tmap.contains_key(*k))
+        .filter(|k| {
+            text_key_kind(k).is_some_and(|kind| added(omap, tmap, kind) || added(tmap, omap, kind))
+        })
+        .map(|k| k.to_string())
+        .collect()
 }
 
 /// Index items by identity key. `None` if a key repeats within one side
@@ -624,6 +662,43 @@ mod tests {
 
     fn keys(items: &[Item]) -> Vec<&str> {
         items.iter().map(|i| i.key.as_str()).collect()
+    }
+
+    /// Both sides edit one item that has no name (a Python assignment, a
+    /// Rust `impl`): it is keyed by its text, so each side's edit reads as
+    /// "drop the old, add a new". That is one item edited two ways: a
+    /// conflict, not both new versions kept.
+    #[test]
+    fn divergent_edits_of_an_unnamed_item_stay_a_conflict() {
+        let py = (
+            "import os\n\nTIMEOUT = 10\n",
+            "import os\n\nTIMEOUT = 20\n",
+            "import os\n\nTIMEOUT = 30\n",
+        );
+        let merged = merge_top_level(py.0, py.1, py.2, &lang("python"));
+        assert!(
+            !matches!(merged, AstMerge::Resolved(_)),
+            "python: {merged:?}"
+        );
+        let base = "struct S;\n\nimpl S {\n    fn limit(&self) -> u32 {\n        10\n    }\n}\n";
+        let (ours, theirs) = (base.replace("10", "20"), base.replace("10", "30"));
+        let merged = merge_top_level(base, &ours, &theirs, &lang("rust"));
+        assert!(!matches!(merged, AstMerge::Resolved(_)), "rust: {merged:?}");
+        // Control: one side edits the unnamed item, the other adds an import.
+        let merged = merge_top_level(
+            py.0,
+            py.1,
+            "import os\nimport sys\n\nTIMEOUT = 10\n",
+            &lang("python"),
+        );
+        let AstMerge::Resolved(text) = merged else {
+            panic!("control: {merged:?}")
+        };
+        assert!(
+            text.contains("import sys") && text.contains("TIMEOUT = 20"),
+            "{text}"
+        );
+        assert!(!text.contains("TIMEOUT = 10"), "{text}");
     }
 
     /// a comment run separated from the next declaration by a blank
@@ -826,7 +901,7 @@ mod tests {
         assert!(k.contains(&"const_item::K"));
         assert!(k.contains(&"trait_item::T"));
         // Bare impl has no name field → kind + normalized text fallback.
-        assert!(k.iter().any(|s| s.starts_with("impl_item::")));
+        assert!(k.iter().any(|s| s.starts_with("text::impl_item::")));
     }
 
     #[test]
@@ -873,7 +948,7 @@ mod tests {
         assert!(k.contains(&"function_declaration::g"));
         assert!(k.contains(&"class_declaration::D"));
         // `const` lands on the text fallback (declarator-named).
-        assert!(k.iter().any(|s| s.starts_with("lexical_declaration::")));
+        assert!(k.iter().any(|s| s.starts_with("text::lexical_declaration::")));
     }
 
     #[test]
@@ -950,8 +1025,8 @@ mod tests {
             "method keyed with receiver: {k:?}"
         );
         // package clause and grouped type/const land on text fallback.
-        assert!(k.iter().any(|s| s.starts_with("package_clause::")));
-        assert!(k.iter().any(|s| s.starts_with("type_declaration::")));
+        assert!(k.iter().any(|s| s.starts_with("text::package_clause::")));
+        assert!(k.iter().any(|s| s.starts_with("text::type_declaration::")));
     }
 
     #[test]
@@ -968,7 +1043,7 @@ mod tests {
         assert!(k.contains(&"enum_declaration::E"));
         assert!(k.contains(&"record_declaration::R"));
         // package clause has no name field → text fallback.
-        assert!(k.iter().any(|s| s.starts_with("package_declaration::")));
+        assert!(k.iter().any(|s| s.starts_with("text::package_declaration::")));
     }
 
     #[test]

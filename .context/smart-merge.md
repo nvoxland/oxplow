@@ -15,7 +15,12 @@ deps. Splits base/ours/theirs into tokens (word runs, whitespace runs,
 newlines, single punctuation — losslessly: `tokenize(s).concat() == s`)
 and runs a classic diff3 over the token streams. Two edits to *different
 words on the same line* land in non-overlapping token regions → clean
-merge, where git's line-granular driver reported a conflict.
+merge, where git's line-granular driver reported a conflict. Only
+whitespace separates two edits (`merge3_str`'s `separates`): edits with
+no whitespace between them (two parts of `1.2.2`, `0.25`, a date, an
+address, `get-user-name`, a sign and its number) are one region and
+conflict unless they agree, since their merge would be a value neither
+side wrote. The generic `merge3` over other tokens keeps plain diff3.
 
 `auto_resolve_conflicts(repo)` walks `Index::conflicts()`, and for each
 modify/modify entry that's UTF-8 and under 1 MiB runs `merge3_str`,
@@ -24,6 +29,17 @@ writing + `git add`ing the file **only when `merge3` returns `Ok`**
 oversized files are left exactly as git produced them. This is wired
 into the git provider's merge/pull/rebase/cherry-pick/revert
 (`with_auto_resolve`, `crates/oxplow-app/src/vcs/git.rs`).
+
+The pass touches only conflicts that are oxplow's to resolve: an op runs
+it over the paths it made unmerged (`auto_resolve_paths`, filtered by the
+conflicted set taken before the op), so a conflict from a terminal merge
+or an earlier step stays the person's, even when git refuses the op over
+it; `resolve_conflict { choice: auto }` runs it over its one path. A file
+whose working copy no longer holds git's markers (`<<<<<<<` … `>>>>>>>`)
+is a person's resolution in progress and is skipped; a file whose `git
+add` fails gets git's text back, so it never looks resolved while still
+unmerged. An op whose conflicts were all resolved answers with
+`auto_resolved` (the merge waits to be committed), not as a failure.
 
 ## Tier 2 — AST structural merge (WIRED+++)
 
@@ -60,9 +76,9 @@ path as a Tier-1.5 fallback (see "Wiring" below). Two layers:
   The byte span includes any directly-attached leading doc-comment. Parse
   failure (error/missing node) → `None` (never operate on an untrusted
   tree). Items on the **Generic text fallback** (Rust/TS `const`/`let`/
-  `var`, Go grouped `type`/`var`/`const`, unnamed items) commute on *add*
-  but have a known soundness gap on *divergent same-item edit* — see
-  "Text-identity divergent-edit gap" below (tracked as).
+  `var`, Go grouped `type`/`var`/`const`, Rust `impl`, Python top-level
+  assignments, unnamed items) commute on *add*; an edit of one by both
+  sides is a conflict — see "Text-identity items" below.
 - **3-way merge:** `merge_top_level(base, ours, theirs, Language)
   -> AstMerge` where `AstMerge` is `Resolved(String)` | `Conflict(keys)`
   | `Bail(BailReason)`. Per-key classify lifts the spike's rule (take the
@@ -145,16 +161,17 @@ constraint (hard)" section) is to **build our own and stop there** — no
 mergiraf integration, library *or* subprocess. If a future need arises,
 re-open it as a fresh decision rather than reviving the dropped task half.
 
-### Text-identity divergent-edit gap
+### Text-identity items
 
-Items on the `Generic` **text-fallback** key (`kind + normalized-text`)
-encode their body into the key. When *both* sides edit the same such item
-differently, `classify` reads it as base-deleted-by-both + two independent
-adds and keeps **both** divergent versions rather than refusing — the
-re-parse guard misses it (duplicate decls parse fine). This violates the
-reduce-only "never silently resolve a true overlap" invariant for those
-items only (named decls, C-family declarator keys, and Clojure head+name
-keys are safe). Pre-existing since; tracked + scoped in.
+Items on the **text-fallback** key (`text::<kind>::<normalized text>`,
+`text_key`) encode their body into the key, so an edit reads as "drop the
+old item, add a new one". When a text-keyed base item is gone from both
+sides and either side added a text-keyed item of the same kind that the
+other side lacks, `edited_unnamed` reports a conflict: that is an edit
+against an edit (or a delete), and keeping both versions would resolve a
+true overlap (the re-parse guard can't see it: duplicate declarations
+parse). Imports (`import::`) and named keys are not text keys and still
+commute.
 
 ## Tier 2 — AST structural merge (SCOPED)
 
