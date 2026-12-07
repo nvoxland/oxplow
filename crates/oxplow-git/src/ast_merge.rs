@@ -89,6 +89,10 @@ pub struct Item {
     pub text: String,
     /// Byte range in the original source. `text == src[byte_span]`.
     pub byte_span: Range<usize>,
+    /// The whitespace between the previous item's text and this one in its
+    /// source (the blank lines, the line ending); `None` for the first item
+    /// or when something other than whitespace lies between.
+    pub gap_before: Option<String>,
 }
 
 /// Parse `src` as `lang` and return its ordered top-level items, or
@@ -141,6 +145,7 @@ pub fn parse_top_level_items(src: &str, lang: &Language) -> Option<Vec<Item>> {
             key,
             text,
             byte_span,
+            gap_before: None,
         });
     }
 
@@ -150,6 +155,16 @@ pub fn parse_top_level_items(src: &str, lang: &Language) -> Option<Vec<Item>> {
         push_comment_item(&mut items, src, cstart, cend);
     }
 
+    for i in 1..items.len() {
+        let prev = &items[i - 1];
+        let end = prev.byte_span.start + prev.text.trim_end().len();
+        let gap = &src[end..items[i].byte_span.start];
+        items[i].gap_before = gap
+            .chars()
+            .all(char::is_whitespace)
+            .then(|| gap.to_string())
+            .filter(|g| g.contains('\n'));
+    }
     Some(items)
 }
 
@@ -169,6 +184,7 @@ fn push_comment_item(items: &mut Vec<Item>, src: &str, start: usize, end: usize)
         key: format!("{COMMENT_KEY_PREFIX}{}", normalize_ws(text)),
         text: text.to_string(),
         byte_span: start..end,
+        gap_before: None,
     });
 }
 
@@ -402,6 +418,9 @@ pub enum BailReason {
     /// The reconstructed source did not parse cleanly — discard it rather
     /// than emit a tree we can't trust.
     ReparseFailed,
+    /// A side reordered items the merge keeps. Items are written in base
+    /// order, which would silently undo the move: left to a person.
+    Reordered,
 }
 
 /// Structural 3-way merge of the top-level items of `base`/`ours`/`theirs`
@@ -473,6 +492,21 @@ fn merge_with_reconstruct(
     }
     if !conflicts.is_empty() {
         return AstMerge::Conflict(conflicts);
+    }
+
+    // Kept base items are written in base order: a side that moved one
+    // would lose its move.
+    fn kept<'s>(side: &'s [Item], keep: &dyn Fn(&str) -> bool) -> Vec<&'s str> {
+        side.iter()
+            .map(|i| i.key.as_str())
+            .filter(|k| keep(k))
+            .collect()
+    }
+    let keep = |k: &str| bmap.contains_key(k) && resolved.contains_key(k);
+    let kept_order = |side: &[Item]| kept(side, &keep).join("\0");
+    let base_order = kept_order(&b_items);
+    if kept_order(&o_items) != base_order || kept_order(&t_items) != base_order {
+        return AstMerge::Bail(BailReason::Reordered);
     }
 
     let merged = order_items(&b_items, &o_items, &t_items, &bmap, &omap, &resolved);
@@ -625,20 +659,34 @@ fn order_items<'a>(
 }
 
 /// Reconstruct file text from ordered items. Each item's verbatim span
-/// text is reused unchanged (no reflow); only the inter-item joins (a
-/// single newline) are synthesized. Trailing newline included.
+/// text is reused unchanged (no reflow), joined to the one before by the
+/// whitespace that preceded it in its own source (`gap_before`). An item
+/// with none (first in its source) gets one line ending, or a blank line
+/// after a standalone comment block, which a blank line is what detached.
+/// Line endings follow the items' (CRLF when they use it). Trailing line
+/// ending included.
 fn reconstruct(items: &[Item]) -> String {
+    let nl = if items.iter().any(|i| i.text.contains("\r\n")) {
+        "\r\n"
+    } else {
+        "\n"
+    };
     let mut out = String::new();
-    for it in items {
-        out.push_str(it.text.trim_end());
-        out.push('\n');
-        // A standalone comment block was detached by a blank line — that blank
-        // line is what made it standalone, so put it back rather than gluing a
-        // licence header onto the first declaration.
-        if it.key.starts_with(COMMENT_KEY_PREFIX) {
-            out.push('\n');
+    for (i, it) in items.iter().enumerate() {
+        if i > 0 {
+            match &it.gap_before {
+                Some(gap) => out.push_str(gap),
+                None => {
+                    out.push_str(nl);
+                    if items[i - 1].key.starts_with(COMMENT_KEY_PREFIX) {
+                        out.push_str(nl);
+                    }
+                }
+            }
         }
+        out.push_str(it.text.trim_end());
     }
+    out.push_str(nl);
     out
 }
 
@@ -662,6 +710,53 @@ mod tests {
 
     fn keys(items: &[Item]) -> Vec<&str> {
         items.iter().map(|i| i.key.as_str()).collect()
+    }
+
+    /// A structural merge changes only what a side changed: the blank lines
+    /// between items no side touched stay.
+    #[test]
+    fn a_structural_merge_keeps_the_blank_lines_no_side_touched() {
+        let base = "import os\n\n\ndef a():\n    return 1\n\n\ndef b():\n    return 2\n";
+        let ours = base.replace("import os\n", "import os\nimport sys\n");
+        let theirs = base.replace("import os\n", "import os\nimport re\n");
+        let AstMerge::Resolved(text) = merge_top_level(base, &ours, &theirs, &lang("python"))
+        else {
+            panic!("expected a structural resolution");
+        };
+        assert_eq!(
+            text,
+            "import os\nimport sys\nimport re\n\n\ndef a():\n    return 1\n\n\ndef b():\n    return 2\n"
+        );
+    }
+
+    /// A file with CRLF line endings keeps them.
+    #[test]
+    fn a_structural_merge_keeps_crlf_line_endings() {
+        let base = "import os\r\n\r\ndef a():\r\n    return 1\r\n";
+        let ours = base.replace("import os\r\n", "import os\r\nimport sys\r\n");
+        let theirs = base.replace("import os\r\n", "import os\r\nimport re\r\n");
+        let AstMerge::Resolved(text) = merge_top_level(base, &ours, &theirs, &lang("python"))
+        else {
+            panic!("expected a structural resolution");
+        };
+        assert!(!text.replace("\r\n", "").contains('\n'), "{text:?}");
+    }
+
+    /// A side that moved an item keeps it moved, or the merge is left to a
+    /// person: base order never silently undoes the move.
+    #[test]
+    fn a_structural_merge_never_undoes_a_sides_move() {
+        let base = "(ns app.core)\n\n(defn main []\n  (println 1))\n\n(defn helper []\n  1)\n";
+        let ours =
+            "(ns app.core)\n\n(defn helper []\n  1)\n\n(defn main []\n  (println (helper)))\n";
+        let theirs = "(ns app.core)\n\n(defn main []\n  (println 1))\n\n(defn helper []\n  2)\n";
+        if let AstMerge::Resolved(text) = merge_top_level(base, ours, theirs, &lang("clojure")) {
+            let (helper, main) = (
+                text.find("(defn helper").unwrap(),
+                text.find("(defn main").unwrap(),
+            );
+            assert!(helper < main, "ours' move was undone:\n{text}");
+        }
     }
 
     /// Both sides edit one item that has no name (a Python assignment, a

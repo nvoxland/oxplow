@@ -227,6 +227,11 @@ strip = true
 [profile.dev]
 debug = "line-tables-only"
 split-debuginfo = "off"
+# No incremental caches: each dependency change started every workspace
+# crate a new multi-GB one beside the old (scripts/sweep-target.sh), and
+# incremental is part of a build's identity, so a run with
+# CARGO_INCREMENTAL=0 kept a second full copy of every workspace crate.
+incremental = false
 
 [profile.dev.package."*"]
 debug = false
