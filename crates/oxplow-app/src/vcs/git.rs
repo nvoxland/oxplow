@@ -21,6 +21,9 @@ use oxplow_domain::vcs::{
 #[derive(Clone, Default)]
 pub struct GitProvider {
     languages: crate::extension::language_set::LanguagesHandle,
+    /// The `build-output` file kinds: ignored files of that kind don't keep
+    /// a worktree from being removed.
+    build_output: oxplow_fs_watch::BuildOutputGlobs,
 }
 
 impl std::fmt::Debug for GitProvider {
@@ -32,7 +35,17 @@ impl std::fmt::Debug for GitProvider {
 impl GitProvider {
     /// Git, merging structurally in the languages `languages` holds.
     pub fn with_languages(languages: crate::extension::language_set::LanguagesHandle) -> Self {
-        Self { languages }
+        Self {
+            languages,
+            build_output: Default::default(),
+        }
+    }
+
+    /// This provider, judging ignored files by the project's `build-output`
+    /// rules.
+    pub fn with_build_output(mut self, build_output: oxplow_fs_watch::BuildOutputGlobs) -> Self {
+        self.build_output = build_output;
+        self
     }
 }
 
@@ -971,10 +984,11 @@ impl Vcs for GitProvider {
 
     async fn remove_workspace(&self, repo: &Path, at: &Path) -> Result<(), VcsError> {
         let (repo, at) = (repo.to_path_buf(), at.to_path_buf());
+        let build_output = self.build_output.clone();
         blocking(move || {
             repo_check(&repo)?;
             if at.exists() {
-                oxplow_git::remove_worktree(&repo, &at).map_err(VcsError::Refused)
+                oxplow_git::remove_worktree(&repo, &at, &build_output).map_err(VcsError::Refused)
             } else {
                 // A directory already gone is only forgotten.
                 oxplow_git::prune_worktrees(&repo).map_err(VcsError::Failed)
@@ -985,9 +999,10 @@ impl Vcs for GitProvider {
 
     async fn removable(&self, ws: &Path) -> Result<(), VcsError> {
         let ws = ws.to_path_buf();
+        let build_output = self.build_output.clone();
         blocking(move || {
             repo_check(&ws)?;
-            oxplow_git::check_removable(&ws).map_err(VcsError::Refused)
+            oxplow_git::check_removable(&ws, &build_output).map_err(VcsError::Refused)
         })
         .await
     }

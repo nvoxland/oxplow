@@ -1051,8 +1051,13 @@ impl Services {
         // (`.context/data-model.md` "snapshot + file_snapshot"). Every
         // worktree shares the repo's object db, so the primary dir serves
         // any stream's OIDs.
-        let vcs: Arc<dyn oxplow_domain::vcs::Vcs> =
-            Arc::new(vcs::GitProvider::with_languages(languages.clone()));
+        // The project's `build-output` file kinds, which every filter judges by
+        // (`language_set::refresh_file_kinds` sets them).
+        let build_output = oxplow_fs_watch::BuildOutputGlobs::default();
+        let vcs: Arc<dyn oxplow_domain::vcs::Vcs> = Arc::new(
+            vcs::GitProvider::with_languages(languages.clone())
+                .with_build_output(build_output.clone()),
+        );
         let blobs = blob_store::BlobStore::new(layout.state_dir.join("snapshots"));
         let snapshot_content = snapshot_content::SnapshotContent::new(
             blobs.clone(),
@@ -1178,9 +1183,6 @@ impl Services {
                 (*diagnostic_store).clone(),
                 machine.lsp_request_timeout,
             ));
-        // The project's `build-output` file kinds, which every filter judges by
-        // (`language_set::refresh_file_kinds` sets them).
-        let build_output = oxplow_fs_watch::BuildOutputGlobs::default();
         let workspace_files = Arc::new(workspace_files::WorkspaceFiles::new(
             worktrees.clone(),
             vcs.clone(),

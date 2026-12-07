@@ -240,7 +240,7 @@ impl BuildOutputGlobs {
     /// any depth. A rule with a `beside` file counts only where the folder
     /// holding what it names holds that file; a file under a named folder is
     /// named by it.
-    fn names(&self, root: &Path, rel: &Path, is_dir: bool) -> bool {
+    pub fn names(&self, root: &Path, rel: &Path, is_dir: bool) -> bool {
         let current = read(&self.inner.set);
         let Some(rules) = current.as_ref() else {
             return false;

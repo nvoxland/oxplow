@@ -213,7 +213,10 @@ pub fn ensure_worktree(
 /// and no ignored file (which `git worktree remove` would delete without
 /// asking). Decided by git itself, not libgit2 (which can't read every
 /// index format); anything git can't answer is a refusal.
-pub fn check_removable(worktree: impl AsRef<Path>) -> Result<(), String> {
+pub fn check_removable(
+    worktree: impl AsRef<Path>,
+    build_output: &oxplow_fs_watch::BuildOutputGlobs,
+) -> Result<(), String> {
     let worktree = worktree.as_ref();
     let run = |args: &[&str]| -> Result<std::process::Output, String> {
         crate::cli::git()
@@ -283,17 +286,26 @@ pub fn check_removable(worktree: impl AsRef<Path>) -> Result<(), String> {
             worktree.display()
         ));
     }
-    let ignored = lines(&ignored);
+    // Ignored build output (the `build-output` file kind) is made again by
+    // the next build: it goes with the worktree. Anything else ignored
+    // (`.env`, notes) is the person's.
+    let ignored: Vec<String> = lines(&ignored)
+        .into_iter()
+        .filter(|entry| {
+            let is_dir = entry.ends_with('/');
+            !build_output.names(worktree, Path::new(entry.trim_end_matches('/')), is_dir)
+        })
+        .collect();
     if !ignored.is_empty() {
-        let shown: Vec<_> = ignored.iter().take(5).cloned().collect();
+        let shown: Vec<_> = ignored.iter().take(3).cloned().collect();
         return Err(format!(
             "{} holds ignored files git would delete with it ({}{}): move or delete them first",
             worktree.display(),
             shown.join(", "),
             if ignored.len() > shown.len() {
-                ", …"
+                format!(" and {} more", ignored.len() - shown.len())
             } else {
-                ""
+                String::new()
             }
         ));
     }
@@ -307,10 +319,11 @@ pub fn check_removable(worktree: impl AsRef<Path>) -> Result<(), String> {
 pub fn remove_worktree(
     repo_root: impl AsRef<Path>,
     worktree_path: impl AsRef<Path>,
+    build_output: &oxplow_fs_watch::BuildOutputGlobs,
 ) -> Result<(), String> {
     let repo_root = repo_root.as_ref();
     let worktree_path = worktree_path.as_ref();
-    check_removable(worktree_path)?;
+    check_removable(worktree_path, build_output)?;
     git_in(
         repo_root,
         &[

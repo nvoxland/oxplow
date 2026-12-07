@@ -631,9 +631,12 @@ invoked as a separate binary, never linked as a library.
   the git CLI, not libgit2, whose status can't read a split index): it
   refuses (`VcsError::Refused`, with why) a tree with changed or untracked
   files, a merge, rebase, cherry-pick or revert in progress, a detached HEAD
-  whose commits no branch holds, or ignored files (which `git worktree
-  remove` would delete unasked: `.env`, `ideas/`), and anything git can't
-  answer. It runs `git worktree remove` without `--force`, then prune. A
+  whose commits no branch holds, or ignored files that are not
+  build output (which `git worktree remove` would delete unasked: `.env`,
+  `ideas/`; it names three and counts the rest), and anything git can't
+  answer. An ignored file of the `build-output` file kind (the project's
+  `BuildOutputGlobs`, the same rules that leave it untracked) is expected
+  to go with the worktree and does not refuse. It runs `git worktree remove` without `--force`, then prune. A
   directory already gone is `prune_worktrees` alone, which deletes no file:
   a removal that fails leaves a stale admin entry in `.git/worktrees/` that
   a later `worktree add` of the same path trips on, and prune clears it.
