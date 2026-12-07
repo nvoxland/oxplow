@@ -33,12 +33,20 @@ pub struct DeploymentRow {
     pub build_run: Option<String>,
 }
 
-/// Record a deployment (inactive). One already recorded keeps its row.
+/// Record a deployment (inactive). One already recorded keeps its row but
+/// is deployed again as of now: the rows run in the order they were last
+/// deployed, which is the order a rollback steps back through.
 pub fn record_tx(conn: &rusqlite::Connection, row: &DeploymentRow) -> Result<(), DomainError> {
     conn.execute(
-        "INSERT OR IGNORE INTO extension_deployment
-           (name, hash, deployed_at, \"commit\", dirty, source, active, permissions_json, build_run)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, 0, ?7, ?8)",
+        "INSERT INTO extension_deployment
+           (name, hash, deployed_at, \"commit\", dirty, source, active, activated,
+            permissions_json, build_run)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, 0, 0, ?7, ?8)
+         ON CONFLICT (name, hash) DO UPDATE SET
+           deployed_at = excluded.deployed_at,
+           \"commit\" = excluded.\"commit\",
+           dirty = excluded.dirty,
+           source = excluded.source",
         params![
             row.name,
             row.hash,
@@ -62,12 +70,30 @@ pub fn set_active_tx(
     conn.execute("UPDATE extension_deployment SET active = 0", [])
         .map_err(map_sql_err)?;
     let mut mark = conn
-        .prepare("UPDATE extension_deployment SET active = 1 WHERE name = ?1 AND hash = ?2")
+        .prepare(
+            "UPDATE extension_deployment SET active = 1, activated = 1 WHERE name = ?1 AND hash = ?2",
+        )
         .map_err(map_sql_err)?;
     for (name, hash) in live {
         mark.execute(params![name, hash]).map_err(map_sql_err)?;
     }
     Ok(())
+}
+
+/// The hashes of `name`'s deployments that ever ran (were marked active).
+pub fn activated_tx(
+    conn: &rusqlite::Connection,
+    name: &str,
+) -> Result<std::collections::HashSet<String>, DomainError> {
+    let mut stmt = conn
+        .prepare("SELECT hash FROM extension_deployment WHERE name = ?1 AND activated = 1")
+        .map_err(map_sql_err)?;
+    let hashes = stmt
+        .query_map(params![name], |r| r.get::<_, String>(0))
+        .map_err(map_sql_err)?
+        .collect::<Result<_, _>>()
+        .map_err(map_sql_err)?;
+    Ok(hashes)
 }
 
 /// Every deployment of `name`, newest first; every extension's when `name`
@@ -165,7 +191,7 @@ mod tests {
                     ..row("b", "h3", "2026-10-18T09:00:00Z")
                 },
             )?;
-            // Recording one again keeps its first row.
+            // Recording one again deploys it again as of now.
             record_tx(tx, &row("a", "h1", "2026-10-18T12:00:00Z"))?;
             set_active_tx(tx, &[("a".into(), "h2".into()), ("b".into(), "h3".into())])
         })
@@ -205,8 +231,8 @@ mod tests {
                 .map(|r| (r.hash.as_str(), r.deployed_at.as_str(), r.active))
                 .collect::<Vec<_>>(),
             [
-                ("h2", "2026-10-18T11:00:00Z", true),
-                ("h1", "2026-10-18T10:00:00Z", false)
+                ("h1", "2026-10-18T12:00:00Z", false),
+                ("h2", "2026-10-18T11:00:00Z", true)
             ]
         );
 

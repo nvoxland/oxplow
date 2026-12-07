@@ -1165,6 +1165,18 @@ pub async fn rollback(
             .await?
     };
     let live = svc.extension_catalog.live().get(name).cloned();
+    // Only a deployment that ran is one to go back to: a held one was
+    // recorded and never went live.
+    let ran = {
+        let name = name.to_string();
+        svc.db
+            .read(move |c| store_rows::activated_tx(c, &name))
+            .await?
+    };
+    let rows: Vec<DeploymentRow> = rows
+        .into_iter()
+        .filter(|r| ran.contains(&r.hash) || Some(&r.hash) == live.as_ref())
+        .collect();
     let hash = match to {
         Some(prefix) => {
             let matching: Vec<&DeploymentRow> =

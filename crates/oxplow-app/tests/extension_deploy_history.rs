@@ -1,0 +1,122 @@
+//! What deploying, rolling back, enabling and removing an extension leaves
+//! running, through the same functions the commands call.
+#![allow(clippy::unwrap_used)]
+#![allow(dead_code)]
+
+use std::path::Path;
+use std::sync::Arc;
+
+use oxplow_app::extension::extension_deploy::{deploy, rollback};
+
+fn git_init(dir: &Path) {
+    let mut options = git2::RepositoryInitOptions::new();
+    options.initial_head("main");
+    let repo = git2::Repository::init_opts(dir, &options).unwrap();
+    let mut config = repo.config().unwrap();
+    config.set_str("user.name", "test").unwrap();
+    config.set_str("user.email", "test@example.com").unwrap();
+    let sig = repo.signature().unwrap();
+    let tree_id = repo.index().unwrap().write_tree().unwrap();
+    let tree = repo.find_tree(tree_id).unwrap();
+    repo.commit(Some("HEAD"), &sig, &sig, "init", &tree, &[])
+        .unwrap();
+}
+
+async fn project() -> (tempfile::TempDir, Arc<oxplow_app::Services>) {
+    let dir = tempfile::tempdir().unwrap();
+    git_init(dir.path());
+    let svc = oxplow_app::Services::in_memory(dir.path()).await.unwrap();
+    (dir, svc)
+}
+
+fn write(dir: &Path, rel: &str, text: &str) {
+    let path = dir.join(rel);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(path, text).unwrap();
+}
+
+const PLAIN: &str = "manifest: 2\nname: acme\nintent:\n  purpose: test\n";
+
+/// `acme`'s source: `manifest`, one page titled `title`.
+fn source(root: &Path, manifest: &str, title: &str) {
+    let dir = root.join(".oxplow/extensions/acme");
+    write(&dir, "extension.yaml", manifest);
+    write(
+        &dir,
+        "pages/one.yaml",
+        &format!(
+            "title: {title}\nloaders:\n  n: {{ sql: \"SELECT 1 AS n\" }}\nview: {{ viz: number, from: n }}\n"
+        ),
+    );
+}
+
+fn page_title(svc: &oxplow_app::Services) -> Option<String> {
+    svc.extension_catalog
+        .find_page(&svc.layout.project_dir, "acme/one")
+        .ok()
+        .map(|p| p.title)
+}
+
+fn runs(svc: &oxplow_app::Services, name: &str) -> bool {
+    svc.extension_catalog
+        .unpinned(&svc.layout.project_dir, "a test reads the catalog")
+        .iter()
+        .any(|e| e.name == name && e.enabled)
+}
+
+/// 2. Rollback with no `to` goes to the version that ran before, not to a
+/// deployment that was recorded but never went live.
+#[tokio::test(flavor = "multi_thread")]
+async fn rollback_goes_to_the_version_that_ran_before() {
+    let (_dir, svc) = project().await;
+    let root = svc.layout.project_dir.clone();
+    source(&root, PLAIN, "One");
+    deploy(&svc, "acme", true).await.unwrap();
+    // A version that loads but doesn't activate: recorded, held, never live.
+    source(
+        &root,
+        &format!("{PLAIN}datasets:\n  - {{ name: items, version: 1, description: Items., fields: [{{ name: name, type: TEXT, doc: A name. }}] }}\n"),
+        "Two",
+    );
+    write(
+        &root,
+        ".oxplow/extensions/acme/datasets/items.sql",
+        "SELECT nope FROM no_such_table",
+    );
+    let held = deploy(&svc, "acme", true).await;
+    assert!(held.is_err(), "the broken version went live: {held:?}");
+    assert_eq!(page_title(&svc).as_deref(), Some("One"));
+    std::fs::remove_dir_all(root.join(".oxplow/extensions/acme/datasets")).unwrap();
+    source(&root, PLAIN, "Three");
+    deploy(&svc, "acme", true).await.unwrap();
+    assert_eq!(page_title(&svc).as_deref(), Some("Three"));
+    let back = rollback(&svc, "acme", None, true).await;
+    assert!(
+        back.is_ok() && page_title(&svc).as_deref() == Some("One"),
+        "rollback: {:?}; the page is now {:?}",
+        back.map(|d| d.hash).map_err(|e| e.to_string()),
+        page_title(&svc)
+    );
+}
+
+/// 7. Deploying an earlier version's source again, then rolling back,
+/// returns to the version that ran before it.
+#[tokio::test(flavor = "multi_thread")]
+async fn rollback_after_redeploying_an_earlier_source_goes_back_one() {
+    let (_dir, svc) = project().await;
+    let root = svc.layout.project_dir.clone();
+    source(&root, PLAIN, "One");
+    deploy(&svc, "acme", true).await.unwrap();
+    source(&root, PLAIN, "Two");
+    deploy(&svc, "acme", true).await.unwrap();
+    source(&root, PLAIN, "One");
+    deploy(&svc, "acme", true).await.unwrap();
+    assert_eq!(page_title(&svc).as_deref(), Some("One"));
+    let back = rollback(&svc, "acme", None, true).await;
+    assert!(
+        back.is_ok() && page_title(&svc).as_deref() == Some("Two"),
+        "rollback: {:?}; the page is now {:?}",
+        back.map(|d| d.hash).map_err(|e| e.to_string()),
+        page_title(&svc)
+    );
+}
