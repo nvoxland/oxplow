@@ -14,6 +14,10 @@ use crate::Database;
 /// Default row cap for [`SemanticLayer::query_sql`].
 pub const DEFAULT_ROW_LIMIT: usize = 500;
 /// Hard ceiling a caller can raise the row cap to.
+/// The longest string or blob one value of a read may be (SQLite's default
+/// allows 1 GB, so one call could build hundreds of MB). A page body or a
+/// file's text is a few MB; this leaves room for far more.
+pub const MAX_VALUE_BYTES: i32 = 64 * 1024 * 1024;
 pub const MAX_ROW_LIMIT: usize = 10_000;
 /// Wall-clock budget for a single query.
 pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(5);
@@ -773,6 +777,8 @@ pub(crate) struct ReadSession<'c> {
     /// The statement's own CTEs (lowercased): a read in one of them is
     /// the statement's; in any other view or CTE, a view's.
     own_ctes: std::collections::BTreeSet<String>,
+    /// The connection's value-length limit before [`Self::query_only`] lowered it.
+    length_before: std::cell::Cell<Option<i32>>,
 }
 
 impl<'c> ReadSession<'c> {
@@ -796,6 +802,10 @@ impl<'c> ReadSession<'c> {
                 "sqlite_schema",
                 "temp.sqlite_master",
                 "temp.sqlite_schema",
+                "sqlite_temp_master",
+                "sqlite_temp_schema",
+                "temp.sqlite_temp_master",
+                "temp.sqlite_temp_schema",
             ]
             .map(String::from),
         );
@@ -835,7 +845,7 @@ impl<'c> ReadSession<'c> {
                         }
                         let own_table_read = !in_view
                             && tables_c.contains(&table)
-                            && !table.starts_with("temp.")
+                            && (!table.starts_with("temp.") || table.starts_with("temp.sqlite_"))
                             && !(column_name.is_empty() && under.contains(&table));
                         seen.reads.push((
                             table.clone(),
@@ -871,6 +881,7 @@ impl<'c> ReadSession<'c> {
             tables,
             readers,
             own_ctes,
+            length_before: std::cell::Cell::new(None),
         })
     }
 
@@ -913,6 +924,16 @@ impl<'c> ReadSession<'c> {
 
     /// Refuse writes on this connection until the session ends.
     fn query_only(&self) -> Result<(), DomainError> {
+        // One value (a string, a blob) can't outgrow the read limit; the
+        // connection's own limit comes back when the session drops.
+        self.length_before.set(Some(
+            self.conn
+                .set_limit(
+                    rusqlite::limits::Limit::SQLITE_LIMIT_LENGTH,
+                    MAX_VALUE_BYTES,
+                )
+                .map_err(crate::database::map_sql_err)?,
+        ));
         self.conn
             .execute_batch("PRAGMA query_only = ON")
             .map_err(crate::database::map_sql_err)
@@ -1010,6 +1031,11 @@ impl<'c> ReadSession<'c> {
 impl Drop for ReadSession<'_> {
     fn drop(&mut self) {
         drop(self.policy.take());
+        if let Some(before) = self.length_before.get() {
+            let _ = self
+                .conn
+                .set_limit(rusqlite::limits::Limit::SQLITE_LIMIT_LENGTH, before);
+        }
         if let Err(e) = self.conn.execute_batch("PRAGMA query_only = OFF") {
             tracing::error!(error = %e, "query_sql: could not restore a pooled connection to writable");
         }
@@ -1865,6 +1891,44 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(serde_json::to_value(&out.rows).unwrap(), json!([[2]]));
+    }
+
+    /// A single value can't grow past the read limit: a query that builds a
+    /// 400 MB string is refused, and the pooled connection's limit is back.
+    #[tokio::test]
+    async fn a_read_cannot_build_a_huge_value() {
+        let (db, sl) = seeded().await;
+        let before = db
+            .call(|c| Ok(c.limit(rusqlite::limits::Limit::SQLITE_LIMIT_LENGTH)))
+            .await
+            .unwrap();
+        let err = sl
+            .query_sql("SELECT length(hex(zeroblob(200000000)))", vec![], None)
+            .await
+            .unwrap_err();
+        assert!(matches!(err, DomainError::Invalid(_)), "{err:?}");
+        let after = db
+            .call(|c| Ok(c.limit(rusqlite::limits::Limit::SQLITE_LIMIT_LENGTH)))
+            .await
+            .unwrap();
+        assert_eq!(before, after, "the limit is restored");
+        sl.query_sql("SELECT length(zeroblob(1000))", vec![], None)
+            .await
+            .unwrap();
+    }
+
+    /// The schema table of the temp database isn't a dataset either.
+    #[tokio::test]
+    async fn a_read_cannot_list_the_temp_schema() {
+        let (_db, sl) = seeded().await;
+        for sql in [
+            "SELECT * FROM temp.sqlite_master",
+            "SELECT * FROM temp.sqlite_schema",
+            "SELECT * FROM sqlite_temp_master",
+        ] {
+            let err = sl.query_sql(sql, vec![], None).await.unwrap_err();
+            assert!(matches!(err, DomainError::Invalid(_)), "{sql}: {err:?}");
+        }
     }
 
     #[tokio::test]

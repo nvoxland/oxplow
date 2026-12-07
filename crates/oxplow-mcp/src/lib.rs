@@ -6,6 +6,10 @@
 //! (`oxplow_app::agent_tools`) — oxplow's own are `oxplow-foundation`'s,
 //! named `oxplow_*` — listed per caller and run through the bus as it.
 
+// The command bus's async chain nests deeply enough that proving `Send`
+// for one of its futures needs a higher limit than the default.
+#![recursion_limit = "256"]
+
 use oxplow_app::agent_tools::AgentTool;
 use oxplow_app::commands::agent_reads::extensions::{CheckError, ExtensionChecks};
 use std::sync::Arc;

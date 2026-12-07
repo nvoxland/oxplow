@@ -623,15 +623,12 @@ async fn extension_contexts_in_generation(
                     continue;
                 }
             };
-            let result = match svc
-                .sql
-                .run(
-                    oxplow_db::SqlQuery::new(&query)
-                        .named(params.clone())
-                        .limit(Some(1)),
-                )
-                .await
-            {
+            // Read as the context's extension (its file rows only).
+            let mut sql = oxplow_db::SqlQuery::new(&query)
+                .named(params.clone())
+                .limit(Some(1));
+            sql.reader = Some(ext.name.clone());
+            let result = match svc.sql.run(sql).await {
                 Ok(r) => r,
                 Err(error) => {
                     warn!(context = %from, %error, "agent context query failed");

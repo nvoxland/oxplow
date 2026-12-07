@@ -1027,6 +1027,21 @@ An extension entity `<entity>` owned by extension `<ext>` is exposed as
     connection stays writable after a failure at each stage.
   - A 5 s interrupt timer (`InterruptHandle`) stops runaway queries.
   - The row cap defaults to 500 and can be raised to at most 10 000.
+  - A single value (a string or blob) is at most 64 MB while the query
+    runs (`MAX_VALUE_BYTES`, SQLite's length limit, restored when the
+    session ends), so `hex(zeroblob(…))` can't build hundreds of MB. The
+    temp database's schema tables (`temp.sqlite_master`) are refused like
+    `sqlite_master`.
+  - Reading the live datasets a query names (git, the file tree) happens
+    before the query runs and ends with an error after 30 s
+    (`LIVE_READ_DEADLINE`). `metric_grid()` and `metric_findings()` are
+    computed before it too, with no deadline: they run through the
+    gateway again, and a wrapper there breaks the compiler's `Send` proof.
+  - Whose rows a query may read: a query with a `reader` (a page's
+    extension, an advisory's, an agent context's, a script's) is refused
+    another extension's unshared file-derived dataset. A page has no
+    dataset bounds (`dataset_policy`): those come from a run's declared
+    scopes (`grants::bound_query`), and a page is not a scoped run.
     `truncated: true` means more rows existed. Every host that hands
     rows on says what happened past the cap — see "Completeness and
     coverage" below.

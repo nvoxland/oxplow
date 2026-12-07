@@ -174,14 +174,13 @@ impl AdvisoryRunner {
                         continue;
                     }
                 };
-                let result = match layer
-                    .run(
-                        oxplow_db::SqlQuery::new(&query)
-                            .named(scope.params())
-                            .limit(None),
-                    )
-                    .await
-                {
+                // Read as the advisory's extension: another's file rows are
+                // refused unless it shares them.
+                let mut sql = oxplow_db::SqlQuery::new(&query)
+                    .named(scope.params())
+                    .limit(None);
+                sql.reader = Some(ext.name.clone());
+                let result = match layer.run(sql).await {
                     Ok(r) => r,
                     Err(error) => {
                         tracing::warn!(advisory = %id, %error, "advisory query failed");
@@ -627,6 +626,15 @@ mod tests {
     /// A layer and a runner over one database holding requests 1–5 (a
     /// once-mark references its request).
     async fn setup() -> (crate::sql_gateway::SqlGateway, AdvisoryRunner) {
+        let (_db, layer, runner) = setup_with_db().await;
+        (layer, runner)
+    }
+
+    async fn setup_with_db() -> (
+        oxplow_db::Database,
+        crate::sql_gateway::SqlGateway,
+        AdvisoryRunner,
+    ) {
         let db = oxplow_db::Database::in_memory();
         db.transaction(|tx| {
             tx.execute_batch(
@@ -641,9 +649,40 @@ mod tests {
         .await
         .unwrap();
         (
+            db.clone(),
             crate::sql_gateway::SqlGateway::new(db.clone()),
             AdvisoryRunner::new(SqliteAgentNudgeStore::new(db)),
         )
+    }
+
+    /// An advisory reads as its extension: another extension's file-derived
+    /// dataset, not shared, is refused to it (so the advisory never fires).
+    #[tokio::test]
+    async fn an_advisory_cannot_read_another_extensions_file_rows() {
+        let (db, l, runner) = setup_with_db().await;
+        db.transaction(|tx| {
+            tx.execute_batch(
+                "CREATE VIEW v_other_secret AS SELECT 'private' AS message;
+                 INSERT INTO dataset (view, name, owner, version, description, sql, compiled_at, file_origin, shared)
+                   VALUES ('v_other_secret', 'secret', 'other', 1, '', 'SELECT 1', '2026-01-01', 'other', 0);",
+            )
+            .map_err(oxplow_db::map_sql_err)
+        })
+        .await
+        .unwrap();
+        let e = vec![ext(vec![adv(
+            "peek",
+            AdvisoryOn::PostToolUse,
+            AdvisoryOncePer::Request,
+            "SELECT message FROM v_other_secret",
+        )])];
+        assert!(
+            runner
+                .run(&l, &e, AdvisoryOn::PostToolUse, &on_request(1))
+                .await
+                .is_empty(),
+            "another extension's file rows are not an advisory's to read"
+        );
     }
 
     #[tokio::test]
