@@ -557,7 +557,11 @@ async fn v_file_lists_a_local_git_revision() {
 async fn v_file_lists_the_extensions_filesystem() {
     let fx = services_with_thread().await;
     let hash = "0123456789abcdef";
-    let dir = crate::extension::extension_store::deployment_dir(fx._dir.path(), "acme", hash);
+    let dir = crate::extension::extension_store::deployment_dir(
+        &oxplow_config::layout::Layout::in_checkout(fx._dir.path()),
+        "acme",
+        hash,
+    );
     std::fs::create_dir_all(dir.join("pages")).unwrap();
     std::fs::write(dir.join("extension.yaml"), "name: acme\n").unwrap();
     std::fs::write(dir.join("pages/p.yaml"), "x").unwrap();

@@ -169,7 +169,7 @@ async fn scratch_launch(
             session: AgentSessionId::new(1),
         },
         workspace: root.clone(),
-        project_dir: root.clone(),
+        runtime_dir: root.clone(),
         endpoints: Endpoints {
             hook_base_url: "http://127.0.0.1:9/hook".into(),
             mcp_endpoint_url: "http://127.0.0.1:9/mcp".into(),

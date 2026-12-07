@@ -283,7 +283,7 @@ impl ProviderRegistry {
         let mut errors = VocabularyErrors::new();
         let trees: Arc<dyn crate::services::TreeSource> = super::worktree_tree::WorktreeTree::new(
             self.deps.captures.clone(),
-            self.deps.project_dir.clone(),
+            self.deps.project_dir().to_path_buf(),
         );
         for ext in snapshot.extensions().iter().filter(|e| e.enabled) {
             for decl in &ext.implementations {
@@ -292,7 +292,7 @@ impl ProviderRegistry {
                     decl,
                     &self.deps.sql,
                     &self.deps.catalog,
-                    &self.deps.project_dir,
+                    self.deps.project_dir(),
                     &trees,
                     &self.deps.languages,
                 ) else {

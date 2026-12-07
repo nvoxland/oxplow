@@ -239,29 +239,30 @@ pub enum AppInitError {
     Extensions(String),
 }
 
-/// Layout of the on-disk state for one project. Lives under
-/// `<project>/.oxplow/`.
+/// One project's paths: its checkout (`project_dir`) and every file under
+/// it or in its local-state folder ([`oxplow_config::layout::Layout`]).
+#[derive(Debug, Clone)]
 pub struct AppLayout {
     pub project_dir: PathBuf,
-    pub state_dir: PathBuf,
-    pub state_db_path: PathBuf,
+    pub paths: oxplow_config::layout::Layout,
 }
 
 impl AppLayout {
+    /// The project at `project_dir`, its local state in its `.oxplow/`.
     pub fn for_project(project_dir: impl Into<PathBuf>) -> Self {
-        let project_dir = project_dir.into();
-        let state_dir = project_dir.join(".oxplow");
-        let state_db_path = state_dir.join("local.sqlite");
+        Self::new(oxplow_config::layout::Layout::in_checkout(project_dir))
+    }
+
+    pub fn new(paths: oxplow_config::layout::Layout) -> Self {
         Self {
-            project_dir,
-            state_dir,
-            state_db_path,
+            project_dir: paths.checkout().to_path_buf(),
+            paths,
         }
     }
 
     /// Path of the per-project single-instance lock file.
     pub fn instance_lock_path(&self) -> PathBuf {
-        self.state_dir.join("instance.lock")
+        self.paths.instance_lock()
     }
 }
 
@@ -292,7 +293,7 @@ pub fn ensure_state_dir(state_dir: &std::path::Path) -> std::io::Result<()> {
 /// (double fs/git watchers + a serialized SQLite writer lock).
 pub fn try_acquire_instance_lock(layout: &AppLayout) -> std::io::Result<Option<std::fs::File>> {
     use fs2::FileExt;
-    ensure_state_dir(&layout.state_dir)?;
+    std::fs::create_dir_all(layout.paths.state_dir())?;
     let file = std::fs::OpenOptions::new()
         .create(true)
         .write(true)
@@ -305,14 +306,14 @@ pub fn try_acquire_instance_lock(layout: &AppLayout) -> std::io::Result<Option<s
     }
 }
 
-/// Non-destructive probe: is `project_dir`'s instance lock held — i.e.
+/// Non-destructive probe: is `layout`'s instance lock held — i.e.
 /// does it already have a live `oxplow-daemon`? Backs
 /// [`wait_for_project_unlock`]. Acquiring the lock here would itself
 /// succeed when nobody holds it, so we immediately drop it (releasing)
 /// and report the prior state.
-pub fn is_project_locked(project_dir: &std::path::Path) -> bool {
+pub fn is_project_locked(layout: &oxplow_config::layout::Layout) -> bool {
     use fs2::FileExt;
-    let lock_path = project_dir.join(".oxplow").join("instance.lock");
+    let lock_path = layout.instance_lock();
     let Ok(file) = std::fs::OpenOptions::new().write(true).open(&lock_path) else {
         return false; // no lock file → never opened (or not yet)
     };
@@ -323,7 +324,7 @@ pub fn is_project_locked(project_dir: &std::path::Path) -> bool {
     }
 }
 
-/// Wait for `project_dir`'s instance lock to come free, up to `timeout`.
+/// Wait for `layout`'s instance lock to come free, up to `timeout`.
 /// Returns whether it did.
 ///
 /// Used before starting a daemon for a project whose previous one is
@@ -333,12 +334,12 @@ pub fn is_project_locked(project_dir: &std::path::Path) -> bool {
 /// itself rather than the pid — the lock is the thing that has to be
 /// free, and a zombie pid would still look alive.
 pub fn wait_for_project_unlock(
-    project_dir: &std::path::Path,
+    layout: &oxplow_config::layout::Layout,
     timeout: std::time::Duration,
 ) -> bool {
     let deadline = std::time::Instant::now() + timeout;
     loop {
-        if !is_project_locked(project_dir) {
+        if !is_project_locked(layout) {
             return true;
         }
         if std::time::Instant::now() >= deadline {
@@ -360,13 +361,13 @@ mod instance_lock_tests {
         let held = try_acquire_instance_lock(&layout).unwrap();
         assert!(held.is_some(), "first acquire succeeds");
         assert!(
-            is_project_locked(dir.path()),
+            is_project_locked(&oxplow_config::layout::Layout::in_checkout(dir.path())),
             "probe sees the lock while held"
         );
 
         drop(held);
         assert!(
-            !is_project_locked(dir.path()),
+            !is_project_locked(&oxplow_config::layout::Layout::in_checkout(dir.path())),
             "probe is clear once the lock is released"
         );
     }
@@ -375,7 +376,9 @@ mod instance_lock_tests {
     fn unopened_project_is_not_locked() {
         let dir = tempfile::tempdir().unwrap();
         // No .oxplow/instance.lock yet.
-        assert!(!is_project_locked(dir.path()));
+        assert!(!is_project_locked(
+            &oxplow_config::layout::Layout::in_checkout(dir.path())
+        ));
     }
 
     /// The common case: no daemon is ending, nothing holds the lock, so
@@ -385,7 +388,7 @@ mod instance_lock_tests {
         let dir = tempfile::tempdir().unwrap();
         let started = std::time::Instant::now();
         assert!(wait_for_project_unlock(
-            dir.path(),
+            &oxplow_config::layout::Layout::in_checkout(dir.path()),
             std::time::Duration::from_secs(5)
         ));
         assert!(
@@ -403,7 +406,7 @@ mod instance_lock_tests {
         let _held = try_acquire_instance_lock(&layout).unwrap().unwrap();
 
         assert!(!wait_for_project_unlock(
-            dir.path(),
+            &oxplow_config::layout::Layout::in_checkout(dir.path()),
             std::time::Duration::from_millis(150)
         ));
     }
@@ -421,7 +424,7 @@ mod instance_lock_tests {
             drop(held);
         });
         assert!(wait_for_project_unlock(
-            dir.path(),
+            &oxplow_config::layout::Layout::in_checkout(dir.path()),
             std::time::Duration::from_secs(5)
         ));
         releaser.join().unwrap();
@@ -920,6 +923,7 @@ impl Services {
     /// What running a thread's advisories needs.
     pub fn advisory_deps(&self) -> advisories::AdvisoryDeps {
         advisories::AdvisoryDeps {
+            layout: self.layout.paths.clone(),
             advisories: self.advisories.clone(),
             thread_store: self.thread_store.clone(),
             worktrees: self.worktrees.clone(),
@@ -958,14 +962,15 @@ impl Services {
         layout: AppLayout,
         secrets: Arc<dyn oxplow_ai::secrets::SecretStore>,
     ) -> Result<Self, AppInitError> {
-        ensure_state_dir(&layout.state_dir)?;
+        ensure_state_dir(&layout.paths.shared_dir())?;
+        std::fs::create_dir_all(layout.paths.state_dir())?;
         // The person commits the id, so every clone names the project alike.
         oxplow_config::local_state::ensure_project_id(&layout.project_dir)
             .map_err(|e| std::io::Error::other(format!("cannot name the project: {e}")))?;
-        let config = oxplow_config::load_project_config(&layout.project_dir)?;
+        let config = oxplow_config::load_project_config(&layout.paths)?;
         info!(project = %layout.project_dir.display(), "config loaded");
 
-        let db = Database::open(&layout.state_db_path)?;
+        let db = Database::open(layout.paths.db())?;
         db.transaction_now(|tx| oxplow_db::contribution_run_store::interrupt_unfinished_tx(tx))
             .map_err(AppInitError::ContributionRunRecovery)?;
         let machine = MachineEnv {
@@ -1061,7 +1066,7 @@ impl Services {
             vcs::GitProvider::with_languages(languages.clone())
                 .with_build_output(build_output.clone()),
         );
-        let blobs = blob_store::BlobStore::new(layout.state_dir.join("snapshots"));
+        let blobs = blob_store::BlobStore::new(layout.paths.snapshots());
         let snapshot_content = snapshot_content::SnapshotContent::new(
             blobs.clone(),
             vcs.object_store(&layout.project_dir),
@@ -1134,11 +1139,11 @@ impl Services {
                 model_providers.clone(),
                 Arc::new(oxplow_db::SqliteAiCallStore::new(db.clone())),
                 crate::settings::store(
-                    &layout.project_dir,
+                    &layout.paths,
                     &machine
                         .config_dir
                         .clone()
-                        .unwrap_or_else(|| layout.state_dir.join("global")),
+                        .unwrap_or_else(|| layout.paths.global_fallback()),
                     machine.secrets.clone(),
                     &[],
                 )
@@ -1161,8 +1166,7 @@ impl Services {
                 Box::pin(async move { lsp.drop_for_stream(&id.to_string()).await })
             }));
         }
-        let lsp_installer_svc =
-            lsp_installer::LspInstallerService::new(&layout.state_dir, lsp.clone());
+        let lsp_installer_svc = lsp_installer::LspInstallerService::new(&layout.paths, lsp.clone());
         if let Err(e) = futures::executor::block_on(lsp_installer_svc.replay_into_sessions()) {
             tracing::warn!(?e, "lsp installer manifest replay failed");
         }
@@ -1260,17 +1264,17 @@ impl Services {
         // hands it events, and its catalog loop is spawned in `boot.rs`.
         let extension_catalog = Arc::new(
             extension::extension_catalog::ExtensionCatalog::for_project_with_global(
-                &layout.project_dir,
+                &layout.paths,
                 machine.config_dir.clone(),
             ),
         );
         let temp = Arc::new(
-            filesystems::temp::TempFs::new(&layout.project_dir).with_languages(languages.clone()),
+            filesystems::temp::TempFs::new(layout.paths.temp()).with_languages(languages.clone()),
         );
         filesystems.register(temp.clone());
         filesystems.register(Arc::new(
             filesystems::extensions::ExtensionsFs::new(
-                layout.project_dir.clone(),
+                layout.paths.clone(),
                 extension_catalog.clone(),
             )
             .with_languages(languages.clone()),
@@ -1290,10 +1294,11 @@ impl Services {
         let services_slot = commands::util::ServicesSlot::default();
         // The live datasets (`live_datasets`) read these when a query names them.
         sql.live_datasets().bind(live_datasets::LiveSources {
+            layout: layout.paths.clone(),
             global_dir: machine
                 .config_dir
                 .clone()
-                .unwrap_or_else(|| layout.state_dir.join("global")),
+                .unwrap_or_else(|| layout.paths.global_fallback()),
             ai: ai.clone(),
             lsp: lsp.clone(),
             worktrees: worktrees.clone(),
@@ -1334,7 +1339,7 @@ impl Services {
         let extension_services = Arc::new(
             extension::extension_services::ExtensionServices::new(
                 extension_catalog.clone(),
-                layout.project_dir.clone(),
+                &layout.paths,
             )
             .with_roots(folder_roots.clone())
             .with_links(link_check::LinkDeps {
@@ -1351,11 +1356,11 @@ impl Services {
             db: db.clone(),
             services: extension_services.clone(),
             catalog: extension_catalog.clone(),
-            root: layout.project_dir.clone(),
+            layout: layout.paths.clone(),
             global_dir: machine
                 .config_dir
                 .clone()
-                .unwrap_or_else(|| layout.state_dir.join("global")),
+                .unwrap_or_else(|| layout.paths.global_fallback()),
             secrets: machine.secrets.clone(),
         });
         // Every capability's implementations (`capabilities`): core's (the
@@ -1419,7 +1424,7 @@ impl Services {
             snapshot_content.clone(),
             vcs.clone(),
             config_arc.clone(),
-            layout.project_dir.clone(),
+            layout.paths.clone(),
         )
         .with_fact_store(fact_store.clone())
         .with_background_tasks(background_tasks.clone())
@@ -1495,11 +1500,11 @@ impl Services {
             global_dir: machine
                 .config_dir
                 .clone()
-                .unwrap_or_else(|| layout.state_dir.join("global")),
+                .unwrap_or_else(|| layout.paths.global_fallback()),
             secrets: machine.secrets.clone(),
             catalog: Some(extension_catalog.clone()),
             config: config_arc.clone(),
-            project_dir: layout.project_dir.clone(),
+            layout: layout.paths.clone(),
             events: event_bus.clone(),
             extra_definitions: Vec::new(),
         };
@@ -1556,7 +1561,7 @@ impl Services {
         }
         let providers = providers::ProviderRegistry::new(
             providers::HostDeps {
-                project_dir: layout.project_dir.clone(),
+                layout: layout.paths.clone(),
                 project: collector_runner::project_key(&layout.project_dir),
                 secrets: machine.secrets.clone(),
                 config: config_arc.clone(),
@@ -1650,7 +1655,7 @@ impl Services {
             machine
                 .config_dir
                 .clone()
-                .unwrap_or_else(|| layout.state_dir.join("global")),
+                .unwrap_or_else(|| layout.paths.global_fallback()),
         )
         .with_vocabulary(vocabulary.clone())
         .with_run_log(collector_runner::RunLog {
@@ -1670,7 +1675,7 @@ impl Services {
             global_dir: machine
                 .config_dir
                 .clone()
-                .unwrap_or_else(|| layout.state_dir.join("global")),
+                .unwrap_or_else(|| layout.paths.global_fallback()),
             models: models.clone(),
             languages: languages.clone(),
             project_dir: layout.project_dir.clone(),
@@ -1816,6 +1821,7 @@ impl Services {
             collection: collection.clone(),
         }));
         let advisory_deps = advisories::AdvisoryDeps {
+            layout: layout.paths.clone(),
             advisories: advisories.clone(),
             thread_store: thread_store.clone(),
             worktrees: worktrees.clone(),
@@ -1828,7 +1834,7 @@ impl Services {
             global_config_dir: machine
                 .config_dir
                 .clone()
-                .unwrap_or_else(|| layout.state_dir.join("global")),
+                .unwrap_or_else(|| layout.paths.global_fallback()),
         };
         event_pump.register_async(Arc::new(post_tool_reactors::PostToolAdvisories {
             deps: advisory_deps.clone(),
@@ -1846,7 +1852,7 @@ impl Services {
             global_config_dir: machine
                 .config_dir
                 .clone()
-                .unwrap_or_else(|| layout.state_dir.join("global")),
+                .unwrap_or_else(|| layout.paths.global_fallback()),
             extension_activation,
             jobs,
             config: config_arc,
@@ -2042,16 +2048,11 @@ impl Services {
         host_env: providers::host::HostEnv,
         db: Database,
     ) -> Result<Arc<Self>, AppInitError> {
-        let project_dir = project_dir.into();
-        let state_dir = project_dir.join(".oxplow");
-        ensure_state_dir(&state_dir)?;
-        let layout = AppLayout {
-            project_dir: project_dir.clone(),
-            state_dir: state_dir.clone(),
-            state_db_path: state_dir.join("local.sqlite"),
-        };
+        let layout = AppLayout::for_project(project_dir);
+        ensure_state_dir(&layout.paths.shared_dir())?;
+        std::fs::create_dir_all(layout.paths.state_dir())?;
         let config =
-            oxplow_config::load_project_config_with_global(&project_dir, Some(&global_dir))?;
+            oxplow_config::load_project_config_with_global(&layout.paths, Some(&global_dir))?;
         // Tests never touch the real keychain or the user's ai.yaml.
         let machine = MachineEnv {
             secrets,
@@ -2080,7 +2081,7 @@ impl Services {
             global_dir: self.global_config_dir.clone(),
             secrets: self.secrets.clone(),
             catalog: Some(self.extension_catalog.clone()),
-            project_dir: self.layout.project_dir.clone(),
+            layout: self.layout.paths.clone(),
             events: self.events.clone(),
             extra_definitions: Vec::new(),
         }
@@ -2101,7 +2102,7 @@ impl Services {
     /// that follows config.
     pub fn reload_config_from_disk(&self) -> Result<(), AppInitError> {
         let fresh = oxplow_config::load_project_config_with_global(
-            &self.layout.project_dir,
+            &self.layout.paths,
             Some(&self.global_config_dir),
         )?;
         if *self.config.read().unwrap_or_else(|e| e.into_inner()) == fresh {
@@ -2190,8 +2191,8 @@ mod tests {
             Arc::new(oxplow_ai::secrets::MemorySecrets::default()),
         )
         .unwrap();
-        assert!(services.layout.state_dir.exists());
-        assert!(services.layout.state_db_path.exists());
+        assert!(services.layout.paths.state_dir().exists());
+        assert!(services.layout.paths.db().exists());
         assert!(
             oxplow_config::local_state::project_id(project.path()).is_some(),
             "the first boot names the project in its project.yaml"
@@ -2206,9 +2207,9 @@ mod tests {
         let project = tempdir().unwrap();
         init_git(project.path());
         let layout = AppLayout::for_project(project.path());
-        ensure_state_dir(&layout.state_dir).unwrap();
+        ensure_state_dir(&layout.paths.shared_dir()).unwrap();
         {
-            let db = Database::open(&layout.state_db_path).unwrap();
+            let db = Database::open(layout.paths.db()).unwrap();
             let run = RunContext::contribution(
                 ContributionRef {
                     id: ContributionId::new("example", ContributionKind::Implementation, "check"),
@@ -2260,9 +2261,9 @@ mod tests {
         let services = Services::in_memory(project.path()).await.unwrap();
         // The state dir is created (config load needs it for fallback
         // basename) but the DB is in-memory.
-        assert!(services.layout.state_dir.exists());
+        assert!(services.layout.paths.state_dir().exists());
         // Writing to db should be fine; the file path will not exist.
-        assert!(!services.layout.state_db_path.exists());
+        assert!(!services.layout.paths.db().exists());
     }
 
     fn init_git(dir: &std::path::Path) {

@@ -176,7 +176,7 @@ impl JobAuthorityHost {
         grants: Arc<dyn JobGrantResolver>,
         threads: Arc<dyn ThreadStore>,
     ) -> Self {
-        let project = catalog.project_of(&project).to_path_buf();
+        let project = catalog.project_of(&project).checkout().to_path_buf();
         Self {
             catalog,
             project,

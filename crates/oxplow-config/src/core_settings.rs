@@ -1178,7 +1178,7 @@ mod tests {
         let mut registry = crate::settings::SettingsRegistry::default();
         registry.register_many(definitions("demo")).unwrap();
         crate::settings::SettingsStore::new(
-            project.to_path_buf(),
+            crate::layout::Layout::in_checkout(project),
             global.to_path_buf(),
             std::sync::Arc::new(std::sync::RwLock::new(registry)),
             std::sync::Arc::new(TestNoSecrets),
@@ -1193,7 +1193,11 @@ mod tests {
         value: Option<Value>,
     ) {
         crate::settings::write_layer_key(
-            &crate::settings::level_path(project, global, level),
+            &crate::settings::level_path(
+                &crate::layout::Layout::in_checkout(project),
+                global,
+                level,
+            ),
             key,
             value.as_ref(),
         )
@@ -1282,7 +1286,10 @@ mod tests {
         write(p, g, Level::Global, key, Some(json!("none")));
         write(p, g, Level::Project, key, Some(json!("hashes")));
         write(p, g, Level::Local, key, Some(json!("oxplow")));
-        let load = || crate::load_project_config_with_global(p, Some(g)).unwrap();
+        let load = || {
+            crate::load_project_config_with_global(&crate::layout::Layout::in_checkout(p), Some(g))
+                .unwrap()
+        };
         let local = load();
         assert_eq!(local.active_providers["snapshots"], "oxplow");
         assert_eq!(local.active_provider_origins["snapshots"], Level::Local);

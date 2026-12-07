@@ -1584,7 +1584,7 @@ mod tests {
             .extension_catalog
             .live_snapshot(&fx.svc.layout.project_dir);
         crate::settings::store(
-            &fx.svc.layout.project_dir,
+            &fx.svc.layout.paths,
             &fx.svc.global_config_dir,
             fx.svc.secrets.clone(),
             extensions.extensions(),

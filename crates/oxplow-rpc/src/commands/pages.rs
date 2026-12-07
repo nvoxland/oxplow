@@ -247,7 +247,7 @@ pub struct PageSpec {
 pub async fn page_spec(svc: &Services, page: String) -> Result<PageSpec, IpcError> {
     let page = get_page(svc, page).await?;
     let root = svc.worktrees.project_dir();
-    let source = extensions::writable_extension_dir(root, root, &page.extension)
+    let source = extensions::writable_extension_dir(root, &svc.layout.paths, &page.extension)
         .ok()
         .map(|dir| dir.join(page.file()));
     let writable = source.as_ref().is_some_and(|path| path.is_file());

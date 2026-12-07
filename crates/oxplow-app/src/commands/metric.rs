@@ -783,7 +783,7 @@ mod tests {
             .await
             .unwrap();
         let project =
-            std::fs::read_to_string(svc.layout.state_dir.join("project.yaml")).unwrap_or_default();
+            std::fs::read_to_string(svc.layout.paths.project_config()).unwrap_or_default();
         assert!(!project.contains(mine.as_str()), "{project}");
     }
 
@@ -793,7 +793,7 @@ mod tests {
         let catalog = svc.metrics.catalog().await;
         let key = &catalog.first().expect("built-in metric catalog").key;
         let before = serde_json::to_value(&svc.config.read().unwrap().metrics).unwrap();
-        let path = svc.layout.state_dir.join("project.yaml");
+        let path = svc.layout.paths.project_config();
         if path.exists() {
             std::fs::remove_file(&path).unwrap();
         }

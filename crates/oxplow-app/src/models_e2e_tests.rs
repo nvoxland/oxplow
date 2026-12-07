@@ -412,7 +412,10 @@ async fn an_outside_write_pending_when_a_command_writes_is_nobodys() {
         }
     };
     add("dune").await;
-    let file = crate::extension::store_path(fx._dir.path(), "shelfdb");
+    let file = crate::extension::store_path(
+        &oxplow_config::layout::Layout::in_checkout(fx._dir.path()),
+        "shelfdb",
+    );
     rusqlite::Connection::open(&file)
         .unwrap()
         .execute("INSERT INTO book (id, title) VALUES ('emma', 'Emma')", [])

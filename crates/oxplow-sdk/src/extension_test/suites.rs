@@ -606,10 +606,10 @@ pub(super) async fn suite(
         }
         // Instances are settings: the registry reads them from the fork's
         // own local.yaml, never from the in-memory runtime view.
-        let local = fork.root.join(".oxplow/local.yaml");
+        let local = oxplow_config::layout::Layout::in_checkout(&fork.root).local_settings();
         let key = "oxplow.extensionInstances";
         let mut instances = oxplow_config::settings::read_layer(
-            &fork.root,
+            &oxplow_config::layout::Layout::in_checkout(&fork.root),
             &fork.root,
             oxplow_config::settings::Level::Local,
         )

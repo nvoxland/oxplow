@@ -586,6 +586,95 @@ fn no_legacy_shims() {
     );
 }
 
+/// The names of this machine's own files and folders. Only
+/// `oxplow_config::layout::Layout` joins them to a checkout or the
+/// local-state folder (`.context/architecture.md` "Local state never
+/// lives in the checkout"); a production string naming one of them
+/// beside `.oxplow` is a hand-built path that moves at the wrong time.
+const LOCAL_STATE_NAMES: &[&str] = &[
+    "local.sqlite",
+    "local.yaml",
+    "instance.lock",
+    "daemon.json",
+    "extensions-data",
+    "runtime",
+];
+
+/// The statements of `text` (cut at `;`, comments dropped) that name
+/// `.oxplow` in a string beside one of [`LOCAL_STATE_NAMES`], as the same
+/// literal (`".oxplow/local.sqlite"`) or another one in the statement
+/// (`.join(".oxplow").join("local.sqlite")`).
+fn hand_built_local_paths(text: &str) -> Vec<String> {
+    let code: String = text
+        .lines()
+        .filter(|line| !line.trim_start().starts_with("//"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    code.split(';')
+        .filter_map(|statement| {
+            let literals: Vec<&str> = statement.split('"').skip(1).step_by(2).collect();
+            let names_oxplow = literals.iter().any(|l| l.contains(".oxplow"));
+            let names_local = literals.iter().any(|l| {
+                LOCAL_STATE_NAMES.iter().any(|name| {
+                    l == name
+                        || l.contains(&format!("/{name}"))
+                        || l.contains(&format!("{name}/"))
+                        || l.contains(&format!(".{name}"))
+                })
+            });
+            (names_oxplow && names_local).then(|| statement.trim().to_string())
+        })
+        .collect()
+}
+
+/// No production code joins a local-state name to `.oxplow` by hand: the
+/// paths are `Layout`'s (`crates/oxplow-config/src/layout.rs`), so that
+/// moving them is one edit.
+#[test]
+fn local_state_paths_come_from_the_layout() {
+    let found: Vec<String> = production_sources()
+        .into_iter()
+        .filter(|(path, _)| {
+            // `layout.rs` is the one place; `#[path = "x_tests.rs"]` test modules
+            // are test code the module scan cannot see.
+            path != "crates/oxplow-config/src/layout.rs" && !path.ends_with("_tests.rs")
+        })
+        .flat_map(|(path, text)| {
+            hand_built_local_paths(&text)
+                .into_iter()
+                .map(move |statement| format!("{path}: {statement}"))
+        })
+        .collect();
+    assert_eq!(
+        found,
+        Vec::<String>::new(),
+        "build the path from `oxplow_config::layout::Layout`, not by hand"
+    );
+}
+
+#[test]
+fn the_local_state_scan_sees_a_hand_built_path() {
+    let built = [
+        r#"let db = project.join(".oxplow/local.sqlite");"#,
+        r#"let db = project.join(".oxplow").join("local.sqlite");"#,
+        r#"let t = format!("{x}/.oxplow/runtime/temp");"#,
+        r#"let d = root.join(".oxplow").join("extensions-data");"#,
+    ];
+    for text in built {
+        assert_eq!(hand_built_local_paths(text).len(), 1, "{text}");
+    }
+    let fine = [
+        r#"let p = project.join(".oxplow/project.yaml");"#,
+        r#"let p = project.join(".oxplow/extensions").join("runtime-helper");"#,
+        r#"let n = "runtime"; let m = ".oxplow";"#,
+        "// project.join(\".oxplow/local.yaml\")\nlet x = 1;",
+        r#"let s = layout.db();"#,
+    ];
+    for text in fine {
+        assert!(hand_built_local_paths(text).is_empty(), "{text}");
+    }
+}
+
 /// The workspace's test doubles, by their names' convention: a crate
 /// that stands in for a service in tests is `<name>-fake` or `<name>-sim`.
 fn is_test_double(name: &str) -> bool {
@@ -1396,7 +1485,7 @@ fn no_lookup_by_name_prefers_an_origin() {
 /// reaches into oxplow's crates tests core, and belongs in core.
 #[test]
 fn the_examples_test_file_uses_only_the_sdk() {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../oxplow-sdk/tests/examples.rs");
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../oxplow-sdk/tests/it/examples.rs");
     let text = std::fs::read_to_string(&path).expect("the examples test file");
     let reaching: Vec<_> = text
         .lines()

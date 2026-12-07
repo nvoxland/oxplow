@@ -10,6 +10,7 @@ use std::sync::Arc;
 
 mod oxtask_file;
 
+use oxplow_config::layout::Layout;
 use oxplow_db::Database;
 
 const USAGE: &str = "\
@@ -75,10 +76,11 @@ async fn run(mut args: Vec<String>, env_thread: Option<String>) -> Result<String
     {
         return Ok(USAGE.to_string());
     }
+    let layout = Layout::in_checkout(&project);
     match args.first().map(String::as_str) {
         Some("task") => {
             // The tasks are oxtask's file's.
-            let settings = oxplow_config::extension_settings(&project);
+            let settings = oxplow_config::extension_settings(&layout);
             if !oxplow_app::extension::auto_enable::on_or_turning_on(&settings, "oxtask") {
                 return Err(
                     "there is no task tracker to reach: the oxtask extension is off in this \
@@ -86,10 +88,10 @@ async fn run(mut args: Vec<String>, env_thread: Option<String>) -> Result<String
                         .to_string(),
                 );
             }
-            let file = oxtask_file::OxtaskFile::open(&project, thread.as_deref())?;
+            let file = oxtask_file::OxtaskFile::open(&layout, thread.as_deref())?;
             file.run(&args[1..], USAGE)
         }
-        Some("extension") => extension(&project, &args[1..]).await,
+        Some("extension") => extension(&layout, &args[1..]).await,
         _ => Err(format!("usage:\n{USAGE}")),
     }
 }
@@ -99,11 +101,12 @@ async fn run(mut args: Vec<String>, env_thread: Option<String>) -> Result<String
 /// source isn't what runs. Boot deploys nothing, so this is how a checkout
 /// gets its first deployments, and how oxplow-foundation comes back after
 /// a core change its recorded deployment doesn't activate against.
-async fn deploy_from_outside(project: &Path, name: Option<&String>) -> Result<String, String> {
-    let layout = oxplow_app::AppLayout::for_project(project);
+async fn deploy_from_outside(paths: &Layout, name: Option<&String>) -> Result<String, String> {
+    let project = paths.checkout();
+    let layout = oxplow_app::AppLayout::new(paths.clone());
     let running = "oxplow is running on this project: quit it first, or deploy from \
                    inside it (`oxplow.extension.deploy`) if its foundation runs";
-    if oxplow_app::is_project_locked(project) {
+    if oxplow_app::is_project_locked(paths) {
         return Err(running.into());
     }
     // Held while this boots and deploys, as a daemon holds it.
@@ -134,7 +137,7 @@ async fn deploy_from_outside(project: &Path, name: Option<&String>) -> Result<St
         None => {
             // Each with a source here: a project that runs the copies
             // built into oxplow has no source for them, and nothing to do.
-            let settings = oxplow_config::extension_settings(project);
+            let settings = oxplow_config::extension_settings(paths);
             let mut names: Vec<String> = oxplow_app::bundled_extensions::BUNDLED
                 .iter()
                 .filter(|b| b.required)
@@ -228,12 +231,13 @@ fn held_back(
 /// an older oxplow recorded that no longer activates (foundation's, while
 /// developing oxplow, takes the agents and Alerts with it), or a source
 /// changed and never deployed.
-async fn extension(project: &Path, args: &[String]) -> Result<String, String> {
+async fn extension(layout: &Layout, args: &[String]) -> Result<String, String> {
+    let project = layout.checkout();
     match args {
         [status] if status == "status" => {
-            let layout = oxplow_app::AppLayout::for_project(project);
-            let db = Database::open_existing(&layout.state_db_path)
-                .map_err(|e| format!("{}: {e}", layout.state_db_path.display()))?;
+            let db_path = layout.db();
+            let db = Database::open_existing(&db_path)
+                .map_err(|e| format!("{}: {e}", db_path.display()))?;
             let rows = db
                 .read(|c| oxplow_db::extension_deployment_store::list_tx(c, None))
                 .await
@@ -242,9 +246,8 @@ async fn extension(project: &Path, args: &[String]) -> Result<String, String> {
             let disabled = oxplow_app::extension::language_set::turned_off(&db)
                 .await
                 .map_err(|e| e.to_string())?;
-            let next =
-                oxplow_app::extension::extension_deploy::next_boot(project, &rows, &disabled)
-                    .await?;
+            let next = oxplow_app::extension::extension_deploy::next_boot(layout, &rows, &disabled)
+                .await?;
             let mut out: Vec<String> = next
                 .runs
                 .iter()
@@ -261,9 +264,9 @@ async fn extension(project: &Path, args: &[String]) -> Result<String, String> {
             }
             Ok(out.join("\n"))
         }
-        [test, rest @ ..] if test == "test" => extension_test(project, rest).await,
-        [deploy, name] if deploy == "deploy" => deploy_from_outside(project, Some(name)).await,
-        [deploy] if deploy == "deploy" => deploy_from_outside(project, None).await,
+        [test, rest @ ..] if test == "test" => extension_test(layout, rest).await,
+        [deploy, name] if deploy == "deploy" => deploy_from_outside(layout, Some(name)).await,
+        [deploy] if deploy == "deploy" => deploy_from_outside(layout, None).await,
         _ => Err(format!("usage:\n{USAGE}")),
     }
 }
@@ -273,7 +276,8 @@ async fn extension(project: &Path, args: &[String]) -> Result<String, String> {
 /// with a source here; with `--only`, the check and just those examples. The
 /// findings as text, and with `--junit` one JUnit file over all of them. Any
 /// failing extension fails the command.
-async fn extension_test(project: &Path, args: &[String]) -> Result<String, String> {
+async fn extension_test(layout: &Layout, args: &[String]) -> Result<String, String> {
+    let project = layout.checkout();
     use oxplow_sdk::extension_test::{render, test_extension_only, test_extension_with};
     let mut args = args.to_vec();
     let junit = take_flag(&mut args, "--junit");
@@ -281,7 +285,7 @@ async fn extension_test(project: &Path, args: &[String]) -> Result<String, Strin
     let only: Option<Vec<String>> = take_flag(&mut args, "--only")
         .map(|names| names.split(',').map(|n| n.trim().to_string()).collect());
     let names = if args.is_empty() {
-        let settings = oxplow_config::extension_settings(project);
+        let settings = oxplow_config::extension_settings(layout);
         oxplow_app::extension::extensions::known_names(project, &settings)
             .into_iter()
             .filter(|n| settings.source(project, n).join("extension.yaml").is_file())
@@ -293,8 +297,8 @@ async fn extension_test(project: &Path, args: &[String]) -> Result<String, Strin
     let (mut text, mut suites, mut failed) = (String::new(), String::new(), false);
     for name in &names {
         let tested = match &only {
-            Some(only) => test_extension_only(project, name, only, require_ui).await,
-            None => test_extension_with(project, name, false, require_ui).await,
+            Some(only) => Box::pin(test_extension_only(project, name, only, require_ui)).await,
+            None => Box::pin(test_extension_with(project, name, false, require_ui)).await,
         };
         match tested {
             Ok(report) => {
@@ -519,7 +523,11 @@ mod tests {
         svc.streams.ensure_primary().await.unwrap();
         let hash = "00000000000000ba";
         write_files(
-            &oxplow_app::extension::extension_store::deployment_dir(p, "oxplow-foundation", hash),
+            &oxplow_app::extension::extension_store::deployment_dir(
+                &Layout::in_checkout(p),
+                "oxplow-foundation",
+                hash,
+            ),
             &|t| format!("{t}not_a_key: 1\n"),
         );
         let row = oxplow_db::extension_deployment_store::DeploymentRow {
@@ -801,7 +809,7 @@ mod tests {
     }
 
     fn store_file(p: &Path) -> PathBuf {
-        oxplow_app::extension::store_path(p, "oxtask")
+        oxplow_app::extension::store_path(&Layout::in_checkout(p), "oxtask")
     }
 
     /// With oxtask off there is no task tracker to reach and its file is not

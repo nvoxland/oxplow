@@ -768,9 +768,9 @@ impl CollectionService {
         let global = self
             .global_dir
             .clone()
-            .unwrap_or_else(|| project.join(".oxplow/global"));
+            .unwrap_or_else(|| project.global_fallback());
         crate::extension::extension_configuration::effective_values(
-            project,
+            &project,
             &global,
             &collector.namespace,
             declaration,
@@ -840,7 +840,7 @@ impl CollectionService {
         // copy. Its entry is its own file, so it must stay inside the
         // extension's folder (its deployment, wherever that is) after links.
         let project = self.extensions.project_of(root);
-        let ext_dir = project.join(&collector.dir);
+        let ext_dir = project.checkout().join(&collector.dir);
         let abs = Self::inside(&ext_dir, "its extension", entry)
             .map_err(|e| ParserProblem::Broken(format!("entry {e}")))?
             .unwrap_or_else(|| ext_dir.join(entry));
@@ -4947,7 +4947,10 @@ mod tests {
                 git_commit(&project_dir, "base");
             }
 
-            let cfg = oxplow_config::load_project_config(&project_dir).unwrap();
+            let cfg = oxplow_config::load_project_config(
+                &oxplow_config::layout::Layout::in_checkout(&project_dir),
+            )
+            .unwrap();
             if let Some(xml) = report_xml {
                 std::fs::write(project_dir.join("coverage.xml"), xml).unwrap();
                 super::super::test_support::write_project_extension(

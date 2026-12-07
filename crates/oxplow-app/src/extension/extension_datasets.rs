@@ -70,11 +70,7 @@ impl crate::event_pump::AsyncEventConsumer for EntitiesConsumer {
         if let Some(svc) = self.services.upgrade() {
             if event.envelope.event_type == "command.executed" {
                 svc.extension_activation
-                    .request_config_refresh(
-                        &svc.db,
-                        &svc.layout.project_dir,
-                        &svc.global_config_dir,
-                    )
+                    .request_config_refresh(&svc.db, &svc.layout.paths, &svc.global_config_dir)
                     .await?;
             } else {
                 svc.extension_activation

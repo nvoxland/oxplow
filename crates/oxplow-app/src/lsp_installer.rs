@@ -91,9 +91,9 @@ impl LspInstallerService {
     /// Construct from a state directory (typically `.oxplow/`).
     /// Doesn't touch the disk yet — call `replay_into_sessions` after
     /// boot to push existing entries into the session manager.
-    pub fn new(state_dir: &Path, sessions: LspSessionManager) -> Self {
-        let install_root = state_dir.join("lsp");
-        let cache_root = state_dir.join("lsp-cache");
+    pub fn new(paths: &oxplow_config::layout::Layout, sessions: LspSessionManager) -> Self {
+        let install_root = paths.lsp();
+        let cache_root = paths.lsp_cache();
         let manifest_path = install_root.join("installed.json");
         Self {
             install_root,
@@ -289,7 +289,10 @@ mod tests {
     #[tokio::test]
     async fn replay_with_no_manifest_is_noop() {
         let tmp = tempdir().unwrap();
-        let svc = LspInstallerService::new(tmp.path(), empty_session_mgr());
+        let svc = LspInstallerService::new(
+            &oxplow_config::layout::Layout::in_checkout(tmp.path()),
+            empty_session_mgr(),
+        );
         svc.replay_into_sessions().await.unwrap();
         assert!(svc.list_installed().await.unwrap().is_empty());
     }
@@ -298,13 +301,18 @@ mod tests {
     async fn replay_registers_persisted_entries() {
         let tmp = tempdir().unwrap();
         let mgr = empty_session_mgr();
-        let svc = LspInstallerService::new(tmp.path(), mgr.clone());
+        let svc = LspInstallerService::new(
+            &oxplow_config::layout::Layout::in_checkout(tmp.path()),
+            mgr.clone(),
+        );
         // Seed manifest directly.
         let entry = InstalledManifestEntry {
             name: "rust-analyzer".into(),
             version: "v1".into(),
             language_ids: vec!["rust".into()],
-            binary: tmp.path().join("lsp/rust-analyzer/rust-analyzer"),
+            binary: oxplow_config::layout::Layout::in_checkout(tmp.path())
+                .lsp()
+                .join("rust-analyzer/rust-analyzer"),
         };
         let manifest = Manifest {
             entries: HashMap::from([("rust-analyzer".to_string(), entry)]),
@@ -327,7 +335,10 @@ mod tests {
     #[tokio::test]
     async fn a_name_that_leaves_the_install_root_removes_nothing() {
         let tmp = tempdir().unwrap();
-        let svc = LspInstallerService::new(tmp.path(), empty_session_mgr());
+        let svc = LspInstallerService::new(
+            &oxplow_config::layout::Layout::in_checkout(tmp.path()),
+            empty_session_mgr(),
+        );
         let outside = tmp.path().join("precious");
         tokio::fs::create_dir_all(&outside).await.unwrap();
         for name in ["../precious", "..", "a/b", "", ".hidden"] {
@@ -343,8 +354,13 @@ mod tests {
     async fn remove_drops_manifest_entry_dir_and_registration() {
         let tmp = tempdir().unwrap();
         let mgr = empty_session_mgr();
-        let svc = LspInstallerService::new(tmp.path(), mgr.clone());
-        let install_dir = tmp.path().join("lsp/rust-analyzer");
+        let svc = LspInstallerService::new(
+            &oxplow_config::layout::Layout::in_checkout(tmp.path()),
+            mgr.clone(),
+        );
+        let install_dir = oxplow_config::layout::Layout::in_checkout(tmp.path())
+            .lsp()
+            .join("rust-analyzer");
         tokio::fs::create_dir_all(&install_dir).await.unwrap();
         let binary = install_dir.join("rust-analyzer");
         tokio::fs::write(&binary, b"#!/bin/sh\n").await.unwrap();

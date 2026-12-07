@@ -1460,9 +1460,13 @@ pub fn temp_file_name(id: &str) -> String {
 /// agent's shown view. It has the inline rules (it only reads), is
 /// `temp/<id>`, runs from its temp file (`PageProvenance.running_uri`, so
 /// Definition in About works) and is never a resource page.
-pub fn parse_temp_page(id: &str, text: &str) -> Result<Page, String> {
+pub fn parse_temp_page(
+    layout: &oxplow_config::layout::Layout,
+    id: &str,
+    text: &str,
+) -> Result<Page, String> {
     let file = temp_file_name(id);
-    let rel = format!("{}/{file}", crate::filesystems::temp::TEMP_DIR);
+    let rel = crate::extension::extensions::shown(layout.checkout(), &layout.temp().join(&file));
     let mut page = parse_page(
         TEMP_EXTENSION,
         TEMP_EXTENSION,

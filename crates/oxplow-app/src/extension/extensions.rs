@@ -12,6 +12,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
+use oxplow_config::layout::Layout;
 use oxplow_db::SqlCell;
 use oxplow_domain::DomainError;
 use serde::{Deserialize, Serialize};
@@ -700,21 +701,22 @@ pub struct ExtensionUi {
 /// an author's sources would do ([`sources_on`]); what runs is the deployed
 /// load ([`load_deployed`]).
 pub fn load_extensions(root: &Path) -> Vec<Extension> {
-    load_extensions_in(root, root)
+    load_extensions_in(root, &Layout::in_checkout(root))
 }
 
 /// [`load_extensions`] of `root`'s sources, with `project`'s settings
 /// saying which are on and where sources are — a stream's working copy
 /// read under the main checkout's config.
-pub fn load_extensions_in(root: &Path, project: &Path) -> Vec<Extension> {
-    load_sources_with_settings(root, oxplow_config::extension_settings(project))
+pub fn load_extensions_in(root: &Path, project: &Layout) -> Vec<Extension> {
+    load_sources_with_settings(root, project, oxplow_config::extension_settings(project))
 }
 
 pub(super) fn load_sources_with_settings(
     root: &Path,
+    project: &Layout,
     settings: oxplow_config::ExtensionSettings,
 ) -> Vec<Extension> {
-    let sources = load_sources(root, &settings);
+    let sources = load_sources(root, project, &settings);
     let settings = sources_on(settings, &sources);
     resolve_catalog(sources, &settings)
 }
@@ -769,7 +771,7 @@ pub fn known_names(root: &Path, settings: &oxplow_config::ExtensionSettings) -> 
 
 /// A bundled extension as it ships, from its shipped deployment in
 /// `project`'s store (written there the first time).
-fn shipped(project: &Path, b: &crate::bundled_extensions::BundledExtension) -> Extension {
+fn shipped(project: &Layout, b: &crate::bundled_extensions::BundledExtension) -> Extension {
     match crate::extension::extension_store::extract_shipped(project, b) {
         Ok(hash) => {
             let dir = crate::extension::extension_store::deployment_dir(project, b.name, &hash);
@@ -788,7 +790,7 @@ fn shipped(project: &Path, b: &crate::bundled_extensions::BundledExtension) -> E
                 "activation.shipped_unwritable",
                 format!(
                     "the copy that ships with oxplow couldn't be written to {}: {e}",
-                    crate::extension::extension_store::STORE_DIR
+                    project.deployments().display()
                 ),
             )],
             ..empty_extension(b.name, b.name, "bundled")
@@ -854,7 +856,7 @@ pub fn no_page_message<'n>(
 }
 
 /// The (name, namespace) of each extension source in `checkout`.
-pub fn source_names(project: &Path, checkout: &Path) -> Vec<(String, String)> {
+pub fn source_names(project: &Layout, checkout: &Path) -> Vec<(String, String)> {
     let settings = oxplow_config::extension_settings(project);
     let listed = std::fs::read_dir(checkout.join(EXTENSIONS_DIR))
         .into_iter()
@@ -874,7 +876,7 @@ pub fn source_names(project: &Path, checkout: &Path) -> Vec<(String, String)> {
 /// The extension in `checkout` (its sources, where the project's settings
 /// put them) that declares page file `<namespace>/<slug>`: whose draft a
 /// draft run of that page reads.
-pub fn source_declaring_page(project: &Path, checkout: &Path, id: &str) -> Option<String> {
+pub fn source_declaring_page(project: &Layout, checkout: &Path, id: &str) -> Option<String> {
     let (namespace, slug) = id.split_once('/')?;
     let settings = oxplow_config::extension_settings(project);
     let listed = std::fs::read_dir(checkout.join(EXTENSIONS_DIR))
@@ -1015,6 +1017,7 @@ pub(crate) fn origin_of(name: &str) -> &'static str {
 
 pub(super) fn load_sources(
     root: &Path,
+    project: &Layout,
     settings: &oxplow_config::ExtensionSettings,
 ) -> Vec<Extension> {
     let mut out = Vec::new();
@@ -1023,7 +1026,7 @@ pub(super) fn load_sources(
         // A shipped oxplow runs the copy of its own extensions built into
         // it: a folder with that name stands in for nothing.
         if let Some(b) = crate::bundled_extensions::shipped(&name, settings) {
-            let mut ext = shipped(root, b);
+            let mut ext = shipped(project, b);
             if dir.is_dir() {
                 ext.warnings.push(ignored_folder(&shown(root, &dir), &name));
             }
@@ -1051,11 +1054,11 @@ pub(super) fn load_sources(
 /// deployment as it ships, and the rest it knows listed but not run
 /// (undeployed when its source is here, not here otherwise).
 pub fn load_deployed(
-    project: &Path,
+    project: &Layout,
     settings: &oxplow_config::ExtensionSettings,
     live: &BTreeMap<String, String>,
 ) -> Vec<Extension> {
-    let mut names = known_names(project, settings);
+    let mut names = known_names(project.checkout(), settings);
     for name in live.keys() {
         if !names.contains(name) {
             names.push(name.clone());
@@ -1079,7 +1082,7 @@ pub fn load_deployed(
             if let Some(b) = crate::bundled_extensions::shipped(name, settings) {
                 return Some(shipped(project, b));
             }
-            let source = settings.source(project, name);
+            let source = settings.source(project.checkout(), name);
             if source.is_dir() {
                 let loaded = load_extension_at(&source, name);
                 // One turned off waits on nobody: it stays off by choice, and
@@ -1090,19 +1093,23 @@ pub fn load_deployed(
                     if let Some(build) = &loaded.build {
                         pending.push(crate::extension::extension_deploy::build_line(
                             &build.run,
-                            &shown(project, &source),
+                            &shown(project.checkout(), &source),
                         ));
                     }
                 }
                 Some(Extension {
                     pending,
                     permissions: loaded.permissions,
-                    ..listed_only(name, &shown(project, &source), Deployment::Undeployed)
+                    ..listed_only(
+                        name,
+                        &shown(project.checkout(), &source),
+                        Deployment::Undeployed,
+                    )
                 })
             } else if settings.is_enabled(name) || crate::bundled_extensions::is_required(name) {
                 Some(listed_only(
                     name,
-                    &shown(project, &source),
+                    &shown(project.checkout(), &source),
                     Deployment::NotHere,
                 ))
             } else {
@@ -1112,7 +1119,7 @@ pub fn load_deployed(
         .collect();
     let project_overrides = oxplow_config::settings::read_layer(
         project,
-        project,
+        project.checkout(),
         oxplow_config::settings::Level::Project,
     )
     .unwrap_or_default();
@@ -1121,7 +1128,7 @@ pub fn load_deployed(
             .get(&format!("oxplow.extensions.{}.enabled", ext.name))
             .and_then(serde_json::Value::as_bool)
             == Some(true);
-        locate(ext, project, settings);
+        locate(ext, project.checkout(), settings);
     }
     out.sort_by(|a, b| a.name.cmp(&b.name).then(a.origin.cmp(&b.origin)));
     resolve_catalog(out, settings)
@@ -1554,7 +1561,7 @@ fn parse_block<T: serde::de::DeserializeOwned>(
 /// ships with oxplow runs the copy built into it, so what it read is not
 /// where its problems get fixed.
 pub fn source_root(root: &Path, name: &str) -> Option<String> {
-    let source = oxplow_config::extension_settings(root).source(root, name);
+    let source = oxplow_config::extension_settings(&Layout::in_checkout(root)).source(root, name);
     source
         .join("extension.yaml")
         .is_file()
@@ -1564,7 +1571,7 @@ pub fn source_root(root: &Path, name: &str) -> Option<String> {
 /// Where `name`'s files are for a preview in the checkout at `root`: its
 /// source when the checkout has one, else, for an extension that ships with
 /// oxplow, its shipped deployment in `project`'s store.
-pub fn source_or_shipped(project: &Path, root: &Path, name: &str) -> String {
+pub fn source_or_shipped(project: &Layout, root: &Path, name: &str) -> String {
     let settings = oxplow_config::extension_settings(project);
     if let Some(b) = crate::bundled_extensions::shipped(name, &settings) {
         if let Ok(hash) = crate::extension::extension_store::extract_shipped(project, b) {
@@ -4321,8 +4328,9 @@ pub async fn validate_extension(
 ) -> Result<Extension, DomainError> {
     // A check reads the source whether or not the extension is on: it is
     // how an extension is made ready to deploy.
-    let settings = oxplow_config::extension_settings(catalog.project_of(root));
-    let mut declared = load_sources(root, &settings);
+    let project = catalog.project_of(root);
+    let settings = oxplow_config::extension_settings(&project);
+    let mut declared = load_sources(root, &project, &settings);
     let index = declared
         .iter()
         .position(|ext| ext.name == name)
@@ -5369,7 +5377,7 @@ pub fn slug_of(title: &str) -> String {
 /// path or a reserved name never reaches the filesystem.
 pub fn writable_extension_dir(
     root: &Path,
-    project: &Path,
+    project: &Layout,
     name: &str,
 ) -> Result<PathBuf, DomainError> {
     if !is_valid_name(name) {
@@ -5698,9 +5706,15 @@ mod tests {
         );
         let released = oxplow_config::ExtensionSettings {
             from_source: Default::default(),
-            ..oxplow_config::extension_settings(dir.path())
+            ..oxplow_config::extension_settings(&oxplow_config::layout::Layout::in_checkout(
+                dir.path(),
+            ))
         };
-        let all = load_sources_with_settings(dir.path(), released);
+        let all = load_sources_with_settings(
+            dir.path(),
+            &oxplow_config::layout::Layout::in_checkout(dir.path()),
+            released,
+        );
         let named: Vec<&Extension> = all.iter().filter(|e| e.name == "oxplow-bundled").collect();
         assert_eq!(named.len(), 1, "{named:#?}");
         let ext = named[0];
@@ -5722,7 +5736,11 @@ mod tests {
             Some(&ext.deployment)
         );
 
-        let preview = source_or_shipped(dir.path(), dir.path(), "oxplow-bundled");
+        let preview = source_or_shipped(
+            &oxplow_config::layout::Layout::in_checkout(dir.path()),
+            dir.path(),
+            "oxplow-bundled",
+        );
         let dev = load_extensions(dir.path());
         let named: Vec<&Extension> = dev.iter().filter(|e| e.name == "oxplow-bundled").collect();
         assert_eq!(named.len(), 1, "{named:#?}");
@@ -9734,14 +9752,26 @@ commands:
         let (d, _) = load_x(&[("ok", &viz_page("", "SELECT 1 AS a", ""))], "");
         let source = d.path().join(".oxplow/extensions/x");
         let hash = crate::extension::extension_store::source_hash(&source).unwrap();
-        crate::extension::extension_store::copy_into_store(d.path(), "x", &source, &hash).unwrap();
-        let mut settings = oxplow_config::extension_settings(d.path());
+        crate::extension::extension_store::copy_into_store(
+            &oxplow_config::layout::Layout::in_checkout(d.path()),
+            "x",
+            &source,
+            &hash,
+        )
+        .unwrap();
+        let mut settings = oxplow_config::extension_settings(
+            &oxplow_config::layout::Layout::in_checkout(d.path()),
+        );
         settings.switches.insert("x".into(), true);
         let live = BTreeMap::from([("x".to_string(), hash.clone())]);
-        let ext = load_deployed(d.path(), &settings, &live)
-            .into_iter()
-            .find(|e| e.name == "x")
-            .unwrap();
+        let ext = load_deployed(
+            &oxplow_config::layout::Layout::in_checkout(d.path()),
+            &settings,
+            &live,
+        )
+        .into_iter()
+        .find(|e| e.name == "x")
+        .unwrap();
         let origin = &ext.page_files[0].origin;
         assert_eq!(
             origin.source.as_deref(),
@@ -9919,14 +9949,26 @@ commands:
         );
         let source = d.path().join(".oxplow/extensions/x");
         let hash = crate::extension::extension_store::source_hash(&source).unwrap();
-        crate::extension::extension_store::copy_into_store(d.path(), "x", &source, &hash).unwrap();
-        let mut settings = oxplow_config::extension_settings(d.path());
+        crate::extension::extension_store::copy_into_store(
+            &oxplow_config::layout::Layout::in_checkout(d.path()),
+            "x",
+            &source,
+            &hash,
+        )
+        .unwrap();
+        let mut settings = oxplow_config::extension_settings(
+            &oxplow_config::layout::Layout::in_checkout(d.path()),
+        );
         settings.switches.insert("x".into(), true);
         let live = BTreeMap::from([("x".to_string(), hash.clone())]);
-        let ext = load_deployed(d.path(), &settings, &live)
-            .into_iter()
-            .find(|e| e.name == "x")
-            .unwrap();
+        let ext = load_deployed(
+            &oxplow_config::layout::Layout::in_checkout(d.path()),
+            &settings,
+            &live,
+        )
+        .into_iter()
+        .find(|e| e.name == "x")
+        .unwrap();
         let unread: Vec<&Diagnostic> = ext
             .warnings
             .iter()

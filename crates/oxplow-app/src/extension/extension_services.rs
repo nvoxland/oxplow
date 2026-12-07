@@ -8,6 +8,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
+use oxplow_config::layout::Layout;
 use oxplow_db::extension_store::{ExtensionStore, Statement};
 use oxplow_domain::folder_root::{FolderBases, FolderRoot};
 use oxplow_domain::run::RunContext;
@@ -18,20 +19,17 @@ use crate::extension::extension_catalog::ExtensionCatalog;
 use crate::extension::extension_state::StateHost;
 use crate::extension::extensions::storage::{ExtensionStorage, Folder, FolderAccess};
 
-/// Where extensions' SQLite files live, under the project root.
-pub const DATA_DIR: &str = ".oxplow/extensions-data";
-
 /// The most a file read answers.
 const MAX_FILE_BYTES: u64 = 16 * 1024 * 1024;
 
-/// `<project>/.oxplow/extensions-data/<name>.sqlite`.
-pub fn store_path(project: &Path, name: &str) -> PathBuf {
-    project.join(DATA_DIR).join(format!("{name}.sqlite"))
+/// `Layout::extension_stores()/<name>.sqlite`.
+pub fn store_path(project: &Layout, name: &str) -> PathBuf {
+    project.extension_stores().join(format!("{name}.sqlite"))
 }
 
 /// Delete an extension's SQLite file with the rest of its data (an
 /// uninstall; never a disable).
-pub fn remove_store_file(project: &Path, name: &str) {
+pub fn remove_store_file(project: &Layout, name: &str) {
     let path = store_path(project, name);
     for suffix in ["", "-wal", "-shm"] {
         let mut file = path.clone().into_os_string();
@@ -48,7 +46,7 @@ struct Opened {
 /// The services' host: one per project, holding each extension's open file.
 pub struct ExtensionServices {
     owner: StateHost,
-    project: PathBuf,
+    project: Layout,
     /// Where each root of a `files:` folder is (by default only the
     /// project's: [`Self::with_roots`] adds the ones outside it).
     roots: Arc<dyn FolderBases>,
@@ -58,11 +56,11 @@ pub struct ExtensionServices {
 }
 
 impl ExtensionServices {
-    pub fn new(catalog: Arc<ExtensionCatalog>, project: PathBuf) -> Self {
-        let project = catalog.project_of(&project).to_path_buf();
+    pub fn new(catalog: Arc<ExtensionCatalog>, project: &Layout) -> Self {
+        let project = catalog.project_layout(project);
         Self {
-            owner: StateHost::new(catalog, project.clone()),
-            roots: Arc::new(project.clone()),
+            owner: StateHost::new(catalog, project.checkout().to_path_buf()),
+            roots: Arc::new(project.checkout().to_path_buf()),
             project,
             stores: Mutex::default(),
             links: None,

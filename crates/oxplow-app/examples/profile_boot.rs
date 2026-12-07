@@ -51,7 +51,11 @@ async fn main() {
         let scratch = tempfile::tempdir().unwrap();
         timed(&mut store, || {
             for b in BUNDLED {
-                extract_shipped(scratch.path(), b).unwrap();
+                extract_shipped(
+                    &oxplow_config::layout::Layout::in_checkout(scratch.path()),
+                    b,
+                )
+                .unwrap();
             }
         });
         timed(&mut load, || load_extensions(scratch.path()));

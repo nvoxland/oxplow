@@ -89,7 +89,7 @@ pub(super) fn authorize_composer(
     let catalog = target.catalog.as_ref().ok_or_else(denied)?;
     let host = crate::extension::extension_state::StateHost::new(
         catalog.clone(),
-        target.project_dir.clone(),
+        target.layout.checkout().to_path_buf(),
     );
     let namespace = host
         .with_composer(run, |extension| extension.namespace.clone())
@@ -319,7 +319,8 @@ pub(crate) fn write_changes(
     // value) is refused before the file changes. Files that already fail to
     // load are repaired one key at a time, so then nothing is refused here.
     let fallback = target
-        .project_dir
+        .layout
+        .checkout()
         .file_name()
         .unwrap_or_default()
         .to_string_lossy()
@@ -558,8 +559,8 @@ mod ownership_tests {
     fn target(fx: &ThreadFixture) -> ConfigTarget {
         ConfigTarget {
             config: fx.svc.config.clone(),
-            project_dir: fx.svc.layout.project_dir.clone(),
-            global_dir: fx.svc.layout.state_dir.join("global-config"),
+            layout: fx.svc.layout.paths.clone(),
+            global_dir: fx.svc.layout.paths.state_dir().join("global-config"),
             secrets: fx.svc.secrets.clone(),
             catalog: Some(fx.svc.extension_catalog.clone()),
             events: fx.svc.events.clone(),

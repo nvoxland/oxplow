@@ -102,7 +102,7 @@ pub fn reads_configuration(extension: &crate::extension::extensions::Extension) 
 /// its own ([`reads_configuration`]), as it is stored now. A configuration that can't be resolved
 /// signs as its failure, so repairing it reactivates too.
 pub fn config_signature_tx(
-    project: &std::path::Path,
+    project: &oxplow_config::layout::Layout,
     global: &std::path::Path,
     extensions: &[crate::extension::extensions::Extension],
 ) -> ConfigSignature {
@@ -337,7 +337,7 @@ impl PreparedExtensionDatabase {
         &self,
         tx: &rusqlite::Transaction<'_>,
         now: Timestamp,
-        project: &std::path::Path,
+        project: &oxplow_config::layout::Layout,
         global: &std::path::Path,
     ) -> Result<Vocabulary, TxError<VocabularyErrors>> {
         tx.execute_batch("SAVEPOINT candidate_extension_database")

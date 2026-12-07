@@ -15,6 +15,7 @@ pub mod collectors;
 pub mod core_settings;
 pub mod device;
 pub use device::{this_device, ThisDevice};
+pub mod layout;
 pub mod list_edit;
 pub mod local_state;
 pub mod settings;
@@ -41,14 +42,6 @@ pub const OXPLOW_CONFIG_FILE: &str = "project.yaml";
 /// `.oxplow/local.yaml` is ignored by Git and takes precedence over shared
 /// project and machine-global overrides.
 pub const LOCAL_CONFIG_FILE: &str = "local.yaml";
-
-/// Absolute path to the local settings layer: `<project_dir>/.oxplow/local.yaml`.
-pub fn local_config_path(project_dir: impl AsRef<Path>) -> std::path::PathBuf {
-    project_dir
-        .as_ref()
-        .join(OXPLOW_STATE_DIR)
-        .join(LOCAL_CONFIG_FILE)
-}
 
 /// Absolute path to a project's config file:
 /// `<project_dir>/.oxplow/project.yaml`.
@@ -800,14 +793,14 @@ impl ExtensionSettings {
 /// [`ExtensionSettings`] for `project_dir`, without loading (or failing on)
 /// the rest of either file: an unreadable or invalid level reads as empty.
 /// The extension loader calls this on every load.
-pub fn extension_settings(project_dir: impl AsRef<Path>) -> ExtensionSettings {
-    let project = project_dir.as_ref();
-    let global = global_config_dir().unwrap_or_else(|| project.join(".oxplow/no-global-settings"));
-    extension_settings_with_global(project, &global)
+pub fn extension_settings(layout: &layout::Layout) -> ExtensionSettings {
+    let global =
+        global_config_dir().unwrap_or_else(|| layout.state_dir().join("no-global-settings"));
+    extension_settings_with_global(layout, &global)
 }
 
-pub fn extension_settings_with_global(project: &Path, global: &Path) -> ExtensionSettings {
-    let documents = settings::Documents::read_or_empty(project, global);
+pub fn extension_settings_with_global(layout: &layout::Layout, global: &Path) -> ExtensionSettings {
+    let documents = settings::Documents::read_or_empty(layout, global);
     let mut switches = std::collections::BTreeMap::new();
     // Lowest precedence first, so the effective level is written last.
     for (_, document) in documents.levels().collect::<Vec<_>>().into_iter().rev() {
@@ -828,7 +821,7 @@ pub fn extension_settings_with_global(project: &Path, global: &Path) -> Extensio
         .and_then(|v| serde_json::from_value(v).ok())
         .unwrap_or_default();
     let from_source = if cfg!(debug_assertions) {
-        sources_here(project, &sources)
+        sources_here(layout.checkout(), &sources)
     } else {
         Default::default()
     };
@@ -933,16 +926,16 @@ struct RawLspServer {
 /// Load `.oxplow/project.yaml` from `project_dir`, falling back to defaults
 /// when the file is absent. The default `project_name` is the
 /// basename of the resolved project directory.
-pub fn load_project_config(project_dir: impl AsRef<Path>) -> Result<OxplowConfig, ConfigError> {
-    let project_dir = project_dir.as_ref();
-    load_project_config_with_global(project_dir, global_config_dir().as_deref())
+pub fn load_project_config(layout: &layout::Layout) -> Result<OxplowConfig, ConfigError> {
+    load_project_config_with_global(layout, global_config_dir().as_deref())
 }
 
 /// Resolve all three settings levels before projecting into typed runtime config.
 pub fn load_project_config_with_global(
-    project_dir: &Path,
+    layout: &layout::Layout,
     global_dir: Option<&Path>,
 ) -> Result<OxplowConfig, ConfigError> {
+    let project_dir = layout.checkout();
     use settings::{SecretStore, SettingsRegistry, SettingsStore};
     use std::sync::{Arc, RwLock};
     struct NoSecrets;
@@ -966,8 +959,8 @@ pub fn load_project_config_with_global(
     // callers without one, use an absent project-local global layer.
     let global = global_dir
         .map(Path::to_path_buf)
-        .unwrap_or_else(|| project_dir.join(".oxplow/no-global-settings"));
-    let documents = settings::Documents::read(project_dir, &global)
+        .unwrap_or_else(|| layout.state_dir().join("no-global-settings"));
+    let documents = settings::Documents::read(layout, &global)
         .map_err(|e| ConfigError::Invalid(e.to_string()))?;
     let keys = documents
         .levels()
@@ -976,7 +969,7 @@ pub fn load_project_config_with_global(
     core_settings::register_dynamic_keys(&mut registry, keys)
         .map_err(|e| ConfigError::Invalid(e.to_string()))?;
     let store = SettingsStore::new(
-        project_dir.to_path_buf(),
+        layout.clone(),
         global,
         Arc::new(RwLock::new(registry)),
         Arc::new(NoSecrets),
@@ -2560,7 +2553,11 @@ mod tests {
     }
 
     fn project_file(dir: &Path) -> PathBuf {
-        settings::level_path(dir, dir, settings::Level::Project)
+        settings::level_path(
+            &layout::Layout::in_checkout(dir),
+            dir,
+            settings::Level::Project,
+        )
     }
 
     /// An extension is on only when a level switches it on: none is on by
@@ -2570,7 +2567,8 @@ mod tests {
     fn only_a_switch_turns_an_extension_on() {
         let dir = tempfile::tempdir().unwrap();
         let global = dir.path().join("global");
-        let settings = extension_settings_with_global(dir.path(), &global);
+        let settings =
+            extension_settings_with_global(&layout::Layout::in_checkout(dir.path()), &global);
         assert!(settings.enabled().is_empty(), "{:?}", settings.enabled());
         assert!(!settings.is_switched("oxtask"));
         std::fs::create_dir_all(dir.path().join(".oxplow")).unwrap();
@@ -2579,14 +2577,19 @@ mod tests {
             "oxplow.extensions.oxtask.enabled: false\noxplow.extensions.oxplow-rust.enabled: true\n",
         )
         .unwrap();
-        let settings = extension_settings_with_global(dir.path(), &global);
+        let settings =
+            extension_settings_with_global(&layout::Layout::in_checkout(dir.path()), &global);
         assert!(settings.is_switched("oxtask") && !settings.is_enabled("oxtask"));
         assert!(settings.is_switched("oxplow-rust") && settings.is_enabled("oxplow-rust"));
         assert!(!settings.is_switched("oxplow-go"));
     }
 
     fn local_file(dir: &Path) -> PathBuf {
-        settings::level_path(dir, dir, settings::Level::Local)
+        settings::level_path(
+            &layout::Layout::in_checkout(dir),
+            dir,
+            settings::Level::Local,
+        )
     }
 
     /// A running collector asks whether its extension is still on many times a
@@ -2612,7 +2615,8 @@ mod tests {
             let reader = scope.spawn(|| {
                 let mut torn = 0;
                 while !done.load(std::sync::atomic::Ordering::Acquire) {
-                    let config = load_project_config(dir.path()).unwrap();
+                    let config =
+                        load_project_config(&layout::Layout::in_checkout(dir.path())).unwrap();
                     if config.project_name != "stable" || config.agent_prompt_append.is_empty() {
                         torn += 1;
                     }
@@ -2668,7 +2672,7 @@ mod tests {
             "oxplow.activeProviders.snapshots: hashes\n",
         )
         .unwrap();
-        let config = load_project_config(dir.path()).unwrap();
+        let config = load_project_config(&layout::Layout::in_checkout(dir.path())).unwrap();
         assert_eq!(
             config.active_providers.get("snapshots").map(String::as_str),
             Some("hashes")
@@ -2679,7 +2683,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            load_project_config(dir.path())
+            load_project_config(&layout::Layout::in_checkout(dir.path()))
                 .unwrap()
                 .snapshot_retention_days,
             9
@@ -2703,7 +2707,7 @@ mod tests {
             Some(&serde_json::json!("hashes")),
         )
         .unwrap();
-        let config = load_project_config(dir.path()).unwrap();
+        let config = load_project_config(&layout::Layout::in_checkout(dir.path())).unwrap();
         assert_eq!(
             config.active_providers.get("snapshots").map(String::as_str),
             Some("hashes")
@@ -2715,10 +2719,12 @@ mod tests {
             None,
         )
         .unwrap();
-        assert!(load_project_config(dir.path())
-            .unwrap()
-            .active_providers
-            .is_empty());
+        assert!(
+            load_project_config(&layout::Layout::in_checkout(dir.path()))
+                .unwrap()
+                .active_providers
+                .is_empty()
+        );
         settings::write_layer_key(
             &local_file(dir.path()),
             core_settings::keys::SNAPSHOT_RETENTION_DAYS,
@@ -3015,7 +3021,7 @@ dimensions:
             "{raw}"
         );
         assert_eq!(
-            load_project_config(dir.path())
+            load_project_config(&layout::Layout::in_checkout(dir.path()))
                 .unwrap()
                 .agent_enabled
                 .get("claude"),
@@ -3079,7 +3085,10 @@ dimensions:
         let dir = tempdir().unwrap();
         let original = "agents: [claude]\n";
         std::fs::write(cfg_path(dir.path()), original).unwrap();
-        assert!(load_project_config_with_global(dir.path(), None).is_err());
+        assert!(
+            load_project_config_with_global(&layout::Layout::in_checkout(dir.path()), None)
+                .is_err()
+        );
         assert_eq!(
             std::fs::read_to_string(cfg_path(dir.path())).unwrap(),
             original
@@ -3098,7 +3107,7 @@ dimensions:
     #[test]
     fn an_empty_project_is_every_default() {
         let dir = tempdir().unwrap();
-        let cfg = load_project_config(dir.path()).unwrap();
+        let cfg = load_project_config(&layout::Layout::in_checkout(dir.path())).unwrap();
         assert_eq!(
             cfg.project_name,
             dir.path().file_name().unwrap().to_string_lossy(),
@@ -3120,7 +3129,7 @@ dimensions:
         let dir = tempdir().unwrap();
         std::fs::create_dir_all(cfg_path(dir.path()).parent().unwrap()).unwrap();
         std::fs::write(cfg_path(dir.path()), "oxplow.agents.claude.enabled: false\noxplow.agents.codex.enabled: true\noxplow.projectName: explicit-name\n").unwrap();
-        let cfg = load_project_config(dir.path()).unwrap();
+        let cfg = load_project_config(&layout::Layout::in_checkout(dir.path())).unwrap();
         assert!(!cfg.agent_enabled["claude"]);
         assert!(cfg.agent_enabled["codex"]);
         assert_eq!(cfg.project_name, "explicit-name");
@@ -3137,7 +3146,7 @@ dimensions:
             "oxplow.agents.claude.model: opus\noxplow.agents.codex.enabled: false\n",
         )
         .unwrap();
-        let cfg = load_project_config(dir.path()).unwrap();
+        let cfg = load_project_config(&layout::Layout::in_checkout(dir.path())).unwrap();
         assert_eq!(
             cfg.agent_config["claude"]["model"],
             serde_json::json!("opus")
@@ -3150,7 +3159,9 @@ dimensions:
     fn the_old_single_agent_key_is_refused() {
         let dir = tempdir().unwrap();
         std::fs::write(cfg_path(dir.path()), "agent: codex\n").unwrap();
-        let err = load_project_config(dir.path()).unwrap_err().to_string();
+        let err = load_project_config(&layout::Layout::in_checkout(dir.path()))
+            .unwrap_err()
+            .to_string();
         assert!(err.contains("agent"), "{err}");
     }
 
@@ -3159,7 +3170,7 @@ dimensions:
         let dir = tempdir().unwrap();
         std::fs::create_dir_all(cfg_path(dir.path()).parent().unwrap()).unwrap();
         std::fs::write(cfg_path(dir.path()), "oxplow.agents.claude.enabled: false\noxplow.agents.codex.enabled: false\noxplow.agents.opencode.enabled: false\n").unwrap();
-        let cfg = load_project_config(dir.path()).unwrap();
+        let cfg = load_project_config(&layout::Layout::in_checkout(dir.path())).unwrap();
         assert!(cfg.agent_enabled.values().all(|enabled| !enabled));
     }
 
@@ -3168,7 +3179,9 @@ dimensions:
         let dir = tempdir().unwrap();
         std::fs::create_dir_all(cfg_path(dir.path()).parent().unwrap()).unwrap();
         std::fs::write(cfg_path(dir.path()), "oxplow.agents: [claude, codex]\n").unwrap();
-        let error = load_project_config(dir.path()).unwrap_err().to_string();
+        let error = load_project_config(&layout::Layout::in_checkout(dir.path()))
+            .unwrap_err()
+            .to_string();
         assert!(
             error.contains("is retired") && error.contains("oxplow.agents.<harness>.enabled"),
             "{error}"
@@ -3185,7 +3198,9 @@ dimensions:
             "oxplow.ai.roles.main: { provider: p, model: m }\n",
         )
         .unwrap();
-        let error = load_project_config(dir.path()).unwrap_err().to_string();
+        let error = load_project_config(&layout::Layout::in_checkout(dir.path()))
+            .unwrap_err()
+            .to_string();
         assert!(
             error.contains("is retired") && error.contains("oxplow.ai.roles.default"),
             "{error}"
@@ -3202,7 +3217,9 @@ dimensions:
             "oxplow.ai.roles.assistant: { provider: p, model: m }\n",
         )
         .unwrap();
-        let error = load_project_config(dir.path()).unwrap_err().to_string();
+        let error = load_project_config(&layout::Layout::in_checkout(dir.path()))
+            .unwrap_err()
+            .to_string();
         assert!(
             error.contains("is retired") && error.contains("no Assistant"),
             "{error}"
@@ -3215,7 +3232,9 @@ dimensions:
         let dir = tempdir().unwrap();
         std::fs::create_dir_all(cfg_path(dir.path()).parent().unwrap()).unwrap();
         std::fs::write(cfg_path(dir.path()), "oxplow.zones: []\n").unwrap();
-        let error = load_project_config(dir.path()).unwrap_err().to_string();
+        let error = load_project_config(&layout::Layout::in_checkout(dir.path()))
+            .unwrap_err()
+            .to_string();
         assert!(
             error.contains("is retired") && error.contains("no zones"),
             "{error}"
@@ -3226,7 +3245,7 @@ dimensions:
     fn rejects_unknown_keys() {
         let dir = tempdir().unwrap();
         std::fs::write(cfg_path(dir.path()), "bogusKey: 1\n").unwrap();
-        let err = load_project_config(dir.path()).unwrap_err();
+        let err = load_project_config(&layout::Layout::in_checkout(dir.path())).unwrap_err();
         assert!(matches!(err, ConfigError::Invalid(_)));
     }
 
@@ -3234,7 +3253,7 @@ dimensions:
     fn rejects_empty_project_name() {
         let dir = tempdir().unwrap();
         std::fs::write(cfg_path(dir.path()), "oxplow.projectName: \"   \"\n").unwrap();
-        let err = load_project_config(dir.path()).unwrap_err();
+        let err = load_project_config(&layout::Layout::in_checkout(dir.path())).unwrap_err();
         assert!(matches!(err, ConfigError::Invalid(msg) if msg.contains("projectName")));
     }
 
@@ -3252,7 +3271,7 @@ oxplow.lsp.servers:
 "#,
         )
         .unwrap();
-        let cfg = load_project_config(dir.path()).unwrap();
+        let cfg = load_project_config(&layout::Layout::in_checkout(dir.path())).unwrap();
         assert_eq!(cfg.lsp_servers.len(), 1);
         assert_eq!(cfg.lsp_servers[0].language_id, "rust");
         assert_eq!(cfg.lsp_servers[0].command, "rust-analyzer");
@@ -3272,7 +3291,7 @@ oxplow.lsp.servers:
 "#,
         )
         .unwrap();
-        let err = load_project_config(dir.path()).unwrap_err();
+        let err = load_project_config(&layout::Layout::in_checkout(dir.path())).unwrap_err();
         assert!(matches!(err, ConfigError::Invalid(msg) if msg.contains("must start with '.'")));
     }
 
@@ -3287,7 +3306,7 @@ oxplow.lsp.servers:
             "oxplow.testing.command: bun run test:collect\noxplow.testing.fastCommand: bun run test:fast\n",
         )
         .unwrap();
-        let cfg = load_project_config(dir.path()).unwrap();
+        let cfg = load_project_config(&layout::Layout::in_checkout(dir.path())).unwrap();
         assert_eq!(
             cfg.testing.fast_command.as_deref(),
             Some("bun run test:fast")
@@ -3307,7 +3326,7 @@ oxplow.lsp.servers:
             "oxplow.agents.opencode.model: github-copilot/gpt-5-mini\n",
         )
         .unwrap();
-        let cfg = load_project_config(dir.path()).unwrap();
+        let cfg = load_project_config(&layout::Layout::in_checkout(dir.path())).unwrap();
         assert_eq!(
             cfg.agent_config["opencode"]["model"],
             "github-copilot/gpt-5-mini"
@@ -3319,11 +3338,11 @@ oxplow.lsp.servers:
         let dir = tempdir().unwrap();
         std::fs::write(cfg_path(dir.path()), "oxplow.extensions.triage.enabled: true\noxplow.extensions.oxplow-bundled.enabled: false\n").unwrap();
         std::fs::write(
-            local_config_path(dir.path()),
+            layout::Layout::in_checkout(dir.path()).local_settings(),
             "oxplow.extensions.triage.enabled: false\noxplow.extensions.mine.enabled: true\n",
         )
         .unwrap();
-        let settings = extension_settings(dir.path());
+        let settings = extension_settings(&layout::Layout::in_checkout(dir.path()));
         assert_eq!(settings.enabled(), ["mine"]);
         assert!(settings.turned_off("triage"));
         assert!(settings.turned_off("oxplow-bundled"));
@@ -3335,7 +3354,9 @@ oxplow.lsp.servers:
     #[test]
     fn a_dev_build_runs_from_the_sources_a_project_has() {
         let dir = tempdir().unwrap();
-        assert!(extension_settings(dir.path()).from_source.is_empty());
+        assert!(extension_settings(&layout::Layout::in_checkout(dir.path()))
+            .from_source
+            .is_empty());
         std::fs::write(
             cfg_path(dir.path()),
             "oxplow.extensionSources:\n  oxwiki: extensions/oxwiki\n  gone: extensions/gone\n",
@@ -3350,7 +3371,7 @@ oxplow.lsp.servers:
         std::fs::write(folder.join("extension.yaml"), "manifest: 2\n").unwrap();
         // A folder with no manifest is no source.
         std::fs::create_dir_all(dir.path().join(".oxplow/extensions/empty")).unwrap();
-        let from_source: Vec<String> = extension_settings(dir.path())
+        let from_source: Vec<String> = extension_settings(&layout::Layout::in_checkout(dir.path()))
             .from_source
             .into_iter()
             .collect();
@@ -3381,7 +3402,7 @@ oxplow.lsp.servers:
             "extensions:\n  disabled: [oxplow-bundled]\n",
         )
         .unwrap();
-        assert!(load_project_config(dir.path()).is_err());
+        assert!(load_project_config(&layout::Layout::in_checkout(dir.path())).is_err());
     }
 
     #[test]
@@ -3392,7 +3413,8 @@ oxplow.lsp.servers:
             "oxplow.ai.roles.summarize: { provider: openrouter, model: openai/gpt-5-mini }\noxplow.ai.roles.acme.review: { provider: openrouter, model: big, restrict: [tools, streaming] }\n",
         )
         .unwrap();
-        load_project_config(dir.path()).expect("a core role and an extension's AI profile");
+        load_project_config(&layout::Layout::in_checkout(dir.path()))
+            .expect("a core role and an extension's AI profile");
 
         for (yaml, needle) in [
             (
@@ -3418,7 +3440,9 @@ oxplow.lsp.servers:
             ),
         ] {
             std::fs::write(cfg_path(dir.path()), yaml).unwrap();
-            let err = load_project_config(dir.path()).unwrap_err().to_string();
+            let err = load_project_config(&layout::Layout::in_checkout(dir.path()))
+                .unwrap_err()
+                .to_string();
             assert!(err.contains(needle), "{err}");
         }
     }
@@ -3434,10 +3458,12 @@ oxplow.lsp.servers:
                 format!("{field}: {{opencode: model}}\n"),
             )
             .unwrap();
-            assert!(load_project_config(dir.path())
-                .unwrap_err()
-                .to_string()
-                .contains(field));
+            assert!(
+                load_project_config(&layout::Layout::in_checkout(dir.path()))
+                    .unwrap_err()
+                    .to_string()
+                    .contains(field)
+            );
         }
     }
 
@@ -3453,7 +3479,7 @@ oxplow.lsp.servers:
 "#,
         )
         .unwrap();
-        let err = load_project_config(dir.path()).unwrap_err();
+        let err = load_project_config(&layout::Layout::in_checkout(dir.path())).unwrap_err();
         assert!(matches!(err, ConfigError::Invalid(_)));
     }
 
@@ -3461,21 +3487,26 @@ oxplow.lsp.servers:
     fn inject_session_context_loads_and_defaults_on() {
         let dir = tempdir().unwrap();
         assert!(
-            load_project_config(dir.path())
+            load_project_config(&layout::Layout::in_checkout(dir.path()))
                 .unwrap()
                 .inject_session_context
         );
         std::fs::write(cfg_path(dir.path()), "oxplow.injectSessionContext: false\n").unwrap();
-        let loaded = load_project_config(dir.path()).unwrap();
+        let loaded = load_project_config(&layout::Layout::in_checkout(dir.path())).unwrap();
         assert!(!loaded.inject_session_context);
     }
 
     #[test]
     fn icon_tint_loads_and_defaults_to_unset() {
         let dir = tempdir().unwrap();
-        assert_eq!(load_project_config(dir.path()).unwrap().icon_tint, None);
+        assert_eq!(
+            load_project_config(&layout::Layout::in_checkout(dir.path()))
+                .unwrap()
+                .icon_tint,
+            None
+        );
         std::fs::write(cfg_path(dir.path()), "oxplow.iconTint: \"#c2410c\"\n").unwrap();
-        let loaded = load_project_config(dir.path()).unwrap();
+        let loaded = load_project_config(&layout::Layout::in_checkout(dir.path())).unwrap();
         assert_eq!(loaded.icon_tint.as_deref(), Some("#c2410c"));
     }
 
@@ -3489,7 +3520,7 @@ oxplow.lsp.servers:
             )
             .unwrap();
             assert_eq!(
-                load_project_config(dir.path())
+                load_project_config(&layout::Layout::in_checkout(dir.path()))
                     .unwrap()
                     .icon_tint
                     .as_deref(),
@@ -3511,7 +3542,7 @@ oxplow.lsp.servers:
                 format!("oxplow.iconTint: \"{bad}\"\n"),
             )
             .unwrap();
-            let err = load_project_config(dir.path()).unwrap_err();
+            let err = load_project_config(&layout::Layout::in_checkout(dir.path())).unwrap_err();
             assert!(
                 matches!(err, ConfigError::Invalid(ref m) if m.contains("iconTint")),
                 "{bad:?} should be rejected naming the key, got {err:?}"
@@ -3536,7 +3567,7 @@ oxplow.lsp.servers:
             "oxplow.testing.testPaths: [\"spec/**\", \"**/it/**\"]\n",
         )
         .unwrap();
-        let cfg = load_project_config(dir.path()).unwrap();
+        let cfg = load_project_config(&layout::Layout::in_checkout(dir.path())).unwrap();
         assert_eq!(cfg.testing.test_paths, vec!["spec/**", "**/it/**"]);
 
         std::fs::write(
@@ -3544,13 +3575,13 @@ oxplow.lsp.servers:
             "oxplow.testing.testPaths: [\"a{b\"]\n",
         )
         .unwrap();
-        let err = load_project_config(dir.path()).unwrap_err();
+        let err = load_project_config(&layout::Layout::in_checkout(dir.path())).unwrap_err();
         assert!(
             matches!(err, ConfigError::Invalid(ref m) if m.contains("oxplow.testing.testPaths") && m.contains("item 1")),
             "{err:?}"
         );
         std::fs::write(cfg_path(dir.path()), "oxplow.testing.testPaths: [\" \"]\n").unwrap();
-        assert!(load_project_config(dir.path()).is_err());
+        assert!(load_project_config(&layout::Layout::in_checkout(dir.path())).is_err());
     }
 
     #[test]
@@ -3568,7 +3599,7 @@ oxplow.testing.analysisPatterns: [lint:collect]
 "#,
         )
         .unwrap();
-        let cfg = load_project_config(dir.path()).unwrap();
+        let cfg = load_project_config(&layout::Layout::in_checkout(dir.path())).unwrap();
         assert_eq!(cfg.testing.command.as_deref(), Some("cargo cov"));
         assert_eq!(
             cfg.testing.agent_hint.as_deref(),
@@ -3586,7 +3617,7 @@ oxplow.testing.analysisPatterns: [lint:collect]
             "oxplow.scripts.maxConcurrent: 2\noxplow.scripts.memoryMb: 256\n",
         )
         .unwrap();
-        let cfg = load_project_config(dir.path()).unwrap();
+        let cfg = load_project_config(&layout::Layout::in_checkout(dir.path())).unwrap();
         assert_eq!(cfg.scripts.max_concurrent, 2);
         assert_eq!(cfg.scripts.memory_bytes, 256 * 1024 * 1024);
     }
@@ -3595,7 +3626,7 @@ oxplow.testing.analysisPatterns: [lint:collect]
     fn scripts_keys_are_independent() {
         let dir = tempdir().unwrap();
         std::fs::write(cfg_path(dir.path()), "oxplow.scripts.memoryMb: 128\n").unwrap();
-        let cfg = load_project_config(dir.path()).unwrap();
+        let cfg = load_project_config(&layout::Layout::in_checkout(dir.path())).unwrap();
         assert_eq!(cfg.scripts.memory_bytes, 128 * 1024 * 1024);
         assert_eq!(
             cfg.scripts.max_concurrent,
@@ -3611,7 +3642,7 @@ oxplow.testing.analysisPatterns: [lint:collect]
             "oxplow.scripts.maxConcurrent: 1\noxplow.scripts.memoryMb: 64\n",
         )
         .unwrap();
-        let cfg = load_project_config(dir.path()).unwrap();
+        let cfg = load_project_config(&layout::Layout::in_checkout(dir.path())).unwrap();
         assert_eq!(cfg.scripts.max_concurrent, 1);
         assert_eq!(cfg.scripts.memory_bytes, 64 * 1024 * 1024);
         for (text, key) in [
@@ -3619,7 +3650,9 @@ oxplow.testing.analysisPatterns: [lint:collect]
             ("oxplow.scripts.memoryMb: 63\n", "memoryMb"),
         ] {
             std::fs::write(cfg_path(dir.path()), text).unwrap();
-            let err = load_project_config(dir.path()).unwrap_err().to_string();
+            let err = load_project_config(&layout::Layout::in_checkout(dir.path()))
+                .unwrap_err()
+                .to_string();
             assert!(err.contains(key) && err.contains("scripts."), "got: {err}");
         }
     }
@@ -3633,7 +3666,10 @@ oxplow.testing.analysisPatterns: [lint:collect]
             "oxplow.scripts.memoryMb: .nan\n",
         ] {
             std::fs::write(cfg_path(dir.path()), text).unwrap();
-            assert!(load_project_config(dir.path()).is_err(), "accepted: {text}");
+            assert!(
+                load_project_config(&layout::Layout::in_checkout(dir.path())).is_err(),
+                "accepted: {text}"
+            );
         }
     }
 
@@ -3647,7 +3683,7 @@ oxplow.testing.analysisPatterns: [lint:collect]
             "collection:\n  testCommand: cargo test\n",
         )
         .unwrap();
-        let err = load_project_config(dir.path()).unwrap_err();
+        let err = load_project_config(&layout::Layout::in_checkout(dir.path())).unwrap_err();
         assert!(
             matches!(&err, ConfigError::Invalid(e) if e.contains("collection")),
             "{err:?}"
@@ -3662,7 +3698,7 @@ oxplow.testing.analysisPatterns: [lint:collect]
             "oxplow.testing.runPatterns: [\"  \"]\n",
         )
         .unwrap();
-        let err = load_project_config(dir.path()).unwrap_err();
+        let err = load_project_config(&layout::Layout::in_checkout(dir.path())).unwrap_err();
         assert!(matches!(err, ConfigError::Invalid(msg) if msg.contains("runPatterns")));
     }
 
@@ -3701,7 +3737,7 @@ oxplow.testing.analysisPatterns: [lint:collect]
     fn load_from_yaml(yaml: &str) -> Result<OxplowConfig, ConfigError> {
         let dir = tempdir().unwrap();
         std::fs::write(cfg_path(dir.path()), yaml).unwrap();
-        load_project_config(dir.path())
+        load_project_config(&layout::Layout::in_checkout(dir.path()))
     }
 
     /// Parse a `oxplow.metrics:` document the way a global catalog file is
@@ -4159,13 +4195,13 @@ metrics:
             "oxplow.extensions.holder.enabled: false\n",
         )
         .unwrap();
-        assert!(extension_settings(dir.path()).turned_off("holder"));
+        assert!(extension_settings(&layout::Layout::in_checkout(dir.path())).turned_off("holder"));
         std::fs::write(
-            local_config_path(dir.path()),
+            layout::Layout::in_checkout(dir.path()).local_settings(),
             "oxplow.extensions.holder.enabled: true\n",
         )
         .unwrap();
-        assert!(extension_settings(dir.path()).is_enabled("holder"));
+        assert!(extension_settings(&layout::Layout::in_checkout(dir.path())).is_enabled("holder"));
     }
 
     #[test]
@@ -4195,7 +4231,7 @@ metrics:
         let path = dir.path().join(".oxplow/project.yaml");
         let original = "oxplow.disableExtensions: [private-marker]\n";
         std::fs::write(&path, original).unwrap();
-        let error = load_project_config_with_global(dir.path(), None)
+        let error = load_project_config_with_global(&layout::Layout::in_checkout(dir.path()), None)
             .unwrap_err()
             .to_string();
         assert!(
@@ -4216,7 +4252,7 @@ metrics:
             "oxplow.generated.exclude: [dist]\n",
         )
         .unwrap();
-        let error = load_project_config_with_global(dir.path(), None)
+        let error = load_project_config_with_global(&layout::Layout::in_checkout(dir.path()), None)
             .unwrap_err()
             .to_string();
         assert!(error.contains("oxplow.files.kinds"), "{error}");
@@ -4245,16 +4281,22 @@ metrics:
             "oxplow.testing.command: make test\noxplow.ai.roles.default: { provider: local, model: m }\noxplow.ai.roles.acme.review: { provider: local, model: r }\noxplow.agents.acme.coder.enabled: false\n",
         )
         .unwrap();
-        let config = load_project_config_with_global(dir.path(), Some(global.path()))
-            .expect("shadowed overrides are not validated");
+        let config = load_project_config_with_global(
+            &layout::Layout::in_checkout(dir.path()),
+            Some(global.path()),
+        )
+        .expect("shadowed overrides are not validated");
         let yaml = serde_json::to_value(&config).unwrap();
         assert_eq!(yaml["testing"]["command"], "make test", "{yaml}");
         assert_eq!(yaml["agentEnabled"]["acme/coder"], false, "{yaml}");
 
         std::fs::remove_file(dir.path().join(".oxplow/local.yaml")).unwrap();
-        let error = load_project_config_with_global(dir.path(), Some(global.path()))
-            .unwrap_err()
-            .to_string();
+        let error = load_project_config_with_global(
+            &layout::Layout::in_checkout(dir.path()),
+            Some(global.path()),
+        )
+        .unwrap_err()
+        .to_string();
         assert!(
             error.contains("oxplow."),
             "an effective bad value still fails: {error}"
@@ -4264,7 +4306,8 @@ metrics:
     #[test]
     fn this_repos_project_config_loads() {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-        load_project_config(&root).expect("the repo's project.yaml loads");
+        load_project_config(&layout::Layout::in_checkout(&root))
+            .expect("the repo's project.yaml loads");
     }
 
     /// `gauges:` is a key the file doesn't have (they're

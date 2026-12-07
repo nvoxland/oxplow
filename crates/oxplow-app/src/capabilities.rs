@@ -1202,13 +1202,13 @@ pub(crate) async fn offering_implementations(
     svc: &crate::Services,
     extensions: &[crate::extension::extensions::Extension],
 ) -> Settings {
-    offering_implementations_tx(&svc.layout.project_dir, &svc.global_config_dir, extensions)
+    offering_implementations_tx(&svc.layout.paths, &svc.global_config_dir, extensions)
 }
 
 /// [`offering_implementations`] in the caller's transaction: what the
 /// activation checks, after it commits, against what it was prepared with.
 pub(crate) fn offering_implementations_tx(
-    project: &std::path::Path,
+    project: &oxplow_config::layout::Layout,
     global: &std::path::Path,
     extensions: &[crate::extension::extensions::Extension],
 ) -> Settings {
@@ -1269,7 +1269,7 @@ pub(crate) async fn offering_settings(
         return Default::default();
     }
     wanted.into_iter().filter_map(|(namespace, declaration)| {
-        match crate::extension::extension_configuration::effective_values(&svc.layout.project_dir, &svc.global_config_dir, &namespace, &declaration) {
+        match crate::extension::extension_configuration::effective_values(&svc.layout.paths, &svc.global_config_dir, &namespace, &declaration) {
             Ok(values) => Some((namespace, values)),
             Err(error) => { tracing::warn!(%namespace, %error, "its settings can't be read; the skills they offer are left out"); None }
         }
@@ -1300,7 +1300,7 @@ pub async fn refresh_agent_text(svc: &crate::Services) {
         }
     };
     let roots = oxplow_domain::agent::harness::RuntimeRoots {
-        project_dir: project_dir.clone(),
+        runtime_dir: svc.layout.paths.harness_runtime(),
         workspaces,
     };
     for harness in svc.harnesses.all() {
@@ -1432,8 +1432,10 @@ mod tests {
     /// A config whose effective choices are `project`'s, then `local`'s
     /// over them, each with the level it came from.
     fn config(project: &[(&str, &str)], local: &[(&str, &str)]) -> OxplowConfig {
-        let mut c =
-            oxplow_config::load_project_config(tempfile::tempdir().unwrap().path()).unwrap();
+        let mut c = oxplow_config::load_project_config(
+            &oxplow_config::layout::Layout::in_checkout(tempfile::tempdir().unwrap().path()),
+        )
+        .unwrap();
         use oxplow_config::settings::Level;
         for (level, pairs) in [(Level::Project, project), (Level::Local, local)] {
             for (capability, id) in pairs {
@@ -1620,7 +1622,7 @@ mod tests {
         std::fs::create_dir_all(svc.layout.project_dir.join(".oxplow")).unwrap();
         // Over the local switches the start wrote (`enabled_when`).
         std::fs::write(
-            oxplow_config::local_config_path(&svc.layout.project_dir),
+            svc.layout.paths.local_settings(),
             crate::test_fixtures::optional_shipped_disabled(),
         )
         .unwrap();
@@ -1782,7 +1784,7 @@ mod tests {
     async fn the_runtimes_skills_follow_what_is_offered() {
         let fx = crate::test_fixtures::services_with_thread().await;
         let svc = &fx.svc;
-        let plugin = svc.layout.project_dir.join(".oxplow/runtime/claude-plugin");
+        let plugin = svc.layout.paths.harness_runtime().join("claude-plugin");
         let (skills, commands) = (plugin.join("skills"), plugin.join("commands"));
         std::fs::create_dir_all(skills.join("oxplow-extension")).unwrap();
         std::fs::create_dir_all(&commands).unwrap();
@@ -1989,7 +1991,7 @@ skills:
             .extension_catalog
             .live_snapshot(&fx.svc.layout.project_dir);
         crate::settings::store(
-            &fx.svc.layout.project_dir,
+            &fx.svc.layout.paths,
             &fx.svc.global_config_dir,
             fx.svc.secrets.clone(),
             extensions.extensions(),
@@ -2052,11 +2054,7 @@ skills:
         // What the event pump does when the write's `command.executed` arrives.
         fx.svc
             .extension_activation
-            .request_config_refresh(
-                &fx.svc.db,
-                &fx.svc.layout.project_dir,
-                &fx.svc.global_config_dir,
-            )
+            .request_config_refresh(&fx.svc.db, &fx.svc.layout.paths, &fx.svc.global_config_dir)
             .await
             .unwrap();
         assert!(
@@ -2104,7 +2102,7 @@ skills:
             .extension_catalog
             .live_snapshot(&fx.svc.layout.project_dir);
         let store = crate::settings::store(
-            &fx.svc.layout.project_dir,
+            &fx.svc.layout.paths,
             &fx.svc.global_config_dir,
             fx.svc.secrets.clone(),
             extensions.extensions(),

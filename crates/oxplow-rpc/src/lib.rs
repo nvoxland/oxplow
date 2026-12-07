@@ -461,7 +461,7 @@ pub(crate) mod test_support {
         // (but not ones the person turned off; one that doesn't load is
         // left out, as an activation holds it back).
         let root = ctx.services.layout.project_dir.clone();
-        let settings = oxplow_config::extension_settings(&root);
+        let settings = oxplow_config::extension_settings(&ctx.services.layout.paths);
         let mut names: Vec<String> = std::fs::read_dir(root.join(".oxplow/extensions"))
             .into_iter()
             .flatten()

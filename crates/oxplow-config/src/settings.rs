@@ -2,6 +2,7 @@
 //! one atomic value: neither object fields nor arrays merge between levels.
 //! Secrets use the same API but never enter a YAML document or an inventory.
 
+use crate::layout::Layout;
 use std::collections::BTreeMap;
 use std::fs::{File, OpenOptions};
 use std::io::Read;
@@ -136,17 +137,17 @@ fn index(level: Level) -> usize {
 
 impl Documents {
     /// Read the three files. A file that cannot be read or parsed fails.
-    pub fn read(project_dir: &Path, global_dir: &Path) -> Result<Self, SettingsError> {
+    pub fn read(layout: &Layout, global_dir: &Path) -> Result<Self, SettingsError> {
         let [local, project, global] =
-            Level::PRECEDENCE.map(|level| read_layer(project_dir, global_dir, level));
+            Level::PRECEDENCE.map(|level| read_layer(layout, global_dir, level));
         Ok(Self::new([local?, project?, global?]))
     }
 
     /// Read the three files; one that cannot be read or parsed is empty.
-    pub fn read_or_empty(project_dir: &Path, global_dir: &Path) -> Self {
+    pub fn read_or_empty(layout: &Layout, global_dir: &Path) -> Self {
         Self::new(
             Level::PRECEDENCE
-                .map(|level| read_layer(project_dir, global_dir, level).unwrap_or_default()),
+                .map(|level| read_layer(layout, global_dir, level).unwrap_or_default()),
         )
     }
 
@@ -758,20 +759,20 @@ fn validate_value(validator: &jsonschema::Validator, value: &Value) -> Result<()
 #[derive(Clone)]
 pub struct SettingsStore {
     pub registry: Arc<RwLock<SettingsRegistry>>,
-    project_dir: PathBuf,
+    layout: Layout,
     global_dir: PathBuf,
     secrets: Arc<dyn SecretStore>,
 }
 
 impl SettingsStore {
     pub fn new(
-        project_dir: PathBuf,
+        layout: Layout,
         global_dir: PathBuf,
         registry: Arc<RwLock<SettingsRegistry>>,
         secrets: Arc<dyn SecretStore>,
     ) -> Self {
         Self {
-            project_dir,
+            layout,
             global_dir,
             registry,
             secrets,
@@ -779,7 +780,11 @@ impl SettingsStore {
     }
 
     pub fn project_dir(&self) -> &Path {
-        &self.project_dir
+        self.layout.checkout()
+    }
+
+    pub fn layout(&self) -> &Layout {
+        &self.layout
     }
 
     pub fn global_dir(&self) -> &Path {
@@ -787,7 +792,7 @@ impl SettingsStore {
     }
 
     pub fn path(&self, level: Level) -> PathBuf {
-        level_path(&self.project_dir, &self.global_dir, level)
+        level_path(&self.layout, &self.global_dir, level)
     }
 
     pub fn definition(&self, key: &str) -> Result<SettingDefinition, SettingsError> {
@@ -808,7 +813,7 @@ impl SettingsStore {
 
     /// Read the three files once, for any number of reads.
     pub fn snapshot(&self) -> Result<SettingsSnapshot, SettingsError> {
-        Ok(self.snapshot_of(Documents::read(&self.project_dir, &self.global_dir)?))
+        Ok(self.snapshot_of(Documents::read(&self.layout, &self.global_dir)?))
     }
 
     /// Reads over documents the caller already captured.
@@ -882,7 +887,7 @@ impl SettingsStore {
     }
 
     fn raw(&self, level: Level) -> Result<BTreeMap<String, Value>, SettingsError> {
-        read_layer(&self.project_dir, &self.global_dir, level)
+        read_layer(&self.layout, &self.global_dir, level)
     }
 
     fn secret_identity(&self, key: &str, level: Level) -> String {
@@ -892,7 +897,7 @@ impl SettingsStore {
             None
         } else {
             Some(
-                identity_path(&self.project_dir)
+                identity_path(self.layout.checkout())
                     .to_string_lossy()
                     .into_owned(),
             )
@@ -1131,22 +1136,20 @@ fn identity_path(path: &Path) -> PathBuf {
     }
 }
 
-pub fn level_path(project_dir: &Path, global_dir: &Path, level: Level) -> PathBuf {
+pub fn level_path(layout: &Layout, global_dir: &Path, level: Level) -> PathBuf {
     match level {
-        Level::Local => project_dir.join(crate::OXPLOW_STATE_DIR).join("local.yaml"),
-        Level::Project => project_dir
-            .join(crate::OXPLOW_STATE_DIR)
-            .join("project.yaml"),
+        Level::Local => layout.local_settings(),
+        Level::Project => layout.project_config(),
         Level::Global => global_dir.join("global.yaml"),
     }
 }
 
 pub fn read_layer(
-    project_dir: &Path,
+    layout: &Layout,
     global_dir: &Path,
     level: Level,
 ) -> Result<BTreeMap<String, Value>, SettingsError> {
-    let text = read_text(&level_path(project_dir, global_dir, level))?;
+    let text = read_text(&level_path(layout, global_dir, level))?;
     parse_layer(&text)
 }
 
@@ -1349,7 +1352,7 @@ mod tests {
         let mut registry = SettingsRegistry::default();
         registry.register_many(definitions).unwrap();
         let store = SettingsStore::new(
-            project.path().to_path_buf(),
+            crate::layout::Layout::in_checkout(project.path()),
             global.path().to_path_buf(),
             Arc::new(RwLock::new(registry)),
             Arc::new(MemorySecrets::default()),
@@ -1649,7 +1652,7 @@ mod tests {
         secret.secret = true;
         let (project, global, original) = store(vec![number_definition(), secret]);
         let settings = SettingsStore::new(
-            project.path().into(),
+            crate::layout::Layout::in_checkout(project.path()),
             global.path().into(),
             original.registry.clone(),
             Arc::new(MemorySecrets {
@@ -1975,7 +1978,7 @@ mod tests {
         let (project, global, first) = store(vec![secret]);
         let second_project = tempfile::tempdir().unwrap();
         let second = SettingsStore::new(
-            second_project.path().into(),
+            crate::layout::Layout::in_checkout(second_project.path()),
             global.path().into(),
             first.registry.clone(),
             first.secrets.clone(),
@@ -2005,7 +2008,7 @@ mod tests {
         );
         let alternate_home = tempfile::tempdir().unwrap();
         let isolated = SettingsStore::new(
-            project.path().into(),
+            crate::layout::Layout::in_checkout(project.path()),
             alternate_home.path().into(),
             first.registry.clone(),
             first.secrets.clone(),
@@ -2044,7 +2047,7 @@ mod tests {
             .register_many([secret, number_definition()])
             .unwrap();
         let store = SettingsStore::new(
-            project.path().into(),
+            crate::layout::Layout::in_checkout(project.path()),
             alias.join("not-yet-created"),
             Arc::new(RwLock::new(registry)),
             Arc::new(MemorySecrets::default()),
@@ -2254,7 +2257,7 @@ mod tests {
         let (_project, global, first) = store(vec![number_definition()]);
         let second_project = tempfile::tempdir().unwrap();
         let second = SettingsStore::new(
-            second_project.path().into(),
+            crate::layout::Layout::in_checkout(second_project.path()),
             global.path().into(),
             first.registry.clone(),
             first.secrets.clone(),

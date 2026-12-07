@@ -246,7 +246,7 @@ impl ExtensionActivation {
     pub(crate) async fn request_config_refresh(
         &self,
         _db: &oxplow_db::Database,
-        project: &std::path::Path,
+        project: &oxplow_config::layout::Layout,
         global: &std::path::Path,
     ) -> Result<(), DomainError> {
         let pin = self.pin().await?;
@@ -612,7 +612,7 @@ impl ExtensionActivation {
         // map while the shipped copy runs).
         let chosen = svc.extension_catalog.live();
         let _staged = svc.extension_catalog.stage_changes(changes);
-        let settings = svc.extension_catalog.settings(&svc.layout.project_dir);
+        let settings = svc.extension_catalog.settings(&svc.layout.paths);
         let mut raw = svc.extension_catalog.snapshot(&svc.layout.project_dir);
         // An extension that can't load keeps its last working version (or
         // stays out); the rest activate without it. One whose preparation
@@ -781,7 +781,7 @@ impl ExtensionActivation {
                         }
                     }
                     let vocabulary =
-                        database.replace_tx(activation.transaction()?, Timestamp::now(), &svc.layout.project_dir, &svc.global_config_dir)?;
+                        database.replace_tx(activation.transaction()?, Timestamp::now(), &svc.layout.paths, &svc.global_config_dir)?;
                     metrics.replace_tx(activation.transaction()?)?;
                     providers
                         .validate_vocabulary(&vocabulary)
@@ -790,13 +790,13 @@ impl ExtensionActivation {
                     let entities =
                         crate::extension::extension_datasets::entity_signature_tx(activation.transaction()?)?;
                     let configs = crate::extension::extension_generation::config_signature_tx(
-                        &svc.layout.project_dir,
+                        &svc.layout.paths,
                         &svc.global_config_dir,
                         activated.extensions(),
                     );
                     stale.store(
                         crate::capabilities::offering_implementations_tx(
-                            &svc.layout.project_dir,
+                            &svc.layout.paths,
                             &svc.global_config_dir,
                             activated.extensions(),
                         ) != offered,
@@ -1041,7 +1041,7 @@ impl ExtensionActivation {
         svc: &Arc<Services>,
         snapshot: &Arc<CatalogSnapshot>,
     ) -> Result<Prepared, TxError<VocabularyErrors>> {
-        let settings = oxplow_config::extension_settings(&svc.layout.project_dir);
+        let settings = oxplow_config::extension_settings(&svc.layout.paths);
         let blocked: VocabularyErrors = snapshot
             .extensions()
             .iter()

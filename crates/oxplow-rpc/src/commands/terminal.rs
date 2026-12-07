@@ -467,7 +467,7 @@ pub(crate) async fn launch_session(
                 session: session.id,
             },
             workspace: std::path::PathBuf::from(&stream.worktree_path),
-            project_dir: ctx.layout.project_dir.clone(),
+            runtime_dir: ctx.layout.paths.harness_runtime(),
             endpoints: endpoints.clone(),
             identity_env: identity,
             system_prompt: system_prompt.map(str::to_string),

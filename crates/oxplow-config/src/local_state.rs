@@ -338,13 +338,21 @@ mod setting_tests {
         std::fs::create_dir_all(dir.join(".oxplow")).unwrap();
         let none = tmp.path().join("no-global");
         std::fs::write(crate::config_path(dir), format!("{PROJECT_ID_KEY}: abc\n")).unwrap();
-        crate::load_project_config_with_global(dir, Some(&none)).unwrap();
+        crate::load_project_config_with_global(
+            &crate::layout::Layout::in_checkout(dir),
+            Some(&none),
+        )
+        .unwrap();
         std::fs::write(
             crate::config_path(dir),
             format!("{PROJECT_ID_KEY}: \"  \"\n"),
         )
         .unwrap();
-        let err = crate::load_project_config_with_global(dir, Some(&none)).unwrap_err();
+        let err = crate::load_project_config_with_global(
+            &crate::layout::Layout::in_checkout(dir),
+            Some(&none),
+        )
+        .unwrap_err();
         assert!(err.to_string().contains(PROJECT_ID_KEY), "{err}");
     }
 }

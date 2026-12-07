@@ -1204,7 +1204,9 @@ pub async fn check(
         _ => None,
     };
     // What a deploy would refuse (a symlink, a stray `node_modules`).
-    let source = oxplow_config::extension_settings(root).source(root, name);
+    let source =
+        oxplow_config::extension_settings(&oxplow_config::layout::Layout::in_checkout(root))
+            .source(root, name);
     let mut errors = extension.errors.clone();
     if source.join("extension.yaml").is_file() {
         if let Err(why) = oxplow_app::extension::extension_store::source_size(&source) {
@@ -1426,7 +1428,7 @@ pub fn profile_warnings(ext: &Extension, ai: &oxplow_ai::config::AiConfig) -> Ve
 
 /// The AI bindings a call from `root` would use, from the settings. Never a key.
 fn ai_bindings(root: &Path) -> oxplow_ai::config::AiConfig {
-    oxplow_app::ai_service::role_bindings(root)
+    oxplow_app::ai_service::role_bindings(&oxplow_config::layout::Layout::in_checkout(root))
 }
 
 pub fn render_services(report: &CheckReport) -> String {
@@ -1504,7 +1506,7 @@ pub fn render_findings(report: &CheckReport, format: Format) -> String {
 /// The project's local database, when the folder is an oxplow project
 /// that has been opened: what `check --impact` reviews a change over.
 pub fn project_database(root: &Path) -> Option<PathBuf> {
-    let path = root.join(".oxplow").join("local.sqlite");
+    let path = oxplow_config::layout::Layout::in_checkout(root).db();
     path.is_file().then_some(path)
 }
 

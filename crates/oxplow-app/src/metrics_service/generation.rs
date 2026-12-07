@@ -28,10 +28,8 @@ impl MetricsService {
         frozen.config = Arc::new(RwLock::new(config.clone()));
         frozen.active_inputs = Arc::default();
         frozen.global_catalog = Arc::new(std::sync::Mutex::new(None));
-        frozen.extensions_cache = Arc::new(
-            self.extensions_cache
-                .staged(&self.project_dir, snapshot.clone()),
-        );
+        frozen.extensions_cache =
+            Arc::new(self.extensions_cache.staged(&self.layout, snapshot.clone()));
         let ext = frozen.extension_catalog();
         let (global_measures, global_dims) = frozen
             .with_global_catalog(|global| (global.measures.clone(), global.dimensions.clone()));

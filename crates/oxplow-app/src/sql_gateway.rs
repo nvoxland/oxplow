@@ -53,7 +53,7 @@ pub struct Collection {
     pub catalog: std::sync::Arc<crate::extension::extension_catalog::ExtensionCatalog>,
     /// The store and file services (`store.sql`, `files.*`).
     pub services: std::sync::Arc<crate::extension::extension_services::ExtensionServices>,
-    pub root: std::path::PathBuf,
+    pub layout: oxplow_config::layout::Layout,
     pub global_dir: std::path::PathBuf,
     pub secrets: std::sync::Arc<dyn oxplow_ai::secrets::SecretStore>,
 }
@@ -239,7 +239,7 @@ impl SqlGateway {
             crate::extension::extension_state::StateSource::new(
                 crate::extension::extension_state::StateHost::new(
                     resources.catalog.clone(),
-                    resources.root.clone(),
+                    resources.layout.checkout().to_path_buf(),
                 ),
                 resources.db.clone(),
             )
@@ -275,7 +275,7 @@ impl SqlGateway {
             crate::extension::extension_configuration::ConfigurationSource::new(
                 crate::extension::extension_configuration::ConfigurationHost::new(
                     resources.catalog.clone(),
-                    resources.root.clone(),
+                    &resources.layout,
                 )
                 .with_settings(resources.global_dir.clone(), resources.secrets.clone()),
                 resources.db.clone(),
@@ -355,7 +355,7 @@ impl SqlGateway {
                 self.activation
                     .current_pin()
                     .and_then(|pin| pin.generation().map(str::to_string))
-                    .unwrap_or_else(|| c.catalog.generation(&c.root)),
+                    .unwrap_or_else(|| c.catalog.generation(c.layout.checkout())),
             );
         } else if let Some(generation) = self
             .activation
@@ -521,16 +521,16 @@ impl SqlGateway {
         }
         let values = match ext.configuration.clone() {
             Some(declaration) => {
-                let root = &self
+                let layout = &self
                     .collection
                     .as_ref()
                     .ok_or_else(|| {
                         DomainError::Invalid("extension settings require a project".into())
                     })?
-                    .root;
+                    .layout;
                 Some(
                     crate::extension::extension_configuration::effective_values(
-                        root,
+                        layout,
                         &self
                             .collection
                             .as_ref()

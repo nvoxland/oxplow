@@ -28,6 +28,7 @@ use std::sync::mpsc::RecvTimeoutError;
 use std::sync::Mutex;
 use std::time::Duration;
 
+use oxplow_config::layout::Layout;
 use serde::{Deserialize, Serialize};
 
 /// How long to wait for a freshly spawned daemon to report its endpoint.
@@ -49,30 +50,26 @@ pub struct DaemonInfo {
     pub pid: u32,
 }
 
-fn daemon_info_path(project_dir: &Path) -> PathBuf {
-    project_dir.join(".oxplow").join("daemon.json")
-}
-
-/// Publish a daemon's endpoint for `project_dir`. Called by the daemon
-/// itself once it has bound.
-pub fn write_daemon_info(project_dir: &Path, info: &DaemonInfo) -> std::io::Result<()> {
-    let path = daemon_info_path(project_dir);
+/// Publish a daemon's endpoint for the project at `layout`. Called by the
+/// daemon itself once it has bound.
+pub fn write_daemon_info(layout: &Layout, info: &DaemonInfo) -> std::io::Result<()> {
+    let path = layout.daemon_info();
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
     std::fs::write(path, serde_json::to_vec_pretty(info)?)
 }
 
-/// Read the published endpoint for `project_dir`, if any. A present file
-/// proves nothing about liveness — check the pid.
-pub fn read_daemon_info(project_dir: &Path) -> Option<DaemonInfo> {
-    let bytes = std::fs::read(daemon_info_path(project_dir)).ok()?;
+/// Read the published endpoint for the project at `layout`, if any. A
+/// present file proves nothing about liveness — check the pid.
+pub fn read_daemon_info(layout: &Layout) -> Option<DaemonInfo> {
+    let bytes = std::fs::read(layout.daemon_info()).ok()?;
     serde_json::from_slice(&bytes).ok()
 }
 
 /// Remove the published endpoint (daemon stopped, or the file is stale).
-pub fn clear_daemon_info(project_dir: &Path) {
-    let _ = std::fs::remove_file(daemon_info_path(project_dir));
+pub fn clear_daemon_info(layout: &Layout) {
+    let _ = std::fs::remove_file(layout.daemon_info());
 }
 
 /// The endpoint out of the daemon's startup line, or `None` for any
@@ -194,28 +191,28 @@ fn terminate(_pid: u32) {}
 /// agents (its whole group, when it leads one; just itself when started
 /// inside someone else's, as a test harness does). Watches on a thread of
 /// its own; returns at once.
-pub fn stop_when_app_goes(project_dir: PathBuf) {
+pub fn stop_when_app_goes(layout: Layout) {
     std::thread::spawn(move || {
         // `Stdin` is buffered: what follows the token line is read here.
         let _ = std::io::copy(&mut std::io::stdin(), &mut std::io::sink());
         tracing::info!("the app that started this daemon is gone (its stdin closed); stopping");
-        clear_daemon_info(&project_dir);
+        clear_daemon_info(&layout);
         terminate(std::process::id());
     });
 }
 
-/// The daemon running for `project_dir`, if its endpoint file names a live
+/// The daemon running for the project at `layout`, if its endpoint file names a live
 /// one; a stale file (its process gone) is cleared. A live daemon is never
 /// killed here: one whose app died has stopped on its own (the stdin
 /// lifeline, [`stop_when_app_goes`]), so a live one belongs to another
 /// app process or was started by hand. Killing it was how a second launch
 /// took the first app's backend down.
-pub fn live_daemon(project_dir: &Path) -> Option<DaemonInfo> {
-    let info = read_daemon_info(project_dir)?;
+pub fn live_daemon(layout: &Layout) -> Option<DaemonInfo> {
+    let info = read_daemon_info(layout)?;
     if process_alive(info.pid) {
         Some(info)
     } else {
-        clear_daemon_info(project_dir);
+        clear_daemon_info(layout);
         None
     }
 }
@@ -293,6 +290,8 @@ fn new_token() -> String {
 
 /// One running daemon.
 struct DaemonHandle {
+    /// The project's paths, for clearing its endpoint file.
+    layout: Layout,
     base_url: String,
     token: String,
     child: Child,
@@ -349,8 +348,8 @@ impl DaemonSupervisor {
     /// Blocks until the daemon reports its endpoint, so the caller can
     /// hand the URL straight to a window. A daemon that exits first, or
     /// never reports, is an error and leaves nothing registered.
-    pub fn start(&self, project_dir: &Path) -> std::io::Result<DaemonEndpoint> {
-        let key = canonical(project_dir);
+    pub fn start(&self, layout: &Layout) -> std::io::Result<DaemonEndpoint> {
+        let key = canonical(layout.checkout());
         if let Some(existing) = self.lock().get(&key) {
             return Ok(DaemonEndpoint {
                 base_url: existing.base_url.clone(),
@@ -404,6 +403,7 @@ impl DaemonSupervisor {
                 self.lock().insert(
                     key,
                     DaemonHandle {
+                        layout: layout.clone(),
                         base_url: base_url.clone(),
                         token: token.clone(),
                         child,
@@ -437,7 +437,7 @@ impl DaemonSupervisor {
                 };
                 signal_group(child.id(), Signal::Kill);
                 let _ = child.wait();
-                clear_daemon_info(&canonical(project_dir));
+                clear_daemon_info(layout);
                 Err(std::io::Error::other(message))
             }
         }
@@ -471,8 +471,8 @@ impl DaemonSupervisor {
     /// be mid-write to SQLite, and a hard kill there is how you get a
     /// hot journal. The fallback exists so a wedged child can never hold
     /// the app open.
-    pub fn stop(&self, project_dir: &Path) {
-        let key = canonical(project_dir);
+    pub fn stop(&self, layout: &Layout) {
+        let key = canonical(layout.checkout());
         // Out of the map first, the lock let go: the grace below takes
         // seconds, and every other project's `endpoint` waits on the lock.
         // Its caller (the host's one worker) starts no daemon for this
@@ -504,7 +504,7 @@ impl DaemonSupervisor {
                 let _ = reader.join();
             }
         }
-        clear_daemon_info(&key);
+        clear_daemon_info(layout);
     }
 
     /// Daemons that have exited since the last call, with the project each
@@ -522,8 +522,9 @@ impl DaemonSupervisor {
             if let Some(status) = status {
                 // The reader is not joined: a child of the dead daemon may
                 // still hold its output, and this must not wait on it.
-                running.remove(&key);
-                clear_daemon_info(&key);
+                if let Some(handle) = running.remove(&key) {
+                    clear_daemon_info(&handle.layout);
+                }
                 exited.push((key, status));
             }
         }
@@ -537,9 +538,9 @@ impl DaemonSupervisor {
         for pid in self.stopping_set().iter() {
             signal_group(*pid, Signal::Kill);
         }
-        let keys: Vec<PathBuf> = self.lock().keys().cloned().collect();
-        for key in keys {
-            self.stop(&key);
+        let layouts: Vec<Layout> = self.lock().values().map(|h| h.layout.clone()).collect();
+        for layout in layouts {
+            self.stop(&layout);
         }
     }
 
@@ -714,7 +715,9 @@ mod tests {
     fn start_returns_the_endpoint_and_registers_the_daemon() {
         let tmp = tempfile::tempdir().unwrap();
         let sup = supervisor("echo 'oxplow-daemon listening on http://127.0.0.1:12345'; sleep 30");
-        let ep = sup.start(tmp.path()).expect("daemon starts");
+        let ep = sup
+            .start(&Layout::in_checkout(tmp.path()))
+            .expect("daemon starts");
         assert_eq!(ep.base_url, "http://127.0.0.1:12345");
         assert_eq!(ep.token.len(), 64);
         assert_eq!(
@@ -733,7 +736,7 @@ mod tests {
     fn poll_exits_reports_a_daemon_that_exited_once() {
         let tmp = tempfile::tempdir().unwrap();
         let sup = supervisor("echo 'oxplow-daemon listening on http://127.0.0.1:12345'; exit 7");
-        sup.start(tmp.path()).unwrap();
+        sup.start(&Layout::in_checkout(tmp.path())).unwrap();
         let mut exits = Vec::new();
         for _ in 0..80 {
             exits = sup.poll_exits();
@@ -749,7 +752,7 @@ mod tests {
 
         let live = tempfile::tempdir().unwrap();
         let sup = supervisor("echo 'oxplow-daemon listening on http://127.0.0.1:12345'; sleep 30");
-        sup.start(live.path()).unwrap();
+        sup.start(&Layout::in_checkout(live.path())).unwrap();
         assert!(sup.poll_exits().is_empty());
         assert_eq!(sup.running_count(), 1);
         sup.stop_all();
@@ -759,8 +762,8 @@ mod tests {
     fn start_is_idempotent_per_project() {
         let tmp = tempfile::tempdir().unwrap();
         let sup = supervisor("echo 'oxplow-daemon listening on http://127.0.0.1:12345'; sleep 30");
-        let first = sup.start(tmp.path()).unwrap();
-        let second = sup.start(tmp.path()).unwrap();
+        let first = sup.start(&Layout::in_checkout(tmp.path())).unwrap();
+        let second = sup.start(&Layout::in_checkout(tmp.path())).unwrap();
         assert_eq!(first, second);
         assert_eq!(sup.running_count(), 1);
         sup.stop_all();
@@ -770,7 +773,7 @@ mod tests {
     fn start_fails_when_the_daemon_exits_without_an_endpoint() {
         let tmp = tempfile::tempdir().unwrap();
         let sup = supervisor("echo 'oxplow-daemon: project already open' >&2; exit 1");
-        let err = sup.start(tmp.path()).unwrap_err();
+        let err = sup.start(&Layout::in_checkout(tmp.path())).unwrap_err();
         assert!(
             err.to_string().contains("exited"),
             "error should say the daemon exited, got: {err}"
@@ -787,7 +790,10 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let sup = supervisor("exec >&-; sleep 30");
         let started = std::time::Instant::now();
-        let err = sup.start(tmp.path()).unwrap_err().to_string();
+        let err = sup
+            .start(&Layout::in_checkout(tmp.path()))
+            .unwrap_err()
+            .to_string();
         assert!(!err.contains("timed out"), "got: {err}");
         assert!(err.contains("closed its output"), "got: {err}");
         assert!(
@@ -802,7 +808,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let sup = DaemonSupervisor::with_launcher(Box::new(FakeDaemon("sleep 30")))
             .with_startup_timeout(Duration::from_millis(300));
-        let err = sup.start(tmp.path()).unwrap_err();
+        let err = sup.start(&Layout::in_checkout(tmp.path())).unwrap_err();
         assert!(
             err.to_string().contains("timed out"),
             "error should say it timed out, got: {err}"
@@ -815,8 +821,8 @@ mod tests {
     fn stop_kills_the_child_and_forgets_it() {
         let tmp = tempfile::tempdir().unwrap();
         let sup = supervisor("echo 'oxplow-daemon listening on http://127.0.0.1:12345'; sleep 30");
-        sup.start(tmp.path()).unwrap();
-        sup.stop(tmp.path());
+        sup.start(&Layout::in_checkout(tmp.path())).unwrap();
+        sup.stop(&Layout::in_checkout(tmp.path()));
         assert_eq!(sup.running_count(), 0);
         assert!(sup.base_url(tmp.path()).is_none());
     }
@@ -842,14 +848,14 @@ mod tests {
                 .with_startup_timeout(Duration::from_secs(5))
                 .with_shutdown_grace(Duration::from_secs(5)),
         );
-        sup.start(tmp.path()).unwrap();
+        sup.start(&Layout::in_checkout(tmp.path())).unwrap();
         let pid: u32 = std::fs::read_to_string(&pid_file)
             .unwrap()
             .trim()
             .parse()
             .unwrap();
         let stopping = {
-            let (sup, path) = (sup.clone(), tmp.path().to_path_buf());
+            let (sup, path) = (sup.clone(), Layout::in_checkout(tmp.path()));
             std::thread::spawn(move || sup.stop(&path))
         };
         std::thread::sleep(Duration::from_millis(200));
@@ -885,8 +891,8 @@ mod tests {
         let sup = DaemonSupervisor::with_launcher(Box::new(FakeDaemon(script)))
             .with_startup_timeout(Duration::from_secs(5))
             .with_shutdown_grace(Duration::from_secs(3));
-        sup.start(tmp.path()).unwrap();
-        sup.stop(tmp.path());
+        sup.start(&Layout::in_checkout(tmp.path())).unwrap();
+        sup.stop(&Layout::in_checkout(tmp.path()));
         assert!(
             marker.exists(),
             "the daemon should have received SIGTERM and run its handler"
@@ -914,7 +920,7 @@ mod tests {
         let sup = DaemonSupervisor::with_launcher(Box::new(FakeDaemon(script)))
             .with_startup_timeout(Duration::from_secs(5))
             .with_shutdown_grace(Duration::from_millis(500));
-        sup.start(tmp.path()).unwrap();
+        sup.start(&Layout::in_checkout(tmp.path())).unwrap();
 
         // The grandchild pid is written before the listening line, so it
         // is on disk by the time start() returns.
@@ -925,7 +931,7 @@ mod tests {
             .unwrap();
         assert!(process_alive(grandchild), "grandchild should be running");
 
-        sup.stop(tmp.path());
+        sup.stop(&Layout::in_checkout(tmp.path()));
         // Give the signal a moment to land.
         for _ in 0..40 {
             if !process_alive(grandchild) {
@@ -959,14 +965,14 @@ mod tests {
         let sup = DaemonSupervisor::with_launcher(Box::new(FakeDaemon(script)))
             .with_startup_timeout(Duration::from_secs(5))
             .with_shutdown_grace(Duration::from_millis(500));
-        sup.start(tmp.path()).unwrap();
+        sup.start(&Layout::in_checkout(tmp.path())).unwrap();
         let stubborn: u32 = std::fs::read_to_string(&pidfile)
             .expect("child pid file")
             .trim()
             .parse()
             .unwrap();
         let started = std::time::Instant::now();
-        sup.stop(tmp.path());
+        sup.stop(&Layout::in_checkout(tmp.path()));
         assert!(
             started.elapsed() < Duration::from_secs(5),
             "stop waited {:?} on a surviving child",
@@ -995,12 +1001,12 @@ mod tests {
             base_url: "http://127.0.0.1:7777".into(),
             pid: 4242,
         };
-        write_daemon_info(tmp.path(), &info).unwrap();
-        let read = read_daemon_info(tmp.path()).expect("info reads back");
+        write_daemon_info(&Layout::in_checkout(tmp.path()), &info).unwrap();
+        let read = read_daemon_info(&Layout::in_checkout(tmp.path())).expect("info reads back");
         assert_eq!(read.base_url, info.base_url);
         assert_eq!(read.pid, info.pid);
-        clear_daemon_info(tmp.path());
-        assert!(read_daemon_info(tmp.path()).is_none());
+        clear_daemon_info(&Layout::in_checkout(tmp.path()));
+        assert!(read_daemon_info(&Layout::in_checkout(tmp.path())).is_none());
     }
 
     /// A live daemon in the endpoint file is someone's — another app
@@ -1017,7 +1023,7 @@ mod tests {
             .spawn()
             .unwrap();
         write_daemon_info(
-            tmp.path(),
+            &Layout::in_checkout(tmp.path()),
             &DaemonInfo {
                 base_url: "http://127.0.0.1:7777".into(),
                 pid: child.id(),
@@ -1025,10 +1031,14 @@ mod tests {
         )
         .unwrap();
 
-        let live = live_daemon(tmp.path()).expect("a live daemon is reported");
+        let live =
+            live_daemon(&Layout::in_checkout(tmp.path())).expect("a live daemon is reported");
         assert_eq!(live.pid, child.id());
         assert!(child.try_wait().unwrap().is_none(), "left running");
-        assert!(read_daemon_info(tmp.path()).is_some(), "its file stays");
+        assert!(
+            read_daemon_info(&Layout::in_checkout(tmp.path())).is_some(),
+            "its file stays"
+        );
         child.kill().unwrap();
         child.wait().unwrap();
     }
@@ -1046,7 +1056,7 @@ mod tests {
         let dead_pid = child.id();
         child.wait().unwrap();
         write_daemon_info(
-            tmp.path(),
+            &Layout::in_checkout(tmp.path()),
             &DaemonInfo {
                 base_url: "http://127.0.0.1:7777".into(),
                 pid: dead_pid,
@@ -1054,9 +1064,12 @@ mod tests {
         )
         .unwrap();
 
-        assert!(live_daemon(tmp.path()).is_none(), "nothing was running");
         assert!(
-            read_daemon_info(tmp.path()).is_none(),
+            live_daemon(&Layout::in_checkout(tmp.path())).is_none(),
+            "nothing was running"
+        );
+        assert!(
+            read_daemon_info(&Layout::in_checkout(tmp.path())).is_none(),
             "the stale file is cleaned up anyway"
         );
     }
@@ -1064,7 +1077,7 @@ mod tests {
     #[test]
     fn a_project_with_no_endpoint_file_has_no_live_daemon() {
         let tmp = tempfile::tempdir().unwrap();
-        assert!(live_daemon(tmp.path()).is_none());
+        assert!(live_daemon(&Layout::in_checkout(tmp.path())).is_none());
     }
 
     /// The UI token reaches the daemon on stdin only: never argv, never
@@ -1075,7 +1088,9 @@ mod tests {
         let sup = supervisor(
             "read t; env | grep -q \"$t\" && exit 3; echo \"oxplow-daemon listening on http://127.0.0.1:1/$t\"; sleep 30",
         );
-        let ep = sup.start(tmp.path()).expect("daemon starts");
+        let ep = sup
+            .start(&Layout::in_checkout(tmp.path()))
+            .expect("daemon starts");
         assert_eq!(ep.base_url, format!("http://127.0.0.1:1/{}", ep.token));
         assert_eq!(sup.endpoint(tmp.path()), Some(ep));
         sup.stop_all();

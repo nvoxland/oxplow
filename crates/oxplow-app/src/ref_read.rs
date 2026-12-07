@@ -470,8 +470,12 @@ mod tests {
         ));
 
         for (hash, text) in [("h1", "old\n"), ("h2", "newer\n")] {
-            let file = crate::extension::extension_store::deployment_dir(dir.path(), "acme", hash)
-                .join("pages/p.yaml");
+            let file = crate::extension::extension_store::deployment_dir(
+                &oxplow_config::layout::Layout::in_checkout(dir.path()),
+                "acme",
+                hash,
+            )
+            .join("pages/p.yaml");
             std::fs::create_dir_all(file.parent().unwrap()).unwrap();
             std::fs::write(file, text).unwrap();
         }

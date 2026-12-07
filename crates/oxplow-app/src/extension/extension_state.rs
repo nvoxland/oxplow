@@ -137,7 +137,7 @@ impl StateSource {
 
 impl StateHost {
     pub fn new(catalog: Arc<ExtensionCatalog>, project: PathBuf) -> Self {
-        let project = catalog.project_of(&project).to_path_buf();
+        let project = catalog.project_of(&project).checkout().to_path_buf();
         Self { catalog, project }
     }
 

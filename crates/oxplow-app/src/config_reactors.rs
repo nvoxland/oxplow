@@ -535,7 +535,9 @@ mod tests {
             assert_eq!(
                 f.svc
                     .extension_catalog
-                    .settings(&f.svc.layout.project_dir)
+                    .settings(&oxplow_config::layout::Layout::in_checkout(
+                        &f.svc.layout.project_dir
+                    ))
                     .is_enabled("oxwiki"),
                 enabled
             );
@@ -554,7 +556,9 @@ mod tests {
             assert_eq!(
                 f.svc
                     .extension_catalog
-                    .settings(&f.svc.layout.project_dir)
+                    .settings(&oxplow_config::layout::Layout::in_checkout(
+                        &f.svc.layout.project_dir
+                    ))
                     .is_enabled("oxwiki"),
                 expected
             );

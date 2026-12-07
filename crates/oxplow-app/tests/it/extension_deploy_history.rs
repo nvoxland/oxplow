@@ -156,7 +156,12 @@ async fn enabling_an_extension_that_is_held_is_an_error() {
     // Its deployment stops activating while it is off (here: its folder
     // is gone from the store; a core upgrade or a changed dependency does
     // the same).
-    std::fs::remove_dir_all(extension_store::deployment_dir(&root, "acme", &first.hash)).unwrap();
+    std::fs::remove_dir_all(extension_store::deployment_dir(
+        &oxplow_config::layout::Layout::in_checkout(&root),
+        "acme",
+        &first.hash,
+    ))
+    .unwrap();
     let enabled = set_enabled(&svc, "acme", true, true).await;
     assert!(
         enabled.is_err() || runs(&svc, "acme"),
@@ -249,7 +254,9 @@ async fn a_deploy_that_fails_late_leaves_the_switch_as_it_was() {
         .await
         .unwrap();
     assert!(deploy(&svc, "acme", true).await.is_err());
-    let settings = svc.extension_catalog.settings(&root);
+    let settings = svc
+        .extension_catalog
+        .settings(&oxplow_config::layout::Layout::in_checkout(&root));
     assert!(
         !settings.is_enabled("acme"),
         "the failed deploy left `acme` switched on"

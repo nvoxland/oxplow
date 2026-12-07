@@ -473,7 +473,7 @@ fn request_quit(app: &tauri::AppHandle) {
 /// The configured dock tint for `dir`, read straight off disk — the
 /// shell has no `Services` to ask.
 fn project_icon_tint(dir: &Path) -> Option<String> {
-    oxplow_config::load_project_config(dir)
+    oxplow_config::load_project_config(&oxplow_config::layout::Layout::in_checkout(dir))
         .ok()
         .and_then(|c| c.icon_tint)
 }

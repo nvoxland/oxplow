@@ -18,6 +18,7 @@
 //! `contribution.disabled@1`, and it stays off — across restarts, since
 //! `contribution_health` says so — until a person runs `oxplow.contribution.enable`.
 
+use oxplow_config::layout::Layout;
 use oxplow_domain::run::RunContext;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -94,9 +95,9 @@ fn credential_settings(
         .global_dir
         .as_deref()
         .ok_or_else(|| DomainError::Storage("settings unavailable".into()))?;
-    let extensions = deps.catalog.live_snapshot(&deps.project_dir);
+    let extensions = deps.catalog.live_snapshot(deps.project_dir());
     crate::settings::store(
-        &deps.project_dir,
+        &deps.layout,
         global,
         deps.secrets.clone(),
         extensions.extensions(),
@@ -140,8 +141,8 @@ const FAILED_KEYS_KEPT: usize = 256;
 /// What the registry needs from the host.
 #[derive(Clone)]
 pub struct HostDeps {
-    /// The primary worktree: where providers run from.
-    pub project_dir: PathBuf,
+    /// The project's primary checkout: where providers run from.
+    pub layout: Layout,
     /// The project's key (credentials are scoped by it).
     pub project: String,
     pub secrets: Arc<dyn SecretStore>,
@@ -179,6 +180,13 @@ pub struct HostDeps {
     pub captures: crate::snapshot_capture_registry::SnapshotCaptureRegistry,
     /// The active language set a script implementation parses with.
     pub languages: crate::extension::language_set::LanguagesHandle,
+}
+
+impl HostDeps {
+    /// The primary checkout: where providers run from.
+    pub fn project_dir(&self) -> &std::path::Path {
+        self.layout.checkout()
+    }
 }
 
 /// Whose an instance is (P9.B2).
@@ -519,7 +527,7 @@ impl Instance {
                         && self
                             .deps
                             .catalog
-                            .live_snapshot(&self.deps.project_dir)
+                            .live_snapshot(self.deps.project_dir())
                             .extensions()
                             .iter()
                             .any(|ext| {
@@ -717,7 +725,7 @@ impl Instance {
                 let snapshot = registry
                     .deps
                     .catalog
-                    .live_snapshot(&registry.deps.project_dir);
+                    .live_snapshot(registry.deps.project_dir());
                 if !snapshot.extensions().iter().any(|current| {
                     current.name == ext.name
                         && current.origin == ext.origin
@@ -1688,7 +1696,7 @@ impl ProviderRegistry {
     /// The primary worktree's extensions.
     fn extensions(&self) -> Arc<Vec<Extension>> {
         self.deps.catalog.unpinned(
-            &self.deps.project_dir,
+            self.deps.project_dir(),
             "an instance resolves against one snapshot; a start checks the live gate",
         )
     }
@@ -1826,7 +1834,7 @@ impl ProviderRegistry {
             .as_deref()
             .ok_or(oxplow_config::settings::SettingsError::Storage)?;
         crate::settings::store(
-            &self.deps.project_dir,
+            &self.deps.layout,
             global,
             self.deps.secrets.clone(),
             &self.extensions(),
@@ -1950,7 +1958,7 @@ impl ProviderRegistry {
         credential_presence: &BTreeMap<String, bool>,
     ) -> ProviderInstanceView {
         let instance = spec::instance_name(&ext.namespace, id);
-        let dir = host::ext_dir(&self.deps.project_dir, ext);
+        let dir = host::ext_dir(self.deps.project_dir(), ext);
         let declared =
             spec::read_declarations(spec, &|rel| std::fs::read_to_string(dir.join(rel)).ok()).ok();
         let config_schema = declared
@@ -2238,7 +2246,7 @@ impl ProviderRegistry {
         scope: Scope,
         config: Value,
     ) -> Result<Arc<Instance>, HostError> {
-        let snapshot = self.deps.catalog.snapshot(&self.deps.project_dir);
+        let snapshot = self.deps.catalog.snapshot(self.deps.project_dir());
         self.instance_in_snapshot(&snapshot, ext, spec, id, scope, config)
             .await
     }
@@ -2260,7 +2268,7 @@ impl ProviderRegistry {
         let unchanged = self
             .deps
             .catalog
-            .snapshot(&self.deps.project_dir)
+            .snapshot(self.deps.project_dir())
             .source_generation()
             == snapshot.source_generation();
         // Checks of unactivated candidates may start a process, but cannot
@@ -2274,20 +2282,20 @@ impl ProviderRegistry {
                     crate::extension::extension_state::StateSource::new(
                         crate::extension::extension_state::StateHost::new(
                             self.deps.catalog.clone(),
-                            self.deps.project_dir.clone(),
+                            self.deps.project_dir().to_path_buf(),
                         ),
                         self.deps.db.clone(),
                     ),
                     crate::extension::extension_configuration::ConfigurationSource::new(
                         crate::extension::extension_configuration::ConfigurationHost::new(
                             self.deps.catalog.clone(),
-                            self.deps.project_dir.clone(),
+                            &self.deps.layout,
                         )
                         .with_settings(
                             self.deps
                                 .global_dir
                                 .clone()
-                                .unwrap_or_else(|| self.deps.project_dir.join(".oxplow/global")),
+                                .unwrap_or_else(|| self.deps.layout.global_fallback()),
                             self.deps.secrets.clone(),
                         ),
                         self.deps.db.clone(),
@@ -3631,7 +3639,7 @@ async fn deployment_of(
     ext: &Extension,
     spec: &ProviderSpec,
 ) -> Result<host::Deployment, HostError> {
-    let project = deps.project_dir.clone();
+    let project = deps.project_dir().to_path_buf();
     let (ext, spec) = (ext.clone(), spec.clone());
     let name = spec.approval_name(&ext.namespace);
     tokio::task::spawn_blocking(move || host::deployment(&project, &ext, &spec))
@@ -3713,8 +3721,14 @@ mod settings_tests {
 
         let fx = services_with_thread().await;
         let project = &fx.svc.layout.project_dir;
-        let global = fx.svc.layout.state_dir.join("global-config");
-        let store = crate::settings::store(project, &global, fx.svc.secrets.clone(), &[]).unwrap();
+        let global = fx.svc.layout.paths.state_dir().join("global-config");
+        let store = crate::settings::store(
+            &oxplow_config::layout::Layout::in_checkout(project),
+            &global,
+            fx.svc.secrets.clone(),
+            &[],
+        )
+        .unwrap();
         store
             .set(
                 "oxplow.extensionInstances",

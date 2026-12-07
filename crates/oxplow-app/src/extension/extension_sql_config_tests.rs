@@ -101,11 +101,7 @@ async fn a_settings_change_reactivates_the_datasets_that_read_it() {
     // What the event pump does when the write's `command.executed` arrives.
     fx.svc
         .extension_activation
-        .request_config_refresh(
-            &fx.svc.db,
-            &fx.svc.layout.project_dir,
-            &fx.svc.global_config_dir,
-        )
+        .request_config_refresh(&fx.svc.db, &fx.svc.layout.paths, &fx.svc.global_config_dir)
         .await
         .unwrap();
     tokio::time::timeout(Duration::from_secs(20), async {
@@ -281,7 +277,7 @@ async fn a_materialized_dataset_is_refilled_when_its_setting_changes() {
 
     let extensions = fx.svc.extension_catalog.live_snapshot(&root);
     crate::settings::store(
-        &root,
+        &oxplow_config::layout::Layout::in_checkout(&root),
         &fx.svc.global_config_dir,
         fx.svc.secrets.clone(),
         extensions.extensions(),

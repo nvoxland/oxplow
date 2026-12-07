@@ -217,7 +217,7 @@ pub(crate) fn credential_value(
     let extensions = ctx
         .catalog
         .unpinned(ctx.root, "collector credential settings");
-    let project = ctx.catalog.project_of(ctx.root);
+    let project = &ctx.catalog.project_of(ctx.root);
     let store = crate::settings::store(project, ctx.global, ctx.secrets.clone(), &extensions)
         .map_err(|_| DomainError::Storage("collector settings unavailable".into()))?;
     let key = crate::extension::extension_settings::credential_definition(namespace, name).key;
@@ -245,7 +245,7 @@ pub(crate) fn credential_is_set(
         .catalog
         .unpinned(ctx.root, "collector credential presence");
     let store = crate::settings::store(
-        ctx.catalog.project_of(ctx.root),
+        &ctx.catalog.project_of(ctx.root),
         ctx.global,
         ctx.secrets.clone(),
         &extensions,
@@ -292,7 +292,7 @@ pub fn set_credential(
             "no collector in `{namespace}` declares a credential named `{name}`"
         )));
     }
-    let project = ctx.catalog.project_of(ctx.root);
+    let project = &ctx.catalog.project_of(ctx.root);
     let store = crate::settings::store(project, ctx.global, ctx.secrets.clone(), &extensions)
         .map_err(|_| DomainError::Storage("collector settings unavailable".into()))?;
     let key = crate::extension::extension_settings::credential_definition(namespace, name).key;
@@ -317,7 +317,7 @@ pub async fn list_with(ctx: &Listing<'_>) -> Result<Vec<CollectorListing>, Domai
     let mut out = Vec::new();
     let extensions = ctx.catalog.unpinned(ctx.root, "collector listing settings");
     let settings = crate::settings::store(
-        ctx.catalog.project_of(ctx.root),
+        &ctx.catalog.project_of(ctx.root),
         ctx.global,
         ctx.secrets.clone(),
         &extensions,

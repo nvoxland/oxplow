@@ -229,7 +229,7 @@ impl AiService {
     /// `providers`. What a check run outside the app uses
     /// (`OXPLOW_LIVE_ANSWERABILITY`).
     pub fn for_this_machine(
-        project: &std::path::Path,
+        project: &oxplow_config::layout::Layout,
         calls: Arc<oxplow_db::SqliteAiCallStore>,
         providers: ModelProviders,
     ) -> Result<Self, AiServiceError> {
@@ -1523,7 +1523,7 @@ pub(crate) fn observed_counts(response: &TypedResponseV1) -> (i64, i64) {
 /// (this machine's, the project's over them): what `extension check` judges an
 /// AI profile's features against. Never a key. Empty when the settings can't
 /// be read.
-pub fn role_bindings(project: &std::path::Path) -> AiConfig {
+pub fn role_bindings(project: &oxplow_config::layout::Layout) -> AiConfig {
     let mut config = AiConfig::default();
     let Some(global) = oxplow_config::global_config_dir() else {
         return config;
@@ -1702,9 +1702,13 @@ impl AiService {
         dir: &std::path::Path,
     ) -> Self {
         let secrets: Arc<dyn SecretStore> = Arc::new(oxplow_ai::secrets::MemorySecrets::default());
-        let settings =
-            crate::settings::store(&dir.join("project"), &dir.join("global"), secrets, &[])
-                .unwrap();
+        let settings = crate::settings::store(
+            &oxplow_config::layout::Layout::in_checkout(dir.join("project")),
+            &dir.join("global"),
+            secrets,
+            &[],
+        )
+        .unwrap();
         Self::new(providers, calls, settings)
     }
 }
@@ -1729,7 +1733,13 @@ mod tests {
         dir: &std::path::Path,
         secrets: Arc<dyn SecretStore>,
     ) -> oxplow_config::settings::SettingsStore {
-        crate::settings::store(&dir.join("project"), &dir.join("global"), secrets, &[]).unwrap()
+        crate::settings::store(
+            &oxplow_config::layout::Layout::in_checkout(dir.join("project")),
+            &dir.join("global"),
+            secrets,
+            &[],
+        )
+        .unwrap()
     }
 
     /// Bind `role` at the project's level (what a project's `ai.roles` is):
@@ -2010,8 +2020,13 @@ mod tests {
         let project = tempfile::tempdir().unwrap();
         let global = tempfile::tempdir().unwrap();
         let backend = Arc::new(MemorySecrets::default());
-        let base =
-            crate::settings::store(project.path(), global.path(), backend.clone(), &[]).unwrap();
+        let base = crate::settings::store(
+            &oxplow_config::layout::Layout::in_checkout(project.path()),
+            global.path(),
+            backend.clone(),
+            &[],
+        )
+        .unwrap();
         let svc = AiService::new(
             test_providers(),
             Arc::new(SqliteAiCallStore::new(Database::in_memory())),
@@ -2042,8 +2057,13 @@ mod tests {
         let project = tempfile::tempdir().unwrap();
         let global = tempfile::tempdir().unwrap();
         let backend = Arc::new(MemorySecrets::default());
-        let settings =
-            crate::settings::store(project.path(), global.path(), backend.clone(), &[]).unwrap();
+        let settings = crate::settings::store(
+            &oxplow_config::layout::Layout::in_checkout(project.path()),
+            global.path(),
+            backend.clone(),
+            &[],
+        )
+        .unwrap();
         let db = Database::in_memory();
         let svc = AiService::new(
             test_providers(),
@@ -2106,8 +2126,13 @@ mod tests {
         let project = tempfile::tempdir().unwrap();
         let global = tempfile::tempdir().unwrap();
         let backend = Arc::new(Locked);
-        let settings =
-            crate::settings::store(project.path(), global.path(), backend.clone(), &[]).unwrap();
+        let settings = crate::settings::store(
+            &oxplow_config::layout::Layout::in_checkout(project.path()),
+            global.path(),
+            backend.clone(),
+            &[],
+        )
+        .unwrap();
         settings
             .registry
             .write()

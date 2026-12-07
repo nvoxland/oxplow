@@ -2317,7 +2317,11 @@ view:
             Some(&b"<!doctype html><p>2</p>"[..])
         );
 
-        crate::extension::extension_store::remove(&root, "acme", &[first_hash]);
+        crate::extension::extension_store::remove(
+            &oxplow_config::layout::Layout::in_checkout(&root),
+            "acme",
+            &[first_hash],
+        );
         assert_eq!(file(&first), None);
         assert!(file(&second).is_some());
     }

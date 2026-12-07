@@ -31,7 +31,7 @@ impl ExtensionSecrets {
         secrets: Arc<dyn SecretStore>,
         sql: crate::sql_gateway::SqlGateway,
     ) -> Self {
-        let root = catalog.project_of(root).to_path_buf();
+        let root = catalog.project_of(root).checkout().to_path_buf();
         Self {
             project: crate::collector_runner::project_key(&root),
             catalog,

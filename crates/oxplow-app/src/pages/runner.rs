@@ -271,7 +271,7 @@ impl<'a> PageRunner<'a> {
         checkout: &Path,
         extension: &str,
     ) -> Result<Self, DomainError> {
-        let settings = oxplow_config::extension_settings(&svc.layout.project_dir);
+        let settings = oxplow_config::extension_settings(&svc.layout.paths);
         let source = settings.source(checkout, extension);
         let loaded = {
             let (source, name) = (source.clone(), extension.to_string());

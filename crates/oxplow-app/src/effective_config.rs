@@ -10,7 +10,7 @@ use crate::extension::extensions::Extension;
 /// value and the per-level overrides. Secret values are never exposed; their
 /// rows retain only presence and origin metadata.
 pub fn effective_config(
-    project: &Path,
+    project: &oxplow_config::layout::Layout,
     global: &Path,
     secrets: Arc<dyn oxplow_ai::secrets::SecretStore>,
     extensions: &[Extension],
@@ -50,7 +50,7 @@ mod tests {
         let mut extension = crate::extension::extensions::empty_extension("gh", "gh", "project");
         extension.metrics = vec![serde_json::from_value(json!({"key": "gh.prs.open"})).unwrap()];
         let rows = effective_config(
-            project.path(),
+            &oxplow_config::layout::Layout::in_checkout(project.path()),
             global.path(),
             Arc::new(oxplow_ai::secrets::MemorySecrets::default()),
             &[extension],
@@ -79,9 +79,13 @@ mod tests {
         let global = tempfile::tempdir().unwrap();
         let secrets = Arc::new(oxplow_ai::secrets::MemorySecrets::default());
         let extensions = crate::test_fixtures::shipped_extensions();
-        let store =
-            crate::settings::store(project.path(), global.path(), secrets.clone(), &extensions)
-                .unwrap();
+        let store = crate::settings::store(
+            &oxplow_config::layout::Layout::in_checkout(project.path()),
+            global.path(),
+            secrets.clone(),
+            &extensions,
+        )
+        .unwrap();
         store
             .set(
                 "oxplow.ai.openai.baseUrl",
@@ -93,7 +97,13 @@ mod tests {
         store
             .set(&key, json!("inventory-hidden-marker"), Level::Local)
             .unwrap();
-        let rows = effective_config(project.path(), global.path(), secrets, &extensions).unwrap();
+        let rows = effective_config(
+            &oxplow_config::layout::Layout::in_checkout(project.path()),
+            global.path(),
+            secrets,
+            &extensions,
+        )
+        .unwrap();
         let row = rows
             .iter()
             .find(|row| row.setting.definition.key == key)

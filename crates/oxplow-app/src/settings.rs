@@ -5,6 +5,7 @@ use std::{
     sync::{Arc, RwLock},
 };
 
+use oxplow_config::layout::Layout;
 use oxplow_config::settings::{SecretStore, SettingsError, SettingsRegistry, SettingsStore};
 
 use crate::extension::extensions::Extension;
@@ -35,7 +36,7 @@ pub(crate) use oxplow_config::core_settings::{
 
 struct SecureSettings {
     backend: Arc<dyn oxplow_ai::secrets::SecretStore>,
-    project: std::path::PathBuf,
+    project: Layout,
     global: std::path::PathBuf,
 }
 
@@ -168,10 +169,13 @@ fn file_stamp(path: &Path) -> Result<Option<FileStamp>, SettingsError> {
 
 /// Unchanged files need metadata checks only. Retain immutable parsed documents,
 /// never secrets; a new inode, timestamp, size or permission change invalidates.
-pub(crate) fn documents(project: &Path, global: &Path) -> Result<Documents, SettingsError> {
+pub(crate) fn documents(project: &Layout, global: &Path) -> Result<Documents, SettingsError> {
     type CachedDocuments = ([Option<FileStamp>; 3], Documents);
     type DocumentCache = std::sync::Mutex<
-        std::collections::BTreeMap<(std::path::PathBuf, std::path::PathBuf), CachedDocuments>,
+        std::collections::BTreeMap<
+            (std::path::PathBuf, std::path::PathBuf, std::path::PathBuf),
+            CachedDocuments,
+        >,
     >;
     static CACHE: std::sync::OnceLock<DocumentCache> = std::sync::OnceLock::new();
     let cache = CACHE.get_or_init(Default::default);
@@ -183,7 +187,11 @@ pub(crate) fn documents(project: &Path, global: &Path) -> Result<Documents, Sett
         .collect::<Result<Vec<_>, _>>()?
         .try_into()
         .expect("three paths");
-    let key = (project.to_owned(), global.to_owned());
+    let key = (
+        project.checkout().to_owned(),
+        project.state_dir().to_owned(),
+        global.to_owned(),
+    );
     if let Some((old, documents)) = cache.lock().unwrap_or_else(|e| e.into_inner()).get(&key) {
         if old == &stamps {
             return Ok(documents.clone());
@@ -201,7 +209,7 @@ pub(crate) fn documents(project: &Path, global: &Path) -> Result<Documents, Sett
 /// Only settings declarations, dynamic key identities and instance topology
 /// affect the registry. Ordinary value edits reuse its compiled validators.
 fn cache_key(
-    project: &Path,
+    project: &Layout,
     global: &Path,
     secrets: &Arc<dyn oxplow_ai::secrets::SecretStore>,
     extensions: &[Extension],
@@ -210,7 +218,8 @@ fn cache_key(
     use sha2::{Digest, Sha256};
     let mut digest = Sha256::new();
     digest.update(
-        serde_json::to_vec(&(project, global)).map_err(|_| SettingsError::InvalidDefinition)?,
+        serde_json::to_vec(&(project.checkout(), project.state_dir(), global))
+            .map_err(|_| SettingsError::InvalidDefinition)?,
     );
     digest.update(format!("{:p}", Arc::as_ptr(secrets)).as_bytes());
     for extension in extensions {
@@ -234,7 +243,10 @@ fn cache_key(
             .map_err(|_| SettingsError::InvalidDefinition)?,
         );
         for provider in &extension.providers {
-            let path = project.join(&extension.path).join(&provider.declarations);
+            let path = project
+                .checkout()
+                .join(&extension.path)
+                .join(&provider.declarations);
             digest.update(format!("{:?}", file_stamp(&path)).as_bytes());
         }
     }
@@ -252,7 +264,7 @@ fn cache_key(
 }
 
 pub(crate) fn store(
-    project: &Path,
+    project: &Layout,
     global: &Path,
     secrets: Arc<dyn oxplow_ai::secrets::SecretStore>,
     extensions: &[Extension],
@@ -262,7 +274,7 @@ pub(crate) fn store(
 }
 
 pub(crate) fn store_with_documents(
-    project: &Path,
+    project: &Layout,
     global: &Path,
     secrets: Arc<dyn oxplow_ai::secrets::SecretStore>,
     extensions: &[Extension],
@@ -284,6 +296,7 @@ pub(crate) fn store_with_documents(
     let mut registry = SettingsRegistry::default();
     registry.register_many(oxplow_config::core_settings::definitions(
         &project
+            .checkout()
             .file_name()
             .map(|v| v.to_string_lossy().into_owned())
             .unwrap_or_default(),
@@ -351,12 +364,12 @@ pub(crate) fn store_with_documents(
         }
     }
     let store = SettingsStore::new(
-        project.to_path_buf(),
+        project.clone(),
         global.to_path_buf(),
         Arc::new(RwLock::new(registry)),
         Arc::new(SecureSettings {
             backend: secrets,
-            project: project.to_path_buf(),
+            project: project.clone(),
             global: global.to_path_buf(),
         }),
     );
@@ -389,7 +402,10 @@ pub(crate) fn store_with_documents(
             for id in ids {
                 let instance = format!("{}/{}", extension.namespace, id);
                 for definition in crate::harnesses::declared_instance_settings(
-                    project, extension, provider, &instance,
+                    project.checkout(),
+                    extension,
+                    provider,
+                    &instance,
                 ) {
                     let mut registry = store.registry.write().unwrap_or_else(|e| e.into_inner());
                     if registry.get(&definition.key).is_none() {
@@ -422,7 +438,7 @@ pub(crate) fn store_with_documents(
 }
 
 pub(crate) fn store_for_declaration(
-    project: &Path,
+    project: &Layout,
     global: &Path,
     secrets: Arc<dyn oxplow_ai::secrets::SecretStore>,
     namespace: &str,
@@ -489,9 +505,13 @@ mod registry_tests {
         std::fs::create_dir_all(&folder).unwrap();
         let path = folder.join("provider.json");
         std::fs::write(&path, "original").unwrap();
-        let documents = documents(project.path(), global.path()).unwrap();
+        let documents = documents(
+            &oxplow_config::layout::Layout::in_checkout(project.path()),
+            global.path(),
+        )
+        .unwrap();
         let before = cache_key(
-            project.path(),
+            &oxplow_config::layout::Layout::in_checkout(project.path()),
             global.path(),
             &secrets,
             std::slice::from_ref(&extension),
@@ -500,7 +520,7 @@ mod registry_tests {
         .unwrap();
         std::fs::write(&path, "changed declarations").unwrap();
         let after = cache_key(
-            project.path(),
+            &oxplow_config::layout::Layout::in_checkout(project.path()),
             global.path(),
             &secrets,
             &[extension],
@@ -517,29 +537,69 @@ mod registry_tests {
         let global = tempfile::tempdir().unwrap();
         let secrets: Arc<dyn oxplow_ai::secrets::SecretStore> =
             Arc::new(oxplow_ai::secrets::MemorySecrets::default());
-        let first = store(project.path(), global.path(), secrets.clone(), &[]).unwrap();
+        let first = store(
+            &oxplow_config::layout::Layout::in_checkout(project.path()),
+            global.path(),
+            secrets.clone(),
+            &[],
+        )
+        .unwrap();
         first
             .set("oxplow.snapshots.retentionDays", json!(10), Level::Project)
             .unwrap();
-        let before = documents(project.path(), global.path()).unwrap();
-        let key_before = cache_key(project.path(), global.path(), &secrets, &[], &before).unwrap();
+        let before = documents(
+            &oxplow_config::layout::Layout::in_checkout(project.path()),
+            global.path(),
+        )
+        .unwrap();
+        let key_before = cache_key(
+            &oxplow_config::layout::Layout::in_checkout(project.path()),
+            global.path(),
+            &secrets,
+            &[],
+            &before,
+        )
+        .unwrap();
         first
             .registry
             .write()
             .unwrap()
             .register_many(ai_provider_definitions("caller_only"))
             .unwrap();
-        let second = store(project.path(), global.path(), secrets.clone(), &[]).unwrap();
+        let second = store(
+            &oxplow_config::layout::Layout::in_checkout(project.path()),
+            global.path(),
+            secrets.clone(),
+            &[],
+        )
+        .unwrap();
         assert!(second.definition("oxplow.ai.caller_only.enabled").is_err());
-        assert!(before.shares(&documents(project.path(), global.path()).unwrap()));
+        assert!(before.shares(
+            &documents(
+                &oxplow_config::layout::Layout::in_checkout(project.path()),
+                global.path()
+            )
+            .unwrap()
+        ));
         second
             .set("oxplow.snapshots.retentionDays", json!(11), Level::Project)
             .unwrap();
-        let after = documents(project.path(), global.path()).unwrap();
+        let after = documents(
+            &oxplow_config::layout::Layout::in_checkout(project.path()),
+            global.path(),
+        )
+        .unwrap();
         assert!(!before.shares(&after));
         assert_eq!(
             key_before,
-            cache_key(project.path(), global.path(), &secrets, &[], &after).unwrap()
+            cache_key(
+                &oxplow_config::layout::Layout::in_checkout(project.path()),
+                global.path(),
+                &secrets,
+                &[],
+                &after
+            )
+            .unwrap()
         );
         assert_eq!(
             second
@@ -557,7 +617,7 @@ mod registry_tests {
         let project = tempfile::tempdir().unwrap();
         let global = tempfile::tempdir().unwrap();
         let settings = store(
-            project.path(),
+            &oxplow_config::layout::Layout::in_checkout(project.path()),
             global.path(),
             Arc::new(oxplow_ai::secrets::MemorySecrets::default()),
             &[],
@@ -619,7 +679,7 @@ mod registry_tests {
         let project = tempfile::tempdir().unwrap();
         let global = tempfile::tempdir().unwrap();
         let settings = store(
-            project.path(),
+            &oxplow_config::layout::Layout::in_checkout(project.path()),
             global.path(),
             Arc::new(oxplow_ai::secrets::MemorySecrets::default()),
             &[],

@@ -7,11 +7,8 @@ use oxplow_domain::Actor;
 use serde_json::json;
 use std::sync::Arc;
 fn host(fx: &ThreadFixture) -> ConfigurationHost {
-    ConfigurationHost::new(
-        fx.svc.extension_catalog.clone(),
-        fx.svc.layout.project_dir.clone(),
-    )
-    .with_settings(fx.svc.global_config_dir.clone(), fx.svc.secrets.clone())
+    ConfigurationHost::new(fx.svc.extension_catalog.clone(), &fx.svc.layout.paths)
+        .with_settings(fx.svc.global_config_dir.clone(), fx.svc.secrets.clone())
 }
 
 fn owner(fx: &ThreadFixture, generation: Option<String>) -> ContributionRef {
@@ -146,7 +143,7 @@ async fn a_script_reads_shared_settings_with_atomic_precedence() {
         .extension_catalog
         .live_snapshot(&fx.svc.layout.project_dir);
     let store = crate::settings::store(
-        &fx.svc.layout.project_dir,
+        &fx.svc.layout.paths,
         &fx.svc.global_config_dir,
         fx.svc.secrets.clone(),
         extensions.extensions(),
@@ -262,7 +259,7 @@ async fn extension_reads_use_the_services_global_directory_and_fake_secrets() {
         .await
         .is_err());
     let values = crate::extension::extension_configuration::effective_values(
-        &fx.svc.layout.project_dir,
+        &fx.svc.layout.paths,
         &fx.svc.global_config_dir,
         "alpha",
         ext.configuration.as_ref().unwrap(),

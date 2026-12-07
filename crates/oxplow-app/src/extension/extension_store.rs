@@ -1,24 +1,22 @@
 //! The deployment store (`.context/extensions-deploy.md` "Deployments"): each
 //! deployment of an extension is an immutable copy of its source at
-//! `<project>/.oxplow/runtime/extensions/<name>/<hash>/`, where `<hash>` is
+//! `Layout::deployments()/<name>/<hash>/`, where `<hash>` is
 //! the hash of the source it was copied from. Everything oxplow runs or
 //! serves for a deployed extension is read from that folder. The file
-//! watcher never looks under `.oxplow/runtime/`, and nothing writes into a
+//! watcher never looks there, and nothing writes into a
 //! deployment after it is made.
 
 use std::path::{Path, PathBuf};
 
+use oxplow_config::layout::Layout;
 use sha2::{Digest, Sha256};
-
-/// The store, under a project.
-pub const STORE_DIR: &str = ".oxplow/runtime/extensions";
 
 /// How many deployments of an extension the store keeps beside the active one.
 pub const KEEP: usize = 5;
 
 /// The folder of `name`'s deployment `hash`.
-pub fn deployment_dir(project: &Path, name: &str, hash: &str) -> PathBuf {
-    project.join(STORE_DIR).join(name).join(hash)
+pub fn deployment_dir(project: &Layout, name: &str, hash: &str) -> PathBuf {
+    project.deployments().join(name).join(hash)
 }
 
 /// What of a source is its input (`.context/extensions-deploy.md` "Builds"):
@@ -150,7 +148,7 @@ pub fn shipped_hash(bundled: &crate::bundled_extensions::BundledExtension) -> St
 /// unless that hash is there already, and return the hash. The same source
 /// in the repo's `extensions/<name>/` has the same hash.
 pub fn extract_shipped(
-    project: &Path,
+    project: &Layout,
     bundled: &crate::bundled_extensions::BundledExtension,
 ) -> std::io::Result<String> {
     let hash = shipped_hash(bundled);
@@ -303,7 +301,7 @@ fn source_files(source: &Path, skip: &[&str]) -> std::io::Result<Vec<(String, Pa
 /// written beside it and renamed into place, so a deployment folder is
 /// either whole or absent.
 pub fn copy_into_store(
-    project: &Path,
+    project: &Layout,
     name: &str,
     source: &Path,
     hash: &str,
@@ -335,15 +333,15 @@ pub fn copy_into_store(
 }
 
 /// Remove `name`'s deployment folders `hashes`.
-pub fn remove(project: &Path, name: &str, hashes: &[String]) {
+pub fn remove(project: &Layout, name: &str, hashes: &[String]) {
     for hash in hashes {
         remove_tree(&deployment_dir(project, name, hash));
     }
 }
 
 /// Remove every deployment of `name`.
-pub fn remove_all(project: &Path, name: &str) {
-    remove_tree(&project.join(STORE_DIR).join(name));
+pub fn remove_all(project: &Layout, name: &str) {
+    remove_tree(&project.deployments().join(name));
 }
 
 /// Of `name`'s deployments, newest first, the hashes past the active one and
@@ -475,7 +473,13 @@ mod tests {
         write(source.path(), "dist/w/index.html", "built");
         write(source.path(), "node_modules/x/index.js", "dep");
         let hash = source_hash(source.path()).unwrap();
-        let dir = copy_into_store(project.path(), "x", source.path(), &hash).unwrap();
+        let dir = copy_into_store(
+            &oxplow_config::layout::Layout::in_checkout(project.path()),
+            "x",
+            source.path(),
+            &hash,
+        )
+        .unwrap();
         assert_eq!(
             std::fs::read_to_string(dir.join("dist/w/index.html")).unwrap(),
             "built"
@@ -507,10 +511,18 @@ mod tests {
         assert_eq!(shipped_hash(&bundled), source_hash(source.path()).unwrap());
         // And it ships what the build wrote.
         let project = tempfile::tempdir().unwrap();
-        let hash = extract_shipped(project.path(), &bundled).unwrap();
-        assert!(deployment_dir(project.path(), "x", &hash)
-            .join("dist/w/index.html")
-            .is_file());
+        let hash = extract_shipped(
+            &oxplow_config::layout::Layout::in_checkout(project.path()),
+            &bundled,
+        )
+        .unwrap();
+        assert!(deployment_dir(
+            &oxplow_config::layout::Layout::in_checkout(project.path()),
+            "x",
+            &hash
+        )
+        .join("dist/w/index.html")
+        .is_file());
     }
 
     /// A deployment's files are read-only once written: a program running
@@ -524,10 +536,20 @@ mod tests {
         write(source.path(), "extension.yaml", "name: x\n");
         write(source.path(), "bin/run.sh", "#!/bin/sh\n");
         let hash = source_hash(source.path()).unwrap();
-        let dir = copy_into_store(project.path(), "x", source.path(), &hash).unwrap();
+        let dir = copy_into_store(
+            &oxplow_config::layout::Layout::in_checkout(project.path()),
+            "x",
+            source.path(),
+            &hash,
+        )
+        .unwrap();
         assert!(std::fs::write(dir.join("bin/run.sh"), "changed").is_err());
         assert!(std::fs::write(dir.join("extension.yaml"), "changed").is_err());
-        remove(project.path(), "x", &[hash]);
+        remove(
+            &oxplow_config::layout::Layout::in_checkout(project.path()),
+            "x",
+            &[hash],
+        );
         assert!(!dir.exists());
     }
 
@@ -540,8 +562,21 @@ mod tests {
         write(source.path(), ".hidden", "skip");
         let hash = source_hash(source.path()).unwrap();
 
-        let dir = copy_into_store(project.path(), "x", source.path(), &hash).unwrap();
-        assert_eq!(dir, deployment_dir(project.path(), "x", &hash));
+        let dir = copy_into_store(
+            &oxplow_config::layout::Layout::in_checkout(project.path()),
+            "x",
+            source.path(),
+            &hash,
+        )
+        .unwrap();
+        assert_eq!(
+            dir,
+            deployment_dir(
+                &oxplow_config::layout::Layout::in_checkout(project.path()),
+                "x",
+                &hash
+            )
+        );
         assert_eq!(
             std::fs::read_to_string(dir.join("pages/one.yaml")).unwrap(),
             "title: One\n"
@@ -550,7 +585,13 @@ mod tests {
 
         // The same hash again leaves the deployment as it was.
         write(source.path(), "pages/one.yaml", "title: changed\n");
-        copy_into_store(project.path(), "x", source.path(), &hash).unwrap();
+        copy_into_store(
+            &oxplow_config::layout::Layout::in_checkout(project.path()),
+            "x",
+            source.path(),
+            &hash,
+        )
+        .unwrap();
         assert_eq!(
             std::fs::read_to_string(dir.join("pages/one.yaml")).unwrap(),
             "title: One\n"
@@ -607,17 +648,32 @@ mod tests {
     fn a_shipped_extension_lands_on_disk_with_its_source_folders_hash() {
         let project = tempfile::tempdir().unwrap();
         for bundled in crate::bundled_extensions::BUNDLED {
-            let hash = extract_shipped(project.path(), bundled).unwrap();
+            let hash = extract_shipped(
+                &oxplow_config::layout::Layout::in_checkout(project.path()),
+                bundled,
+            )
+            .unwrap();
             let repo = Path::new(env!("CARGO_MANIFEST_DIR"))
                 .join("../../extensions")
                 .join(bundled.name);
             assert_eq!(hash, source_hash(&repo).unwrap(), "{}", bundled.name);
-            let dir = deployment_dir(project.path(), bundled.name, &hash);
+            let dir = deployment_dir(
+                &oxplow_config::layout::Layout::in_checkout(project.path()),
+                bundled.name,
+                &hash,
+            );
             assert_eq!(
                 std::fs::read(dir.join("extension.yaml")).unwrap(),
                 bundled.bytes("extension.yaml").unwrap()
             );
-            assert_eq!(extract_shipped(project.path(), bundled).unwrap(), hash);
+            assert_eq!(
+                extract_shipped(
+                    &oxplow_config::layout::Layout::in_checkout(project.path()),
+                    bundled
+                )
+                .unwrap(),
+                hash
+            );
         }
     }
 

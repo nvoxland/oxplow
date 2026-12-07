@@ -495,9 +495,10 @@ fn start(svc: &Arc<Services>, observer: &Observer) -> Running {
     for source in &observer.sources {
         if let ObserverSource::Sqlite { path } = source {
             let file = match path {
-                None => {
-                    crate::extension::extension_services::store_path(&root, &observer.extension)
-                }
+                None => crate::extension::extension_services::store_path(
+                    &svc.layout.paths,
+                    &observer.extension,
+                ),
                 Some(path) => root.join(path),
             };
             let baseline = open_baseline(&file);

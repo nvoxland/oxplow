@@ -423,7 +423,7 @@ impl Host {
                     self.lock().early_exits.remove(&path);
                     let started = match taken_elsewhere(&path) {
                         Some(why) => Err(std::io::Error::other(why)),
-                        None => self.supervisor.start(&path),
+                        None => self.supervisor.start(&layout_of(&path)),
                     };
                     #[cfg(test)]
                     if let Some(hook) = self.after_start.lock().unwrap().clone() {
@@ -457,7 +457,7 @@ impl Host {
                     self.changed();
                 }
                 Step::Stop(path) => {
-                    self.supervisor.stop(&path);
+                    self.supervisor.stop(&layout_of(&path));
                     tracing::info!(project = %id, "daemon stopped");
                     if let Some(rt) = self.lock().runtime.get_mut(id) {
                         rt.state = DaemonState::Stopped;
@@ -473,14 +473,20 @@ impl Host {
     }
 }
 
+/// The paths of the project checked out at `path`.
+fn layout_of(path: &Path) -> oxplow_config::layout::Layout {
+    oxplow_config::layout::Layout::in_checkout(path)
+}
+
 /// How long a daemon of an app that just quit gets to let go of its project.
 const OTHER_EXIT_WAIT: Duration = Duration::from_secs(5);
 
 /// Why `path` cannot be started here: another oxplow's daemon (an older app,
 /// one started by hand) has it. One on its way out is waited for.
 fn taken_elsewhere(path: &Path) -> Option<String> {
-    let running = oxplow_app::daemon_supervisor::live_daemon(path)?;
-    if oxplow_app::wait_for_project_unlock(path, OTHER_EXIT_WAIT) {
+    let layout = layout_of(path);
+    let running = oxplow_app::daemon_supervisor::live_daemon(&layout)?;
+    if oxplow_app::wait_for_project_unlock(&layout, OTHER_EXIT_WAIT) {
         return None;
     }
     Some(format!(
@@ -665,7 +671,7 @@ pub(crate) mod tests {
         let fx = Fixture::new(RUNS);
         let id = fx.project("alpha");
         oxplow_app::daemon_supervisor::write_daemon_info(
-            &fx.dir.path().join("alpha"),
+            &layout_of(&fx.dir.path().join("alpha")),
             &oxplow_app::daemon_supervisor::DaemonInfo {
                 base_url: "http://127.0.0.1:1".into(),
                 pid: std::process::id(),

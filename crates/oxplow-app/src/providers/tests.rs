@@ -74,7 +74,7 @@ fn insert_instance(
 ) {
     use oxplow_config::settings::Level;
     let store = crate::settings::store(
-        &svc.layout.project_dir,
+        &svc.layout.paths,
         svc.providers.deps.global_dir.as_deref().unwrap(),
         svc.secrets.clone(),
         &[],
@@ -99,7 +99,7 @@ fn insert_instance(
 fn persist_instances(svc: &crate::Services) {
     let all = svc.config.read().unwrap().extension_instances.clone();
     let store = crate::settings::store(
-        &svc.layout.project_dir,
+        &svc.layout.paths,
         svc.providers.deps.global_dir.as_deref().unwrap(),
         svc.secrets.clone(),
         &[],
@@ -420,9 +420,9 @@ async fn a_provider_reads_its_extensions_configuration_through_host_call() {
     deploy(&fx, &ext).await;
     enable_on(&fx.svc, &ext, &ext.providers[0], json!({ "team": "core" })).await;
     crate::test_fixtures::activate(&fx.svc).await;
-    let global = fx.svc.layout.state_dir.join("global-config");
+    let global = fx.svc.layout.paths.state_dir().join("global-config");
     let store = crate::settings::store(
-        &root,
+        &oxplow_config::layout::Layout::in_checkout(&root),
         &global,
         fx.svc.secrets.clone(),
         std::slice::from_ref(&ext),
@@ -677,9 +677,13 @@ async fn a_provider_runs_from_its_deployment() {
         .canonicalize()
         .unwrap();
     let hash = fx.svc.extension_catalog.live()["tracker"].clone();
-    let deployment = crate::extension::extension_store::deployment_dir(&project, EXT, &hash)
-        .canonicalize()
-        .unwrap();
+    let deployment = crate::extension::extension_store::deployment_dir(
+        &oxplow_config::layout::Layout::in_checkout(&project),
+        EXT,
+        &hash,
+    )
+    .canonicalize()
+    .unwrap();
     assert_eq!(ran_in, deployment);
     assert_ne!(
         ran_in,
@@ -1597,7 +1601,7 @@ async fn sibling_project(
     if with_tracker {
         write_extension(dir.path(), hooks);
     }
-    let global = fx.svc.layout.state_dir.join("global-config");
+    let global = fx.svc.layout.paths.state_dir().join("global-config");
     let svc = {
         crate::Services::in_memory_on_machine(
             dir.path(),
@@ -1752,7 +1756,7 @@ async fn a_global_instance_is_turned_off_in_one_project() {
         .unwrap();
     crate::test_fixtures::activate_with_problems(&other).await;
     let settings = crate::settings::store(
-        &other.layout.project_dir,
+        &oxplow_config::layout::Layout::in_checkout(&other.layout.project_dir),
         other.providers.deps.global_dir.as_deref().unwrap(),
         other.secrets.clone(),
         &[],
@@ -1868,7 +1872,7 @@ async fn a_project_instance_keeps_its_credentials_beside_a_global_one() {
         .await
         .unwrap();
     let credential_store = crate::settings::store(
-        &project,
+        &oxplow_config::layout::Layout::in_checkout(&project),
         providers.deps.global_dir.as_deref().unwrap(),
         fx.svc.secrets.clone(),
         std::slice::from_ref(&ext),
@@ -1910,8 +1914,14 @@ async fn a_project_instance_keeps_its_credentials_beside_a_global_one() {
         "unsetting local inherits the project secret"
     );
     // In another project the person adds a global one of the same name.
-    let global = fx.svc.layout.state_dir.join("global-config");
-    let store = crate::settings::store(&project, &global, fx.svc.secrets.clone(), &[]).unwrap();
+    let global = fx.svc.layout.paths.state_dir().join("global-config");
+    let store = crate::settings::store(
+        &oxplow_config::layout::Layout::in_checkout(&project),
+        &global,
+        fx.svc.secrets.clone(),
+        &[],
+    )
+    .unwrap();
     store
         .set(
             "oxplow.extensionInstances",
@@ -2010,7 +2020,7 @@ async fn a_global_instances_credential_is_shared_across_projects() {
     crate::test_fixtures::init_git_repo(dir.path());
     write_extension(dir.path(), "needs:FAKE_TOKEN");
     credentialed(dir.path());
-    let global = fx.svc.layout.state_dir.join("global-config");
+    let global = fx.svc.layout.paths.state_dir().join("global-config");
     let other = crate::Services::in_memory_on_machine(
         dir.path(),
         global,
@@ -3703,7 +3713,7 @@ fn launch_input(
             session: oxplow_domain::AgentSessionId::new(1),
         },
         workspace: fx.svc.layout.project_dir.clone(),
-        project_dir: fx.svc.layout.project_dir.clone(),
+        runtime_dir: fx.svc.layout.paths.harness_runtime(),
         endpoints: Endpoints {
             hook_base_url: "http://127.0.0.1:9/hook".into(),
             mcp_endpoint_url: "http://127.0.0.1:9/mcp".into(),

@@ -28,7 +28,7 @@ pub(crate) fn switch_on_always(dir: &std::path::Path) {
         })
         .map(|b| format!("oxplow.extensions.{}.enabled: true\n", b.name))
         .collect();
-    let path = oxplow_config::local_config_path(dir);
+    let path = oxplow_config::layout::Layout::in_checkout(dir).local_settings();
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     std::fs::write(path, lines).unwrap();
 }

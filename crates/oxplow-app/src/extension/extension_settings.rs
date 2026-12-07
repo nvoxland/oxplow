@@ -623,7 +623,7 @@ mod tests {
         let mut registry = SettingsRegistry::default();
         replace_extensions(&mut registry, std::slice::from_ref(&extension)).unwrap();
         let store = SettingsStore::new(
-            project.path().into(),
+            oxplow_config::layout::Layout::in_checkout(project.path()),
             global.path().into(),
             Arc::new(RwLock::new(registry)),
             Arc::new(NoSecrets),
@@ -676,7 +676,7 @@ mod tests {
         let project = tempfile::tempdir().unwrap();
         let global = tempfile::tempdir().unwrap();
         let store = SettingsStore::new(
-            project.path().into(),
+            oxplow_config::layout::Layout::in_checkout(project.path()),
             global.path().into(),
             Arc::new(RwLock::new(registry)),
             Arc::new(NoSecrets),
@@ -700,7 +700,7 @@ mod tests {
         let project = tempfile::tempdir().unwrap();
         let global = tempfile::tempdir().unwrap();
         let store = SettingsStore::new(
-            project.path().into(),
+            oxplow_config::layout::Layout::in_checkout(project.path()),
             global.path().into(),
             Arc::new(RwLock::new(registry)),
             Arc::new(NoSecrets),

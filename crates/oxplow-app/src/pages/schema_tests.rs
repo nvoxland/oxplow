@@ -646,6 +646,7 @@ fn an_inline_page_only_reads() {
 #[test]
 fn a_temp_page_is_temp_slash_id_with_the_inline_rules() {
     let ok = parse_temp_page(
+        &oxplow_config::layout::Layout::in_checkout("/p"),
         "ab12-cd",
         "title: T\nloaders:\n  a: { sql: SELECT 1 AS n }\nview: { viz: table, from: a }\n",
     )
@@ -677,7 +678,7 @@ fn a_temp_page_is_temp_slash_id_with_the_inline_rules() {
             "for:",
         ),
     ] {
-        let e = parse_temp_page("x", text).expect_err(why);
+        let e = parse_temp_page(&oxplow_config::layout::Layout::in_checkout("/p"), "x", text).expect_err(why);
         assert!(e.contains(why), "{why}: {e}");
     }
 }

@@ -52,7 +52,7 @@ fn delivered(project: &Path, workspace: &Path, spec: &LaunchSpec) -> Vec<String>
             .collect(),
         LaunchSpec::CodexAppServer { params, .. } => vec![params.to_string()],
     };
-    walk(&project.join(".oxplow/runtime"), &mut out);
+    walk(&crate::test_launch::runtime_dir(project), &mut out);
     walk(workspace, &mut out);
     let json: Vec<String> = out
         .iter()

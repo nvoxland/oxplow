@@ -579,7 +579,8 @@ fn show_op(services: ServicesSlot) -> Op {
                         // A view is a page file on `oxplow:temp`, named by
                         // its content: the same YAML is the same page.
                         let id = temp_view_id(yaml);
-                        parse_temp_page(&id, yaml).map_err(|m| invalid("/spec", m))?;
+                        parse_temp_page(&svc.layout.paths, &id, yaml)
+                            .map_err(|m| invalid("/spec", m))?;
                         svc.temp
                             .put(&temp_file_name(&id), yaml.as_bytes())
                             .await
@@ -700,7 +701,7 @@ fn run_op(services: ServicesSlot) -> Op {
                     // The page is named in its namespace: the source there
                     // that declares it.
                     let extension = crate::extension::extensions::source_declaring_page(
-                        &svc.layout.project_dir,
+                        &svc.layout.paths,
                         &checkout,
                         page,
                     )
@@ -710,7 +711,7 @@ fn run_op(services: ServicesSlot) -> Op {
                             crate::extension::extensions::no_page_message(
                                 page,
                                 crate::extension::extensions::source_names(
-                                    &svc.layout.project_dir,
+                                    &svc.layout.paths,
                                     &checkout,
                                 )
                                 .iter()
@@ -1123,7 +1124,7 @@ async fn described_page(
             let hash = rev.unwrap_or_default();
             let rel = crate::extension::extensions::shown(
                 project,
-                &crate::extension::extension_store::deployment_dir(project, ext, hash)
+                &crate::extension::extension_store::deployment_dir(&svc.layout.paths, ext, hash)
                     .join(folder)
                     .join(file),
             );
@@ -1146,7 +1147,7 @@ async fn described_page(
             let Some(text) = text(TEMP).await else {
                 return Ok(None);
             };
-            parse_temp_page(slug, &text)
+            parse_temp_page(&svc.layout.paths, slug, &text)
                 .ok()
                 .map(|page| Described::File(Box::new(page)))
         }
@@ -2390,11 +2391,8 @@ mod describe_tests {
     #[tokio::test]
     async fn another_revision_is_that_deployments_copy() {
         let (fx, hash) = deployed().await;
-        let old = crate::extension::extension_store::deployment_dir(
-            &fx.svc.layout.project_dir,
-            "acme",
-            "old1",
-        );
+        let old =
+            crate::extension::extension_store::deployment_dir(&fx.svc.layout.paths, "acme", "old1");
         std::fs::create_dir_all(old.join("pages")).unwrap();
         std::fs::write(old.join("pages/pr.yaml"), OLD).unwrap();
         let def = describe(
@@ -2438,8 +2436,11 @@ mod describe_tests {
         .await;
         assert_eq!(flag(&running), Some(true), "{running}");
         // An older deployment's copy of a shipped page is still one.
-        let old =
-            crate::extension::extension_store::deployment_dir(project, "oxplow-foundation", "old1");
+        let old = crate::extension::extension_store::deployment_dir(
+            &oxplow_config::layout::Layout::in_checkout(project),
+            "oxplow-foundation",
+            "old1",
+        );
         std::fs::create_dir_all(old.join("pages")).unwrap();
         std::fs::write(old.join("pages/commit.yaml"), OLD).unwrap();
         let older = describe(

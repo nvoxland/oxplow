@@ -10,7 +10,7 @@
 //! the main database; a person's run is `person`, a run with `--thread` is
 //! that thread's agent.
 
-use std::path::Path;
+use oxplow_config::layout::Layout;
 
 use oxplow_db::extension_store::{ExtensionStore, Statement};
 use serde_json::{json, Value};
@@ -90,7 +90,7 @@ fn uri_of(id: &str) -> String {
 
 impl OxtaskFile {
     /// Open (creating and migrating) oxtask's file in `project`.
-    pub fn open(project: &Path, thread: Option<&str>) -> Result<Self, String> {
+    pub fn open(project: &Layout, thread: Option<&str>) -> Result<Self, String> {
         let path = oxplow_app::extension::store_path(project, "oxtask");
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir).map_err(err)?;

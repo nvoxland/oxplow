@@ -22,7 +22,6 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
-use oxplow_config::OXPLOW_CONFIG_FILE;
 use oxplow_fs_watch::{Batch, FsWatcher, RecursiveMode, Scope, Subscription};
 use tracing::{debug, warn};
 
@@ -43,27 +42,28 @@ impl ConfigWatcher {
         let sources_dir = layout
             .project_dir
             .join(oxplow_config::EXTENSION_SOURCES_DIR);
-        let state_dir = layout
-            .state_dir
-            .strip_prefix(&layout.project_dir)
-            .unwrap_or(Path::new(".oxplow"))
-            .to_path_buf();
-        let changes = services.stream_watches.subscribe_primary(
-            Scope::default()
-                .file(state_dir.join(OXPLOW_CONFIG_FILE))
-                .file(state_dir.join("local.yaml"))
-                .dir(oxplow_config::EXTENSION_SOURCES_DIR),
-        );
+        // The stream watch reads the checkout: a config file outside it is
+        // not seen there.
+        let scope = [layout.paths.project_config(), layout.paths.local_settings()]
+            .into_iter()
+            .filter_map(|file| {
+                file.strip_prefix(&layout.project_dir)
+                    .map(Path::to_path_buf)
+                    .ok()
+            })
+            .fold(Scope::default(), |scope, file| scope.file(file))
+            .dir(oxplow_config::EXTENSION_SOURCES_DIR);
+        let changes = services.stream_watches.subscribe_primary(scope);
         let global_dir = services.global_config_dir.clone();
-        let project_dir = layout.state_dir.clone();
+        let project_paths = layout.paths.clone();
         let follow = move |mut changes: Subscription, services: Arc<Services>| {
             let sources_dir = sources_dir.clone();
-            let project_dir = project_dir.clone();
+            let project_paths = project_paths.clone();
             tokio::spawn(async move {
                 // A save can fire create+modify; we only need to settle on the
                 // final content.
                 while let Some(batch) = changes.next_batch_after(Duration::from_millis(300)).await {
-                    let says = what_changed(&batch, &sources_dir, &project_dir, None);
+                    let says = what_changed(&batch, &sources_dir, &project_paths, None);
                     if says.sources {
                         if let Err(e) = services
                             .extension_activation
@@ -163,7 +163,7 @@ async fn follow_global(services: Arc<Services>, dir: std::path::PathBuf) {
                         .layout
                         .project_dir
                         .join(oxplow_config::EXTENSION_SOURCES_DIR),
-                    &services.layout.state_dir,
+                    &services.layout.paths,
                     Some(&dir),
                 )
             })
@@ -198,17 +198,14 @@ struct Says {
 fn what_changed(
     batch: &Batch,
     sources_dir: &Path,
-    project_state: &Path,
+    project: &oxplow_config::layout::Layout,
     global: Option<&Path>,
 ) -> Says {
     let global_metrics = global.map(|dir| dir.join("metrics"));
-    let config_paths = [
-        project_state.join(OXPLOW_CONFIG_FILE),
-        project_state.join("local.yaml"),
-    ]
-    .into_iter()
-    .chain(global.map(|dir| dir.join("global.yaml")))
-    .collect::<Vec<_>>();
+    let config_paths = [project.project_config(), project.local_settings()]
+        .into_iter()
+        .chain(global.map(|dir| dir.join("global.yaml")))
+        .collect::<Vec<_>>();
     let touches = |path: &Path| {
         batch
             .rescans
@@ -263,7 +260,7 @@ mod tests {
         what_changed(
             &batch,
             Path::new("/p/.oxplow/extensions"),
-            Path::new("/p/.oxplow"),
+            &oxplow_config::layout::Layout::in_checkout("/p"),
             Some(Path::new("/g")),
         )
     }

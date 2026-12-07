@@ -20,13 +20,14 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
 use async_trait::async_trait;
+use oxplow_config::layout::Layout;
 use oxplow_domain::filesystem::{
     ByteRange, FileSystem, FsCx, FsEntry, FsError, FsKind, FsStat, EXTENSIONS,
 };
 
 use super::local::{read_range_on_disk, stat_on_disk};
 use crate::extension::extension_catalog::ExtensionCatalog;
-use crate::extension::extension_store::{deployment_dir, STORE_DIR};
+use crate::extension::extension_store::deployment_dir;
 use crate::extension::extensions::{owner, Extension};
 use crate::pages::schema::PageKind;
 
@@ -50,7 +51,7 @@ pub fn page_running_uri(name: &str, kind: PageKind, file: &str, hash: &str) -> S
 }
 
 pub struct ExtensionsFs {
-    project: PathBuf,
+    project: Layout,
     catalog: Arc<ExtensionCatalog>,
     /// Says what the editor draws a file as (`stat.language`).
     languages: crate::extension::language_set::LanguagesHandle,
@@ -65,7 +66,7 @@ struct Target {
 }
 
 impl ExtensionsFs {
-    pub fn new(project: PathBuf, catalog: Arc<ExtensionCatalog>) -> Self {
+    pub fn new(project: Layout, catalog: Arc<ExtensionCatalog>) -> Self {
         Self {
             project,
             catalog,
@@ -85,7 +86,7 @@ impl ExtensionsFs {
     /// The hash an extension runs.
     fn running(&self, name: &str) -> Option<String> {
         let extensions = self.catalog.unpinned(
-            &self.project,
+            self.project.checkout(),
             "a file's copy is read by the hash the catalog names",
         );
         running_hash(&extensions, name).map(str::to_string)
@@ -119,7 +120,7 @@ impl ExtensionsFs {
             None => {
                 let extensions = self
                     .catalog
-                    .unpinned(&self.project, "the extensions that run a copy");
+                    .unpinned(self.project.checkout(), "the extensions that run a copy");
                 let mut names: Vec<String> = extensions
                     .iter()
                     .filter(|ext| ext.deployment.hash().is_some())
@@ -130,7 +131,7 @@ impl ExtensionsFs {
                 names
             }
             Some(rev) => {
-                let mut names: Vec<String> = std::fs::read_dir(self.project.join(STORE_DIR))
+                let mut names: Vec<String> = std::fs::read_dir(self.project.deployments())
                     .into_iter()
                     .flatten()
                     .flatten()
@@ -382,13 +383,15 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         for (path, content) in conformance::fixture() {
             let (name, inside) = path.split_once('/').unwrap();
-            let file = deployment_dir(dir.path(), name, HASH).join(inside);
+            let file = deployment_dir(&Layout::in_checkout(dir.path()), name, HASH).join(inside);
             std::fs::create_dir_all(file.parent().unwrap()).unwrap();
             std::fs::write(file, content).unwrap();
         }
-        let catalog = Arc::new(ExtensionCatalog::for_project(dir.path()));
+        let catalog = Arc::new(ExtensionCatalog::for_project(&Layout::in_checkout(
+            dir.path(),
+        )));
         catalog.set_live([(ROOT.to_string(), HASH.to_string())].into());
-        let fs = ExtensionsFs::new(dir.path().to_path_buf(), catalog);
+        let fs = ExtensionsFs::new(Layout::in_checkout(dir.path()), catalog);
         (dir, fs)
     }
 
@@ -397,7 +400,8 @@ mod tests {
     }
 
     fn write_deployment(dir: &Path, name: &str, hash: &str, file: &str, content: &str) {
-        let path = deployment_dir(dir, name, hash).join(file);
+        let path =
+            deployment_dir(&oxplow_config::layout::Layout::in_checkout(dir), name, hash).join(file);
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(path, content).unwrap();
     }
@@ -490,7 +494,11 @@ mod tests {
         let (dir, fs) = project();
         let outside = dir.path().join("secret.txt");
         std::fs::write(&outside, "secret").unwrap();
-        let deployment = deployment_dir(dir.path(), ROOT, HASH);
+        let deployment = deployment_dir(
+            &oxplow_config::layout::Layout::in_checkout(dir.path()),
+            ROOT,
+            HASH,
+        );
         std::os::unix::fs::symlink(&outside, deployment.join("link.txt")).unwrap();
         std::os::unix::fs::symlink(dir.path(), deployment.join("up")).unwrap();
         let invalid = |e: FsError| matches!(e, FsError::Invalid(_));
@@ -519,7 +527,7 @@ mod tests {
     #[tokio::test]
     async fn the_running_hash_is_the_one_the_catalog_names() {
         let (_d, fs) = project();
-        let extensions = fs.catalog.unpinned(&fs.project, "a test");
+        let extensions = fs.catalog.unpinned(fs.project.checkout(), "a test");
         assert_eq!(running_hash(&extensions, ROOT), Some(HASH));
         assert_eq!(running_hash(&extensions, "nope"), None);
     }

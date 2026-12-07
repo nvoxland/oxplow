@@ -62,9 +62,14 @@ mod test_launch {
     const WORKSPACE: &str = "worktrees/s1";
 
     /// The roots of a project with no worktrees.
+    /// Where a scratch project's harness runtime goes.
+    pub fn runtime_dir(project: &Path) -> PathBuf {
+        project.join("rt")
+    }
+
     pub fn project_only(project: &Path) -> RuntimeRoots {
         RuntimeRoots {
-            project_dir: project.to_path_buf(),
+            runtime_dir: project.to_path_buf(),
             workspaces: Vec::new(),
         }
     }
@@ -299,7 +304,7 @@ mod test_launch {
                 session: AgentSessionId::new(3),
             },
             workspace: workspace.clone(),
-            project_dir: project.clone(),
+            runtime_dir: runtime_dir(&project),
             endpoints,
             identity_env: identity,
             system_prompt: r.system_prompt.map(str::to_string),

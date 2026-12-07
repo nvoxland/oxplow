@@ -19,6 +19,7 @@ use std::sync::Arc;
 use oxplow_ai::config::{BuiltinRole, ProviderConfig, RoleBinding};
 use oxplow_app::extension::extensions::EXTENSIONS_DIR;
 use oxplow_app::providers::host::HostEnv;
+use oxplow_config::layout::Layout;
 use oxplow_domain::diagnostic::Diagnostic;
 
 /// The fixture model's provider instance, which every role is bound to.
@@ -157,7 +158,8 @@ impl Host {
             .main_checkout(checkout)
             .await
             .unwrap_or_else(|| checkout.to_path_buf());
-        let settings = oxplow_config::extension_settings(project);
+        let settings =
+            oxplow_config::extension_settings(&oxplow_config::layout::Layout::in_checkout(project));
         // Which are on: the required foundation, the one tested, and what
         // each of those `requires:` or imports from, in turn. Not the default
         // extensions: oxplow's own pages run complete without them, and an
@@ -260,9 +262,11 @@ impl Host {
     /// with oxplow, or a source in the checkout.
     pub(crate) fn knows(checkout: &Path, name: &str) -> bool {
         oxplow_app::bundled_extensions::find(name).is_some()
-            || oxplow_config::extension_settings(checkout)
-                .source(checkout, name)
-                .is_dir()
+            || oxplow_config::extension_settings(&oxplow_config::layout::Layout::in_checkout(
+                checkout,
+            ))
+            .source(checkout, name)
+            .is_dir()
     }
 
     /// Another throwaway like this one as it was deployed, before anything
@@ -272,9 +276,7 @@ impl Host {
     pub(crate) async fn fork(&self) -> Result<Host, String> {
         let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
         let root = dir.path().to_path_buf();
-        let store = self
-            .root
-            .join(oxplow_app::extension::extension_store::STORE_DIR);
+        let store = oxplow_config::layout::Layout::in_checkout(&self.root).deployments();
         {
             let _files = self.files.lock().unwrap_or_else(|error| error.into_inner());
             copy_all(&self.root, &root, &store)
@@ -312,7 +314,7 @@ impl Host {
         .map_err(|e| e.to_string())?;
         let svc = oxplow_app::Services::on_machine_with_database(
             &root,
-            root.join(".oxplow/global-config"),
+            Layout::in_checkout(&root).state_dir().join("global-config"),
             Arc::new(oxplow_ai::secrets::MemorySecrets::default()),
             self.env.clone(),
             db,
@@ -357,7 +359,7 @@ impl Host {
         hide_scaffolding(&root, &copied)?;
         let svc = oxplow_app::Services::in_memory_on_machine(
             &root,
-            root.join(".oxplow/global-config"),
+            Layout::in_checkout(&root).state_dir().join("global-config"),
             Arc::new(oxplow_ai::secrets::MemorySecrets::default()),
             env.clone(),
         )
@@ -720,9 +722,7 @@ mod tests {
             .await
             .unwrap();
         let fork = base.fork().await.unwrap();
-        let store = fork
-            .root
-            .join(oxplow_app::extension::extension_store::STORE_DIR);
+        let store = oxplow_config::layout::Layout::in_checkout(&fork.root).deployments();
         assert!(store.symlink_metadata().unwrap().is_symlink(), "{store:?}");
         let deployments: Vec<_> = std::fs::read_dir(store.join("acme"))
             .unwrap()
@@ -810,7 +810,7 @@ mod tests {
             let host = fork.await.unwrap().unwrap();
             assert!(host.problems.is_empty(), "{:?}", host.problems);
             let values = oxplow_config::settings::read_layer(
-                &host.root,
+                &oxplow_config::layout::Layout::in_checkout(&host.root),
                 &host.root.join(".oxplow/global-config"),
                 oxplow_config::settings::Level::Global,
             )

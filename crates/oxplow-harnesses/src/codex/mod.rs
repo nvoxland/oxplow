@@ -542,7 +542,9 @@ mod tests {
                 "*"
             );
         }
-        assert!(!l.project.join(".oxplow/runtime/codex-plugin").exists());
+        assert!(!crate::test_launch::runtime_dir(&l.project)
+            .join("codex-plugin")
+            .exists());
         assert!(!l.project.join(".agents").exists());
     }
 
@@ -564,7 +566,7 @@ mod tests {
         let workspaces = [ours.clone(), theirs.clone()];
         crate::test_launch::block(h.refresh_text(
             &RuntimeRoots {
-                project_dir: tmp.path().to_path_buf(),
+                runtime_dir: tmp.path().join("rt"),
                 workspaces: workspaces.to_vec(),
             },
             &text,

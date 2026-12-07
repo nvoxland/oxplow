@@ -108,9 +108,10 @@ pub async fn run_main(name: &str, secrets: Arc<dyn oxplow_ai::secrets::SecretSto
         );
         std::process::exit(1);
     });
-    if !project_dir.join(".oxplow").is_dir() {
+    let layout = AppLayout::for_project(&project_dir);
+    if !layout.paths.shared_dir().is_dir() {
         if args.init {
-            if let Err(e) = std::fs::create_dir_all(project_dir.join(".oxplow")) {
+            if let Err(e) = std::fs::create_dir_all(layout.paths.shared_dir()) {
                 eprintln!(
                     "{name}: could not create .oxplow/ in {}: {e}",
                     project_dir.display()
@@ -127,7 +128,7 @@ pub async fn run_main(name: &str, secrets: Arc<dyn oxplow_ai::secrets::SecretSto
         }
     }
 
-    init_logging(&project_dir);
+    init_logging(&layout.paths.logs());
     log_panics();
     if args.init {
         tracing::info!(project = %project_dir.display(), "--init: the project's .oxplow/ is ready");
@@ -135,10 +136,8 @@ pub async fn run_main(name: &str, secrets: Arc<dyn oxplow_ai::secrets::SecretSto
     tracing::info!(pid = std::process::id(), project = %project_dir.display(), "{name} starting");
     if args.token_stdin {
         // The rest of stdin is the lifeline to the app that started us.
-        oxplow_app::daemon_supervisor::stop_when_app_goes(project_dir.clone());
+        oxplow_app::daemon_supervisor::stop_when_app_goes(layout.paths.clone());
     }
-
-    let layout = AppLayout::for_project(&project_dir);
 
     // Same per-project single-instance guard as the desktop shell —
     // two processes on one `.oxplow/local.sqlite` would double the
@@ -172,7 +171,7 @@ pub async fn run_main(name: &str, secrets: Arc<dyn oxplow_ai::secrets::SecretSto
         eprintln!("{name}: required extension activation failed: {error}");
         std::process::exit(1);
     }
-    oxplow_app::diagnostics::spawn_watchdog(log_dir(&project_dir));
+    oxplow_app::diagnostics::spawn_watchdog(state.layout.paths.logs());
 
     // Hook + MCP control plane (agents spawned on this box
     // talk to it over its own loopback listener).
@@ -215,7 +214,8 @@ pub async fn run_main(name: &str, secrets: Arc<dyn oxplow_ai::secrets::SecretSto
         base_url: format!("http://{}", daemon.bind_addr),
         pid: std::process::id(),
     };
-    if let Err(e) = oxplow_app::daemon_supervisor::write_daemon_info(&project_dir, &info) {
+    if let Err(e) = oxplow_app::daemon_supervisor::write_daemon_info(&stopping.layout.paths, &info)
+    {
         tracing::warn!(error = %e, "could not publish daemon.json");
     }
     println!("{name} listening on http://{}", daemon.bind_addr);
@@ -242,20 +242,15 @@ pub async fn run_main(name: &str, secrets: Arc<dyn oxplow_ai::secrets::SecretSto
     stopping.shutdown().await;
     oxplow_app::external_process::stop_all();
     oxplow_app::daemon_supervisor::end_own_group();
-    oxplow_app::daemon_supervisor::clear_daemon_info(&project_dir);
+    oxplow_app::daemon_supervisor::clear_daemon_info(&stopping.layout.paths);
     std::process::exit(0);
 }
 
-/// Where the daemon's logs and stall samples go: `.oxplow/logs/`.
-fn log_dir(project_dir: &std::path::Path) -> PathBuf {
-    project_dir.join(".oxplow").join("logs")
-}
-
 /// Log to stderr (the supervising app's) and to
-/// `.oxplow/logs/daemon.<date>.log`, daily, the last week kept: a packaged
+/// `<logs>/daemon.<date>.log`, daily, the last week kept: a packaged
 /// app's stderr goes nowhere, and a daemon that stopped or hung must leave
 /// a trace. Written synchronously, so a crash loses no line.
-fn init_logging(project_dir: &std::path::Path) {
+fn init_logging(log_dir: &std::path::Path) {
     use tracing_subscriber::prelude::*;
     // The MCP library logs three INFO lines per agent tool connection
     // (opened, input ended, finished): routine, so only its warnings show
@@ -267,7 +262,7 @@ fn init_logging(project_dir: &std::path::Path) {
         .filename_prefix("daemon")
         .filename_suffix("log")
         .max_log_files(7)
-        .build(log_dir(project_dir));
+        .build(log_dir);
     let file_error = file.as_ref().err().map(ToString::to_string);
     tracing_subscriber::registry()
         .with(filter)

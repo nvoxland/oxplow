@@ -23,6 +23,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
+use oxplow_config::layout::Layout;
 use oxplow_domain::diagnostic::Diagnostic;
 use oxplow_domain::DomainError;
 use parking_lot::Mutex;
@@ -314,7 +315,7 @@ pub struct ExtensionCatalog {
     /// The project whose deployments it loads (the daemon's main checkout).
     /// `None` standalone (the CLI, the SDK's checks): each root is its own
     /// project, loaded from its sources.
-    project: Option<PathBuf>,
+    project: Option<Layout>,
     global: Option<PathBuf>,
     by_root: Mutex<HashMap<PathBuf, Entry>>,
     /// The deployed load and its key.
@@ -374,18 +375,18 @@ impl ExtensionCatalog {
     }
 
     /// The daemon's: whatever root it is asked about, it loads
-    /// `project_dir`'s live set.
-    pub fn for_project(project_dir: &Path) -> Self {
-        Self::for_project_with_global(project_dir, oxplow_config::global_config_dir())
+    /// `project`'s live set.
+    pub fn for_project(project: &Layout) -> Self {
+        Self::for_project_with_global(project, oxplow_config::global_config_dir())
     }
 
-    pub(crate) fn for_project_with_global(project_dir: &Path, global: Option<PathBuf>) -> Self {
+    pub(crate) fn for_project_with_global(project: &Layout, global: Option<PathBuf>) -> Self {
         let settings = match &global {
-            Some(global) => oxplow_config::extension_settings_with_global(project_dir, global),
-            None => oxplow_config::extension_settings(project_dir),
+            Some(global) => oxplow_config::extension_settings_with_global(project, global),
+            None => oxplow_config::extension_settings(project),
         };
         Self {
-            project: Some(project_dir.to_path_buf()),
+            project: Some(project.clone()),
             global,
             from_source: settings.from_source,
             ..Self::default()
@@ -394,7 +395,7 @@ impl ExtensionCatalog {
 
     /// `project`'s extension settings, with where oxplow's own extensions
     /// come from as it was when this catalog was made.
-    pub fn settings(&self, project: &Path) -> oxplow_config::ExtensionSettings {
+    pub fn settings(&self, project: &Layout) -> oxplow_config::ExtensionSettings {
         oxplow_config::ExtensionSettings {
             from_source: self.from_source.clone(),
             ..match &self.global {
@@ -406,9 +407,9 @@ impl ExtensionCatalog {
 
     /// A private catalog whose only generation is `candidate`, for staging
     /// it before it is activated.
-    pub(crate) fn staged(&self, project_dir: &Path, candidate: Arc<CatalogSnapshot>) -> Self {
+    pub(crate) fn staged(&self, project: &Layout, candidate: Arc<CatalogSnapshot>) -> Self {
         let catalog = Self {
-            project: Some(project_dir.to_path_buf()),
+            project: Some(project.clone()),
             global: self.global.clone(),
             from_source: self.from_source.clone(),
             #[cfg(test)]
@@ -472,8 +473,14 @@ impl ExtensionCatalog {
     }
 
     /// The project whose config governs a load of `root`.
-    pub fn project_of<'a>(&'a self, root: &'a Path) -> &'a Path {
-        self.project.as_deref().unwrap_or(root)
+    /// Standalone, `root` is its own project.
+    pub fn project_of(&self, root: &Path) -> Layout {
+        self.project_layout(&Layout::in_checkout(root))
+    }
+
+    /// The project's layout; standalone, `own`.
+    pub fn project_layout(&self, own: &Layout) -> Layout {
+        self.project.clone().unwrap_or_else(|| own.clone())
     }
 
     /// Hear that the primary worktree's extensions may have changed.
@@ -510,7 +517,7 @@ impl ExtensionCatalog {
     }
 
     /// The project's live set with the staged changes applied, loaded.
-    fn deployed_snapshot(&self, project: &Path) -> Arc<CatalogSnapshot> {
+    fn deployed_snapshot(&self, project: &Layout) -> Arc<CatalogSnapshot> {
         let settings = self.settings(project);
         let mut live = self.live.lock().clone();
         for (name, hash) in self.pending.lock().iter() {
@@ -519,14 +526,18 @@ impl ExtensionCatalog {
                 None => live.remove(name),
             };
         }
-        let names = extensions::known_names(project, &settings);
+        let names = extensions::known_names(project.checkout(), &settings);
         let mut h = xxhash_rust::xxh3::Xxh3::new();
         h.update(format!("{settings:?}|{live:?}|{names:?}").as_bytes());
         // An extension with no deployment is listed from its source (what it
         // would ask on a deploy): an edit to that source changes the listing.
         let mut undeployed = Fingerprint::new();
         for name in names.iter().filter(|n| !live.contains_key(*n)) {
-            walk(&settings.source(project, name), &mut undeployed, false);
+            walk(
+                &settings.source(project.checkout(), name),
+                &mut undeployed,
+                false,
+            );
         }
         undeployed.sort();
         h.update(fingerprint_generation(&undeployed).as_bytes());
@@ -534,7 +545,7 @@ impl ExtensionCatalog {
         // leaves effective enablement unchanged.
         let shared = oxplow_config::settings::read_layer(
             project,
-            project,
+            project.checkout(),
             oxplow_config::settings::Level::Project,
         )
         .unwrap_or_default()
@@ -564,7 +575,8 @@ impl ExtensionCatalog {
     }
 
     fn source_snapshot(&self, root: &Path) -> Arc<CatalogSnapshot> {
-        let fingerprint = fingerprint(root);
+        let own = Layout::in_checkout(root);
+        let fingerprint = fingerprint(&own);
         let mut cache = self.by_root.lock();
         if let Some(entry) = cache.get(root) {
             if entry.fingerprint == fingerprint {
@@ -573,7 +585,8 @@ impl ExtensionCatalog {
         }
         let extensions = Arc::new(extensions::load_sources_with_settings(
             root,
-            self.settings(root),
+            &own,
+            self.settings(&own),
         ));
         let source_generation = fingerprint_generation(&fingerprint);
         let snapshot = Arc::new(CatalogSnapshot {
@@ -630,7 +643,7 @@ impl ExtensionCatalog {
     /// wait on an activation (which waits on its readers), so it holds no
     /// pin and decides nothing about which generation other maps are at.
     pub fn live_snapshot(&self, root: &Path) -> Arc<CatalogSnapshot> {
-        let Some(project) = self.project.as_deref() else {
+        let Some(project) = self.project.as_ref() else {
             return self.snapshot(root);
         };
         let Some(active) = self.active.lock().clone() else {
@@ -659,7 +672,7 @@ impl ExtensionCatalog {
         root: &Path,
         candidate: Extension,
     ) -> extensions::candidates::CandidateCatalog {
-        extensions::candidates::build(root, self.project_of(root), candidate)
+        extensions::candidates::build(root, &self.project_of(root), candidate)
     }
 
     /// The generation of `root`'s catalog: a hash of everything its load
@@ -669,7 +682,7 @@ impl ExtensionCatalog {
     pub fn generation(&self, root: &Path) -> String {
         match &self.project {
             Some(_) => self.snapshot(root).generation().to_string(),
-            None => fingerprint_generation(&fingerprint(root)),
+            None => fingerprint_generation(&fingerprint(&Layout::in_checkout(root))),
         }
     }
 
@@ -738,7 +751,8 @@ impl ExtensionCatalog {
     fn temp_page(&self, root: &Path, id: &str) -> Result<crate::pages::schema::Page, DomainError> {
         use crate::filesystems::temp;
         let name = crate::pages::schema::temp_file_name(id);
-        let Some(modified) = temp::modified_sync(root, &name) else {
+        let project = self.project_of(root);
+        let Some(modified) = temp::modified_sync(&project, &name) else {
             self.temp_pages.lock().remove(id);
             return Err(DomainError::NotFound);
         };
@@ -747,8 +761,8 @@ impl ExtensionCatalog {
                 return Ok(page.clone());
             }
         }
-        let text = temp::read_text_sync(root, &name).ok_or(DomainError::NotFound)?;
-        let page = crate::pages::schema::parse_temp_page(id, &text)
+        let text = temp::read_text_sync(&project, &name).ok_or(DomainError::NotFound)?;
+        let page = crate::pages::schema::parse_temp_page(&project, id, &text)
             .map_err(|why| DomainError::Invalid(format!("view `{id}`: {why}")))?;
         self.temp_pages
             .lock()
@@ -805,8 +819,9 @@ pub(crate) fn live_of(extensions: &[Extension]) -> BTreeMap<String, String> {
 
 /// What a source load of `root` depends on: every file of every source
 /// folder its settings know, and both settings files.
-fn fingerprint(root: &Path) -> Fingerprint {
-    let settings = oxplow_config::extension_settings(root);
+fn fingerprint(layout: &Layout) -> Fingerprint {
+    let root = layout.checkout();
+    let settings = oxplow_config::extension_settings(layout);
     let mut out = Fingerprint::new();
     walk(&root.join(extensions::EXTENSIONS_DIR), &mut out, true);
     for name in extensions::known_names(root, &settings) {
@@ -815,8 +830,8 @@ fn fingerprint(root: &Path) -> Fingerprint {
             walk(&dir, &mut out, false);
         }
     }
-    push_file(&oxplow_config::config_path(root), &mut out);
-    push_file(&oxplow_config::local_config_path(root), &mut out);
+    push_file(&layout.project_config(), &mut out);
+    push_file(&layout.local_settings(), &mut out);
     if let Some(global) = oxplow_config::global_config_dir() {
         push_file(&global.join("global.yaml"), &mut out);
     }
@@ -1193,7 +1208,8 @@ mod tests {
             ".oxplow/local.yaml",
             "oxplow.extensions.oxplow-bundled.enabled: true\n",
         );
-        let catalog = ExtensionCatalog::for_project(main.path());
+        let catalog =
+            ExtensionCatalog::for_project(&oxplow_config::layout::Layout::in_checkout(main.path()));
         assert!(matches!(
             catalog.named(side.path(), "review"),
             Err(DomainError::NotFound)
@@ -1209,7 +1225,7 @@ mod tests {
         );
         let err = catalog.named(side.path(), "oxplow-bundled").unwrap_err();
         assert!(err.to_string().contains("disabled"), "{err}");
-        assert_eq!(catalog.project_of(side.path()), main.path());
+        assert_eq!(catalog.project_of(side.path()).checkout(), main.path());
     }
 
     #[test]

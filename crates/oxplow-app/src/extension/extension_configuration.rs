@@ -3,6 +3,7 @@ use crate::{
     extension::extension_catalog::ExtensionCatalog, extension::extension_state::StateHost,
     extension::extensions::config_schema::ConfigurationFile,
 };
+use oxplow_config::layout::Layout;
 use oxplow_domain::run::RunContext;
 use schemars::JsonSchema;
 use serde::Deserialize;
@@ -29,7 +30,7 @@ pub enum ConfigurationError {
 #[derive(Clone)]
 pub struct ConfigurationHost {
     owner: StateHost,
-    project: PathBuf,
+    project: Layout,
     global: PathBuf,
     secrets: Arc<dyn oxplow_ai::secrets::SecretStore>,
 }
@@ -50,12 +51,11 @@ impl ConfigurationSource {
     }
 }
 impl ConfigurationHost {
-    pub fn new(catalog: Arc<ExtensionCatalog>, project: PathBuf) -> Self {
-        let project = catalog.project_of(&project).to_path_buf();
+    pub fn new(catalog: Arc<ExtensionCatalog>, project: &Layout) -> Self {
+        let project = catalog.project_layout(project);
         Self {
-            owner: StateHost::new(catalog, project.clone()),
-            global: oxplow_config::global_config_dir()
-                .unwrap_or_else(|| project.join(".oxplow/global")),
+            owner: StateHost::new(catalog, project.checkout().to_path_buf()),
+            global: oxplow_config::global_config_dir().unwrap_or_else(|| project.global_fallback()),
             secrets: Arc::new(oxplow_ai::secrets::KeychainSecrets),
             project,
         }
@@ -115,7 +115,7 @@ impl ConfigurationHost {
 }
 /// Public settings projection for SQL and conditions; secret keys are omitted.
 pub(crate) fn effective_values(
-    project: &Path,
+    project: &Layout,
     global: &Path,
     namespace: &str,
     declaration: &ConfigurationFile,

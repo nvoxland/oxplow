@@ -455,6 +455,8 @@ pub fn follows(name: &str, change: &Change<'_>) -> bool {
 
 /// What the live datasets read, bound once the app has built it all.
 pub struct LiveSources {
+    /// The project's primary checkout and its local state.
+    pub layout: oxplow_config::layout::Layout,
     pub global_dir: std::path::PathBuf,
     pub ai: Arc<AiService>,
     pub lsp: LspSessionManager,
@@ -886,9 +888,10 @@ impl LiveSources {
     /// where it is and its hash (`extension_store::source_hash`, the hash a
     /// deploy of it would have).
     async fn extension_sources(&self) -> Result<Vec<Vec<SqlCell>>, DomainError> {
-        let project = self.worktrees.project_dir().to_path_buf();
+        let layout = self.layout.clone();
+        let project = layout.checkout().to_path_buf();
         tokio::task::spawn_blocking(move || {
-            let settings = oxplow_config::extension_settings(&project);
+            let settings = oxplow_config::extension_settings(&layout);
             crate::extension::extensions::known_names(&project, &settings)
                 .into_iter()
                 .filter_map(|name| {
@@ -928,7 +931,7 @@ impl LiveSources {
             .catalog
             .unpinned(project_dir, "settings registry inventory");
         let inventory = crate::effective_config::effective_config(
-            project_dir,
+            &self.layout,
             &self.global_dir,
             self.secrets.clone(),
             extensions.as_ref(),

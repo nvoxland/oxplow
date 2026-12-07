@@ -380,7 +380,7 @@ impl ProviderRegistry {
         if self
             .deps
             .catalog
-            .snapshot(&self.deps.project_dir)
+            .snapshot(self.deps.project_dir())
             .generation()
             != snapshot.source_generation()
         {
@@ -437,7 +437,7 @@ impl ProviderRegistry {
         if self
             .deps
             .catalog
-            .snapshot(&self.deps.project_dir)
+            .snapshot(self.deps.project_dir())
             .generation()
             != prepared.source_generation
             || self.global_mtime() != prepared.global_mtime
@@ -520,7 +520,7 @@ impl ProviderGenerationReservation<'_> {
             .registry
             .deps
             .catalog
-            .snapshot(&self.registry.deps.project_dir)
+            .snapshot(self.registry.deps.project_dir())
             .generation()
             != self.prepared.source_generation
             || self.registry.global_mtime() != self.prepared.global_mtime

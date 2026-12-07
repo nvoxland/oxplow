@@ -17,9 +17,9 @@
 //! output, not the project's: no evidence.
 
 use std::collections::BTreeSet;
-use std::path::Path;
 use std::sync::{Arc, Weak};
 
+use oxplow_config::layout::Layout;
 use oxplow_domain::{DomainError, StoredEvent};
 
 use crate::event_pump::AsyncEventConsumer;
@@ -54,12 +54,13 @@ pub fn on_or_turning_on(settings: &oxplow_config::ExtensionSettings, name: &str)
 /// head says of its files: for a tool that reads a project without starting
 /// it (`extension status`).
 pub async fn turning_on_at_start(
-    project: &Path,
+    layout: &Layout,
     settings: &oxplow_config::ExtensionSettings,
 ) -> Vec<String> {
     use oxplow_domain::vcs::Vcs as _;
+    let project = layout.checkout();
     let platform = enabled_when::host_platform();
-    let candidates: Vec<Unswitched> = unswitched(project, settings)
+    let candidates: Vec<Unswitched> = unswitched(layout, settings)
         .into_iter()
         .filter(|u| u.when.platform_matches(platform))
         .collect();
@@ -141,14 +142,18 @@ fn evidence(mut paths: Vec<String>) -> Vec<String> {
 /// removal of it must then leave a switch (off), or the next start turns it
 /// on again.
 pub(crate) fn declares_enabled_when(
-    project: &Path,
+    project: &Layout,
     settings: &oxplow_config::ExtensionSettings,
     name: &str,
 ) -> bool {
-    std::fs::read_to_string(settings.source(project, name).join("extension.yaml"))
-        .ok()
-        .and_then(|manifest| condition_of(&manifest))
-        .is_some()
+    std::fs::read_to_string(
+        settings
+            .source(project.checkout(), name)
+            .join("extension.yaml"),
+    )
+    .ok()
+    .and_then(|manifest| condition_of(&manifest))
+    .is_some()
 }
 
 fn condition_of(manifest: &str) -> Option<EnabledWhen> {
@@ -160,11 +165,15 @@ fn condition_of(manifest: &str) -> Option<EnabledWhen> {
 /// says when it turns on: the shipped ones (from their source, in a dev
 /// build that runs it) and the project's own sources.
 pub(crate) fn unswitched(
-    project: &Path,
+    project: &Layout,
     settings: &oxplow_config::ExtensionSettings,
 ) -> Vec<Unswitched> {
     let mut names: BTreeSet<String> = settings.sources.keys().cloned().collect();
-    if let Ok(dir) = std::fs::read_dir(project.join(oxplow_config::EXTENSION_SOURCES_DIR)) {
+    if let Ok(dir) = std::fs::read_dir(
+        project
+            .checkout()
+            .join(oxplow_config::EXTENSION_SOURCES_DIR),
+    ) {
         for entry in dir.flatten() {
             if entry.path().join("extension.yaml").is_file() {
                 names.insert(entry.file_name().to_string_lossy().into_owned());
@@ -188,7 +197,9 @@ pub(crate) fn unswitched(
             let when = if shipped && !settings.from_source.contains(&name) {
                 bundled_condition(&name)
             } else {
-                let manifest = settings.source(project, &name).join("extension.yaml");
+                let manifest = settings
+                    .source(project.checkout(), &name)
+                    .join("extension.yaml");
                 condition_of(&std::fs::read_to_string(manifest).ok()?)
             }?;
             Some(Unswitched { name, when })
@@ -232,7 +243,7 @@ async fn project_paths(svc: &Services) -> Vec<String> {
 /// Turn on, before a start's first activation, each unswitched extension
 /// whose condition holds on this machine for the files the project has.
 pub(crate) async fn at_start(svc: &Arc<Services>) -> Result<Vec<String>, DomainError> {
-    let project = svc.layout.project_dir.clone();
+    let project = svc.layout.paths.clone();
     let settings = svc.extension_catalog.settings(&project);
     let platform = enabled_when::host_platform();
     let candidates: Vec<Unswitched> = unswitched(&project, &settings)
@@ -290,7 +301,7 @@ async fn turn_on(svc: &Arc<Services>, on: Vec<Unswitched>) -> Vec<String> {
         extensions = %turned.iter().map(|u| u.name.as_str()).collect::<Vec<_>>().join(", "),
         "turned on by their enabled_when"
     );
-    let settings = svc.extension_catalog.settings(&svc.layout.project_dir);
+    let settings = svc.extension_catalog.settings(&svc.layout.paths);
     for u in &turned {
         let undeployed = crate::bundled_extensions::shipped(&u.name, &settings).is_none()
             && !svc.extension_catalog.live().contains_key(&u.name);
@@ -385,7 +396,7 @@ impl AsyncEventConsumer for AutoEnable {
         let Some(snapshot) = payload["snapshot"].as_i64() else {
             return Ok(());
         };
-        let project = svc.layout.project_dir.clone();
+        let project = svc.layout.paths.clone();
         let settings = svc.extension_catalog.settings(&project);
         let platform = enabled_when::host_platform();
         let candidates: Vec<Unswitched> = unswitched(&project, &settings)
@@ -434,6 +445,7 @@ impl AsyncEventConsumer for AutoEnable {
 
 #[cfg(test)]
 mod tests {
+    use std::path::Path;
     use std::time::Duration;
 
     use super::*;
@@ -455,7 +467,10 @@ mod tests {
     }
 
     fn local_switch(root: &Path, name: &str) -> Option<bool> {
-        let local = std::fs::read_to_string(oxplow_config::local_config_path(root)).ok()?;
+        let local = std::fs::read_to_string(
+            oxplow_config::layout::Layout::in_checkout(root).local_settings(),
+        )
+        .ok()?;
         let doc: serde_yaml::Value = serde_yaml::from_str(&local).ok()?;
         doc.get(format!("oxplow.extensions.{name}.enabled"))?
             .as_bool()

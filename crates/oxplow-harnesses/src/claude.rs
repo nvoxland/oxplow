@@ -80,7 +80,7 @@ impl AgentHarness for Claude {
     async fn launch(&self, input: &LaunchInput) -> Result<Launch, HarnessError> {
         let ep = &input.endpoints;
         let plugin_dir =
-            write_plugin(&input.project_dir, &ep.hook_base_url, &input.text).map_err(runtime)?;
+            write_plugin(&input.runtime_dir, &ep.hook_base_url, &input.text).map_err(runtime)?;
         // Its MCP config can't read env vars, so the session's bearer is
         // written into a per-session file only its owner can read.
         let mcp_config = write_mcp_config(
@@ -167,7 +167,7 @@ impl AgentHarness for Claude {
         roots: &RuntimeRoots,
         text: &AgentText,
     ) -> Result<(), HarnessError> {
-        let plugin_dir = roots.project_dir.join(PLUGIN_DIR_REL);
+        let plugin_dir = roots.runtime_dir.join(PLUGIN_DIR);
         let skills_dir = plugin_dir.join("skills");
         if skills_dir.is_dir() {
             write_skills(&skills_dir, &text.skills).map_err(runtime)?;
@@ -605,7 +605,7 @@ fn transcript_turns(content: &str, after: Option<&str>) -> (Vec<Turn>, Option<St
     (turns, last)
 }
 
-const PLUGIN_DIR_REL: &str = ".oxplow/runtime/claude-plugin";
+const PLUGIN_DIR: &str = "claude-plugin";
 
 /// The plugin's name: Claude Code's prefix for its commands and skills
 /// (`/oxplow:configure`).
@@ -653,9 +653,9 @@ const HOOK_ENV_VARS: &[&str] = &["OXPLOW_HOOK_TOKEN"];
 /// Materialize the plugin directory, returning it. `hook_base_url` is the
 /// control plane's absolute hook URL (e.g. `http://127.0.0.1:51823/hook`).
 /// It holds no bearer: each session's is in its own MCP config and env.
-/// Re-running against the same `project_dir` overwrites in place.
-fn write_plugin(project_dir: &Path, hook_base_url: &str, text: &AgentText) -> io::Result<PathBuf> {
-    let plugin_dir = project_dir.join(PLUGIN_DIR_REL);
+/// Re-running against the same `runtime_dir` overwrites in place.
+fn write_plugin(runtime_dir: &Path, hook_base_url: &str, text: &AgentText) -> io::Result<PathBuf> {
+    let plugin_dir = runtime_dir.join(PLUGIN_DIR);
     let manifest_dir = plugin_dir.join(".claude-plugin");
     let hooks_dir = plugin_dir.join("hooks");
     let commands_dir = plugin_dir.join("commands");
@@ -1415,9 +1415,8 @@ mod tests {
         ] {
             assert!(cmd.contains(want), "{want}: {cmd}");
         }
-        let config = l
-            .project
-            .join(".oxplow/runtime/claude-plugin/mcp-config.ses3.json");
+        let config =
+            crate::test_launch::runtime_dir(&l.project).join("claude-plugin/mcp-config.ses3.json");
         assert!(owner_only(&config));
         let body = fs::read_to_string(&config).unwrap();
         assert!(
@@ -1848,8 +1847,14 @@ mod tests {
         let h = harness("oxplow:claude-code", "claude");
         let text = oxplow_agent_text::core_text();
         crate::test_launch::block(h.refresh_text(&project_only(tmp.path()), &text)).unwrap();
-        assert!(!tmp.path().join(PLUGIN_DIR_REL).exists());
-        let skills = tmp.path().join(PLUGIN_DIR_REL).join("skills");
+        assert!(!project_only(tmp.path())
+            .runtime_dir
+            .join(PLUGIN_DIR)
+            .exists());
+        let skills = project_only(tmp.path())
+            .runtime_dir
+            .join(PLUGIN_DIR)
+            .join("skills");
         fs::create_dir_all(skills.join("oxplow-extension")).unwrap();
         fs::write(skills.join("oxplow-extension/SKILL.md"), "stale").unwrap();
         crate::test_launch::block(h.refresh_text(&project_only(tmp.path()), &text)).unwrap();

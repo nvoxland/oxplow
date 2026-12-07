@@ -30,7 +30,7 @@ pub struct ConfigTarget {
     pub global_dir: PathBuf,
     pub secrets: Arc<dyn oxplow_ai::secrets::SecretStore>,
     pub catalog: Option<Arc<crate::extension::extension_catalog::ExtensionCatalog>>,
-    pub project_dir: PathBuf,
+    pub layout: oxplow_config::layout::Layout,
     pub events: EventBus,
     /// Settings to register beyond what the catalog declares: a caller that
     /// writes one the catalog doesn't list yet (an extension just written,
@@ -116,9 +116,9 @@ impl ConfigTarget {
         let extensions = self
             .catalog
             .as_ref()
-            .map(|catalog| catalog.unpinned(&self.project_dir, "settings registry"));
+            .map(|catalog| catalog.unpinned(self.layout.checkout(), "settings registry"));
         let store = crate::settings::store(
-            &self.project_dir,
+            &self.layout,
             &self.global_dir,
             self.secrets.clone(),
             extensions.as_deref().map(|v| v.as_slice()).unwrap_or(&[]),
@@ -141,13 +141,11 @@ impl ConfigTarget {
         Ok(store)
     }
     pub(crate) fn refresh(&self) -> Result<(), CommandError> {
-        let fresh = oxplow_config::load_project_config_with_global(
-            &self.project_dir,
-            Some(&self.global_dir),
-        )
-        .map_err(|e| CommandError::Failed {
-            message: e.to_string(),
-        })?;
+        let fresh =
+            oxplow_config::load_project_config_with_global(&self.layout, Some(&self.global_dir))
+                .map_err(|e| CommandError::Failed {
+                    message: e.to_string(),
+                })?;
         *self.config.write().unwrap_or_else(|e| e.into_inner()) = fresh;
         self.events.emit(OxplowEvent::ConfigChanged);
         Ok(())
@@ -333,12 +331,18 @@ mod tests {
             global_dir: dir.path().join("global"),
             secrets: Arc::new(oxplow_ai::secrets::MemorySecrets::default()),
             catalog: Some(Arc::new(
-                crate::extension::extension_catalog::ExtensionCatalog::for_project(dir.path()),
+                crate::extension::extension_catalog::ExtensionCatalog::for_project(
+                    &oxplow_config::layout::Layout::in_checkout(dir.path()),
+                ),
             )),
             config: Arc::new(RwLock::new(
-                oxplow_config::load_project_config_with_global(dir.path(), None).unwrap(),
+                oxplow_config::load_project_config_with_global(
+                    &oxplow_config::layout::Layout::in_checkout(dir.path()),
+                    None,
+                )
+                .unwrap(),
             )),
-            project_dir: dir.path().to_path_buf(),
+            layout: oxplow_config::layout::Layout::in_checkout(dir.path()),
             events: EventBus::new(),
             extra_definitions: Vec::new(),
         };

@@ -1497,7 +1497,10 @@ async fn a_composed_call_needs_what_a_direct_one_does() {
         oxplow_domain::vocabulary::VocabularyHandle::core(),
     ));
     let config = Arc::new(std::sync::RwLock::new(
-        oxplow_config::load_project_config(tempfile::tempdir().unwrap().path()).unwrap(),
+        oxplow_config::load_project_config(&oxplow_config::layout::Layout::in_checkout(
+            tempfile::tempdir().unwrap().path(),
+        ))
+        .unwrap(),
     ));
     let (db, bus) = composing_bus_on(db, bus.with_capabilities(registry, config));
     let mut needy = kv_spec("oxplow.kv.needy", Confirm::Never);

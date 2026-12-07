@@ -23,7 +23,7 @@ pub(crate) use generation::PreparedMetricCatalog;
 
 use oxplow_domain::run::{Mode, RunContext};
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::{Arc, RwLock};
 
 use oxplow_config::collectors::{CollectorRuntime, CollectorSpec, ReportInput, Trigger};
@@ -287,7 +287,7 @@ pub struct MetricsService {
     content: SnapshotContent,
     vcs: Arc<dyn oxplow_domain::vcs::Vcs>,
     config: Arc<RwLock<OxplowConfig>>,
-    project_dir: PathBuf,
+    layout: oxplow_config::layout::Layout,
     /// The fact substrate, for seeding config-declared `measures:`/`dimensions:`
     /// into the catalog (E). `None` in test fixtures that don't
     /// exercise catalog seeding; wired at boot via [`Self::with_fact_store`].
@@ -445,11 +445,15 @@ struct ExtensionCatalog {
 }
 
 impl MetricsService {
+    fn project_dir(&self) -> &Path {
+        self.layout.checkout()
+    }
+
     /// The branch the project checkout has checked out (`None` when
     /// detached or unreadable).
     async fn current_branch(&self) -> Option<String> {
         self.vcs
-            .head(&self.project_dir)
+            .head(self.project_dir())
             .await
             .ok()
             .and_then(|h| h.branch)
@@ -460,17 +464,16 @@ impl MetricsService {
         content: SnapshotContent,
         vcs: Arc<dyn oxplow_domain::vcs::Vcs>,
         config: Arc<RwLock<OxplowConfig>>,
-        project_dir: PathBuf,
+        layout: oxplow_config::layout::Layout,
     ) -> Self {
-        let extensions_cache = Arc::new(
-            crate::extension::extension_catalog::ExtensionCatalog::for_project(&project_dir),
-        );
+        let extensions_cache =
+            Arc::new(crate::extension::extension_catalog::ExtensionCatalog::for_project(&layout));
         Self {
             snapshot_store,
             content,
             vcs,
             config,
-            project_dir,
+            layout,
             fact_store: None,
             background_tasks: None,
             global_catalog: Arc::new(std::sync::Mutex::new(None)),
@@ -582,7 +585,7 @@ impl MetricsService {
         for e in self
             .extensions_cache
             .unpinned(
-                &self.project_dir,
+                self.project_dir(),
                 "metric declarations are read whole from one snapshot",
             )
             .iter()
@@ -920,7 +923,7 @@ impl MetricsService {
             })?;
         }
         let dir = format!("{}/{name}", crate::extension::extensions::EXTENSIONS_DIR);
-        if self.project_dir.join(&dir).exists() {
+        if self.project_dir().join(&dir).exists() {
             return Err(format!(
                 "{dir} already exists; pick another name or edit it in place"
             ));
@@ -977,7 +980,7 @@ impl MetricsService {
             // Fingerprint-scoped when the script is hashable; any-version
             // otherwise (an unfingerprintable collector can't detect
             // staleness, so one full capture ever is the best we can require).
-            let fp = collector_fingerprint(&collector, &self.project_dir);
+            let fp = collector_fingerprint(&collector, self.project_dir());
             let baselined = facts
                 .has_full_capture(&collector.key, stream_id, fp.as_deref())
                 .await
@@ -999,7 +1002,7 @@ impl MetricsService {
         let Some(facts) = self.fact_store.as_ref() else {
             return false;
         };
-        let Some(current) = collector_fingerprint(collector, &self.project_dir) else {
+        let Some(current) = collector_fingerprint(collector, self.project_dir()) else {
             return false;
         };
         let recorded = match facts
@@ -1387,7 +1390,7 @@ impl MetricsService {
         for g in collectors {
             let already = match (ctx.snapshot_id, self.fact_store.as_ref()) {
                 (Some(snap), Some(facts)) => {
-                    let fp = collector_fingerprint(g, &self.project_dir);
+                    let fp = collector_fingerprint(g, self.project_dir());
                     facts
                         .collector_done_for_snapshot(&g.key, snap, fp.as_deref(), ctx.scan_kind)
                         .await
@@ -1781,7 +1784,7 @@ impl MetricsService {
             crate::file_ref_version::resolve(
                 &self.snapshot_store,
                 &*self.vcs,
-                &self.project_dir,
+                self.project_dir(),
                 snapshot_id,
             )
             .await
@@ -1809,7 +1812,7 @@ impl MetricsService {
     /// from its extension or the project, or — for a project's `exec`
     /// collector a person approved on this machine — its program.
     fn fact_runner(&self, c: &FactCollector) -> Result<FactRunner, String> {
-        self.fact_runner_at(c, &self.project_dir)
+        self.fact_runner_at(c, self.project_dir())
     }
 
     /// [`Self::fact_runner`] reading the script from the worktree `root`
@@ -1835,7 +1838,7 @@ impl MetricsService {
                 // A program, run from its extension's deployment (which
                 // declares `process`: it doesn't load otherwise) while the
                 // extension stays live at that version.
-                let root = &self.project_dir;
+                let root = self.project_dir();
                 let extensions = self.extensions_cache.get(root);
                 let ext = extensions
                     .iter()
@@ -1850,7 +1853,7 @@ impl MetricsService {
                 }
                 let location = oxplow_script::runtime::ExecLocation {
                     directory: root.join(&ext.path),
-                    project: root.clone(),
+                    project: root.to_path_buf(),
                 };
                 let live = crate::run_context::live_owner(
                     self.extensions_cache.clone(),
@@ -1884,7 +1887,7 @@ impl MetricsService {
     /// own name's, `-` read as `_`, when it isn't loaded).
     fn namespace_of(&self, name: &str) -> String {
         self.extensions_cache
-            .unpinned(&self.project_dir, "a namespace is read from declarations")
+            .unpinned(self.project_dir(), "a namespace is read from declarations")
             .iter()
             .find(|e| e.name == name)
             .map_or_else(
@@ -1908,13 +1911,13 @@ impl MetricsService {
         mode: Mode,
     ) -> Result<Vec<serde_json::Value>, String> {
         let path = crate::extension::extensions::source_or_shipped(
-            &self.project_dir,
-            &self.project_dir,
+            &self.layout,
+            self.layout.checkout(),
             owner,
         );
         let collector = FactCollector::from_spec(owner, &self.namespace_of(owner), &path, spec)
             .ok_or_else(|| format!("collector `{}` declares no `facts:`", spec.id))?;
-        let runner = self.preview_runner(&collector, &self.project_dir)?;
+        let runner = self.preview_runner(&collector, self.project_dir())?;
         self.preview_with(&collector, runner, files, input, mode)
             .await
     }
@@ -1934,7 +1937,7 @@ impl MetricsService {
         event: Option<&serde_json::Value>,
     ) -> Result<Vec<serde_json::Value>, String> {
         use crate::services::TreeSource as _;
-        let path = crate::extension::extensions::source_or_shipped(&self.project_dir, root, owner);
+        let path = crate::extension::extensions::source_or_shipped(&self.layout, root, owner);
         let collector = FactCollector::from_spec(owner, &self.namespace_of(owner), &path, spec)
             .ok_or_else(|| format!("collector `{}` declares no `facts:`", spec.id))?;
         if collector.input.is_some() {
@@ -2043,7 +2046,7 @@ impl MetricsService {
             Some(log) => log.layer.with_current_pin(parent.clone()),
             None => parent.clone(),
         };
-        let root = &self.project_dir;
+        let root = self.project_dir();
         let extensions = self
             .extensions_cache
             .unpinned(root, "a run is parented to its collector's declaration");
@@ -2099,7 +2102,7 @@ impl MetricsService {
             _ => return run,
         };
         let collector = collector.clone();
-        let root = self.project_dir.clone();
+        let root = self.project_dir().to_path_buf();
         run.guarded(Arc::new(move || {
             if collector_script_text(&collector, &root).is_some_and(|text| text == loaded) {
                 Ok(())
@@ -2289,8 +2292,8 @@ impl MetricsService {
             // A report that isn't there yet is empty text, not a failure: the
             // script decides (a tool that hasn't run).
             run.check_authority()?;
-            let text =
-                crate::services::project_file(&self.project_dir, &report.path)?.unwrap_or_default();
+            let text = crate::services::project_file(self.project_dir(), &report.path)?
+                .unwrap_or_default();
             input.insert(
                 "report".into(),
                 oxplow_script::parse_report(&report.format, &text)
@@ -2439,7 +2442,7 @@ impl MetricsService {
         capture.closest_vcs_rev = ctx.closest_vcs_rev.clone();
         capture.vcs_rev_exact = ctx.vcs_rev_exact;
         capture.branch = ctx.branch.clone();
-        capture.producer_version = collector_fingerprint(collector, &self.project_dir);
+        capture.producer_version = collector_fingerprint(collector, self.project_dir());
         capture.scan_kind = ctx.scan_kind.into();
         capture
     }
@@ -2582,7 +2585,7 @@ impl MetricsService {
             branch: ctx.branch.clone(),
             // Record WHICH LOGIC produced these facts, so a later script change is
             // detectable and can re-baseline instead of silently no-opping.
-            producer_version: collector_fingerprint(collector, &self.project_dir),
+            producer_version: collector_fingerprint(collector, self.project_dir()),
             scan_kind: ctx.scan_kind.into(),
             excluded: ctx
                 .excluded

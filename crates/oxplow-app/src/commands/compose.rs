@@ -417,14 +417,10 @@ mod secret_recording_tests {
     async fn a_secret_read_derived_composite_keeps_values_out_of_history() {
         for external in [false, true] {
             let fx = crate::test_fixtures::services_with_thread().await;
-            let global = fx.svc.layout.state_dir.join("global-config");
-            let store = crate::settings::store(
-                &fx.svc.layout.project_dir,
-                &global,
-                fx.svc.secrets.clone(),
-                &[],
-            )
-            .unwrap();
+            let global = fx.svc.layout.paths.state_dir().join("global-config");
+            let store =
+                crate::settings::store(&fx.svc.layout.paths, &global, fx.svc.secrets.clone(), &[])
+                    .unwrap();
             store
                 .registry
                 .write()

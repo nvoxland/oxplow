@@ -129,7 +129,7 @@ async fn a_session_of(
                 session: session.id,
             },
             workspace: root.to_path_buf(),
-            project_dir: root.to_path_buf(),
+            runtime_dir: root.join(".oxplow/runtime"),
             endpoints: Endpoints {
                 hook_base_url: cp.hook_base_url(),
                 mcp_endpoint_url: cp.mcp_endpoint_url(),

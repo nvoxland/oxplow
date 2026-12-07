@@ -273,6 +273,7 @@ impl AdvisoryRunner {
 /// copy; `Services::advisory_deps` builds one).
 #[derive(Clone)]
 pub struct AdvisoryDeps {
+    pub layout: oxplow_config::layout::Layout,
     pub advisories: std::sync::Arc<AdvisoryRunner>,
     pub thread_store: std::sync::Arc<oxplow_db::SqliteThreadStore>,
     pub worktrees: std::sync::Arc<crate::worktrees::WorktreeRouter>,
@@ -314,7 +315,7 @@ pub(crate) fn visit_eligible(
                             .get_or_insert_with(|| {
                                 ext.configuration.as_ref().and_then(|decl| {
                                     crate::extension::extension_configuration::effective_values(
-                                        root,
+                                        &svc.layout,
                                         &svc.global_config_dir,
                                         &ext.namespace,
                                         decl,

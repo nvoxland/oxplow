@@ -281,7 +281,7 @@ mod tests {
         std::fs::create_dir_all(svc.layout.project_dir.join(".oxplow")).unwrap();
         // Over the local switches the start wrote (`enabled_when`).
         std::fs::write(
-            oxplow_config::local_config_path(&svc.layout.project_dir),
+            svc.layout.paths.local_settings(),
             crate::test_fixtures::optional_shipped_disabled(),
         )
         .unwrap();

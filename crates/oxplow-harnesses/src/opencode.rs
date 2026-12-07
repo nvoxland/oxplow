@@ -45,7 +45,7 @@ impl AgentHarness for Opencode {
     }
 
     async fn launch(&self, input: &LaunchInput) -> Result<Launch, HarnessError> {
-        let paths = write_runtime(&input.project_dir, &input.text).map_err(runtime)?;
+        let paths = write_runtime(&input.runtime_dir, &input.text).map_err(runtime)?;
         // No --append-system-prompt: the prompt is an instructions file,
         // one per session (two sessions of a thread run apart).
         let mut instructions = Vec::new();
@@ -103,7 +103,7 @@ impl AgentHarness for Opencode {
         roots: &RuntimeRoots,
         text: &AgentText,
     ) -> Result<(), HarnessError> {
-        let skills_dir = roots.project_dir.join(RUNTIME_DIR_REL).join("skills");
+        let skills_dir = roots.runtime_dir.join(PLUGIN_DIR).join("skills");
         if skills_dir.is_dir() {
             write_skills(&skills_dir, &text.skills).map_err(runtime)?;
         }
@@ -293,7 +293,7 @@ fn task_result_from(text: &str) -> Option<&str> {
         .filter(|id| !id.is_empty())
 }
 
-const RUNTIME_DIR_REL: &str = ".oxplow/runtime/opencode-plugin";
+const PLUGIN_DIR: &str = "opencode-plugin";
 
 /// What [`write_runtime`] wrote. opencode needs no on-disk hooks or MCP
 /// config — both ride `OPENCODE_CONFIG_CONTENT` — so the runtime dir
@@ -310,8 +310,8 @@ struct RuntimePaths {
 /// Materialize the hook-bridge plugin and the skills. Idempotent;
 /// per-session identity rides env vars (the JS reads `OXPLOW_*` from its
 /// process env), so one dir serves every session of every stream.
-fn write_runtime(project_dir: &Path, text: &AgentText) -> io::Result<RuntimePaths> {
-    let runtime_dir = project_dir.join(RUNTIME_DIR_REL);
+fn write_runtime(runtime_root: &Path, text: &AgentText) -> io::Result<RuntimePaths> {
+    let runtime_dir = runtime_root.join(PLUGIN_DIR);
     let plugin_dir = runtime_dir.join("plugin");
     let skills_dir = runtime_dir.join("skills");
     let prompts_dir = runtime_dir.join("prompts");
@@ -1277,15 +1277,14 @@ console.log(JSON.stringify(posts));
         ] {
             assert!(command.contains(want), "{want}: {command}");
         }
-        assert!(l
-            .project
-            .join(".oxplow/runtime/opencode-plugin/prompts/ses3.md")
+        assert!(crate::test_launch::runtime_dir(&l.project)
+            .join("opencode-plugin/prompts/ses3.md")
             .is_file());
         // Its skills are the runtime's, which the config names; nothing
         // lands in a checkout.
         let config: serde_json::Value =
             serde_json::from_str(env["OPENCODE_CONFIG_CONTENT"]).unwrap();
-        let skills = l.project.join(".oxplow/runtime/opencode-plugin/skills");
+        let skills = crate::test_launch::runtime_dir(&l.project).join("opencode-plugin/skills");
         assert_eq!(
             config["skills"]["paths"],
             serde_json::json!([skills.to_string_lossy()])
@@ -1374,10 +1373,7 @@ console.log(JSON.stringify(posts));
         let tmp = TempDir::new().unwrap();
         let text = oxplow_agent_text::core_text();
         let paths = write_runtime(tmp.path(), &text).unwrap();
-        assert_eq!(
-            paths.skills_dir,
-            tmp.path().join(RUNTIME_DIR_REL).join("skills")
-        );
+        assert_eq!(paths.skills_dir, tmp.path().join(PLUGIN_DIR).join("skills"));
         for skill in &text.skills {
             let name = &skill.name;
             let body = fs::read_to_string(paths.skills_dir.join(name).join("SKILL.md"))
@@ -1397,8 +1393,14 @@ console.log(JSON.stringify(posts));
         let h = harness("oxplow:opencode", "opencode");
         let text = oxplow_agent_text::core_text();
         crate::test_launch::block(h.refresh_text(&project_only(tmp.path()), &text)).unwrap();
-        assert!(!tmp.path().join(RUNTIME_DIR_REL).exists());
-        let skills = tmp.path().join(RUNTIME_DIR_REL).join("skills");
+        assert!(!project_only(tmp.path())
+            .runtime_dir
+            .join(PLUGIN_DIR)
+            .exists());
+        let skills = project_only(tmp.path())
+            .runtime_dir
+            .join(PLUGIN_DIR)
+            .join("skills");
         fs::create_dir_all(skills.join("oxplow-extension")).unwrap();
         fs::write(skills.join("oxplow-extension/SKILL.md"), "stale").unwrap();
         crate::test_launch::block(h.refresh_text(&project_only(tmp.path()), &text)).unwrap();

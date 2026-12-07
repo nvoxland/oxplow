@@ -25,10 +25,9 @@ use oxplow_domain::filesystem::{
     ByteRange, FileSystem, FsCx, FsEntry, FsError, FsKind, FsStat, TEMP,
 };
 
-use super::local::{read_range_on_disk, stat_on_disk};
+use oxplow_config::layout::Layout;
 
-/// Where the folder is, under a project.
-pub const TEMP_DIR: &str = ".oxplow/runtime/temp";
+use super::local::{read_range_on_disk, stat_on_disk};
 
 /// A read refreshes a file's idle clock when it is older than this.
 const TOUCH_AFTER: Duration = Duration::from_secs(24 * 60 * 60);
@@ -60,13 +59,14 @@ pub struct TempFs {
 }
 
 impl TempFs {
-    pub fn new(project: &std::path::Path) -> Self {
-        Self::with_limits(project, Limits::default())
+    /// The folder at `dir` (`Layout::temp`).
+    pub fn new(dir: PathBuf) -> Self {
+        Self::with_limits(dir, Limits::default())
     }
 
-    pub fn with_limits(project: &std::path::Path, limits: Limits) -> Self {
+    pub fn with_limits(dir: PathBuf, limits: Limits) -> Self {
         Self {
-            dir: project.join(TEMP_DIR),
+            dir,
             limits,
             languages: Default::default(),
         }
@@ -336,9 +336,9 @@ impl FileSystem for TempFs {
 /// counts as a read: it restarts an old file's idle clock. For code that
 /// can't wait on [`FileSystem`] (the page catalog), which reads the file
 /// with [`read_text_sync`] when this time is new.
-pub fn modified_sync(project: &std::path::Path, name: &str) -> Option<SystemTime> {
+pub fn modified_sync(project: &Layout, name: &str) -> Option<SystemTime> {
     valid_name(name).ok()?;
-    let file = project.join(TEMP_DIR).join(name);
+    let file = project.temp().join(name);
     let modified = std::fs::metadata(&file)
         .ok()
         .filter(|m| m.is_file())?
@@ -350,9 +350,9 @@ pub fn modified_sync(project: &std::path::Path, name: &str) -> Option<SystemTime
 
 /// The text of the file `name` under `project`'s temp folder, if it is
 /// there and is text.
-pub fn read_text_sync(project: &std::path::Path, name: &str) -> Option<String> {
+pub fn read_text_sync(project: &Layout, name: &str) -> Option<String> {
     valid_name(name).ok()?;
-    std::fs::read_to_string(project.join(TEMP_DIR).join(name)).ok()
+    std::fs::read_to_string(project.temp().join(name)).ok()
 }
 
 /// Best effort: a read of a file more than a day old restarts its idle
@@ -376,7 +376,7 @@ mod tests {
 
     fn fs(limits: Limits) -> (tempfile::TempDir, TempFs) {
         let dir = tempfile::tempdir().unwrap();
-        let fs = TempFs::with_limits(dir.path(), limits);
+        let fs = TempFs::with_limits(dir.path().to_path_buf(), limits);
         (dir, fs)
     }
 

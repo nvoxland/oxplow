@@ -3,6 +3,8 @@
 use std::collections::BTreeSet;
 use std::path::Path;
 
+use oxplow_config::layout::Layout;
+
 use super::Extension;
 
 pub(crate) struct CandidateCatalog {
@@ -17,9 +19,9 @@ impl CandidateCatalog {
     }
 }
 
-pub(crate) fn build(root: &Path, project: &Path, mut candidate: Extension) -> CandidateCatalog {
+pub(crate) fn build(root: &Path, project: &Layout, mut candidate: Extension) -> CandidateCatalog {
     let settings = oxplow_config::extension_settings(project);
-    let mut sources = super::load_sources(root, &settings);
+    let mut sources = super::load_sources(root, project, &settings);
     let settings = super::sources_on(settings, &sources);
     let baseline = super::resolve_catalog(sources.clone(), &settings);
     let previously_active: BTreeSet<_> = baseline

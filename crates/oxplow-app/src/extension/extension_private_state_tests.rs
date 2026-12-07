@@ -308,7 +308,7 @@ async fn configuration_resolves_defaults_project_and_local() {
         .extension_catalog
         .live_snapshot(&fx.svc.layout.project_dir);
     let store = crate::settings::store(
-        &fx.svc.layout.project_dir,
+        &fx.svc.layout.paths,
         &fx.svc.global_config_dir,
         fx.svc.secrets.clone(),
         snapshot.extensions(),

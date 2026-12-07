@@ -12,6 +12,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use oxplow_config::layout::Layout;
 use oxplow_config::ExtensionSettings;
 use oxplow_db::extension_deployment_store::{self as store_rows, DeploymentRow};
 use oxplow_db::TxError;
@@ -221,7 +222,7 @@ pub async fn source_diff(
     valid(name)?;
     let dir = svc
         .extension_catalog
-        .settings(&svc.layout.project_dir)
+        .settings(&svc.layout.paths)
         .source(checkout, name);
     if !dir.join("extension.yaml").is_file() {
         return Err(invalid(format!(
@@ -292,8 +293,12 @@ pub async fn new_dashboard(
         Some(_) => format!("dashboard-{slug}"),
         None => return Err(invalid("a dashboard needs a title".to_string()).into()),
     };
-    let project = svc.layout.project_dir.clone();
-    let dir = crate::extension::extensions::writable_extension_dir(&project, &project, extension)?;
+    let project = svc.layout.paths.clone();
+    let dir = crate::extension::extensions::writable_extension_dir(
+        project.checkout(),
+        &project,
+        extension,
+    )?;
     let spec = format!(
         "title: {}\nicon: layout-dashboard\ncategory: Dashboards\nview:\n  grid: []\n",
         serde_json::Value::String(title.trim().to_string())
@@ -333,8 +338,12 @@ pub async fn write_page(
     deploy_now: bool,
     confirmed: bool,
 ) -> Result<PageWritten, DeployError> {
-    let project = svc.layout.project_dir.clone();
-    let dir = crate::extension::extensions::writable_extension_dir(&project, &project, extension)?;
+    let project = svc.layout.paths.clone();
+    let dir = crate::extension::extensions::writable_extension_dir(
+        project.checkout(),
+        &project,
+        extension,
+    )?;
     if !crate::extension::extensions::is_valid_name(page) {
         return Err(invalid(format!(
             "page `{page}` must start with a letter and be lowercase letters, digits and single dashes"
@@ -342,7 +351,7 @@ pub async fn write_page(
         .into());
     }
     let file = dir.join("pages").join(format!("{page}.yaml"));
-    let shown = crate::extension::extensions::shown(&project, &file);
+    let shown = crate::extension::extensions::shown(project.checkout(), &file);
     let namespace = crate::extension::extensions::namespace_in(&dir, extension);
     crate::pages::schema::parse_page(
         extension,
@@ -501,10 +510,7 @@ fn shipped_of(
     svc: &Services,
     name: &str,
 ) -> Option<&'static crate::bundled_extensions::BundledExtension> {
-    crate::bundled_extensions::shipped(
-        name,
-        &svc.extension_catalog.settings(&svc.layout.project_dir),
-    )
+    crate::bundled_extensions::shipped(name, &svc.extension_catalog.settings(&svc.layout.paths))
 }
 
 /// `name`'s deployment as it runs now, if one does.
@@ -757,11 +763,11 @@ fn problems_of(svc: &Services, error: TxError<VocabularyErrors>) -> DomainError 
 /// project's), checked to hold a manifest. Another stream's checkout holds
 /// a draft of it, never deployed ([`refuse_draft_deploy`]).
 fn source_of(svc: &Services, name: &str) -> Result<PathBuf, DomainError> {
-    let project = &svc.layout.project_dir;
+    let project = &svc.layout.paths;
     let dir = svc
         .extension_catalog
         .settings(project)
-        .source(project, name);
+        .source(project.checkout(), name);
     if dir.join("extension.yaml").is_file() {
         Ok(dir)
     } else {
@@ -788,12 +794,12 @@ pub async fn refuse_draft_deploy(
     let Some(stream) = stream else {
         return Ok(());
     };
-    let project = &svc.layout.project_dir;
+    let project = &svc.layout.paths;
     let source = svc
         .extension_catalog
         .settings(project)
-        .source(project, name);
-    if !source.starts_with(project) {
+        .source(project.checkout(), name);
+    if !source.starts_with(project.checkout()) {
         return Ok(());
     }
     let Some(asking) = svc.stream_store.get(&stream).await? else {
@@ -814,7 +820,7 @@ pub async fn refuse_draft_deploy(
          `oxplow_validate_extension` and test it with `$OXPLOW_BIN extension test {name}` there. \
          It deploys once the change is on `{main_branch}`: from a main-stream thread, or \
          Settings → Extensions.",
-        project.display(),
+        project.checkout().display(),
         asking.branch,
     )))
 }
@@ -948,9 +954,9 @@ async fn stage_deploy(
     confirmed: bool,
 ) -> Result<Staged, DeployError> {
     valid(name)?;
-    let project = svc.layout.project_dir.clone();
+    let project = svc.layout.paths.clone();
     let source = source_of(svc, name)?;
-    let (commit, dirty) = provenance(svc, &project, &source).await;
+    let (commit, dirty) = provenance(svc, project.checkout(), &source).await;
     let (hash, size, mut loaded) = {
         let (source, owned) = (source.clone(), name.to_string());
         tokio::task::spawn_blocking(move || {
@@ -968,7 +974,10 @@ async fn stage_deploy(
     };
     // What it reports is shown under the source folder as the project
     // names it, not the absolute path it was read from.
-    loaded.source = Some(crate::extension::extensions::shown(&project, &source));
+    loaded.source = Some(crate::extension::extensions::shown(
+        project.checkout(),
+        &source,
+    ));
     let target = target_of(shipped_of(svc, name), &hash);
     // Already the one that runs: chosen, on, and not held (a held deployment
     // stays chosen; deploying it again activates it again).
@@ -985,12 +994,12 @@ async fn stage_deploy(
                 }
         });
     requirements_met(
-        &svc.extension_catalog.settings(&svc.layout.project_dir),
+        &svc.extension_catalog.settings(&svc.layout.paths),
         name,
         &loaded.requires,
     )?;
     if !confirmed && turned_off(svc, name) {
-        let shown = crate::extension::extensions::shown(&project, &source);
+        let shown = crate::extension::extensions::shown(project.checkout(), &source);
         let mut adds = loaded.permissions.added_over(&Permissions::default());
         if let Some(build) = &loaded.build {
             adds.push(build_line(&build.run, &shown));
@@ -1032,7 +1041,7 @@ async fn stage_deploy(
             name,
             &loaded.permissions,
             loaded.build.as_ref().map(|b| b.run.as_str()),
-            &crate::extension::extensions::shown(&project, &source),
+            &crate::extension::extensions::shown(project.checkout(), &source),
             Some(&loaded.shared_file_views()),
             confirmed,
         )?;
@@ -1258,7 +1267,7 @@ pub async fn rollback(
         }
     };
     if let Some(hash) = &hash {
-        if !extension_store::deployment_dir(&svc.layout.project_dir, name, hash).is_dir() {
+        if !extension_store::deployment_dir(&svc.layout.paths, name, hash).is_dir() {
             return Err(invalid(format!(
                 "deployment `{hash}` of `{name}` is no longer in the store"
             ))
@@ -1303,13 +1312,13 @@ pub async fn rollback(
     let target_shares = {
         let dir = match &hash {
             Some(hash) => Some(extension_store::deployment_dir(
-                &svc.layout.project_dir,
+                &svc.layout.paths,
                 name,
                 hash,
             )),
             None => shipped_of(svc, name)
-                .and_then(|b| extension_store::extract_shipped(&svc.layout.project_dir, b).ok())
-                .map(|hash| extension_store::deployment_dir(&svc.layout.project_dir, name, &hash)),
+                .and_then(|b| extension_store::extract_shipped(&svc.layout.paths, b).ok())
+                .map(|hash| extension_store::deployment_dir(&svc.layout.paths, name, &hash)),
         };
         let owned = name.to_string();
         match dir {
@@ -1368,7 +1377,7 @@ async fn prune(svc: &Arc<Services>, name: &str) -> Result<(), DomainError> {
     if beyond.is_empty() {
         return Ok(());
     }
-    extension_store::remove(&svc.layout.project_dir, name, &beyond);
+    extension_store::remove(&svc.layout.paths, name, &beyond);
     let name = name.to_string();
     svc.db
         .transaction(move |tx| store_rows::forget_tx(tx, &name, Some(&beyond)))
@@ -1382,7 +1391,7 @@ fn enablement_store(
     name: &str,
 ) -> Result<oxplow_config::settings::SettingsStore, DomainError> {
     let store = crate::settings::store(
-        &svc.layout.project_dir,
+        &svc.layout.paths,
         &svc.global_config_dir,
         svc.secrets.clone(),
         &[],
@@ -1436,7 +1445,7 @@ fn write_enabled(
 /// layer has heard of yet: on the person's disable list, or off with a
 /// deployment still chosen for it.
 fn turned_off(svc: &Services, name: &str) -> bool {
-    let settings = svc.extension_catalog.settings(&svc.layout.project_dir);
+    let settings = svc.extension_catalog.settings(&svc.layout.paths);
     !settings.is_enabled(name)
         && !crate::bundled_extensions::is_required(name)
         && (settings.turned_off(name) || svc.extension_catalog.live().contains_key(name))
@@ -1445,7 +1454,7 @@ fn turned_off(svc: &Services, name: &str) -> bool {
 /// Turn `name` on in the person's layer unless it is on already. True when
 /// it wrote something (a failed deploy takes it back).
 fn turn_on(svc: &Services, name: &str) -> Result<Option<Option<bool>>, DomainError> {
-    let settings = svc.extension_catalog.settings(&svc.layout.project_dir);
+    let settings = svc.extension_catalog.settings(&svc.layout.paths);
     if settings.is_enabled(name) || crate::bundled_extensions::is_required(name) {
         return Ok(None);
     }
@@ -1482,7 +1491,7 @@ pub async fn set_enabled(
     if crate::bundled_extensions::is_required(name) {
         return Err(invalid(format!("`{name}` is part of oxplow; it is always on")).into());
     }
-    let settings = svc.extension_catalog.settings(&svc.layout.project_dir);
+    let settings = svc.extension_catalog.settings(&svc.layout.paths);
     if enabled {
         if let Some(running) = active_entry(svc, name) {
             requirements_met(&settings, name, &running.requires)?;
@@ -1545,12 +1554,12 @@ pub async fn remove(svc: &Arc<Services>, name: &str) -> Result<(), DomainError> 
         )));
     }
     not_required(svc, name)?;
-    let project = svc.layout.project_dir.clone();
+    let project = svc.layout.paths.clone();
     // Its settings and private state are its namespace's: they go only
     // with the namespace's last extension.
     let catalog = svc
         .extension_catalog
-        .unpinned(&project, "a removal reads one snapshot");
+        .unpinned(project.checkout(), "a removal reads one snapshot");
     let namespace = crate::extension::extensions::owner(&catalog, name)
         .map(|e| e.namespace.clone())
         .unwrap_or_else(|| oxplow_domain::contribution::extension_namespace(name));
@@ -1615,11 +1624,12 @@ fn share_lines(name: &str, inputs: &extension_store::Inputs) -> Vec<String> {
 /// the person's to commit.
 pub fn share(svc: &Services, name: &str) -> Result<(), DomainError> {
     valid(name)?;
-    let project = &svc.layout.project_dir;
-    let settings = svc.extension_catalog.settings(&svc.layout.project_dir);
-    let source = settings.source(project, name);
+    let project = &svc.layout.paths;
+    let settings = svc.extension_catalog.settings(&svc.layout.paths);
+    let source = settings.source(project.checkout(), name);
     if source
         != project
+            .checkout()
             .join(crate::extension::extensions::EXTENSIONS_DIR)
             .join(name)
     {
@@ -1628,7 +1638,7 @@ pub fn share(svc: &Services, name: &str) -> Result<(), DomainError> {
             source.display()
         )));
     }
-    let ignore = project.join(".oxplow/.gitignore");
+    let ignore = project.shared_dir().join(".gitignore");
     let text = std::fs::read_to_string(&ignore).unwrap_or_default();
     let mut lines: Vec<String> = text.lines().map(str::to_string).collect();
     for line in share_lines(name, &extension_store::Inputs::of(&source)) {
@@ -1650,8 +1660,8 @@ pub fn share(svc: &Services, name: &str) -> Result<(), DomainError> {
 /// the person's list.
 pub fn unshare(svc: &Services, name: &str) -> Result<(), DomainError> {
     valid(name)?;
-    let project = &svc.layout.project_dir;
-    let ignore = project.join(".oxplow/.gitignore");
+    let project = &svc.layout.paths;
+    let ignore = project.shared_dir().join(".gitignore");
     // Every line naming its folder, whatever its manifest says now.
     let (folder, files, inside) = (
         format!("!extensions/{name}/"),
@@ -1692,7 +1702,12 @@ async fn stage(
         tokio::task::spawn_blocking(move || {
             let hash = extension_store::source_hash(&source)?;
             if target_of(shipped, &hash).is_some() {
-                extension_store::copy_into_store(&project, &owned, &source, &hash)?;
+                extension_store::copy_into_store(
+                    &oxplow_config::layout::Layout::in_checkout(&project),
+                    &owned,
+                    &source,
+                    &hash,
+                )?;
             }
             Ok::<_, std::io::Error>(hash)
         })
@@ -1733,7 +1748,7 @@ pub const DEPLOY_FROM_OUTSIDE: &str = "cargo run -q -p oxplow-dev -- extension d
 /// no copy ships: oxplow developing itself) is a problem, returned for the
 /// first activation to list; it isn't held, it simply isn't there.
 pub(crate) async fn start(svc: &Arc<Services>) -> Result<VocabularyErrors, DomainError> {
-    let project = svc.layout.project_dir.clone();
+    let project = svc.layout.paths.clone();
     let rows = svc.db.read(|c| store_rows::list_tx(c, None)).await?;
     let live = rows
         .into_iter()
@@ -1790,7 +1805,7 @@ pub struct NextBoot {
 /// the languages turned off on this machine, which the activation reads as
 /// boot's does.
 pub async fn next_boot(
-    project: &Path,
+    project: &Layout,
     rows: &[DeploymentRow],
     disabled: &crate::extension::language_set::DisabledLanguages,
 ) -> Result<NextBoot, String> {
@@ -1815,7 +1830,12 @@ pub async fn next_boot(
     // The settings as they are, each source where it is.
     let sources: std::collections::BTreeMap<String, String> = names
         .iter()
-        .map(|n| (n.clone(), settings.source(project, n).display().to_string()))
+        .map(|n| {
+            (
+                n.clone(),
+                settings.source(project.checkout(), n).display().to_string(),
+            )
+        })
         .collect();
     let mut config = serde_json::json!({ "oxplow.extensionSources": sources });
     for name in &names {
@@ -1847,7 +1867,7 @@ pub async fn next_boot(
         .collect();
     for row in &active {
         let from = extension_store::deployment_dir(project, &row.name, &row.hash);
-        extension_store::copy_into_store(&root, &row.name, &from, &row.hash)
+        extension_store::copy_into_store(&svc.layout.paths, &row.name, &from, &row.hash)
             .map_err(|e| format!("copy `{}`'s deployment {}: {e}", row.name, row.hash))?;
     }
     let live: Vec<(String, String)> = active
@@ -1916,7 +1936,7 @@ pub async fn next_boot(
                     None => "nothing".to_string(),
                 },
             };
-            let source = settings.source(project, &name);
+            let source = settings.source(project.checkout(), &name);
             let moved_on = deployed.is_some_and(|row| {
                 extension_store::source_hash(&source).is_ok_and(|now| now != row.hash)
             });
@@ -1941,11 +1961,11 @@ pub async fn next_boot(
 /// doesn't load is held, as at boot.
 #[cfg(test)]
 pub(crate) async fn stage_sources(svc: &Arc<Services>) -> LiveChanges {
-    let project = svc.layout.project_dir.clone();
-    let settings = svc.extension_catalog.settings(&svc.layout.project_dir);
+    let project = svc.layout.paths.clone();
+    let settings = svc.extension_catalog.settings(&svc.layout.paths);
     let mut changes = LiveChanges::new();
-    for name in crate::extension::extensions::known_names(&project, &settings) {
-        let source = settings.source(&project, &name);
+    for name in crate::extension::extensions::known_names(project.checkout(), &settings) {
+        let source = settings.source(project.checkout(), &name);
         if !source.join("extension.yaml").is_file() || settings.turned_off(&name) {
             continue;
         }
@@ -2594,8 +2614,7 @@ mod tests {
         source_with(svc, "One", AI);
         deploy(svc, "acme", true).await.unwrap();
         set_enabled(svc, "acme", false, false).await.unwrap();
-        let is_on =
-            || oxplow_config::extension_settings(&svc.layout.project_dir).is_enabled("acme");
+        let is_on = || oxplow_config::extension_settings(&svc.layout.paths).is_enabled("acme");
         assert!(!is_on());
         match deploy(svc, "acme", false).await {
             Err(DeployError::NeedsApproval { adds, turns_on, .. }) => {
@@ -2616,8 +2635,7 @@ mod tests {
         let fx = crate::test_fixtures::services_with_thread().await;
         let svc = &fx.svc;
         source_with(svc, "One", AI);
-        let is_on =
-            || oxplow_config::extension_settings(&svc.layout.project_dir).is_enabled("acme");
+        let is_on = || oxplow_config::extension_settings(&svc.layout.paths).is_enabled("acme");
         assert!(!is_on());
         match set_enabled(svc, "acme", true, false).await {
             Err(DeployError::NeedsApproval { .. }) => {}
@@ -2701,7 +2719,10 @@ mod tests {
             "{e}"
         );
         assert!(rows(svc).await.is_empty());
-        assert!(!oxplow_config::extension_settings(&root).is_enabled("acme"));
+        assert!(
+            !oxplow_config::extension_settings(&oxplow_config::layout::Layout::in_checkout(&root))
+                .is_enabled("acme")
+        );
         deploy(svc, "tracker", true).await.unwrap();
         deploy(svc, "acme", true).await.unwrap();
         assert_eq!(page_title(svc).as_deref(), Some("One"));
@@ -2724,7 +2745,10 @@ mod tests {
         assert!(e.to_string().contains(refused), "{e}");
         let e = remove(svc, "tracker").await.unwrap_err();
         assert!(e.to_string().contains(refused), "{e}");
-        assert!(oxplow_config::extension_settings(&root).is_enabled("tracker"));
+        assert!(
+            oxplow_config::extension_settings(&oxplow_config::layout::Layout::in_checkout(&root))
+                .is_enabled("tracker")
+        );
         set_enabled(svc, "acme", false, true).await.unwrap();
         set_enabled(svc, "tracker", false, true).await.unwrap();
         let e = set_enabled(svc, "acme", true, true).await.unwrap_err();
@@ -2733,7 +2757,10 @@ mod tests {
                 .contains("`acme` requires `tracker`, which is off"),
             "{e}"
         );
-        assert!(!oxplow_config::extension_settings(&root).is_enabled("acme"));
+        assert!(
+            !oxplow_config::extension_settings(&oxplow_config::layout::Layout::in_checkout(&root))
+                .is_enabled("acme")
+        );
         remove(svc, "tracker").await.unwrap();
     }
 
@@ -2772,7 +2799,11 @@ mod tests {
         let root = svc.layout.project_dir.clone();
         let dir = source_built(svc, "One", BUILD);
         let first = deploy(svc, "acme", true).await.unwrap();
-        let deployed = extension_store::deployment_dir(&root, "acme", &first.hash);
+        let deployed = extension_store::deployment_dir(
+            &oxplow_config::layout::Layout::in_checkout(&root),
+            "acme",
+            &first.hash,
+        );
         assert!(deployed.join("dist/widget/index.html").is_file());
         assert!(deployed.join("src/widget.html").is_file());
         assert!(!deployed.join("node_modules").exists());
@@ -2819,13 +2850,12 @@ mod tests {
     async fn a_build_that_edits_its_own_manifest_is_refused() {
         let fx = crate::test_fixtures::services_with_thread().await;
         let svc = &fx.svc;
-        let root = svc.layout.project_dir.clone();
         let edit = format!("{BUILD} && echo 'permissions: [files.read]' >> extension.yaml");
         source_built(svc, "One", &edit);
         let e = deploy(svc, "acme", true).await.unwrap_err();
         assert!(e.to_string().contains("changed while it was built"), "{e}");
         assert!(rows(svc).await.is_empty());
-        let store = root.join(extension_store::STORE_DIR).join("acme");
+        let store = svc.layout.paths.deployments().join("acme");
         let left = std::fs::read_dir(&store).map(|d| d.count()).unwrap_or(0);
         assert_eq!(left, 0, "a deployment was left in the store");
     }
@@ -2882,8 +2912,11 @@ mod tests {
             "{e}"
         );
         assert!(rows(svc).await.is_empty());
-        assert!(!oxplow_config::extension_settings(&root).is_enabled("acme"));
-        assert!(!root.join(extension_store::STORE_DIR).join("acme").exists());
+        assert!(
+            !oxplow_config::extension_settings(&oxplow_config::layout::Layout::in_checkout(&root))
+                .is_enabled("acme")
+        );
+        assert!(!svc.layout.paths.deployments().join("acme").exists());
     }
 
     /// The deployment is loaded once built: a build that doesn't write the
@@ -2904,8 +2937,11 @@ mod tests {
             "{e}"
         );
         assert!(rows(svc).await.is_empty());
-        assert!(!oxplow_config::extension_settings(&root).is_enabled("acme"));
-        let store = root.join(extension_store::STORE_DIR).join("acme");
+        assert!(
+            !oxplow_config::extension_settings(&oxplow_config::layout::Layout::in_checkout(&root))
+                .is_enabled("acme")
+        );
+        let store = svc.layout.paths.deployments().join("acme");
         assert!(!store.exists() || std::fs::read_dir(&store).unwrap().next().is_none());
     }
 
@@ -3294,9 +3330,17 @@ mod tests {
                 hash: deployed.hash.clone()
             }
         );
-        assert!(oxplow_config::extension_settings(&root).is_enabled("acme"));
+        assert!(
+            oxplow_config::extension_settings(&oxplow_config::layout::Layout::in_checkout(&root))
+                .is_enabled("acme")
+        );
         assert_eq!(rows(svc).await, [(deployed.hash.clone(), true)]);
-        assert!(extension_store::deployment_dir(&root, "acme", &deployed.hash).is_dir());
+        assert!(extension_store::deployment_dir(
+            &oxplow_config::layout::Layout::in_checkout(&root),
+            "acme",
+            &deployed.hash
+        )
+        .is_dir());
 
         let again = deploy(svc, "acme", true).await.unwrap();
         assert!(again.already);
@@ -3352,7 +3396,10 @@ mod tests {
         write(&dir, "extension.yaml", "manifest: 2\nname: acme\n");
         let err = deploy(svc, "acme", true).await.unwrap_err();
         assert!(err.to_string().contains("doesn't load"), "{err}");
-        assert!(!oxplow_config::extension_settings(&root).is_enabled("acme"));
+        assert!(
+            !oxplow_config::extension_settings(&oxplow_config::layout::Layout::in_checkout(&root))
+                .is_enabled("acme")
+        );
         assert!(rows(svc).await.is_empty());
         assert_eq!(page_title(svc), None);
     }
@@ -3375,8 +3422,16 @@ mod tests {
         remove(svc, "acme").await.unwrap();
         assert_eq!(page_title(svc), None);
         assert!(rows(svc).await.is_empty());
-        assert!(!extension_store::deployment_dir(&root, "acme", &deployed.hash).exists());
-        assert!(!oxplow_config::extension_settings(&root).is_enabled("acme"));
+        assert!(!extension_store::deployment_dir(
+            &oxplow_config::layout::Layout::in_checkout(&root),
+            "acme",
+            &deployed.hash
+        )
+        .exists());
+        assert!(
+            !oxplow_config::extension_settings(&oxplow_config::layout::Layout::in_checkout(&root))
+                .is_enabled("acme")
+        );
         assert!(dir.join("extension.yaml").is_file());
     }
 
@@ -3438,7 +3493,14 @@ mod tests {
         assert!(!ignored(".oxplow/extensions/acme/extension.yaml"));
         assert!(ignored(".oxplow/extensions/other/extension.yaml"));
         assert!(ignored(".oxplow/local.sqlite"));
-        let layer = |level| oxplow_config::settings::read_layer(&root, &root, level).unwrap();
+        let layer = |level| {
+            oxplow_config::settings::read_layer(
+                &oxplow_config::layout::Layout::in_checkout(&root),
+                &root,
+                level,
+            )
+            .unwrap()
+        };
         assert_eq!(
             layer(oxplow_config::settings::Level::Project).get("oxplow.extensions.acme.enabled"),
             Some(&serde_json::json!(true))
@@ -3448,17 +3510,18 @@ mod tests {
 
         unshare(svc, "acme").unwrap();
         assert!(ignored(".oxplow/extensions/acme/extension.yaml"));
-        let settings = oxplow_config::extension_settings(&root);
+        let settings =
+            oxplow_config::extension_settings(&oxplow_config::layout::Layout::in_checkout(&root));
         assert!(settings.is_enabled("acme"));
         let project = oxplow_config::settings::read_layer(
-            &root,
+            &oxplow_config::layout::Layout::in_checkout(&root),
             &root,
             oxplow_config::settings::Level::Project,
         )
         .unwrap();
         assert!(!project.contains_key("oxplow.extensions.acme.enabled"));
         let local = oxplow_config::settings::read_layer(
-            &root,
+            &oxplow_config::layout::Layout::in_checkout(&root),
             &root,
             oxplow_config::settings::Level::Local,
         )
@@ -3627,7 +3690,11 @@ mod tests {
         let project = svc.layout.project_dir.clone();
         let name = "oxplow-foundation";
         let hash = "00000000000000ba";
-        let dir = extension_store::deployment_dir(&project, name, hash);
+        let dir = extension_store::deployment_dir(
+            &oxplow_config::layout::Layout::in_checkout(&project),
+            name,
+            hash,
+        );
         write(
             &dir,
             "extension.yaml",
@@ -3693,7 +3760,7 @@ mod tests {
 
     /// Record `files` as `name`'s active deployment `hash`, as a boot finds it.
     async fn active_deployment(svc: &Services, name: &str, hash: &str, files: &[(&str, String)]) {
-        let dir = extension_store::deployment_dir(&svc.layout.project_dir, name, hash);
+        let dir = extension_store::deployment_dir(&svc.layout.paths, name, hash);
         for (rel, text) in files {
             write(&dir, rel, text);
         }
@@ -3898,14 +3965,21 @@ mod tests {
         };
 
         // An older foundation, recorded active, that doesn't activate.
-        let stale =
-            extension_store::deployment_dir(project, "oxplow-foundation", "00000000000000ba");
+        let stale = extension_store::deployment_dir(
+            &oxplow_config::layout::Layout::in_checkout(project),
+            "oxplow-foundation",
+            "00000000000000ba",
+        );
         for (rel, text) in shipped_with("oxplow-foundation", |t| format!("{t}not_a_key: 1\n")) {
             write(&stale, rel, &text);
         }
-        let next = next_boot(project, &[row("00000000000000ba")], &Default::default())
-            .await
-            .unwrap();
+        let next = next_boot(
+            &oxplow_config::layout::Layout::in_checkout(project),
+            &[row("00000000000000ba")],
+            &Default::default(),
+        )
+        .await
+        .unwrap();
         let why = next
             .problems
             .get("oxplow-foundation")
@@ -3931,10 +4005,20 @@ mod tests {
 
         // Its source, deployed: nothing is held, and it is what runs.
         let hash = extension_store::source_hash(&source).unwrap();
-        extension_store::copy_into_store(project, "oxplow-foundation", &source, &hash).unwrap();
-        let next = next_boot(project, &[row(&hash)], &Default::default())
-            .await
-            .unwrap();
+        extension_store::copy_into_store(
+            &oxplow_config::layout::Layout::in_checkout(project),
+            "oxplow-foundation",
+            &source,
+            &hash,
+        )
+        .unwrap();
+        let next = next_boot(
+            &oxplow_config::layout::Layout::in_checkout(project),
+            &[row(&hash)],
+            &Default::default(),
+        )
+        .await
+        .unwrap();
         assert!(next.problems.is_empty(), "{:?}", next.problems);
         let runs = &next
             .runs
@@ -3977,7 +4061,13 @@ mod tests {
                 ),
             );
             let hash = extension_store::source_hash(&source).unwrap();
-            extension_store::copy_into_store(project, name, &source, &hash).unwrap();
+            extension_store::copy_into_store(
+                &oxplow_config::layout::Layout::in_checkout(project),
+                name,
+                &source,
+                &hash,
+            )
+            .unwrap();
             rows.push(DeploymentRow {
                 name: name.into(),
                 hash,
@@ -3990,15 +4080,25 @@ mod tests {
                 build_run: None,
             });
         }
-        let next = next_boot(project, &rows, &Default::default())
-            .await
-            .unwrap();
+        let next = next_boot(
+            &oxplow_config::layout::Layout::in_checkout(project),
+            &rows,
+            &Default::default(),
+        )
+        .await
+        .unwrap();
         let why = next.problems.get("zeta-lang").expect("the later is held");
         assert!(why.iter().any(|d| d.code == "language.conflict"), "{why:?}");
         let off = [("alpha_lang".to_string(), "alpha".to_string())]
             .into_iter()
             .collect();
-        let next = next_boot(project, &rows, &off).await.unwrap();
+        let next = next_boot(
+            &oxplow_config::layout::Layout::in_checkout(project),
+            &rows,
+            &off,
+        )
+        .await
+        .unwrap();
         assert!(
             !next.problems.contains_key("zeta-lang"),
             "{:?}",
@@ -4288,7 +4388,11 @@ mod tests {
             };
             assert_eq!(
                 Path::new(&ext.path),
-                extension_store::deployment_dir(&root, b.name, hash)
+                extension_store::deployment_dir(
+                    &oxplow_config::layout::Layout::in_checkout(&root),
+                    b.name,
+                    hash
+                )
             );
         }
     }

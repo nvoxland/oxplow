@@ -41,8 +41,8 @@ pub struct LaunchInput {
     pub session: SessionIds,
     /// The stream's worktree: where the agent runs.
     pub workspace: PathBuf,
-    /// The project: where `.oxplow/runtime/` is.
-    pub project_dir: PathBuf,
+    /// Where the harness's runtime files go (`Layout::harness_runtime`).
+    pub runtime_dir: PathBuf,
     pub endpoints: Endpoints,
     /// `OXPLOW_*` — what every process oxplow starts is told about itself.
     pub identity_env: Vec<(String, String)>,
@@ -84,13 +84,13 @@ pub fn resolve_program_in(bin: &str, dirs: &[PathBuf]) -> Option<PathBuf> {
     dirs.iter().map(|dir| dir.join(bin)).find(|c| c.is_file())
 }
 
-/// Where a harness's runtimes can be on disk: the project, whose
-/// `.oxplow/runtime/` holds what it's pointed at, and every stream's
+/// Where a harness's runtimes can be on disk: the project's runtime
+/// folder, which holds what it's pointed at, and every stream's
 /// worktree, for a harness that finds its skills only beside the
 /// directory it runs in.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RuntimeRoots {
-    pub project_dir: PathBuf,
+    pub runtime_dir: PathBuf,
     pub workspaces: Vec<PathBuf>,
 }
 
@@ -355,7 +355,7 @@ mod tests {
                 session: AgentSessionId::new(3),
             },
             workspace: "/w".into(),
-            project_dir: "/p".into(),
+            runtime_dir: "/p".into(),
             endpoints: Endpoints {
                 hook_base_url: "h".into(),
                 mcp_endpoint_url: "m".into(),
