@@ -232,3 +232,26 @@ async fn a_deploy_whose_migration_fails_is_refused() {
     assert!(why.contains("V1__bad.sql"), "{refused:?}");
     assert!(!runs(&svc, "acme"));
 }
+
+/// A deploy that fails after it turned the extension on turns it off again,
+/// whichever step failed (here: recording the deployment).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_deploy_that_fails_late_leaves_the_switch_as_it_was() {
+    let (_dir, svc) = project().await;
+    let root = svc.layout.project_dir.clone();
+    source(&root, PLAIN, "One");
+    svc.db
+        .transaction(|tx| {
+            tx.execute("DROP TABLE extension_deployment", [])
+                .map(|_| ())
+                .map_err(|e| oxplow_domain::DomainError::Storage(e.to_string()))
+        })
+        .await
+        .unwrap();
+    assert!(deploy(&svc, "acme", true).await.is_err());
+    let settings = svc.extension_catalog.settings(&root);
+    assert!(
+        !settings.is_enabled("acme"),
+        "the failed deploy left `acme` switched on"
+    );
+}

@@ -1042,6 +1042,9 @@ async fn stage_deploy(
             dirty,
         }));
     }
+    // Whatever stops it from here on takes the switch back (`enabled_now`),
+    // not only the steps that remember to.
+    let built: Result<(), DeployError> = async {
     if target.is_some() {
         // One build and copy per source folder at a time: a second deploy
         // of it waits, then finds the first's deployment in the store.
@@ -1067,7 +1070,6 @@ async fn stage_deploy(
                 }
             });
             if let Err(e) = ran {
-                undo_turn_on(svc, name, enabled_now);
                 return Err(invalid(format!("building `{name}`: {e}")).into());
             }
         }
@@ -1087,7 +1089,6 @@ async fn stage_deploy(
         let deployed_dir = match copied {
             Ok(dir) => dir,
             Err(e) => {
-                undo_turn_on(svc, name, enabled_now);
                 return Err(storage(format!("deploy `{name}`: {e}")).into());
             }
         };
@@ -1103,7 +1104,6 @@ async fn stage_deploy(
                     .map_err(storage)?;
             if copied_hash.as_deref().ok() != Some(want.as_str()) {
                 extension_store::remove(&project, name, std::slice::from_ref(&hash));
-                undo_turn_on(svc, name, enabled_now);
                 return Err(invalid(format!(
                     "extension `{name}` changed while it was built: deploy it again to review what it is now"
                 ))
@@ -1120,7 +1120,6 @@ async fn stage_deploy(
             .map_err(storage)?;
             if !built.errors.is_empty() {
                 extension_store::remove(&project, name, std::slice::from_ref(&hash));
-                undo_turn_on(svc, name, enabled_now);
                 return Err(invalid(format!(
                     "extension `{name}` doesn't load once built:\n{}",
                     // Under the source folder, the one to edit, not the
@@ -1149,6 +1148,13 @@ async fn stage_deploy(
         svc.db
             .transaction(move |tx| store_rows::record_tx(tx, &row))
             .await?;
+    }
+        Ok(())
+    }
+    .await;
+    if let Err(e) = built {
+        undo_turn_on(svc, name, enabled_now);
+        return Err(e);
     }
     Ok(Staged::Ready {
         deployed: Deployed {
