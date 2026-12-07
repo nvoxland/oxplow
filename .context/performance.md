@@ -1282,7 +1282,7 @@ socket lagged, the UI re-read for a minute and terminal input timed out.
 
 Every Starlark and jaq run is its own `oxplow-script-worker` process
 ([collection.md](./collection.md) "Containing scripts"). Measured with
-`crates/oxplow-script/tests/worker_cost.rs` (ignored by default; `bun run
+`crates/oxplow-script/tests/it/worker_cost.rs` (ignored by default; `bun run
 test:fast -p oxplow-script --run-ignored only --no-capture worker_cost`),
 debug build, Apple silicon:
 
@@ -1455,7 +1455,7 @@ The coverage report collector read a 12 MB `lcov.info` (read after every
 `test:collect`) through the bundled jq program: the host split the report
 into records, serialized them to JSON, ran the program in a script worker,
 and deserialized its answer. Where the time went, on a generated 14.2 MB /
-240,000-line report of 603 files (`tests/lcov_cost.rs`, Apple M4 Max; the
+240,000-line report of 603 files (`tests/it/lcov_cost.rs`, Apple M4 Max; the
 debug build is what developers run, and the interpreter is ~6x slower
 there):
 

@@ -5,7 +5,7 @@
 //! that every run succeeded. Ignored by default (it takes seconds); run it
 //! with `bun run test:fast -p oxplow-script --run-ignored only worker_cost`.
 
-mod fixtures;
+use crate::fixtures;
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};

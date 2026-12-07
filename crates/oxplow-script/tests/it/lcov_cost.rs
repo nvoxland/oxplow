@@ -5,7 +5,7 @@
 //! cargo nextest run -p oxplow-script --release --run-ignored only --no-capture lcov_cost
 //! ```
 
-mod fixtures;
+use crate::fixtures;
 
 use std::time::Instant;
 

@@ -166,7 +166,7 @@ check already reported is not repeated.
   It refuses an existing folder, a bad name and an origin that isn't a URI. **What
   it writes passes `check` with no warnings and `extension test` clean**
   (a provider once a program replaces its stub) —
-  `crates/oxplow-sdk/tests/just_works.rs` holds each kind to it, through
+  `crates/oxplow-sdk/tests/it/just_works.rs` holds each kind to it, through
   to loading in a real oxplow: the page's row action names a registered
   command, the collector syncs and its dataset publishes, the command runs
   through the bus; a provider passes the kit
@@ -201,7 +201,7 @@ check already reported is not repeated.
   that is a whole extension (provider, metric, policy, panel, job) is
   refused: use `new`. `add` takes ids that name a script (`sales` →
   `collectors/sales.star`, dataset `open_sales`; a command `notes.add` →
-  `handlers/notes_add.star`); `tests/add.rs` adds each kind and checks.
+  `handlers/notes_add.star`); `tests/it/add.rs` adds each kind and checks.
 - **`check(root, name, catalog, layer: Option<&SqlGateway>)`** is
   `catalog.named` (manifest shape, lifecycle, cross-refs, page shape;
   a Starlark collector's script must parse and define `transform`, an

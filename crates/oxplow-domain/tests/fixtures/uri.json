@@ -1,5 +1,5 @@
 {
-  "$comment": "Golden cases for oxplow's URI grammar `oxplow:<namespace>/<resource>[?<params>][#<view>]` (.context/resources.md). Asserted by crates/oxplow-domain/tests/oxplow_uri.rs and by apps/desktop/src/uri/oxplowUri.test.ts, so the Rust and TS parsers can't drift. `params` and `view` are DECODED; `canonical` is the one string every parse formats back to: keys sorted, and only ASCII letters, digits and -._~/:?,@!$'()*; left raw in a key or value (everything else %XX, uppercase hex). `identity` is the canonical URI without its view. `invalid` cases name the reason both parsers give.",
+  "$comment": "Golden cases for oxplow's URI grammar `oxplow:<namespace>/<resource>[?<params>][#<view>]` (.context/resources.md). Asserted by crates/oxplow-domain/tests/it/oxplow_uri.rs and by apps/desktop/src/uri/oxplowUri.test.ts, so the Rust and TS parsers can't drift. `params` and `view` are DECODED; `canonical` is the one string every parse formats back to: keys sorted, and only ASCII letters, digits and -._~/:?,@!$'()*; left raw in a key or value (everything else %XX, uppercase hex). `identity` is the canonical URI without its view. `invalid` cases name the reason both parsers give.",
   "valid": [
     {
       "text": "oxplow:oxplow/request?id=req12",

@@ -11,7 +11,7 @@
 )]
 #![allow(clippy::unwrap_used)]
 
-mod common;
+use crate::common;
 
 use std::process::Command as Proc;
 use std::sync::Arc;

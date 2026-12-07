@@ -3,7 +3,7 @@
 //! restart, an edit to the extension. Over an on-disk database, so a restart is
 //! real.
 
-mod common;
+use crate::common;
 
 use std::path::Path;
 use std::sync::Arc;

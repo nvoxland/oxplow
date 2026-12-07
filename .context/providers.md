@@ -88,7 +88,7 @@ keeps the data both ways.
 
 **Schema goldens** (`schemas/<name>.json`, one per wire type — the
 methods' params and results, the four notifications, the error object):
-`tests/schemas.rs` keeps each equal to the schema generated from its Rust
+`tests/it/schemas.rs` keeps each equal to the schema generated from its Rust
 type and every file owned by a wire type (the `event_schemas.rs`
 discipline; `OXPLOW_BLESS=1` writes a new one). A shipped wire shape is a
 contract: change it by bumping `PROTOCOL_VERSION`. `schemas::validate`
@@ -159,7 +159,7 @@ handed out. Without it the fake forgets on exit.
 Two notifications drive it from a test: `fake/changed { collectors? }`
 (it sends `host/changed` back, as a webhook would make it) and
 `fake/exit` (it exits 3 on its own).
-`tests/stdio.rs` pins all of it through a `Peer`, validating the streamed
+`tests/it/stdio.rs` pins all of it through a `Peer`, validating the streamed
 notifications against the goldens.
 
 **As a snapshots provider** (`OXPLOW_FAKE_CAPABILITY=snapshots`, with
@@ -392,7 +392,7 @@ a late or failed answer reads as no call and `{}`. Deploying one is
 admitting what its launch answers: that command runs in the person's
 terminal with their rights, outside the provider's own permissions, so the
 deploy's `process` line says so. The live proof is
-`crates/oxplow-control-plane/tests/observe_conformance.rs`
+`crates/oxplow-control-plane/tests/it/observe_conformance.rs`
 `a_provider_launched_session_is_recorded_canonically`: the fake provider
 in harness mode (`relay`, deployed and enabled in the project, the
 in-process fake not registered) launches the fake harness's scripted

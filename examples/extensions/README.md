@@ -4,8 +4,8 @@ Each folder is a working extension built only on oxplow's public
 extension services. Copy one to your project's `.oxplow/extensions/`,
 deploy it (`oxplow.extension.deploy { name }`) to use it, and run `oxplow extension test .oxplow/extensions/<name>` to run
 its examples on a throwaway oxplow. `every_example_scaffolds_checks_and_tests_clean`
-(`crates/oxplow-sdk/tests/just_works.rs`) copies each one with `oxplow extension new --from <example>`
-and runs its fixtures; `tests/examples.rs` adds only what the SDK reports about some of them.
+(`crates/oxplow-sdk/tests/it/just_works.rs`) copies each one with `oxplow extension new --from <example>`
+and runs its fixtures; `tests/it/examples.rs` adds only what the SDK reports about some of them.
 
 | Example | What it shows |
 |---|---|
@@ -27,7 +27,7 @@ that run through public commands and the SDK only:
   restart, a board whose extension is disabled and enabled again, and an
   edited bundle that has to be redeployed; a stale compare-exchange is
   refused.
-  Tests: `crates/oxplow-sdk/tests/trials.rs`; the browser spec
+  Tests: `crates/oxplow-sdk/tests/it/trials.rs`; the browser spec
   `tests-e2e/specs/components/triage.spec.ts` checks that a decision survives
   a reload; the board and the page form are the example's fixtures'.
 

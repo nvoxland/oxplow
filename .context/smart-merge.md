@@ -208,7 +208,7 @@ entry (`language-support.md`), and `Languages::for_path` maps extensions →
 language and its grammar. Tier-2 reuses this;
 **no new dependency is required to build it.**
 
-### Spike (done — `crates/oxplow-git/tests/ast_merge_spike.rs`)
+### Spike (done — `crates/oxplow-git/tests/it/ast_merge_spike.rs`)
 
 A dev-only integration test (no production code, tree-sitter as a
 dev-dep) parses Rust top-level items via the existing grammar and runs a
@@ -315,5 +315,5 @@ deferred) — see "Mergiraf escape hatch — intentionally dropped" above.
 - Integration point + conflict-state plumbing: `.context/git-integration.md`.
 - Tier-1 source + tests: `crates/oxplow-git/src/smart_merge.rs`.
 - Tier-2 core (parse→items + kind tables + 3-way merge/reconstruct/guard): `crates/oxplow-git/src/ast_merge.rs`.
-- Spike (per-item 3-way classify, not yet productionized): `crates/oxplow-git/tests/ast_merge_spike.rs`.
+- Spike (per-item 3-way classify, not yet productionized): `crates/oxplow-git/tests/it/ast_merge_spike.rs`.
 - Parser/grammar reuse: `crates/oxplow-code-metrics/src/spec.rs`.
