@@ -296,6 +296,13 @@ impl DatasetReadPolicy {
     pub fn new(check: impl Fn(&str) -> Result<(), String> + Send + Sync + 'static) -> Self {
         Self(std::sync::Arc::new(check))
     }
+
+    /// Whether the policy lets a query read `dataset` (`v_<name>`), with
+    /// the same refusal a read under it gets.
+    pub fn allows(&self, dataset: &str) -> Result<(), DomainError> {
+        (self.0)(dataset)
+            .map_err(|reason| DomainError::Invalid(format!("dataset `{dataset}`: {reason}")))
+    }
 }
 
 impl std::fmt::Debug for DatasetReadPolicy {

@@ -333,8 +333,13 @@ impl SqlGateway {
         }
         // Boxed: the engine reads entity metrics through a gateway, so
         // this future contains another `run`.
-        let (sql, temp, views, measures) =
-            Box::pin(self.materialize(&query.sql, query.stream, Some(&query.params))).await?;
+        let (sql, temp, views, measures) = Box::pin(self.materialize(
+            &query.sql,
+            query.stream,
+            Some(&query.params),
+            query.dataset_policy.as_ref(),
+        ))
+        .await?;
         query.sql = sql;
         query.temp.extend(temp);
         query.temp_views.extend(self.overlay.iter().cloned());
@@ -371,6 +376,7 @@ impl SqlGateway {
         sql: &str,
         stream: Option<i64>,
         params: Option<&oxplow_db::SqlParams>,
+        policy: Option<&oxplow_db::semantic_layer::DatasetReadPolicy>,
     ) -> Result<(String, Vec<TempTable>, Vec<TempView>, Vec<String>), DomainError> {
         let with_rows = params.is_some();
         let mut sql = sql.to_string();
@@ -380,6 +386,13 @@ impl SqlGateway {
         // taken. A run with nothing bound to read them is refused rather
         // than answered from the empty stub; a check only compiles.
         let live = crate::live_datasets::LiveDatasets::named_in(&sql)?;
+        // What a run isn't granted is neither read nor made for it: the
+        // query would be refused when it runs, after the work was done.
+        if let Some(policy) = policy {
+            for name in &live {
+                policy.allows(&format!("v_{name}"))?;
+            }
+        }
         if with_rows && !live.is_empty() && !self.live.is_bound() {
             return Err(DomainError::Invalid(format!(
                 "v_{} is read live, and this gateway has nothing to read it from",
@@ -389,6 +402,9 @@ impl SqlGateway {
         // What it names by its keys is stored first (`crate::on_demand`).
         if let Some(params) = params {
             for request in crate::on_demand::requests(&sql, params)? {
+                if let Some(policy) = policy {
+                    policy.allows(&format!("v_{}", request.dataset))?;
+                }
                 self.on_demand.ensure(&request, stream).await;
             }
         }
@@ -447,7 +463,7 @@ impl SqlGateway {
         // The metrics are resolved (a dimension checked) but not read; the
         // query compiles against empty tables.
         let (rewritten, temp, views, measures) =
-            Box::pin(self.materialize(sql, None, None)).await?;
+            Box::pin(self.materialize(sql, None, None, None)).await?;
         let mut q = SqlQuery::new(rewritten).limit(Some(1));
         q.temp = temp;
         q.temp_views = self.overlay.to_vec();

@@ -1037,6 +1037,10 @@ An extension entity `<entity>` owned by extension `<ext>` is exposed as
     (`LIVE_READ_DEADLINE`). `metric_grid()` and `metric_findings()` are
     computed before it too, with no deadline: they run through the
     gateway again, and a wrapper there breaks the compiler's `Send` proof.
+  - A run bounded to some datasets (`dataset_policy`) has its policy asked
+    before the gateway reads a live dataset or makes a stored one on demand
+    (`v_commit` by sha, `v_change`), so a dataset it isn't granted costs
+    nothing: no commit indexed, no analysis started.
   - Whose rows a query may read: a query with a `reader` (a page's
     extension, an advisory's, an agent context's, a script's) is refused
     another extension's unshared file-derived dataset. A page has no
