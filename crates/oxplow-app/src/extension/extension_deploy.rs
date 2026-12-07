@@ -1005,6 +1005,18 @@ async fn stage_deploy(
             ))
             .into());
         }
+        // Its pending migrations on a copy of its store: one that fails
+        // holds the deploy now, not at the first use after it went live.
+        if loaded.storage.sqlite && !loaded.storage.migrations.is_empty() {
+            let path = crate::extension::extension_services::store_path(&project, name);
+            let migrations = loaded.storage.migrations.clone();
+            tokio::task::spawn_blocking(move || {
+                oxplow_db::extension_store::ExtensionStore::dry_run(&path, &migrations)
+            })
+            .await
+            .map_err(storage)?
+            .map_err(|e| invalid(format!("extension `{name}` can't migrate its store: {e}")))?;
+        }
         approved(
             svc,
             name,

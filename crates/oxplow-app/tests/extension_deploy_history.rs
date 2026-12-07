@@ -205,3 +205,30 @@ async fn a_removed_self_enabling_extension_stays_removed() {
         "the next start turned the removed extension on and deployed it again"
     );
 }
+
+/// A migration that fails on the extension's own store holds the deploy,
+/// with the migration's name, instead of going live and failing at the
+/// first use.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_deploy_whose_migration_fails_is_refused() {
+    let (_dir, svc) = project().await;
+    let root = svc.layout.project_dir.clone();
+    source(
+        &root,
+        &format!("{PLAIN}storage: {{ sqlite: true }}\n"),
+        "One",
+    );
+    write(
+        &root,
+        ".oxplow/extensions/acme/storage/migrations/V1__bad.sql",
+        "CREATE TABLE t (id INTEGER PRIMARY KEY",
+    );
+    let refused = deploy(&svc, "acme", true).await;
+    let why = refused
+        .as_ref()
+        .err()
+        .map(ToString::to_string)
+        .unwrap_or_default();
+    assert!(why.contains("V1__bad.sql"), "{refused:?}");
+    assert!(!runs(&svc, "acme"));
+}

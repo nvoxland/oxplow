@@ -583,7 +583,12 @@ extension's migration files (`storage/migrations/V<n>__<name>.sql`, in order
 of `n`, each in a transaction with its record in the file's
 `_oxplow_migration` table, so each runs once; a redeploy with changed
 migrations runs the new ones). A file that doesn't match the name, or
-migrations without `storage:`, is a load error.
+migrations without `storage:`, is a load error; so are two files with one
+version (neither runs), and a recorded migration whose text changed since it
+ran (its checksum is kept in `_oxplow_migration`; the change goes in a new
+migration; a store from before checksums takes the text it first sees as the
+record). A deploy runs the pending migrations on a copy of the store first
+(`ExtensionStore::dry_run`): one that fails refuses the deploy, naming the file.
 
 - **Read: `store.sql`** (`needs: [store.sql]`; commands, effects, collectors):
   `scope("store.sql", {"sql": "SELECT …", "params": [...]})` answers

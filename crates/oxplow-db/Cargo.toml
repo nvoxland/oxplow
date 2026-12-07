@@ -26,9 +26,9 @@ specta = { workspace = true }
 schemars = { workspace = true }
 xxhash-rust = { version = "0.8", features = ["xxh3"] }
 oxplow-unified-deps = { version = "0.1", path = "../oxplow-unified-deps" }
+tempfile = { workspace = true }
 
 [dev-dependencies]
-tempfile = { workspace = true }
 
 [lints]
 workspace = true

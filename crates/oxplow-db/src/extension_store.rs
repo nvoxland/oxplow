@@ -67,41 +67,107 @@ impl ExtensionStore {
 
     /// Run `(file name, sql)` migrations, each named `V<n>__<name>.sql`, in
     /// order of `n`; the ones already recorded in the file are skipped. A
-    /// migration and its record are one transaction.
+    /// migration and its record are one transaction. Two files with one
+    /// version are an error (neither runs), and so is a recorded migration
+    /// whose text has changed since it ran: the schema it made would not be
+    /// the one its file says. Add a new migration to change a table.
     pub fn migrate(&self, migrations: &[(String, String)]) -> Result<(), StoreError> {
         let mut ordered = Vec::new();
         for (file, sql) in migrations {
             ordered.push((version_of(file)?, file, sql));
         }
         ordered.sort_by_key(|(version, ..)| *version);
+        for pair in ordered.windows(2) {
+            if pair[0].0 == pair[1].0 {
+                return Err(StoreError(format!(
+                    "migrations {} and {} have the same version V{}: renumber one",
+                    pair[0].1, pair[1].1, pair[0].0
+                )));
+            }
+        }
         let mut conn = self.pool.get().map_err(fail)?;
         conn.execute_batch(
             "CREATE TABLE IF NOT EXISTS _oxplow_migration \
-             (version INTEGER PRIMARY KEY, name TEXT NOT NULL)",
+             (version INTEGER PRIMARY KEY, name TEXT NOT NULL, checksum TEXT)",
         )
         .map_err(fail)?;
+        // A file from before checksums was recorded: add the column; the
+        // text of what already ran is taken as the first sight of it below.
+        let has_checksum: bool = conn
+            .query_row(
+                "SELECT EXISTS (SELECT 1 FROM pragma_table_info('_oxplow_migration') \
+                 WHERE name = 'checksum')",
+                [],
+                |r| r.get(0),
+            )
+            .map_err(fail)?;
+        if !has_checksum {
+            conn.execute_batch("ALTER TABLE _oxplow_migration ADD COLUMN checksum TEXT")
+                .map_err(fail)?;
+        }
         for (version, file, sql) in ordered {
-            let done: bool = conn
+            let sum = checksum(sql);
+            let recorded: Option<Option<String>> = conn
                 .query_row(
-                    "SELECT EXISTS (SELECT 1 FROM _oxplow_migration WHERE version = ?1)",
+                    "SELECT checksum FROM _oxplow_migration WHERE version = ?1",
                     [version],
                     |r| r.get(0),
                 )
+                .map(Some)
+                .or_else(|e| match e {
+                    rusqlite::Error::QueryReturnedNoRows => Ok(None),
+                    e => Err(e),
+                })
                 .map_err(fail)?;
-            if done {
-                continue;
+            match recorded {
+                Some(Some(was)) if was != sum => {
+                    return Err(StoreError(format!(
+                        "migration {file} changed after it ran: the store keeps the schema it made; \
+                         put the change in a new migration"
+                    )));
+                }
+                Some(Some(_)) => continue,
+                Some(None) => {
+                    conn.execute(
+                        "UPDATE _oxplow_migration SET checksum = ?2 WHERE version = ?1",
+                        rusqlite::params![version, sum],
+                    )
+                    .map_err(fail)?;
+                    continue;
+                }
+                None => {}
             }
             let tx = conn.transaction().map_err(fail)?;
             guarded(&tx, |c| c.execute_batch(sql))?
                 .map_err(|e| StoreError(format!("migration {file}: {e}")))?;
             tx.execute(
-                "INSERT INTO _oxplow_migration (version, name) VALUES (?1, ?2)",
-                rusqlite::params![version, file],
+                "INSERT INTO _oxplow_migration (version, name, checksum) VALUES (?1, ?2, ?3)",
+                rusqlite::params![version, file, sum],
             )
             .map_err(fail)?;
             tx.commit().map_err(fail)?;
         }
         Ok(())
+    }
+
+    /// Run `migrations` on a copy of the store at `path` (an empty one when
+    /// there is no file yet) and drop the copy: what `migrate` would say,
+    /// with the store itself untouched.
+    pub fn dry_run(path: &Path, migrations: &[(String, String)]) -> Result<(), StoreError> {
+        let dir = tempfile::tempdir().map_err(fail)?;
+        let copy = dir.path().join("copy.sqlite");
+        if path.exists() {
+            // `VACUUM INTO` copies what a reader sees, WAL included.
+            let source = Connection::open_with_flags(
+                path,
+                rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_URI,
+            )
+            .map_err(fail)?;
+            source
+                .execute("VACUUM INTO ?1", [copy.to_string_lossy().as_ref()])
+                .map_err(fail)?;
+        }
+        Self::open(&copy)?.migrate(migrations)
     }
 
     /// The statements in one transaction: all or none.
@@ -245,6 +311,11 @@ pub fn check_migration_name(file: &str) -> Result<(), StoreError> {
 }
 
 /// `V<n>__<name>.sql`'s `n`.
+/// The text's checksum, as recorded with the migration that ran it.
+fn checksum(sql: &str) -> String {
+    format!("{:016x}", xxhash_rust::xxh3::xxh3_64(sql.as_bytes()))
+}
+
 fn version_of(file: &str) -> Result<i64, StoreError> {
     file.strip_prefix('V')
         .and_then(|rest| rest.split_once("__"))
