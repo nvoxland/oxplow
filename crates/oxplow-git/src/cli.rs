@@ -11,12 +11,15 @@ use std::time::{Duration, Instant};
 /// hook, short of for ever.
 pub const LIMIT: Duration = Duration::from_secs(15 * 60);
 
-/// `git`, set up to run without a person.
+/// `git`, set up to run without a person. A path it is given is a path:
+/// `GIT_LITERAL_PATHSPECS` stops `[id].tsx` or `*` being read as a pattern
+/// that names other files.
 pub fn git() -> Command {
     let mut cmd = Command::new("git");
     cmd.stdin(Stdio::null())
         .env("GIT_TERMINAL_PROMPT", "0")
-        .env("GCM_INTERACTIVE", "never");
+        .env("GCM_INTERACTIVE", "never")
+        .env("GIT_LITERAL_PATHSPECS", "1");
     cmd
 }
 

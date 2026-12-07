@@ -226,7 +226,17 @@ pub fn checkout_branch(repo: &Path, name: &str, create: bool) -> std::io::Result
 }
 
 /// Settle a conflicted path by taking one side whole and staging it.
+/// Refused, with nothing changed, for a path that is not one of the
+/// unmerged paths: a file with no conflict, a folder or `.` would lose
+/// its unstaged edits to the checkout.
 pub fn take_conflict_side(repo: &Path, path: &str, ours: bool) -> std::io::Result<GitOpResult> {
+    let unmerged = run(&["diff", "--name-only", "--diff-filter=U", "-z"], repo)?;
+    if !unmerged.success {
+        return Ok(unmerged);
+    }
+    if !unmerged.stdout.split('\0').any(|p| p == path) {
+        return Ok(refused(&format!("`{path}` has no conflict to settle")));
+    }
     let side = if ours { "--ours" } else { "--theirs" };
     let taken = run(&["checkout", side, "--", path], repo)?;
     if !taken.success {

@@ -616,6 +616,12 @@ invoked as a separate binary, never linked as a library.
   names `branch` asks a person first, as a merge does (the push op's
   `with_confirm_for`, `a_push_to_a_named_remote_branch_asks_first`); a push
   to the branch's own upstream (the Git menu's Push Changes) doesn't.
+- Every git call (`oxplow_git::cli::git()`) runs with
+  `GIT_LITERAL_PATHSPECS=1`: a path is a path, so staging `[id].tsx` stages
+  that file alone and no code builds a glob pathspec. Taking a conflict side
+  (`take_conflict_side`, `oxplow.vcs.resolve_conflict` ours/theirs) is
+  refused for a path not in the unmerged set, so a file with no conflict,
+  a folder or `.` keeps its unstaged edits.
 - `remove_workspace` never loses work, and `Vcs::removable` (what archive
   asks first) is the same check (`oxplow_git::check_removable`, decided by
   the git CLI, not libgit2, whose status can't read a split index): it
