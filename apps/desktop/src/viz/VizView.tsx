@@ -120,7 +120,7 @@ import { SectionsViz } from "./SectionsViz.js";
 import { Stat } from "../kit/Stat.js";
 import { recordOpError } from "../opErrors.js";
 import { showToast } from "../components/toastStore.js";
-import { skipSummary, actionAnchor, actionHelp, actionEnabled, actionOffered, formAlso, offeredWholePage, rowMenuAction, bulkOffers, openAfterAction, performVizAction, promptField, rowRecord, truthyCell, type ActionTarget } from "./vizActions.js";
+import { skipSummary, actionAnchor, actionHelp, actionEnabled, actionOffered, formAlso, offeredWholePage, drawnRow, rowMenuAction, bulkOffers, openAfterAction, performVizAction, promptField, rowRecord, truthyCell, type ActionTarget } from "./vizActions.js";
 import { useActionAnchor, useRunner } from "../commands/RunnerContext.js";
 import { InlineError } from "../kit/InlineError.js";
 import { useHistoryState } from "../tabs/useHistoryState.js";
@@ -492,7 +492,7 @@ function PartButton({ action: a, run, actions }: { action: VizRun["config"]["act
   const failure = useActionAnchor(actionAnchor(run.config.id, a.id));
   return (
     <>
-      <button type="button" className="ox-button" data-testid={`viz-action-${a.id}`} disabled={actions.busy !== null || !actionEnabled(a, run.result)} title={actionHelp(a)} onClick={() => actions.run(a, null)}>
+      <button type="button" className="ox-button" data-testid={`viz-action-${a.id}`} disabled={actions.busy !== null || !actionEnabled(a, run.result)} title={actionHelp(a)} onClick={() => actions.run(a, drawnRow(a, run.result))}>
         {actions.busy === a.id ? `${a.label}…` : a.label}
       </button>
       {failure ? <InlineError failure={failure} testId={`viz-action-error-${a.id}`} /> : null}

@@ -14,11 +14,11 @@ use crate::Database;
 /// Default row cap for [`SemanticLayer::query_sql`].
 pub const DEFAULT_ROW_LIMIT: usize = 500;
 /// Hard ceiling a caller can raise the row cap to.
+pub const MAX_ROW_LIMIT: usize = 10_000;
 /// The longest string or blob one value of a read may be (SQLite's default
 /// allows 1 GB, so one call could build hundreds of MB). A page body or a
 /// file's text is a few MB; this leaves room for far more.
 pub const MAX_VALUE_BYTES: i32 = 64 * 1024 * 1024;
-pub const MAX_ROW_LIMIT: usize = 10_000;
 /// Wall-clock budget for a single query.
 pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -657,6 +657,30 @@ fn bind(stmt: &mut rusqlite::Statement<'_>, params: &SqlParams) -> Result<(), Do
     Ok(())
 }
 
+/// The names (lowercased) of the CTEs the stored views define, main and
+/// temp: a read whose accessor is one is a view's own.
+fn view_cte_names(
+    conn: &rusqlite::Connection,
+) -> Result<std::collections::BTreeSet<String>, DomainError> {
+    let mut out = std::collections::BTreeSet::new();
+    let mut st = conn
+        .prepare(
+            "SELECT sql FROM sqlite_master WHERE type = 'view' AND sql IS NOT NULL
+             UNION ALL
+             SELECT sql FROM sqlite_temp_master WHERE type = 'view' AND sql IS NOT NULL",
+        )
+        .map_err(crate::database::map_sql_err)?;
+    let rows = st
+        .query_map([], |r| r.get::<_, String>(0))
+        .map_err(crate::database::map_sql_err)?;
+    for row in rows {
+        out.extend(crate::sql_tokens::cte_names(
+            &row.map_err(crate::database::map_sql_err)?,
+        )?);
+    }
+    Ok(out)
+}
+
 /// Every view in the database, main and temp, named bare — as SQLite
 /// reports it wherever it appears (as an accessor too).
 fn view_names(
@@ -784,6 +808,9 @@ pub(crate) struct ReadSession<'c> {
     /// The statement's own CTEs (lowercased): a read in one of them is
     /// the statement's; in any other view or CTE, a view's.
     own_ctes: std::collections::BTreeSet<String>,
+    /// The CTEs the stored views define (lowercased): with the views, the
+    /// only accessors that are inside a view.
+    view_ctes: std::collections::BTreeSet<String>,
     /// The connection's value-length limit before [`Self::query_only`] lowered it.
     length_before: std::cell::Cell<Option<i32>>,
 }
@@ -802,6 +829,7 @@ impl<'c> ReadSession<'c> {
         // statement's own reads stay checked. (A statement CTE sharing a
         // name with a view's refuses more, never less.)
         let own_ctes = crate::sql_tokens::cte_names(sql)?;
+        let view_ctes = view_cte_names(conn)?;
         let mut tables = schema_names(conn, "table")?;
         tables.extend(
             [
@@ -822,6 +850,9 @@ impl<'c> ReadSession<'c> {
         let tables_c = tables.clone();
         let views_c = views.clone();
         let own_c = own_ctes.clone();
+        let view_ctes_c = view_ctes.clone();
+        let views_lc: std::collections::HashSet<String> =
+            views.iter().map(|v| v.to_lowercase()).collect();
         // Tables read inside a view so far (SQLite reports a view's own
         // reads before a `count(*)`'s empty-column read of its base table).
         let mut under: std::collections::HashSet<String> = std::collections::HashSet::new();
@@ -844,9 +875,15 @@ impl<'c> ReadSession<'c> {
                             }
                             _ => table_name.to_string(),
                         };
-                        let in_view = ctx
-                            .accessor
-                            .is_some_and(|a| !own_c.contains(&a.to_lowercase()));
+                        // An accessor is inside a view only when it is a view
+                        // or a CTE a view defines: any other (a CTE name the
+                        // statement spelled in a way the tokenizer missed)
+                        // is the statement's own, and fails closed.
+                        let in_view = ctx.accessor.is_some_and(|a| {
+                            let a = a.to_lowercase();
+                            !own_c.contains(&a)
+                                && (views_lc.contains(&a) || view_ctes_c.contains(&a))
+                        });
                         if in_view {
                             under.insert(table.clone());
                         }
@@ -888,6 +925,7 @@ impl<'c> ReadSession<'c> {
             tables,
             readers,
             own_ctes,
+            view_ctes,
             length_before: std::cell::Cell::new(None),
         })
     }
@@ -896,9 +934,12 @@ impl<'c> ReadSession<'c> {
     /// accessor is a view, or a CTE the statement didn't define (a view's
     /// own CTE).
     fn nested(&self, accessor: &Option<String>) -> bool {
-        accessor
-            .as_ref()
-            .is_some_and(|a| !self.own_ctes.contains(&a.to_lowercase()))
+        accessor.as_ref().is_some_and(|a| {
+            let a = a.to_lowercase();
+            !self.own_ctes.contains(&a)
+                && (self.views.iter().any(|v| v.eq_ignore_ascii_case(&a))
+                    || self.view_ctes.contains(&a))
+        })
     }
 
     /// Why a statement didn't prepare: the authorizer's refusal, or the
@@ -1898,6 +1939,56 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(serde_json::to_value(&out.rows).unwrap(), json!([[2]]));
+    }
+
+    /// A CTE named by a string (SQLite accepts `WITH 'x' AS (…)`) is the
+    /// statement's own: its reads are checked like any other, and a bounded
+    /// run is refused the same.
+    #[tokio::test]
+    async fn a_string_named_cte_is_the_statements_own() {
+        let (_db, sl) = seeded().await;
+        for sql in [
+            "WITH 'x' AS (SELECT title FROM threads) SELECT * FROM x",
+            "WITH 'x' AS (SELECT name FROM sqlite_master) SELECT * FROM x",
+            "WITH 'x' AS (SELECT name FROM temp.sqlite_master) SELECT * FROM x",
+            "SELECT * FROM (WITH 'y' AS (SELECT title FROM threads) SELECT * FROM y)",
+            "WITH `x` AS (SELECT title FROM threads) SELECT * FROM x",
+            "WITH [x] AS (SELECT title FROM threads) SELECT * FROM x",
+        ] {
+            let err = sl.query_sql(sql, vec![], None).await;
+            assert!(err.is_err(), "{sql}: {:?}", err.map(|o| o.rows));
+        }
+        let mut bounded = SqlQuery::new("WITH 'x' AS (SELECT title FROM threads) SELECT * FROM x");
+        bounded.dataset_policy = Some(DatasetReadPolicy::new(|_| Err("not granted".into())));
+        bounded.reader = Some("someone".into());
+        assert!(sl.run(bounded).await.is_err());
+    }
+
+    /// An accessor the contract doesn't know (not a view, not a CTE of the
+    /// statement, not a CTE a view defines) is the statement's own: a read
+    /// by it is refused, never allowed as "inside a view".
+    #[tokio::test]
+    async fn a_cte_named_like_one_inside_a_view_is_still_the_statements() {
+        let (db, sl) = seeded().await;
+        db.transaction(|c| {
+            c.execute_batch(
+                "CREATE VIEW v_inner AS WITH base AS (SELECT 1 AS n) SELECT n FROM base;",
+            )
+            .map_err(crate::database::map_sql_err)
+        })
+        .await
+        .unwrap();
+        for sql in [
+            "WITH 'base' AS (SELECT title FROM threads) SELECT * FROM base",
+            "WITH `base` AS (SELECT title FROM threads) SELECT * FROM base",
+        ] {
+            let err = sl.query_sql(sql, vec![], None).await;
+            assert!(err.is_err(), "{sql}: {:?}", err.map(|o| o.rows));
+        }
+        // The view itself still reads, its own CTE and all.
+        sl.query_sql("SELECT n FROM v_inner", vec![], None)
+            .await
+            .unwrap();
     }
 
     /// A single value can't grow past the read limit: a query that builds a

@@ -134,13 +134,23 @@ pub async fn run_page_action(
     };
     let prepared = match (&call.node, whole) {
         (_, Some(target)) => {
-            if call.row.is_some() {
-                return Err(invalid(
-                    "/row",
-                    format!("`{}` runs on the whole page, not a row", call.action),
-                ));
-            }
-            let row = page_row(target, &call.action)?;
+            // A one-row action runs on the row the server holds; a window
+            // names the row it drew, and the press is refused when the run
+            // holds another now.
+            let held = page_row(target, &call.action)?;
+            let row = match (&call.row, held) {
+                (None, held) => held,
+                (Some(given), Some(held)) => Some(
+                    held_row(vec![held], given)
+                        .map_err(|why| invalid("/row", format!("{why} the page holds now")))?,
+                ),
+                (Some(_), None) => {
+                    return Err(invalid(
+                        "/row",
+                        format!("`{}` runs on the whole page, not a row", call.action),
+                    ))
+                }
+            };
             if call.option.is_some() {
                 return Err(invalid(
                     "/option",
@@ -189,17 +199,14 @@ pub async fn run_page_action(
             };
             let row =
                 if action.one_row {
-                    if call.row.is_some() {
-                        return Err(invalid(
-                            "/row",
-                            format!(
-                                "`{}` runs on the node's one row, which the server reads",
-                                call.action
-                            ),
-                        ));
-                    }
                     match viz_run.result.rows.as_slice() {
-                        [only] => Some(as_map(only)),
+                        [only] => Some(match &call.row {
+                            // The row the window drew must be the one held.
+                            Some(given) => held_row(vec![as_map(only)], given).map_err(|why| {
+                                invalid("/row", format!("{why} of node `{path}`'s rows now"))
+                            })?,
+                            None => as_map(only),
+                        }),
                         rows => {
                             return Err(invalid(
                                 "/node",

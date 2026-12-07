@@ -1654,7 +1654,7 @@ view:
                 "{n}: {err}"
             );
         }
-        // A row the caller makes up is refused, not trusted.
+        // A row the caller names must be the one held; one made up is refused.
         let forged = BTreeMap::from([
             ("title".to_string(), SqlCell::Text("Forged".into())),
             ("open".to_string(), SqlCell::Int(1)),
@@ -1663,7 +1663,7 @@ view:
             .await
             .unwrap_err()
             .to_string();
-        assert!(err.contains("one row, which the server reads"), "{err}");
+        assert!(err.contains("isn't one of node"), "{err}");
         // An ordinary button still runs on any node.
         press("plain", "2", None).await.unwrap();
         assert_eq!(titles().await.len(), 2);

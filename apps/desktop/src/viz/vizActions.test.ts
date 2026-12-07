@@ -4,7 +4,7 @@ import { createFailureStore, createInlineClaims } from "../commands/actionFailur
 import { createRunner } from "../commands/runForPerson.js";
 import { IpcCallError } from "../ipc-error.js";
 import type { FormStart, PageAction, VizRun } from "../tauri-bridge/generated/bindings.js";
-import { skipSummary, rowMenuAction, bulkOffers, actionHelp, actionEnabled, actionOffered, offeredWholePage, openAfterAction, performVizAction, promptField, rowRecord, type VizActionDeps } from "./vizActions.js";
+import { skipSummary, rowMenuAction, bulkOffers, actionHelp, actionEnabled, actionOffered, offeredWholePage, drawnRow, openAfterAction, performVizAction, promptField, rowRecord, type VizActionDeps } from "./vizActions.js";
 
 const run = { config: { id: "acme/prs" }, params: { repo: "x" } } as unknown as VizRun;
 const action: PageAction = { id: "finish", label: "Finish", command: "acme.issue.transition", input: {}, row: false };
@@ -282,4 +282,12 @@ test("a drag action is never a bulk button: it runs on a drop", () => {
   const rows = [{ id: 1 }];
   expect(bulkOffers([mark, reorder], rows).map((o) => o.action.id)).toEqual(["mark"]);
   expect(bulkOffers([reorder], rows)).toEqual([]);
+});
+
+test("a button that reads the one row presses on the row drawn; others on none", () => {
+  const one = { columns: ["t"], rows: [["a"]] };
+  expect(drawnRow({ oneRow: true }, one)).toEqual({ t: "a" });
+  expect(drawnRow({ oneRow: false }, one)).toBeNull();
+  expect(drawnRow({ oneRow: true }, { columns: ["t"], rows: [["a"], ["b"]] })).toBeNull();
+  expect(drawnRow({ oneRow: true }, undefined)).toBeNull();
 });
