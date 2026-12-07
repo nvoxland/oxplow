@@ -1486,8 +1486,11 @@ impl PageRunner<'_> {
 /// The stream a run reads metrics over: its `stream_id` param, else the
 /// viewer's.
 fn stream_of(params: &BTreeMap<String, SqlCell>, ctx: &ViewContext) -> Option<i64> {
+    // A link gives it as text, and a window's JSON may give 3.0.
     match params.get("stream_id") {
         Some(SqlCell::Int(id)) => Some(*id),
+        Some(SqlCell::Real(f)) if f.fract() == 0.0 => Some(*f as i64),
+        Some(SqlCell::Text(t)) => t.trim().parse().ok().or(ctx.stream_id),
         _ => ctx.stream_id,
     }
 }
@@ -1993,4 +1996,23 @@ pub fn dirty_loaders(
         }
     }
     dirty
+}
+
+#[cfg(test)]
+mod stream_of_tests {
+    use super::*;
+
+    /// A `stream_id` a link gives as text names that stream, not the view's.
+    #[test]
+    fn a_stream_id_given_as_text_is_that_stream() {
+        let ctx = ViewContext {
+            stream_id: Some(1),
+            ..Default::default()
+        };
+        let given = |cell: SqlCell| BTreeMap::from([("stream_id".to_string(), cell)]);
+        assert_eq!(stream_of(&given(SqlCell::Int(3)), &ctx), Some(3), "control");
+        assert_eq!(stream_of(&given(SqlCell::Text("3".into())), &ctx), Some(3));
+        assert_eq!(stream_of(&given(SqlCell::Real(3.0)), &ctx), Some(3));
+        assert_eq!(stream_of(&given(SqlCell::Null(())), &ctx), Some(1));
+    }
 }
