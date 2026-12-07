@@ -155,27 +155,13 @@ pub async fn run_main(name: &str, secrets: Arc<dyn oxplow_ai::secrets::SecretSto
     // One process per project: two on one project database would double
     // the watchers and contend on SQLite's writer lock. The checkout's own
     // lock keeps out an oxplow with another home, or an older one.
-    match oxplow_app::try_acquire_project_locks(&layout) {
-        Ok(Ok(locks)) => {
+    match take_locks(&layout) {
+        Ok(locks) => {
             Box::leak(Box::new(locks));
         }
-        Ok(Err(oxplow_app::Taken::Here)) => {
-            eprintln!(
-                "{name}: project already open in another oxplow process: {}",
-                layout.project_dir.display()
-            );
+        Err(why) => {
+            eprintln!("{name}: {why}");
             std::process::exit(1);
-        }
-        Ok(Err(oxplow_app::Taken::Checkout)) => {
-            eprintln!(
-                "{name}: {} is already open in another oxplow (one with another \
-                 OXPLOW_HOME, or an older one); quit it first",
-                layout.project_dir.display()
-            );
-            std::process::exit(1);
-        }
-        Err(e) => {
-            tracing::warn!(error = %e, "failed to acquire instance lock; continuing without guard");
         }
     }
 
@@ -314,6 +300,25 @@ fn log_panics() {
     }));
 }
 
+/// The project's locks, held for the daemon's life, or why it must not
+/// run: another oxplow holds one, or one can't be taken (a lock file a
+/// commit made a folder or a link). Without its locks a second oxplow could
+/// open the project too, so the daemon never goes on without them.
+fn take_locks(layout: &oxplow_app::AppLayout) -> Result<oxplow_app::ProjectLocks, String> {
+    let project = layout.project_dir.display();
+    match oxplow_app::try_acquire_project_locks(layout) {
+        Ok(Ok(locks)) => Ok(locks),
+        Ok(Err(oxplow_app::Taken::Here)) => Err(format!(
+            "project already open in another oxplow process: {project}"
+        )),
+        Ok(Err(oxplow_app::Taken::Checkout)) => Err(format!(
+            "{project} is already open in another oxplow (one with another OXPLOW_HOME, or an \
+             older one); quit it first"
+        )),
+        Err(e) => Err(format!("cannot take the locks of {project}: {e}")),
+    }
+}
+
 /// The first of SIGTERM, SIGINT or SIGHUP, by name.
 #[cfg(unix)]
 async fn terminated() -> &'static str {
@@ -336,4 +341,44 @@ async fn terminated() -> &'static str {
 async fn terminated() -> &'static str {
     let _ = tokio::signal::ctrl_c().await;
     "Ctrl-C"
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A checkout lock a commit made a folder or a link stops the daemon
+    /// with a reason; it never runs without its locks.
+    #[test]
+    fn a_lock_that_cannot_be_taken_stops_the_daemon() {
+        let tmp = tempfile::tempdir().unwrap();
+        let checkout = tmp.path().join("app");
+        std::fs::create_dir_all(checkout.join(".oxplow/instance.lock")).unwrap();
+        let layout = oxplow_app::AppLayout::new(oxplow_config::layout::Layout::new(
+            &checkout,
+            tmp.path().join("state"),
+        ));
+        let why = take_locks(&layout).err().expect("refused");
+        assert!(why.contains("not a regular file"), "{why}");
+        #[cfg(unix)]
+        {
+            let linked = tmp.path().join("linked");
+            std::fs::create_dir_all(linked.join(".oxplow")).unwrap();
+            let target = tmp.path().join("elsewhere");
+            std::os::unix::fs::symlink(&target, linked.join(".oxplow/instance.lock")).unwrap();
+            let layout = oxplow_app::AppLayout::new(oxplow_config::layout::Layout::new(
+                &linked,
+                tmp.path().join("state2"),
+            ));
+            let why = take_locks(&layout).err().expect("refused");
+            assert!(why.contains("not a regular file"), "{why}");
+            assert!(!target.exists(), "the link was followed");
+        }
+        let fine = oxplow_app::AppLayout::new(oxplow_config::layout::Layout::new(
+            tmp.path().join("fine"),
+            tmp.path().join("state3"),
+        ));
+        std::fs::create_dir_all(tmp.path().join("fine/.oxplow")).unwrap();
+        assert!(take_locks(&fine).is_ok());
+    }
 }

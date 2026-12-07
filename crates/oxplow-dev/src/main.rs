@@ -108,6 +108,9 @@ async fn run(
         oxplow_host::db::open_project(&project, home).map(|l| l.paths)
     }
     .map_err(|e| format!("opening the local state of {}: {e}", project.display()))?;
+    if let Some(notice) = worktree_strays(&layout) {
+        eprintln!("oxplow-dev: {notice}");
+    }
     match args.first().map(String::as_str) {
         Some("task") => {
             // The tasks are oxtask's file's.
@@ -128,6 +131,26 @@ async fn run(
         }
         _ => Err(format!("usage:\n{USAGE}")),
     }
+}
+
+/// In a linked git worktree, which uses its project's state, the local
+/// files left in its own `.oxplow/`: oxplow never reads or moves them, and
+/// only the daemon (in the project's own checkout) raises a notice, so this
+/// one line says so.
+fn worktree_strays(layout: &Layout) -> Option<String> {
+    if !oxplow_app::boot::local_state_move::is_linked_worktree(layout.checkout()) {
+        return None;
+    }
+    let found = oxplow_app::boot::local_state_move::strays(layout);
+    (!found.is_empty()).then(|| {
+        let names: Vec<String> = found.iter().map(|p| p.display().to_string()).collect();
+        format!(
+            "local files in this worktree that oxplow doesn't read (its state is the project's, \
+             in {}): {}; delete them once you have what you need from them",
+            layout.state_dir().display(),
+            names.join(", ")
+        )
+    })
 }
 
 /// Deploy from outside oxplow, as the app does: `name`'s source, or with
@@ -419,6 +442,53 @@ mod tests {
             .success();
         assert!(ok);
         Checkout { _tmp: tmp, root }
+    }
+
+    fn git(dir: &Path, args: &[&str]) {
+        let ok = std::process::Command::new("git")
+            .args(args)
+            .current_dir(dir)
+            .env("GIT_AUTHOR_NAME", "t")
+            .env("GIT_AUTHOR_EMAIL", "t@t")
+            .env("GIT_COMMITTER_NAME", "t")
+            .env("GIT_COMMITTER_EMAIL", "t@t")
+            .status()
+            .unwrap()
+            .success();
+        assert!(ok, "git {args:?}");
+    }
+
+    /// A stream's worktree uses the project's state (its tracker included),
+    /// and the local files left in the worktree's own `.oxplow/` are named
+    /// in one line; a main checkout gets no such line.
+    #[tokio::test]
+    async fn a_worktree_uses_the_projects_state_and_names_its_strays() {
+        let co = checkout();
+        let home = home(co.path());
+        oxplow_app::init_project(co.path()).unwrap();
+        git(co.path(), &["commit", "-q", "--allow-empty", "-m", "init"]);
+        let wt = co.path().parent().unwrap().join("wt");
+        git(co.path(), &["worktree", "add", "-q", wt.to_str().unwrap()]);
+        let wt = wt.canonicalize().unwrap();
+        oxplow_app::init_project(&wt).unwrap();
+        std::fs::write(wt.join(".oxplow/local.yaml"), "stray").unwrap();
+        let state_path = |p: &Path| {
+            let args = ["--project", p.to_str().unwrap(), "state", "path"];
+            run(args.map(String::from).to_vec(), None, Some(&home))
+        };
+        let main_state = state_path(co.path()).await.unwrap();
+        assert_eq!(state_path(&wt).await.unwrap(), main_state);
+
+        let layout = oxplow_app::boot::local_state_move::open_in(&wt, &home)
+            .unwrap()
+            .paths;
+        let notice = worktree_strays(&layout).expect("a notice");
+        assert!(notice.contains(".oxplow/local.yaml"), "{notice}");
+        let main = oxplow_app::boot::local_state_move::open_in(co.path(), &home)
+            .unwrap()
+            .paths;
+        std::fs::write(co.path().join(".oxplow/local.yaml"), "stray").unwrap();
+        assert_eq!(worktree_strays(&main), None);
     }
 
     /// The home of the checkout at `p`, beside it.

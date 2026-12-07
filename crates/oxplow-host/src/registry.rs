@@ -116,12 +116,17 @@ impl Registry {
             return Err(RegistryError::NotAProject(path));
         }
         let home = self.db.home();
+        // Whether the answer took over another checkout's folder.
         let resolved = match answered {
-            None => local_state::resolve(home, &path),
-            Some((asked, answer)) => local_state::answer(home, &path, asked, answer),
+            None => local_state::resolve(home, &path).map(|state| (state, false)),
+            Some((asked, answer)) => local_state::answer(home, &path, asked, answer).map(|done| {
+                let took_over =
+                    done.applied && asked.kind == QuestionKind::TakeOver && answer == Answer::Keep;
+                (done.state, took_over)
+            }),
         };
-        let id = match resolved {
-            Ok(state) => state.id,
+        let (id, took_over) = match resolved {
+            Ok((state, took_over)) => (state.id, took_over),
             Err(ResolveError::Ask(q)) => return Err(RegistryError::Ask(q)),
             Err(ResolveError::Io(e)) => return Err(RegistryError::Unreadable(path, e)),
         };
@@ -132,13 +137,11 @@ impl Registry {
         // another id (the person started fresh), and the row of a folder a
         // moved checkout took over.
         let mut stale = vec![(text.clone(), id.clone())];
-        if let Some((asked, Answer::Keep)) = answered {
-            if asked.kind == QuestionKind::TakeOver {
-                stale.push((
-                    asked.recorded_path.to_string_lossy().into_owned(),
-                    String::new(),
-                ));
-            }
+        if let Some((asked, _)) = answered.filter(|_| took_over) {
+            stale.push((
+                asked.recorded_path.to_string_lossy().into_owned(),
+                String::new(),
+            ));
         }
         for (gone_path, keep_id) in &stale {
             tx.execute(
@@ -379,14 +382,46 @@ mod tests {
         let old = reg.add(&dir).unwrap();
         with_id(tmp.path(), "alpha", "p-2");
         let q = asked(&reg, &dir);
-        assert_eq!(
-            (q.kind, q.recommended),
-            (QuestionKind::OtherProject, Answer::Fresh)
-        );
+        assert_eq!(q.kind, QuestionKind::OtherProject);
         let fresh = reg.add_answering(&dir, &q, Answer::Fresh).unwrap();
         assert_ne!(fresh.id, old.id);
         assert_eq!(reg.list(), vec![fresh.clone()]);
         assert_eq!(reg.add(&dir).unwrap(), fresh);
+    }
+
+    /// An answer to a question that no longer stands is not applied, so the
+    /// row and holds of the folder it named stay: nothing was taken over.
+    #[test]
+    fn an_answer_not_applied_keeps_the_other_rows() {
+        let tmp = tempfile::tempdir().unwrap();
+        let db = HostDb::open(&tmp.path().join("home")).unwrap();
+        let reg = Registry::new(db.clone());
+        let old = reg.add(&with_id(tmp.path(), "alpha", "p-1")).unwrap();
+        db.conn()
+            .execute(
+                "INSERT INTO hold (device, project) VALUES ('dev', ?1)",
+                [&old.id],
+            )
+            .unwrap();
+        std::fs::rename(tmp.path().join("alpha"), tmp.path().join("beta")).unwrap();
+        let new = tmp.path().join("beta").canonicalize().unwrap();
+        let q = asked(&reg, &new);
+        // The question stops standing: the checkout names no project now.
+        std::fs::write(new.join(".oxplow/project.yaml"), "").unwrap();
+
+        let added = reg.add_answering(&new, &q, Answer::Keep).unwrap();
+
+        assert_ne!(added.id, old.id);
+        assert!(reg.list().contains(&old), "{:?}", reg.list());
+        let holds: i64 = db
+            .conn()
+            .query_row(
+                "SELECT count(*) FROM hold WHERE project = ?1",
+                [&old.id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(holds, 1);
     }
 
     #[test]

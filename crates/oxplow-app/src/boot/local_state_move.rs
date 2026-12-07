@@ -10,7 +10,7 @@
 //! leaving what stays shared ([`KEPT_DIRS`]).
 //!
 //! The move runs only for a checkout an older oxplow on this machine opened
-//! in this home ([`ADOPT_FILE`], written by the host at the upgrade); a
+//! in this home ([`ADOPT_LIST`], written by the host at the upgrade); a
 //! fresh clone's `.oxplow/` holds nothing of the person's. Even then it
 //! takes only what git doesn't track (names compared without case). A
 //! person's own local files are ignored and untracked; a file a commit put
@@ -37,16 +37,17 @@ pub const LOCAL_ITEMS: &[&str] = &[
     "lsp",
     "lsp-cache",
     "global",
+    "oxplow.db",
 ];
+
+/// The project database's files, which move as one unit
+/// ([`move_database`]): the database itself last, so a move cut short
+/// resumes with it still in the checkout.
+const DB_FILES: &[&str] = &["local.sqlite-wal", "local.sqlite-shm", "local.sqlite"];
 
 /// Left by an older oxplow and of no use: removed from the checkout when
 /// untracked, never moved.
-const SPENT_ITEMS: &[&str] = &[
-    "local.yaml.lock",
-    "daemon.json",
-    "oxplow.db",
-    "install.lock",
-];
+const SPENT_ITEMS: &[&str] = &["local.yaml.lock", "daemon.json", "install.lock"];
 
 /// Folders directly in `.oxplow/` that step 2 never moves into the extension
 /// files: what the team shares (`extensions`, the extensions' sources),
@@ -68,11 +69,117 @@ pub const UNOPENED_DIR: &str = "unopened";
 /// Held in the state folder while a process moves into it.
 const MOVE_LOCK: &str = "move.lock";
 
-/// Written in a state folder when an older oxplow on this machine opened
-/// the checkout in this home (the host's project list as it was before the
-/// upgrade, [`allow_move_in`]): only then are the checkout's local files
-/// the person's, to be moved. Removed when the move is done.
-pub const ADOPT_FILE: &str = "adopt-from-checkout";
+/// The leave to move, in `<home>/projects/`: the checkouts an older oxplow
+/// on this machine opened in this home, written by the host at the upgrade
+/// ([`write_adopt_list`]). Only a listed checkout's local files are the
+/// person's, to be moved; its entry goes when its move is done.
+pub const ADOPT_LIST: &str = "adopt-from-checkout.json";
+
+/// One checkout the home knew: its path as written, and canonical when it
+/// was there at the upgrade.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct AdoptEntry {
+    pub path: PathBuf,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub canonical: Option<PathBuf>,
+}
+
+impl AdoptEntry {
+    /// Whether this entry names the checkout at `checkout` (canonical).
+    fn names(&self, checkout: &Path) -> bool {
+        self.canonical.as_deref() == Some(checkout)
+            || self.path == checkout
+            || self.path.canonicalize().is_ok_and(|p| p == checkout)
+    }
+}
+
+/// `<home>/projects/adopt-from-checkout.json`.
+pub fn adopt_list_path(home: &Path) -> PathBuf {
+    home.join(oxplow_config::local_state::PROJECTS_DIR)
+        .join(ADOPT_LIST)
+}
+
+/// The entries of the leave to move at `file`; none when there is no file.
+pub fn read_adopt_list(file: &Path) -> std::io::Result<Vec<AdoptEntry>> {
+    match std::fs::read(file) {
+        Ok(bytes) => serde_json::from_slice(&bytes).map_err(|e| {
+            std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!("{}: {e}", file.display()),
+            )
+        }),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(e) => Err(e),
+    }
+}
+
+fn write_entries(file: &Path, entries: &[AdoptEntry]) -> std::io::Result<()> {
+    if entries.is_empty() {
+        return remove_if_there(file);
+    }
+    let bytes = serde_json::to_vec_pretty(entries).map_err(std::io::Error::other)?;
+    oxplow_config::write_atomic(file, &bytes)
+}
+
+/// Write the leave to move under `home`: the checkouts at `paths`, which an
+/// older oxplow on this machine opened in this home. Each is kept as
+/// written, and canonical where it is there now; a path not there now (a
+/// volume not mounted) still counts when it appears. Replaces any list
+/// there: the host writes it before it records the upgrade, so a rerun
+/// writes the same list.
+pub fn write_adopt_list(home: &Path, paths: &[PathBuf]) -> std::io::Result<()> {
+    let file = adopt_list_path(home);
+    if paths.is_empty() {
+        return remove_if_there(&file);
+    }
+    std::fs::create_dir_all(file.parent().unwrap_or(home))?;
+    let _held = lock_adopt_list(&file)?;
+    let mut entries: Vec<AdoptEntry> = Vec::new();
+    for path in paths {
+        let entry = AdoptEntry {
+            path: path.clone(),
+            canonical: path.canonicalize().ok(),
+        };
+        if !entries.contains(&entry) {
+            entries.push(entry);
+        }
+    }
+    write_entries(&file, &entries)
+}
+
+fn lock_adopt_list(file: &Path) -> std::io::Result<std::fs::File> {
+    use fs2::FileExt;
+    let lock = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(oxplow_config::lock_path(file))?;
+    lock.lock_exclusive()?;
+    Ok(lock)
+}
+
+/// Whether the leave to move at `file` names `checkout` (canonical).
+fn is_adopted(file: &Path, checkout: &Path) -> std::io::Result<bool> {
+    Ok(read_adopt_list(file)?.iter().any(|e| e.names(checkout)))
+}
+
+/// Spend `checkout`'s leave to move: its entries leave the list.
+fn spend_leave(file: &Path, checkout: &Path) -> std::io::Result<()> {
+    if !file.exists() {
+        return Ok(());
+    }
+    let _held = lock_adopt_list(file)?;
+    let entries = read_adopt_list(file)?;
+    let left: Vec<AdoptEntry> = entries
+        .iter()
+        .filter(|e| !e.names(checkout))
+        .cloned()
+        .collect();
+    if left.len() == entries.len() {
+        return Ok(());
+    }
+    write_entries(file, &left)
+}
 
 /// The columns of the project database that hold an absolute path, which
 /// names the checkout when it is under it: a stream's worktree (the
@@ -84,27 +191,39 @@ pub const CHECKOUT_PATH_COLUMNS: &[(&str, &str)] = &[
     ("report_read", "path"),
 ];
 
-/// Let the move of the checkout at `checkout` take an older oxplow's local
-/// files into its state folder under `home`: an older oxplow on this
-/// machine opened it in this home. Nothing when its move is done.
-pub fn allow_move_in(home: &Path, checkout: &Path) -> std::io::Result<()> {
-    let state = oxplow_config::local_state::resolve(home, checkout)?;
-    if step_done(&state.dir) < LAST_STEP {
-        std::fs::write(state.dir.join(ADOPT_FILE), b"")?;
-    }
-    Ok(())
-}
-
 /// The project at `checkout`, its local state under `home`, moved there
 /// from the checkout first if an older oxplow kept it there. The processes
 /// that may move call it through `oxplow_host::db::open_project`, which
 /// brings the home's `host.db` (the leave to move) up to date first.
+///
+/// A linked git worktree opens with its project's state (its main
+/// worktree's); its own `.oxplow/` local files are never moved, and the
+/// project's own open moves and follows its state.
 pub fn open_in(checkout: &Path, home: &Path) -> std::io::Result<crate::AppLayout> {
     let state = oxplow_config::local_state::resolve(home, checkout)?;
-    let layout = Layout::new(&state.checkout, &state.dir);
-    move_from_checkout(&layout)?;
-    follow_the_move(&layout)?;
+    let layout = layout_of(checkout, &state)?;
+    if layout.checkout() == state.checkout {
+        move_from_checkout(&layout)?;
+        follow_the_move(&layout)?;
+    }
     Ok(crate::AppLayout::new(layout))
+}
+
+/// `checkout`'s paths with `state`'s folder: the checkout as given
+/// (canonical), which for a linked worktree is not the one `state` records.
+fn layout_of(
+    checkout: &Path,
+    state: &oxplow_config::local_state::LocalState,
+) -> std::io::Result<Layout> {
+    Ok(Layout::new(checkout.canonicalize()?, &state.dir))
+}
+
+/// Whether `checkout` is in a linked git worktree, whose state is its
+/// project's and whose own `.oxplow/` local files are strays.
+pub fn is_linked_worktree(checkout: &Path) -> bool {
+    checkout
+        .canonicalize()
+        .is_ok_and(|c| oxplow_config::local_state::main_checkout(&c).is_some())
 }
 
 /// After a moved checkout took its state over
@@ -121,6 +240,14 @@ fn follow_the_move(layout: &Layout) -> std::io::Result<()> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
         Err(e) => return Err(e),
     };
+    // An empty or relative path would prefix every path the database names.
+    if old.trim().is_empty() || !Path::new(&old).is_absolute() {
+        tracing::warn!(
+            note = %note.display(),
+            "local state: the note of the checkout's old path names no absolute path; ignoring it"
+        );
+        return remove_if_there(&note);
+    }
     let new = layout.checkout().to_string_lossy().into_owned();
     if layout.db().exists() && old != new {
         rewrite_paths(&layout.db(), &old, &new).map_err(|e| {
@@ -164,8 +291,10 @@ fn rewrite_paths(db: &Path, old: &str, new: &str) -> rusqlite::Result<()> {
 /// no state folder; its paths then name the one it will get, and read as
 /// empty.
 pub fn layout_in(checkout: &Path, home: &Path) -> std::io::Result<Layout> {
-    let state = oxplow_config::local_state::locate(home, checkout)?;
-    Ok(Layout::new(&state.checkout, &state.dir))
+    layout_of(
+        checkout,
+        &oxplow_config::local_state::locate(home, checkout)?,
+    )
 }
 
 /// [`layout_in`] under the machine's home.
@@ -196,11 +325,12 @@ pub fn layout_for_reading(checkout: &Path) -> Layout {
 /// `<home>/unopened/<id>`, outside the state folders, so nothing is made
 /// where the move would go.
 pub fn layout_for_reading_in(checkout: &Path, home: &Path) -> Layout {
+    let own = checkout
+        .canonicalize()
+        .unwrap_or_else(|_| checkout.to_path_buf());
     match oxplow_config::local_state::find(home, checkout) {
-        Ok(Some(state)) if state.dir.join(MOVED_MARKER).exists() => {
-            Layout::new(&state.checkout, &state.dir)
-        }
-        Ok(Some(state)) => Layout::new(&state.checkout, unopened(home, Some(&state.id))),
+        Ok(Some(state)) if state.dir.join(MOVED_MARKER).exists() => Layout::new(own, &state.dir),
+        Ok(Some(state)) => Layout::new(own, unopened(home, Some(&state.id))),
         _ => {
             let id = oxplow_config::local_state::locate(home, checkout)
                 .ok()
@@ -222,10 +352,15 @@ fn machine_home() -> std::io::Result<PathBuf> {
 }
 
 /// The local files git tracks under the checkout's `.oxplow/`, as paths
-/// relative to the checkout (in the case the index has them). An error when
-/// git can't say: no repository, an index it can't read.
+/// relative to the checkout (in the case the index has them); none in no
+/// repository. An error when a repository can't say (an index it can't
+/// read).
 fn tracked(checkout: &Path) -> Result<std::collections::BTreeSet<PathBuf>, String> {
-    crate::vcs::GitProvider::tracked_under(checkout, Path::new(oxplow_config::OXPLOW_STATE_DIR))
+    Ok(crate::vcs::GitProvider::tracked_under(
+        checkout,
+        Path::new(oxplow_config::OXPLOW_STATE_DIR),
+    )?
+    .unwrap_or_default())
 }
 
 /// Whether git tracks `item` (a name under `.oxplow/`) or anything in it,
@@ -240,26 +375,37 @@ fn is_tracked(tracked: &std::collections::BTreeSet<PathBuf>, item: &str) -> bool
     })
 }
 
-/// Why nothing in the checkout's `.oxplow/` at `old` may move, if so: it is
-/// no folder (missing, or a link pointing elsewhere), git tracks `.oxplow`
-/// itself (a link or a submodule), or git can't say what it tracks.
-fn unmovable(checkout: &Path, old: &Path) -> Result<std::collections::BTreeSet<PathBuf>, String> {
+/// What git tracks in the checkout's `.oxplow/` at `old`, or why nothing
+/// there may move: it is no folder (missing, or a link pointing elsewhere),
+/// or git tracks `.oxplow` itself (a link or a submodule). An error when
+/// the repository can't say what it tracks: the open is refused, so the
+/// move comes once git can say.
+fn unmovable(
+    checkout: &Path,
+    old: &Path,
+) -> std::io::Result<Result<std::collections::BTreeSet<PathBuf>, String>> {
     match std::fs::symlink_metadata(old) {
         Ok(meta) if meta.file_type().is_symlink() => {
-            return Err(format!("{} is a link", old.display()))
+            return Ok(Err(format!("{} is a link", old.display())))
         }
         Ok(meta) if meta.is_dir() => {}
-        Ok(_) => return Err(format!("{} is no folder", old.display())),
-        Err(e) => return Err(format!("{}: {e}", old.display())),
+        Ok(_) => return Ok(Err(format!("{} is no folder", old.display()))),
+        Err(e) => return Ok(Err(format!("{}: {e}", old.display()))),
     }
-    let tracked = tracked(checkout).map_err(|e| format!("git can't say what it tracks: {e}"))?;
+    let tracked = tracked(checkout).map_err(|e| {
+        std::io::Error::other(format!(
+            "git can't say what {} tracks, so its local files can't move yet: {e}; fix the \
+             repository, then open the project again",
+            checkout.display()
+        ))
+    })?;
     if tracked.iter().any(|t| t.components().count() == 1) {
-        return Err(format!(
+        return Ok(Err(format!(
             "git tracks {} itself (a link or a submodule)",
             oxplow_config::OXPLOW_STATE_DIR
-        ));
+        )));
     }
-    Ok(tracked)
+    Ok(Ok(tracked))
 }
 
 /// The step the move of `state` has done: 0 before any.
@@ -296,15 +442,20 @@ fn extension_folders(old: &Path) -> Vec<String> {
 
 /// Move what an older oxplow kept in the checkout into `layout`'s state
 /// folder, each step once, when an older oxplow on this machine opened the
-/// checkout in this home ([`ADOPT_FILE`]); otherwise only mark the move
-/// done. Resumes a move cut short; refuses while another oxplow holds the
-/// checkout's own lock, and holds it while it moves.
+/// checkout in this home ([`ADOPT_LIST`], beside the state folder);
+/// otherwise only mark the move done. Resumes a move cut short; refuses
+/// while another oxplow holds the checkout's own lock, and holds it while
+/// it moves.
 pub fn move_from_checkout(layout: &Layout) -> std::io::Result<()> {
     use fs2::FileExt;
     let state = layout.state_dir();
-    let adopt = state.join(ADOPT_FILE);
+    let checkout = layout.checkout();
+    let list = state
+        .parent()
+        .map(|projects| projects.join(ADOPT_LIST))
+        .ok_or_else(|| std::io::Error::other("a state folder has no parent"))?;
     if step_done(state) >= LAST_STEP {
-        return remove_if_there(&adopt);
+        return spend_leave(&list, checkout);
     }
     std::fs::create_dir_all(state)?;
     let lock = std::fs::OpenOptions::new()
@@ -315,27 +466,28 @@ pub fn move_from_checkout(layout: &Layout) -> std::io::Result<()> {
     lock.lock_exclusive()?;
     let done = step_done(state);
     if done >= LAST_STEP {
-        return remove_if_there(&adopt);
+        return spend_leave(&list, checkout);
     }
-    if !adopt.exists() {
+    if !is_adopted(&list, checkout)? {
         // No older oxplow opened this checkout in this home (a fresh
         // clone): what its `.oxplow/` holds is not the person's state here.
-        return finish(state);
+        return finish(state, &list, checkout);
     }
     let old = layout.shared_dir();
-    let tracked = match unmovable(layout.checkout(), &old) {
+    let tracked = match unmovable(checkout, &old)? {
         Ok(tracked) => tracked,
         Err(why) => {
             tracing::warn!(
-                checkout = %layout.checkout().display(),
+                checkout = %checkout.display(),
                 "local state: moving nothing from the checkout: {why}"
             );
-            return finish(state);
+            return finish(state, &list, checkout);
         }
     };
     let _held = hold_checkout_lock(layout)?;
     if done < 1 {
-        for item in LOCAL_ITEMS {
+        move_database(&old, state, &tracked)?;
+        for item in LOCAL_ITEMS.iter().filter(|i| !DB_FILES.contains(i)) {
             let from = old.join(item);
             if !is_there(&from) || is_tracked(&tracked, item) {
                 continue;
@@ -358,13 +510,57 @@ pub fn move_from_checkout(layout: &Layout) -> std::io::Result<()> {
         std::fs::create_dir_all(&files)?;
         move_item(&old.join(&name), &files.join(&name))?;
     }
-    finish(state)
+    finish(state, &list, checkout)
 }
 
-/// Mark the move of `state` done and spend its leave to move.
-fn finish(state: &Path) -> std::io::Result<()> {
+/// Move the project database's files ([`DB_FILES`]) from the checkout's
+/// `.oxplow/` at `old` into `state` as one unit: all of them, or none (all
+/// stay, strays) when git tracks one, a database is already in `state`, or
+/// one of them is there already.
+fn move_database(
+    old: &Path,
+    state: &Path,
+    tracked: &std::collections::BTreeSet<PathBuf>,
+) -> std::io::Result<()> {
+    let present: Vec<&str> = DB_FILES
+        .iter()
+        .copied()
+        .filter(|f| is_there(&old.join(f)))
+        .collect();
+    if present.is_empty() {
+        return Ok(());
+    }
+    // A copy across volumes marked whole is this move's own: it goes on.
+    let taken = |f: &str| {
+        let to = state.join(f);
+        is_there(&to) && !copied_mark(&to).exists()
+    };
+    let why = if present.iter().any(|f| is_tracked(tracked, f)) {
+        Some("git tracks part of it")
+    } else if taken("local.sqlite") {
+        Some("a database is in the state folder already")
+    } else if present.iter().any(|f| taken(f)) {
+        Some("part of it is in the state folder already")
+    } else {
+        None
+    };
+    if let Some(why) = why {
+        tracing::warn!(
+            checkout = %old.display(),
+            "local state: leaving the database in the checkout: {why}"
+        );
+        return Ok(());
+    }
+    for f in present {
+        move_item(&old.join(f), &state.join(f))?;
+    }
+    Ok(())
+}
+
+/// Mark the move of `state` done and spend `checkout`'s leave to move.
+fn finish(state: &Path, list: &Path, checkout: &Path) -> std::io::Result<()> {
     std::fs::write(state.join(MOVED_MARKER), LAST_STEP.to_string())?;
-    remove_if_there(&state.join(ADOPT_FILE))
+    spend_leave(list, checkout)
 }
 
 fn remove_if_there(path: &Path) -> std::io::Result<()> {
@@ -387,17 +583,12 @@ fn hold_checkout_lock(layout: &Layout) -> std::io::Result<Option<std::fs::File>>
     let Some(path) = layout.checkout_lock() else {
         return Ok(None);
     };
-    let file = std::fs::OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .write(true)
-        .open(&path)
-        .map_err(|e| {
-            std::io::Error::other(format!(
-                "cannot open {} to see whether another oxplow has the checkout open: {e}",
-                path.display()
-            ))
-        })?;
+    let file = crate::open_checkout_lock(&path).map_err(|e| {
+        std::io::Error::other(format!(
+            "cannot open {} to see whether another oxplow has the checkout open: {e}",
+            path.display()
+        ))
+    })?;
     if file.try_lock_exclusive().is_err() {
         return Err(std::io::Error::other(format!(
             "another oxplow (an older one, or one with another home) has {} open; quit it first",
@@ -632,9 +823,18 @@ mod tests {
     }
 
     /// The checkout at `checkout` was opened by an older oxplow in `home`
-    /// (the host says so at the upgrade): its local files may move.
+    /// (the host lists it at the upgrade): its local files may move.
     fn opened_before(checkout: &Path, home: &Path) {
-        allow_move_in(home, checkout).unwrap();
+        write_adopt_list(home, &[checkout.to_path_buf()]).unwrap();
+    }
+
+    /// The paths the leave to move still names.
+    fn leave(home: &Path) -> Vec<PathBuf> {
+        read_adopt_list(&adopt_list_path(home))
+            .unwrap()
+            .into_iter()
+            .map(|e| e.path)
+            .collect()
     }
 
     /// [`opened_before`], then [`open_in`]: the layout.
@@ -1163,23 +1363,169 @@ mod tests {
                 PathBuf::from(".oxplow/oxwiki")
             ]
         );
-        allow_move_in(&home, &checkout).unwrap();
+        opened_before(&checkout, &home);
         let again = open_in(&checkout, &home).unwrap().paths;
         assert!(!again.db().exists(), "done once: never moved later");
-        assert!(!again.state_dir().join(ADOPT_FILE).exists());
+        assert!(leave(&home).is_empty(), "the entry is spent");
     }
 
-    /// The leave to move is spent by the move.
+    /// The leave to move is spent by the move, entry by entry: another
+    /// checkout's stays.
     #[test]
-    fn the_adopt_file_is_removed_when_the_move_is_done() {
+    fn a_checkouts_entry_is_removed_when_its_move_is_done() {
+        let tmp = tempfile::tempdir().unwrap();
+        let checkout = tmp.path().join("app");
+        let other = tmp.path().join("other");
+        let home = tmp.path().join("home");
+        git_init(&checkout);
+        write(&checkout, ".oxplow/local.sqlite", "db");
+        write_adopt_list(&home, &[checkout.clone(), other.clone()]).unwrap();
+        let layout = open_in(&checkout, &home).unwrap().paths;
+        assert!(layout.db().is_file());
+        assert_eq!(leave(&home), vec![other]);
+    }
+
+    /// A path the home knew that wasn't there at the upgrade (a volume not
+    /// mounted, a folder renamed back later) moves when it appears; it is
+    /// checked by its canonical path.
+    #[test]
+    fn a_listed_path_that_was_missing_moves_when_it_appears() {
+        let tmp = tempfile::tempdir().unwrap();
+        let checkout = tmp.path().join("app");
+        let home = tmp.path().join("home");
+        write_adopt_list(&home, &[checkout.join("..").join("app")]).unwrap();
+        git_init(&checkout);
+        write(&checkout, ".oxplow/local.sqlite", "db");
+        let layout = open_in(&checkout, &home).unwrap().paths;
+        assert_eq!(std::fs::read_to_string(layout.db()).unwrap(), "db");
+    }
+
+    /// The database is one unit: with a database already in the state
+    /// folder, none of its three files move; otherwise all three do.
+    #[test]
+    fn the_database_moves_as_one_unit() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path().join("home");
+        for (name, already) in [("kept", true), ("moved", false)] {
+            let checkout = tmp.path().join(name);
+            git_init(&checkout);
+            for f in ["local.sqlite", "local.sqlite-wal", "local.sqlite-shm"] {
+                write(&checkout, &format!(".oxplow/{f}"), "the checkout's");
+            }
+            let state = oxplow_config::local_state::resolve(&home, &checkout).unwrap();
+            if already {
+                write(&state.dir, "local.sqlite", "already there");
+            }
+            opened_before(&checkout, &home);
+            let layout = open_in(&checkout, &home).unwrap().paths;
+            for f in ["local.sqlite-wal", "local.sqlite-shm"] {
+                assert_eq!(
+                    checkout.join(".oxplow").join(f).exists(),
+                    already,
+                    "{name} {f}"
+                );
+                assert_eq!(layout.state_dir().join(f).exists(), !already, "{name} {f}");
+            }
+            assert_eq!(strays(&layout).len(), if already { 3 } else { 0 }, "{name}");
+        }
+    }
+
+    /// An older oxplow's `oxplow.db` is the person's: moved, never deleted.
+    #[test]
+    fn an_older_oxplow_db_is_moved() {
+        let tmp = tempfile::tempdir().unwrap();
+        let checkout = tmp.path().join("app");
+        let home = tmp.path().join("home");
+        git_init(&checkout);
+        write(&checkout, ".oxplow/oxplow.db", "older");
+        let layout = open_adopted(&checkout, &home);
+        assert_eq!(
+            std::fs::read_to_string(layout.state_dir().join("oxplow.db")).unwrap(),
+            "older"
+        );
+    }
+
+    /// A `moved-from` note that is empty or relative names no checkout: it
+    /// would prefix every path. It is dropped, the database untouched.
+    #[test]
+    fn an_empty_or_relative_moved_from_is_ignored() {
+        for note in ["", "  \n", "relative/path"] {
+            let tmp = tempfile::tempdir().unwrap();
+            let home = tmp.path().join("home");
+            let dir = project(tmp.path(), "alpha", "p-1");
+            let layout = open_in(&dir, &home).unwrap().paths;
+            {
+                let c = rusqlite::Connection::open(layout.db()).unwrap();
+                c.execute_batch(
+                    "CREATE TABLE streams (id INTEGER PRIMARY KEY, worktree_path TEXT NOT NULL);
+                     INSERT INTO streams (worktree_path) VALUES ('/abs/path');",
+                )
+                .unwrap();
+            }
+            let file = layout
+                .state_dir()
+                .join(oxplow_config::local_state::MOVED_FROM_FILE);
+            std::fs::write(&file, note).unwrap();
+            open_in(&dir, &home).unwrap();
+            let c = rusqlite::Connection::open(layout.db()).unwrap();
+            let path: String = c
+                .query_row("SELECT worktree_path FROM streams", [], |r| r.get(0))
+                .unwrap();
+            assert_eq!(path, "/abs/path", "{note:?}");
+            assert!(!file.exists(), "{note:?}");
+        }
+    }
+
+    /// A linked git worktree opens with its main worktree's state, and its
+    /// own `.oxplow/` local files are never moved, listed or not: they are
+    /// strays of the worktree.
+    #[test]
+    fn a_worktree_opens_with_the_projects_state_and_moves_nothing() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path().join("home");
+        let main = project(tmp.path(), "main", "p-1");
+        let repo = git2::Repository::open(&main).unwrap();
+        let sig = git2::Signature::now("t", "t@t").unwrap();
+        let tree = repo
+            .find_tree(repo.index().unwrap().write_tree().unwrap())
+            .unwrap();
+        repo.commit(Some("HEAD"), &sig, &sig, "init", &tree, &[])
+            .unwrap();
+        let wt_path = tmp.path().join("wt");
+        repo.worktree("wt", &wt_path, None).unwrap();
+        write(&wt_path, ".oxplow/local.sqlite", "the worktree's");
+        let wt = wt_path.canonicalize().unwrap();
+        opened_before(&wt, &home);
+
+        // The worktree first: the project's own open has not moved yet.
+        let layout = open_in(&wt, &home).unwrap().paths;
+        let main_layout = open_in(&main, &home).unwrap().paths;
+
+        assert_eq!(layout.state_dir(), main_layout.state_dir());
+        assert_eq!(layout.checkout(), wt.as_path());
+        assert!(wt.join(".oxplow/local.sqlite").is_file(), "not moved");
+        assert!(!layout.db().exists());
+        assert_eq!(strays(&layout), vec![PathBuf::from(".oxplow/local.sqlite")]);
+        assert_eq!(layout_in(&wt, &home).unwrap(), layout);
+    }
+
+    /// A checkout lock a commit made a link is never followed: the move
+    /// refuses, and nothing is made where the link points.
+    #[test]
+    #[cfg(unix)]
+    fn a_linked_checkout_lock_stops_the_move() {
         let tmp = tempfile::tempdir().unwrap();
         let checkout = tmp.path().join("app");
         let home = tmp.path().join("home");
         git_init(&checkout);
         write(&checkout, ".oxplow/local.sqlite", "db");
-        let layout = open_adopted(&checkout, &home);
-        assert!(layout.db().is_file());
-        assert!(!layout.state_dir().join(ADOPT_FILE).exists());
+        let target = tmp.path().join("elsewhere");
+        std::os::unix::fs::symlink(&target, checkout.join(".oxplow/instance.lock")).unwrap();
+        opened_before(&checkout, &home);
+        let err = open_in(&checkout, &home).unwrap_err();
+        assert!(err.to_string().contains("not a regular file"), "{err}");
+        assert!(!target.exists(), "the link was followed");
+        assert!(checkout.join(".oxplow/local.sqlite").is_file());
     }
 
     /// On a disk that ignores case, a commit of `.oxplow/Local.sqlite` or
@@ -1261,19 +1607,25 @@ mod tests {
         assert!(layout.local_settings().is_file(), "untracked: moved");
     }
 
-    /// When git can't say what it tracks (no repository, an index it
-    /// can't read), nothing is moved: the files stay, reported.
+    /// A checkout in no repository tracks nothing: the leave to move is
+    /// the gate, and its files move.
     #[test]
-    fn a_git_error_moves_nothing() {
+    fn a_checkout_in_no_repository_moves() {
         let tmp = tempfile::tempdir().unwrap();
         let home = tmp.path().join("home");
+        let plain = tmp.path().join("plain");
+        write(&plain, ".oxplow/local.sqlite", "db");
+        let layout = open_adopted(&plain, &home);
+        assert_eq!(std::fs::read_to_string(layout.db()).unwrap(), "db");
+    }
 
-        let no_repo = tmp.path().join("plain");
-        write(&no_repo, ".oxplow/local.sqlite", "db");
-        let layout = open_adopted(&no_repo, &home);
-        assert!(!layout.db().exists());
-        assert_eq!(strays(&layout), vec![PathBuf::from(".oxplow/local.sqlite")]);
-
+    /// A repository whose index can't be read can't say what it tracks: the
+    /// open is refused and nothing is spent (no marker, the leave kept), so
+    /// the move comes once the index is fixed.
+    #[test]
+    fn an_unreadable_index_refuses_the_open_and_spends_nothing() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path().join("home");
         let broken = tmp.path().join("broken");
         git_init(&broken);
         write(
@@ -1282,8 +1634,16 @@ mod tests {
             "not an index, but long enough to be read as one",
         );
         write(&broken, ".oxplow/local.sqlite", "db");
-        let layout = open_adopted(&broken, &home);
-        assert!(!layout.db().exists());
+        opened_before(&broken, &home);
+        let err = open_in(&broken, &home).unwrap_err();
+        assert!(err.to_string().contains("git"), "{err}");
+        assert!(broken.join(".oxplow/local.sqlite").is_file());
+        let state = oxplow_config::local_state::locate(&home, &broken).unwrap();
+        assert!(!state.dir.join(MOVED_MARKER).exists(), "no marker");
+        assert_eq!(leave(&home).len(), 1, "the leave is kept");
+        std::fs::remove_file(broken.join(".git/index")).unwrap();
+        let layout = open_in(&broken, &home).unwrap().paths;
+        assert_eq!(std::fs::read_to_string(layout.db()).unwrap(), "db");
     }
 
     /// A checkout lock the move can't open is not taken for a free one.
@@ -1298,6 +1658,7 @@ mod tests {
         opened_before(&checkout, &home);
         let err = open_in(&checkout, &home).unwrap_err();
         assert!(err.to_string().contains("instance.lock"), "{err}");
+        assert!(err.to_string().contains("not a regular file"), "{err}");
         assert!(checkout.join(".oxplow/local.sqlite").is_file());
     }
 

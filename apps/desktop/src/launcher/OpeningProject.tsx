@@ -18,8 +18,9 @@ const ANSWER_LABELS: Record<OpeningQuestion["kind"], Record<OpeningAnswer, strin
 ///
 /// Before the start, the shell may have a question for the person (a moved
 /// checkout taking over its old state; another project at a reused path).
-/// It shows here with its two answers; Enter gives the recommended one,
-/// which has the focus, and Escape cancels the open.
+/// It shows here with its two answers. Either can lose or give away state,
+/// so neither is a default: the focus starts on Cancel, Enter acts on the
+/// focused button, and Escape cancels the open.
 export function OpeningProject({ dir, pollMs = 500 }: { dir: string; pollMs?: number }) {
   const [failure, setFailure] = useState<string | null>(null);
   const [question, setQuestion] = useState<OpeningQuestion | null>(null);
@@ -51,14 +52,10 @@ export function OpeningProject({ dir, pollMs = 500 }: { dir: string; pollMs?: nu
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") close();
-      else if (e.key === "Enter" && question !== null) {
-        e.preventDefault();
-        answer(question.recommended);
-      }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [close, answer, question]);
+  }, [close]);
 
   return (
     <div data-testid="opening-project" style={rootStyle}>
@@ -76,9 +73,8 @@ export function OpeningProject({ dir, pollMs = 500 }: { dir: string; pollMs?: nu
                   key={given}
                   type="button"
                   data-testid={`opening-project-${given}`}
-                  autoFocus={given === question.recommended}
                   onClick={() => answer(given)}
-                  style={given === question.recommended ? primaryButtonStyle : buttonStyle}
+                  style={buttonStyle}
                 >
                   {ANSWER_LABELS[question.kind][given]}
                 </button>
@@ -93,7 +89,15 @@ export function OpeningProject({ dir, pollMs = 500 }: { dir: string; pollMs?: nu
           </div>
         )}
         <div style={actionsStyle}>
-          <button type="button" data-testid="opening-project-close" onClick={close} style={buttonStyle}>
+          <button
+            // A new question takes the focus to Cancel: no answer is a default.
+            key={question === null ? "close" : "close-asking"}
+            type="button"
+            data-testid="opening-project-close"
+            autoFocus={question !== null}
+            onClick={close}
+            style={buttonStyle}
+          >
             {failure === null ? "Cancel" : "Close"}
           </button>
         </div>
@@ -158,13 +162,6 @@ const buttonStyle: React.CSSProperties = {
   background: "transparent",
   color: "var(--text-secondary)",
   border: "1px solid var(--border-subtle)",
-};
-
-const primaryButtonStyle: React.CSSProperties = {
-  ...buttonStyle,
-  background: "var(--accent)",
-  color: "var(--accent-on-accent)",
-  border: "1px solid var(--accent)",
 };
 
 const errorStyle: React.CSSProperties = {

@@ -98,8 +98,10 @@ impl AgentPolicy {
             .fills
             .iter()
             .filter_map(|fill| {
-                // Only the project's folders: oxplow never writes one
-                // outside it, so there is nothing to guard.
+                // Only fills whose files are in the project: an agent edits
+                // files there, so this guard covers those. A fill under the
+                // state folder (oxwiki's pages, the `local` root) is outside
+                // the project and not covered here.
                 let files = fill.files.as_ref().filter(|f| f.root.is_project())?;
                 Some(oxplow_runtime::RecordFolder {
                     folder: files.folder.clone(),

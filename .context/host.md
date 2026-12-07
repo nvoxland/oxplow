@@ -75,8 +75,9 @@ or nobody is connected:
   when a person must say first whether the checkout takes over a moved
   checkout's state or keeps another project's (architecture.md "Local
   state never lives in the checkout"): the client asks and sends `{ path,
-  answer: { question, answer: "keep" | "fresh" } }`; a take-over drops the
-  old path's row), `POST|DELETE
+  answer: { question, answer: "keep" | "fresh" } }`; the question has no
+  default answer; a take-over that was applied drops the old path's row),
+  `POST|DELETE
   /host/holds` (JSON `{ device, project }`; each answers the project's view;
   404 for an unknown project, 400 for no device; a hold that would start
   the daemon of a checkout with a question is a 409 `{ question }` and

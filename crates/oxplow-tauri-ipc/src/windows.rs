@@ -487,7 +487,7 @@ impl Default for ShellWindows {
             opening: OpeningWindows::default(),
             host: Mutex::new(None),
             session: oxplow_config::global_config_dir()
-                .map(|d| oxplow_config::SessionProjects::new(d.join("session.json"))),
+                .map(|d| oxplow_config::SessionProjects::new(d.join(oxplow_config::session::FILE))),
             device: oxplow_config::global_config_dir().and_then(|d| {
                 oxplow_config::this_device(&d.join("device.json"), computer_name)
                     .map_err(|e| tracing::warn!(error = %e, "could not keep this install's device"))
@@ -1272,7 +1272,6 @@ mod tests {
             recorded_path: PathBuf::from("/old/app"),
             recorded_project: Some("p-1".into()),
             text: "Take over the state of app from /old/app?".into(),
-            recommended: oxplow_config::local_state::Answer::Keep,
         }
     }
 

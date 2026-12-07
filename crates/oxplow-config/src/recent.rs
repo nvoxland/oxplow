@@ -20,6 +20,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use serde::{Deserialize, Serialize};
 use specta::Type;
 
+/// The file's name in the home.
+pub const FILE: &str = "recent-projects.json";
+
 /// Most-recent projects kept; older entries fall off the end.
 const MAX_RECENT: usize = 20;
 

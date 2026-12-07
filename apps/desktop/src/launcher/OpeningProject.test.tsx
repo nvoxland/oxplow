@@ -12,7 +12,7 @@ const realBindings = { ...(await import("../tauri-bridge/generated/bindings.js")
 afterAll(() => mock.module("../tauri-bridge/generated/bindings.js", () => realBindings));
 
 const ok = <T,>(data: T) => ({ status: "ok" as const, data });
-type Question = { kind: "takeOver" | "otherProject"; text: string; recommended: "keep" | "fresh" };
+type Question = { kind: "takeOver" | "otherProject"; text: string };
 let failure: string | null = null;
 let question: Question | null = null;
 let answers: string[] = [];
@@ -66,36 +66,53 @@ test("Escape while it starts cancels: the window closes", async () => {
 });
 
 // A moved checkout: the shell asks whether to take over its old state
-// before the project starts. Enter gives the recommended answer, Escape
-// cancels the open.
+// before the project starts. Either answer can lose or give away state, so
+// neither is a default: focus starts on Cancel. Enter acts on the focused
+// button, as a button does; Escape cancels the open.
 const takeOver: Question = {
   kind: "takeOver",
   text: "Take over the state of metabase from /old/metabase?",
-  recommended: "keep",
 };
 
-test("a question is asked, and Enter gives the recommended answer", async () => {
+/// Enter on `el`, as a browser does it: the key, then the focused button's
+/// click (happy-dom does not activate a button on Enter).
+function pressEnter(el: HTMLElement) {
+  el.focus();
+  fireEvent.keyDown(el, { key: "Enter" });
+  fireEvent.click(el);
+}
+
+test("a question has no default answer: focus starts on Cancel, and Enter there answers nothing", async () => {
   question = takeOver;
   const v = render(<OpeningProject dir="/Users/me/src/metabase" pollMs={5} />);
   const asked = await waitFor(() => v.getByTestId("opening-project-question"));
   expect(asked.textContent).toContain("Take over the state of metabase from /old/metabase?");
   expect(v.getByTestId("opening-project-keep").textContent).toBe("Take over");
   expect(v.getByTestId("opening-project-fresh").textContent).toBe("Start fresh");
-  expect(document.activeElement).toBe(v.getByTestId("opening-project-keep"));
-  fireEvent.keyDown(window, { key: "Enter" });
-  await waitFor(() => expect(answers).toEqual(["keep"]));
+  const cancel = v.getByTestId("opening-project-close");
+  await waitFor(() => expect(document.activeElement).toBe(cancel));
+  fireEvent.keyDown(cancel, { key: "Enter" });
+  expect(answers).toEqual([]);
+});
+
+test("Enter answers with the focused button: Tab to an answer, Enter gives that one", async () => {
+  question = takeOver;
+  const v = render(<OpeningProject dir="/Users/me/src/metabase" pollMs={5} />);
+  await waitFor(() => v.getByTestId("opening-project-question"));
+  pressEnter(v.getByTestId("opening-project-fresh"));
+  await waitFor(() => expect(answers).toEqual(["fresh"]));
   await waitFor(() => expect(v.queryByTestId("opening-project-question")).toBeNull());
   expect(v.getByTestId("opening-project").textContent).toContain("Starting…");
   expect(closed).toBe(0);
 });
 
-test("another project's folder recommends starting fresh", async () => {
-  question = { kind: "otherProject", text: "This folder held another project (p-1); keep its local state, or start fresh?", recommended: "fresh" };
+test("another project's folder is asked with its own answers", async () => {
+  question = { kind: "otherProject", text: "This folder held another project (p-1); keep its local state, or start fresh?" };
   const v = render(<OpeningProject dir="/Users/me/src/metabase" pollMs={5} />);
   await waitFor(() => v.getByTestId("opening-project-question"));
   expect(v.getByTestId("opening-project-keep").textContent).toBe("Keep its state");
-  fireEvent.keyDown(window, { key: "Enter" });
-  await waitFor(() => expect(answers).toEqual(["fresh"]));
+  pressEnter(v.getByTestId("opening-project-keep"));
+  await waitFor(() => expect(answers).toEqual(["keep"]));
 });
 
 test("the other answer is a click", async () => {

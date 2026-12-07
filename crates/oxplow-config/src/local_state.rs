@@ -68,10 +68,10 @@ pub struct Question {
     pub recorded_path: PathBuf,
     /// The project id that folder records.
     pub recorded_project: Option<String>,
-    /// The question, for a person.
+    /// The question, for a person. Neither answer is a default: either can
+    /// lose or give away state (a project id can be copied, and ids change
+    /// while a team first adopts one), so the person picks.
     pub text: String,
-    /// The answer to give when the person just confirms.
-    pub recommended: Answer,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -169,8 +169,36 @@ fn record_bytes(record: &Record) -> std::io::Result<Vec<u8>> {
     })
 }
 
+/// The path a checkout's state is found by: its canonical path, or for a
+/// checkout in a linked git worktree the same folder in the main worktree
+/// ([`main_checkout`]): a worktree has no state of its own.
 fn canonical(checkout: &Path) -> std::io::Result<PathBuf> {
-    checkout.canonicalize()
+    let path = checkout.canonicalize()?;
+    Ok(main_checkout(&path).unwrap_or(path))
+}
+
+/// For `path` (canonical) inside a linked git worktree (its `.git` is a
+/// file naming a folder with a `commondir`), the same folder in the main
+/// worktree, when that folder is there. None for any other checkout: a main
+/// worktree, a submodule (no `commondir`), a worktree of a bare repository.
+pub fn main_checkout(path: &Path) -> Option<PathBuf> {
+    let root = path
+        .ancestors()
+        .find(|dir| std::fs::symlink_metadata(dir.join(".git")).is_ok())?;
+    let dot_git = root.join(".git");
+    if !std::fs::symlink_metadata(&dot_git).ok()?.is_file() {
+        return None;
+    }
+    let text = std::fs::read_to_string(&dot_git).ok()?;
+    let gitdir = root.join(text.lines().find_map(|l| l.strip_prefix("gitdir:"))?.trim());
+    let common = std::fs::read_to_string(gitdir.join("commondir")).ok()?;
+    let common = gitdir.join(common.trim()).canonicalize().ok()?;
+    if common.file_name()? != ".git" {
+        return None;
+    }
+    let main = common.parent()?.join(path.strip_prefix(root).ok()?);
+    let main = main.canonicalize().ok()?;
+    (main != path).then_some(main)
 }
 
 /// What the candidates of `path` under `projects` hold: the folder that is
@@ -181,20 +209,23 @@ struct Scan {
 }
 
 fn scan(projects: &Path, path: &Path) -> std::io::Result<Scan> {
-    let mut free = None;
+    let mut found = Scan {
+        mine: None,
+        free: None,
+    };
     for id in id_candidates(path) {
+        if found.mine.is_some() && found.free.is_some() {
+            break;
+        }
         match read_record_or_skip(&projects.join(&id))? {
-            Ok(Some(record)) if record.path == path && !record.unlinked => {
-                return Ok(Scan {
-                    mine: Some((id, record)),
-                    free,
-                })
+            Ok(Some(record)) if found.mine.is_none() && record.path == path && !record.unlinked => {
+                found.mine = Some((id, record));
             }
-            Ok(None) if free.is_none() => free = Some(id),
+            Ok(None) if found.free.is_none() => found.free = Some(id),
             _ => {}
         }
     }
-    Ok(Scan { mine: None, free })
+    Ok(found)
 }
 
 fn no_free_id(path: &Path, projects: &Path) -> std::io::Error {
@@ -280,17 +311,22 @@ pub fn question(home: &Path, checkout: &Path) -> std::io::Result<Option<Question
     Ok(ask(&projects, &path, &named, &scan(&projects, &path)?))
 }
 
-/// The question `path`, naming `named`, stands on, given its [`Scan`].
+/// The question `path`, naming `named`, stands on, given its [`Scan`]. A
+/// folder of the project `named` with no checkout is offered first, even
+/// when the path's own folder holds another project: a folder let go of by
+/// starting fresh is never stranded.
 fn ask(projects: &Path, path: &Path, named: &Option<String>, scanned: &Scan) -> Option<Question> {
     let named = named.as_deref()?;
+    let orphan =
+        || orphan_of(projects, named).map(|(id, record)| Question::take_over(path, &id, &record));
     match &scanned.mine {
         Some((id, record)) => match record.project_id.as_deref() {
-            Some(held) if held != named => Some(Question::other_project(path, id, record)),
+            Some(held) if held != named => {
+                Some(orphan().unwrap_or_else(|| Question::other_project(path, id, record)))
+            }
             _ => None,
         },
-        None => {
-            orphan_of(projects, named).map(|(id, record)| Question::take_over(path, &id, &record))
-        }
+        None => orphan(),
     }
 }
 
@@ -333,7 +369,6 @@ impl Question {
                 "Take over the state of {name} from {}?",
                 record.path.display()
             ),
-            recommended: Answer::Keep,
         }
     }
 
@@ -348,7 +383,6 @@ impl Question {
             text: format!(
                 "This folder held another project ({held}); keep its local state, or start fresh?"
             ),
-            recommended: Answer::Fresh,
         }
     }
 
@@ -364,6 +398,16 @@ impl Question {
     }
 }
 
+/// What [`answer`] did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Answered {
+    /// The checkout's state now.
+    pub state: LocalState,
+    /// Whether the answer was applied; not when the question no longer
+    /// stood and the state resolved as it is.
+    pub applied: bool,
+}
+
 /// `checkout`'s state as a person answered `asked`. A question that no
 /// longer stands is not applied: the one that stands now is asked
 /// ([`ResolveError::Ask`]), and with none the state resolves as it is.
@@ -372,18 +416,30 @@ pub fn answer(
     checkout: &Path,
     asked: &Question,
     answer: Answer,
-) -> Result<LocalState, ResolveError> {
+) -> Result<Answered, ResolveError> {
     let path = canonical(checkout)?;
     let named = project_id(&path);
     let projects = home.join(PROJECTS_DIR);
     std::fs::create_dir_all(&projects)?;
     let scanned = scan(&projects, &path)?;
     match ask(&projects, &path, &named, &scanned) {
-        None => return resolve(home, &path),
+        None => {
+            return Ok(Answered {
+                state: resolve(home, &path)?,
+                applied: false,
+            })
+        }
         Some(now) if !now.same(asked) => return Err(ResolveError::Ask(Box::new(now))),
         Some(_) => {}
     }
     let asked_dir = projects.join(&asked.state);
+    // A take-over question for a path whose folder holds another project:
+    // that folder is let go of either way, kept for its own project.
+    if asked.kind == QuestionKind::TakeOver {
+        if let Some((id, _)) = &scanned.mine {
+            unlink(&projects.join(id))?;
+        }
+    }
     match (asked.kind, answer) {
         (QuestionKind::TakeOver, Answer::Keep) => {
             let free = scanned.free.ok_or_else(|| no_free_id(&path, &projects))?;
@@ -398,19 +454,27 @@ pub fn answer(
             crate::write_atomic(&asked_dir.join(RECORD_FILE), &record_bytes(&record)?)?;
         }
         (QuestionKind::OtherProject, Answer::Fresh) => {
-            let _held = hold_unused(&asked_dir)?;
-            let mut record = read_record(&asked_dir)?.ok_or_else(|| {
-                std::io::Error::other(format!("{} has no {RECORD_FILE}", asked_dir.display()))
-            })?;
-            record.unlinked = true;
-            crate::write_atomic(&asked_dir.join(RECORD_FILE), &record_bytes(&record)?)?;
+            unlink(&asked_dir)?;
             make(&projects, &path, &named)?;
         }
         (QuestionKind::TakeOver, Answer::Fresh) => {
             make(&projects, &path, &named)?;
         }
     }
-    resolve(home, &path)
+    Ok(Answered {
+        state: resolve(home, &path)?,
+        applied: true,
+    })
+}
+
+/// Mark the folder `dir` let go of by its checkout: no checkout's, found
+/// by a checkout of its project later ([`orphan_of`]).
+fn unlink(dir: &Path) -> std::io::Result<()> {
+    let _held = hold_unused(dir)?;
+    let mut record = read_record(dir)?
+        .ok_or_else(|| std::io::Error::other(format!("{} has no {RECORD_FILE}", dir.display())))?;
+    record.unlinked = true;
+    crate::write_atomic(&dir.join(RECORD_FILE), &record_bytes(&record)?)
 }
 
 /// The folder `dir`'s instance lock, taken: an oxplow running on it refuses
@@ -759,7 +823,6 @@ mod tests {
             (q.state.as_str(), q.recorded_path.as_path()),
             (before.id.as_str(), old.as_path())
         );
-        assert_eq!(q.recommended, Answer::Keep);
         assert!(
             q.text.contains("alpha") && q.text.contains(&*old.to_string_lossy()),
             "{}",
@@ -769,7 +832,7 @@ mod tests {
         assert_eq!(list(&home).unwrap(), vec![before.clone()], "nothing made");
         assert_eq!(find(&home, &new).unwrap(), None);
 
-        let taken = answer(&home, &new, &q, Answer::Keep).unwrap();
+        let taken = answer(&home, &new, &q, Answer::Keep).unwrap().state;
         assert_eq!(taken.checkout, new);
         assert_eq!(taken.project_id.as_deref(), Some("p-1"));
         assert_eq!(
@@ -796,7 +859,9 @@ mod tests {
         let b = move_checkout(&a, &tmp.path().join("b"));
         answer(&home, &b, &asked(&home, &b), Answer::Keep).unwrap();
         let c = move_checkout(&b, &tmp.path().join("c"));
-        let taken = answer(&home, &c, &asked(&home, &c), Answer::Keep).unwrap();
+        let taken = answer(&home, &c, &asked(&home, &c), Answer::Keep)
+            .unwrap()
+            .state;
         assert_eq!(
             std::fs::read_to_string(taken.dir.join(MOVED_FROM_FILE)).unwrap(),
             a.to_string_lossy()
@@ -812,7 +877,9 @@ mod tests {
         let old = checkout(tmp.path(), "alpha", Some("p-1"));
         let before = resolve(&home, &old).unwrap();
         let new = move_checkout(&old, &tmp.path().join("beta"));
-        let fresh = answer(&home, &new, &asked(&home, &new), Answer::Fresh).unwrap();
+        let fresh = answer(&home, &new, &asked(&home, &new), Answer::Fresh)
+            .unwrap()
+            .state;
         assert_ne!(fresh.dir, before.dir);
         assert!(
             before.dir.join(RECORD_FILE).is_file(),
@@ -836,7 +903,7 @@ mod tests {
     }
 
     /// Another project cloned at a path that was reused does not inherit
-    /// the folder: it is asked, and starting fresh is recommended.
+    /// the folder: it is asked.
     #[test]
     fn another_project_at_the_same_path_is_asked() {
         let tmp = tempfile::tempdir().unwrap();
@@ -853,7 +920,6 @@ mod tests {
         assert_eq!(q.kind, QuestionKind::OtherProject);
         assert_eq!(q.state, old.id);
         assert_eq!(q.recorded_project.as_deref(), Some("p-1"));
-        assert_eq!(q.recommended, Answer::Fresh);
         assert!(q.text.contains("p-1"), "{}", q.text);
         assert_eq!(
             find(&home, &dir).unwrap().unwrap().project_id.as_deref(),
@@ -861,7 +927,7 @@ mod tests {
             "unchanged until answered"
         );
 
-        let fresh = answer(&home, &dir, &q, Answer::Fresh).unwrap();
+        let fresh = answer(&home, &dir, &q, Answer::Fresh).unwrap().state;
         assert_ne!(fresh.dir, old.dir);
         assert_eq!(fresh.project_id.as_deref(), Some("p-2"));
         assert_eq!(resolve(&home, &dir).unwrap(), fresh);
@@ -877,7 +943,7 @@ mod tests {
             (later.kind, later.state.as_str()),
             (QuestionKind::TakeOver, old.id.as_str())
         );
-        let taken = answer(&home, &other, &later, Answer::Keep).unwrap();
+        let taken = answer(&home, &other, &later, Answer::Keep).unwrap().state;
         assert_eq!(taken.checkout, other);
         assert_eq!(
             resolve(&home, &dir).unwrap(),
@@ -898,7 +964,9 @@ mod tests {
             format!("{PROJECT_ID_KEY}: p-2\n"),
         )
         .unwrap();
-        let kept = answer(&home, &dir, &asked(&home, &dir), Answer::Keep).unwrap();
+        let kept = answer(&home, &dir, &asked(&home, &dir), Answer::Keep)
+            .unwrap()
+            .state;
         assert_eq!(kept.dir, old.dir);
         assert_eq!(kept.project_id.as_deref(), Some("p-2"));
         assert_eq!(resolve(&home, &dir).unwrap(), kept);
@@ -952,6 +1020,129 @@ mod tests {
         let err = answer(&home, &new, &asked(&home, &new), Answer::Keep).unwrap_err();
         assert!(err.to_string().contains("in use"), "{err}");
         assert!(before.dir.is_dir(), "left where it was");
+    }
+
+    /// After a person started fresh on a changed id, the folder let go of
+    /// is still offered: the path naming its project again is asked to
+    /// take it back, and taking it back keeps the fresh one, unlinked.
+    #[test]
+    fn a_fresh_start_strands_nothing() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path().join("home");
+        let dir = checkout(tmp.path(), "alpha", Some("p-1"));
+        let old = resolve(&home, &dir).unwrap();
+        std::fs::write(old.dir.join("local.sqlite"), "p-1's").unwrap();
+        let name = |id: &str| {
+            std::fs::write(
+                dir.join(".oxplow/project.yaml"),
+                format!("{PROJECT_ID_KEY}: {id}\n"),
+            )
+            .unwrap()
+        };
+        name("p-2");
+        let fresh = answer(&home, &dir, &asked(&home, &dir), Answer::Fresh)
+            .unwrap()
+            .state;
+        // A merge names the first id again.
+        name("p-1");
+        let q = asked(&home, &dir);
+        assert_eq!(
+            (q.kind, q.recorded_project.as_deref()),
+            (QuestionKind::TakeOver, Some("p-1"))
+        );
+        let back = answer(&home, &dir, &q, Answer::Keep).unwrap().state;
+        assert_eq!(
+            std::fs::read_to_string(back.dir.join("local.sqlite")).unwrap(),
+            "p-1's"
+        );
+        assert_eq!(resolve(&home, &dir).unwrap(), back);
+        assert!(
+            fresh.dir.join(RECORD_FILE).is_file(),
+            "the fresh one is kept"
+        );
+        // And p-2's folder is offered in turn.
+        name("p-2");
+        assert_eq!(asked(&home, &dir).recorded_project.as_deref(), Some("p-2"));
+    }
+
+    /// A git worktree linked to `main` at `name`, as git writes it.
+    fn linked_worktree(root: &Path, main: &Path, name: &str) -> PathBuf {
+        let wt = root.join(name);
+        let admin = main.join(".git/worktrees").join(name);
+        std::fs::create_dir_all(&admin).unwrap();
+        std::fs::create_dir_all(wt.join(".oxplow")).unwrap();
+        std::fs::write(admin.join("commondir"), "../..\n").unwrap();
+        std::fs::write(
+            admin.join("gitdir"),
+            format!("{}\n", wt.join(".git").display()),
+        )
+        .unwrap();
+        std::fs::write(wt.join(".git"), format!("gitdir: {}\n", admin.display())).unwrap();
+        wt.canonicalize().unwrap()
+    }
+
+    /// A linked worktree has no state of its own: it resolves to its main
+    /// worktree's folder, and a deleted worktree leaves no folder behind
+    /// to ask a later one about.
+    #[test]
+    fn a_worktree_shares_its_main_worktrees_state() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path().join("home");
+        let main = checkout(tmp.path(), "main", Some("p-1"));
+        std::fs::create_dir_all(main.join(".git")).unwrap();
+        let state = resolve(&home, &main).unwrap();
+        let wt = linked_worktree(tmp.path(), &main, "wt");
+        assert_eq!(resolve(&home, &wt).unwrap(), state);
+        assert_eq!(find(&home, &wt).unwrap(), Some(state.clone()));
+        std::fs::remove_dir_all(&wt).unwrap();
+        let again = linked_worktree(tmp.path(), &main, "wt2");
+        assert_eq!(question(&home, &again).unwrap(), None);
+        assert_eq!(resolve(&home, &again).unwrap(), state);
+        assert_eq!(list(&home).unwrap(), vec![state]);
+    }
+
+    /// A project in a subfolder of the repository: the worktree's subfolder
+    /// is the main worktree's.
+    #[test]
+    fn a_worktrees_subfolder_project_is_the_main_ones() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path().join("home");
+        let main_root = tmp.path().join("main");
+        std::fs::create_dir_all(main_root.join(".git")).unwrap();
+        let main = checkout(&main_root, "sub", Some("p-1"));
+        let state = resolve(&home, &main).unwrap();
+        let wt = linked_worktree(tmp.path(), &main_root.canonicalize().unwrap(), "wt");
+        let wt_sub = checkout(&wt, "sub", Some("p-1"));
+        assert_eq!(resolve(&home, &wt_sub).unwrap(), state);
+    }
+
+    /// A submodule's `.git` is a file too, with no `commondir`: it is a
+    /// checkout of its own.
+    #[test]
+    fn a_submodule_is_its_own_checkout() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path().join("home");
+        let sub = checkout(tmp.path(), "sub", Some("p-1"));
+        let modules = tmp.path().join("super/.git/modules/sub");
+        std::fs::create_dir_all(&modules).unwrap();
+        std::fs::write(sub.join(".git"), format!("gitdir: {}\n", modules.display())).unwrap();
+        assert_eq!(resolve(&home, &sub).unwrap().checkout, sub);
+    }
+
+    /// An answer to a question that no longer stands applies nothing, and
+    /// says so.
+    #[test]
+    fn an_answer_says_whether_it_was_applied() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path().join("home");
+        let old = checkout(tmp.path(), "alpha", Some("p-1"));
+        resolve(&home, &old).unwrap();
+        let new = move_checkout(&old, &tmp.path().join("beta"));
+        let q = asked(&home, &new);
+        std::fs::remove_file(new.join(".oxplow/project.yaml")).unwrap();
+        let answered = answer(&home, &new, &q, Answer::Keep).unwrap();
+        assert!(!answered.applied);
+        assert_eq!(list(&home).unwrap().len(), 2, "made fresh, nothing taken");
     }
 
     #[test]

@@ -163,27 +163,47 @@ for nothing). An extension's own files (oxwiki's pages) are in
 - **The move.** The first `open` of a checkout moves an older oxplow's
   local files from `.oxplow/` into `<state>/`, once (a marker records the
   last step done; a move cut short resumes), and only for a checkout an
-  older oxplow on this machine opened in this home: at the upgrade the
-  host writes `<state>/adopt-from-checkout` for each project it listed
-  (`host.db` migration 3); the move removes it when done. Any other
-  checkout (a fresh clone) moves nothing. Step 1 moves oxplow's own
-  files (`LOCAL_ITEMS`); step 2 moves every other folder directly in
-  `.oxplow/` (an extension's own, such as `oxwiki`) into
+  older oxplow on this machine opened in this home. That is the leave to
+  move, `<OXPLOW_HOME>/projects/adopt-from-checkout.json`: the host writes
+  it before it records `host.db` migration 3, with every path the home
+  knew (each `project` row, and every path in `recent-projects.json` and
+  `session.json`), there now or not, as written and canonical where it is
+  there. A checkout is on it when its canonical path matches, so a path
+  not mounted at the upgrade moves when it appears. The move removes the
+  checkout's entry when done. Any other checkout (a fresh clone) moves
+  nothing. At the same upgrade a listed folder an older oxplow made, with
+  `.oxplow/` and no `project.yaml`, gets one (`init_project`), so it
+  stays a project. Step 1 moves oxplow's own files (`LOCAL_ITEMS`; the
+  database's `local.sqlite`, `-wal` and `-shm` as one unit: none move
+  when `<state>/local.sqlite` is there); step 2 moves every other folder
+  directly in `.oxplow/` (an extension's own, such as `oxwiki`) into
   `<state>/extension-files/<name>/`. Neither touches what stays shared
   (`extensions`, and the names `KEPT_DIRS` lists). It takes only what git
   doesn't track, names compared without case (the repository is found
-  from the checkout); a file a commit put there is the repo's, never the
-  person's state. It moves nothing when `.oxplow` is a link, git tracks
-  `.oxplow` itself, or git can't say what it tracks. It holds the
-  checkout's own `instance.lock` while it moves, and refuses while
-  another oxplow holds it. A link is copied as a link, never followed. A
-  file already in `<state>/` is kept and the checkout's copy stays, a
-  stray; only a copy across volumes that it marked whole lets it delete
-  an original it finds again.
+  from the checkout; no repository tracks nothing); a file a commit put
+  there is the repo's, never the person's state. It moves nothing when
+  `.oxplow` is a link or git tracks `.oxplow` itself. A repository whose
+  index can't be read refuses the open and spends nothing (no marker, the
+  entry kept). It holds the checkout's own `instance.lock` while it
+  moves, and refuses while another oxplow holds it. A link is copied as a
+  link, never followed. A file already in `<state>/` is kept and the
+  checkout's copy stays, a stray; only a copy across volumes that it
+  marked whole lets it delete an original it finds again.
+- **Worktrees share the project's state.** A checkout in a linked git
+  worktree (its `.git` a file naming a folder with a `commondir`)
+  resolves to the same folder in the main worktree
+  (`local_state::main_checkout`), so `oxplow-dev` in a stream's worktree
+  reaches the project's tracker, and a deleted worktree leaves no folder
+  behind. Its layout keeps its own checkout with the project's state
+  folder. A worktree's own `.oxplow/` local files never move; `oxplow-dev`
+  names them in one line.
 - **One oxplow per checkout.** The daemon holds `<state>/instance.lock`
   and the checkout's `.oxplow/instance.lock` (trusted for nothing), so
   two homes never open one checkout at once, and an older oxplow (which
-  held the checkout's lock) is seen.
+  held the checkout's lock) is seen. A commit controls the checkout's
+  lock: it is opened without following a link, anything but a regular
+  file is refused with a message, and the daemon exits when it can't take
+  either lock.
 - **Strays.** Local files still in `.oxplow/` after the move are not read.
   At boot the daemon logs them and raises one Alerts notice naming them
   (`boot::local_state_move::report_strays`); the person deletes them.
@@ -204,27 +224,37 @@ for nothing). An extension's own files (oxwiki's pages) are in
   `answer`; `resolve` stops on a question with `ResolveError::Ask`):
   - *Moved checkout*: a checkout with no folder whose project id matches
     a folder whose recorded checkout is gone (or that was unlinked) is
-    asked "Take over the state of <name> from <old path>?" (recommended:
-    take over). Taking over renames the folder to an id the new path
+    asked "Take over the state of <name> from <old path>?". Taking over renames the folder to an id the new path
     takes (so it is found by path like any other), rewrites
     `checkout.json`, and writes `<state>/moved-from` with the old path;
     the daemon's next `open_in` rewrites the database's absolute paths at
     or under it (`CHECKOUT_PATH_COLUMNS`: `streams.worktree_path`,
-    `terminal.dir`, `report_read.path`) and removes the file. A folder an
+    `terminal.dir`, `report_read.path`) and removes the file (an empty or
+    relative one is ignored with a warning). A folder an
     oxplow holds open (its `instance.lock`) is refused. Starting fresh
     makes a new folder; the old one stays.
   - *Second clone*: a match whose recorded checkout still exists starts
     fresh, with no question.
   - *Same path, other project*: a folder recording another project id
-    than the checkout's asks "keep its local state, or start fresh?"
-    (recommended: start fresh). Fresh marks the old folder `unlinked` in
-    its record (no checkout's, findable by a moved checkout of its
-    project later) and makes a new one. A checkout naming no id yet is
-    not another project.
+    than the checkout's asks "keep its local state, or start fresh?".
+    Fresh marks the old folder `unlinked` in its record (no checkout's)
+    and makes a new one. A checkout naming no id yet is not another
+    project.
+  - *Nothing is stranded*: a folder of the checkout's project with no
+    checkout (moved away, or unlinked) is offered first, even when the
+    path's own folder holds another project; this way a path whose id
+    changes back (a merge) gets its first folder back. Either answer
+    unlinks the path's own folder, kept for its project.
+  - *No default answer*: either answer can lose or give away state (a
+    project id can be copied, and ids change while a team first adopts
+    one: each clone mints its own until one is committed), so a question
+    has no recommended answer.
   - *Who asks*: whoever opens a project for a person. The host asks at
     `POST /host/projects` and before a hold starts a daemon (409 with the
     question; [host.md](./host.md)); the Mac app's opening window shows it
-    (Enter gives the recommended answer, Escape cancels the open). A
+    with the focus on Cancel (Enter acts on the focused button, Escape
+    cancels the open). The host acts only on what the answer did: one that
+    no longer stood changes no other project's row or holds. A
     process with no person (the daemon, `oxplow-dev`) never answers: it
     stops and says to open the project in oxplow.
 

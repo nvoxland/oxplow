@@ -3757,8 +3757,6 @@ export type OpeningAnswer = "keep" | "fresh";
 export type OpeningQuestion = {
 	kind: OpeningQuestionKind,
 	text: string,
-	/**  The answer Enter gives. */
-	recommended: OpeningAnswer,
 };
 
 export type OpeningQuestionKind =

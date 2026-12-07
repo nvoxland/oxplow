@@ -347,11 +347,7 @@ pub fn try_acquire_project_locks(
     let checkout = match layout.paths.checkout_lock() {
         None => None,
         Some(path) => {
-            let file = std::fs::OpenOptions::new()
-                .create(true)
-                .write(true)
-                .truncate(false)
-                .open(path)?;
+            let file = open_checkout_lock(&path)?;
             match file.try_lock_exclusive() {
                 Ok(()) => Some(file),
                 Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
@@ -367,10 +363,48 @@ pub fn try_acquire_project_locks(
     }))
 }
 
+/// Open the checkout's own lock (`Layout::checkout_lock`), made when
+/// missing. A commit controls what is there, so a link is never followed
+/// and anything but a regular file (a folder, a link) is refused.
+pub fn open_checkout_lock(path: &std::path::Path) -> std::io::Result<std::fs::File> {
+    let refuse = || {
+        std::io::Error::other(format!(
+            "{} is not a regular file (a commit may have put a folder or a link there); \
+             remove it, then open the project again",
+            path.display()
+        ))
+    };
+    match std::fs::symlink_metadata(path) {
+        Ok(meta) if !meta.file_type().is_file() => return Err(refuse()),
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e),
+        _ => {}
+    }
+    let mut options = std::fs::OpenOptions::new();
+    options.create(true).write(true).truncate(false);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW);
+    }
+    let file = options.open(path).map_err(|e| match e.raw_os_error() {
+        #[cfg(unix)]
+        Some(libc::ELOOP) => refuse(),
+        _ => e,
+    })?;
+    if !file.metadata()?.is_file() {
+        return Err(refuse());
+    }
+    Ok(file)
+}
+
 /// Whether another process holds the checkout's own lock
 /// (`Layout::checkout_lock`): an oxplow with another home, or an older one.
 pub fn is_checkout_locked(layout: &oxplow_config::layout::Layout) -> bool {
-    layout.checkout_lock().is_some_and(|path| is_locked(&path))
+    // A link or a folder there is no lock (and a link is never followed):
+    // the process that opens the project refuses it.
+    layout.checkout_lock().is_some_and(|path| {
+        std::fs::symlink_metadata(&path).is_ok_and(|m| m.file_type().is_file()) && is_locked(&path)
+    })
 }
 
 fn is_locked(path: &std::path::Path) -> bool {

@@ -172,8 +172,6 @@ pub struct OpeningStatus {
 pub struct OpeningQuestion {
     pub kind: OpeningQuestionKind,
     pub text: String,
-    /// The answer Enter gives.
-    pub recommended: OpeningAnswer,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -210,17 +208,13 @@ fn status_of(opening: &crate::windows::OpeningWindows, label: &str) -> OpeningSt
 
 impl From<&oxplow_config::local_state::Question> for OpeningQuestion {
     fn from(q: &oxplow_config::local_state::Question) -> Self {
-        use oxplow_config::local_state::{Answer, QuestionKind};
+        use oxplow_config::local_state::QuestionKind;
         OpeningQuestion {
             kind: match q.kind {
                 QuestionKind::TakeOver => OpeningQuestionKind::TakeOver,
                 QuestionKind::OtherProject => OpeningQuestionKind::OtherProject,
             },
             text: q.text.clone(),
-            recommended: match q.recommended {
-                Answer::Keep => OpeningAnswer::Keep,
-                Answer::Fresh => OpeningAnswer::Fresh,
-            },
         }
     }
 }
@@ -287,11 +281,11 @@ async fn open_and_maybe_replace(
 mod tests {
     use super::*;
 
-    /// The opening window shows the host's question as kind, text and the
-    /// answer Enter gives; a failure is told as before.
+    /// The opening window shows the host's question as kind and text, with
+    /// no default answer; a failure is told as before.
     #[test]
     fn the_opening_status_carries_the_hosts_question() {
-        use oxplow_config::local_state::{Answer, Question, QuestionKind};
+        use oxplow_config::local_state::{Question, QuestionKind};
         let tmp = tempfile::TempDir::new().unwrap();
         let opening = crate::windows::OpeningWindows::default();
         let label = opening.begin(tmp.path()).unwrap();
@@ -307,7 +301,6 @@ mod tests {
                 text:
                     "This folder held another project (p-1); keep its local state, or start fresh?"
                         .into(),
-                recommended: Answer::Fresh,
             },
         );
         assert_eq!(
@@ -317,7 +310,6 @@ mod tests {
                 question: Some(OpeningQuestion {
                     kind: OpeningQuestionKind::OtherProject,
                     text: "This folder held another project (p-1); keep its local state, or start fresh?".into(),
-                    recommended: OpeningAnswer::Fresh,
                 }),
             }
         );

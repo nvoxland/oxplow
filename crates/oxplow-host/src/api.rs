@@ -1512,7 +1512,7 @@ mod tests {
         let body: serde_json::Value = asked.json().await.unwrap();
         let question = body["question"].clone();
         assert_eq!(question["kind"], "takeOver", "{body}");
-        assert_eq!(question["recommended"], "keep");
+        assert!(question.get("recommended").is_none(), "no default answer");
         assert!(
             question["text"].as_str().unwrap().contains("Take over"),
             "{body}"

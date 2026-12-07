@@ -618,15 +618,16 @@ fn handle_window_event(window: &tauri::Window, event: &tauri::WindowEvent) {
     }
 }
 
-/// Manage the global recent-projects store. Recording happens when a
+/// Manage the home's recent-projects store. Recording happens when a
 /// project window actually opens, not here.
 fn install_recent_projects(app: &tauri::AppHandle) {
-    let cfg_dir = app
-        .path()
-        .app_config_dir()
-        .unwrap_or_else(|_| std::env::temp_dir());
+    // The home's, so `OXPLOW_HOME` keeps it apart (the host reads it at the
+    // upgrade: the checkouts this home knew).
+    let cfg_dir = oxplow_config::global_config_dir()
+        .or_else(|| app.path().app_config_dir().ok())
+        .unwrap_or_else(std::env::temp_dir);
     let store: oxplow_tauri_ipc::RecentProjectsState = Arc::new(
-        oxplow_config::RecentProjects::new(cfg_dir.join("recent-projects.json")),
+        oxplow_config::RecentProjects::new(cfg_dir.join(oxplow_config::recent::FILE)),
     );
     app.manage(store);
 }

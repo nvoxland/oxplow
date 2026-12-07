@@ -326,14 +326,19 @@ impl GitProvider {
     /// is found from the checkout (a project may be a folder of one), and
     /// `prefix` is matched without case: on a disk that ignores case,
     /// `.OXPLOW/x` is written as `.oxplow/x`. An entry that is `prefix`
-    /// itself (a link or a submodule) is one path of one part. An error when
-    /// git can't say: no repository, a bare one, an index it can't read.
+    /// itself (a link or a submodule) is one path of one part. None in no
+    /// repository. An error when a repository can't say: a bare one, an
+    /// index it can't read.
     /// Sync: it runs before a project's services (`boot::local_state_move`).
     pub(crate) fn tracked_under(
         checkout: &Path,
         prefix: &Path,
-    ) -> Result<std::collections::BTreeSet<PathBuf>, String> {
-        let repo = git2::Repository::discover(checkout).map_err(|e| e.message().to_string())?;
+    ) -> Result<Option<std::collections::BTreeSet<PathBuf>>, String> {
+        let repo = match git2::Repository::discover(checkout) {
+            Ok(repo) => repo,
+            Err(e) if e.code() == git2::ErrorCode::NotFound => return Ok(None),
+            Err(e) => return Err(e.message().to_string()),
+        };
         let workdir = repo
             .workdir()
             .ok_or("the repository has no working folder")?
@@ -355,19 +360,21 @@ impl GitProvider {
         let skip = inside.components().count();
         let want = parts(&inside.join(prefix));
         let index = repo.index().map_err(|e| e.message().to_string())?;
-        Ok(index
-            .iter()
-            .filter_map(|entry| {
-                let path = String::from_utf8_lossy(&entry.path).into_owned();
-                let names: Vec<&str> = path.split('/').collect();
-                let under = names.len() >= want.len()
-                    && names
-                        .iter()
-                        .zip(&want)
-                        .all(|(name, want)| name.to_lowercase() == *want);
-                under.then(|| names[skip..].iter().collect::<PathBuf>())
-            })
-            .collect())
+        Ok(Some(
+            index
+                .iter()
+                .filter_map(|entry| {
+                    let path = String::from_utf8_lossy(&entry.path).into_owned();
+                    let names: Vec<&str> = path.split('/').collect();
+                    let under = names.len() >= want.len()
+                        && names
+                            .iter()
+                            .zip(&want)
+                            .all(|(name, want)| name.to_lowercase() == *want);
+                    under.then(|| names[skip..].iter().collect::<PathBuf>())
+                })
+                .collect(),
+        ))
     }
 }
 

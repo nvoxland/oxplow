@@ -18,6 +18,9 @@ use std::path::{Path, PathBuf};
 use fs2::FileExt;
 use serde::{Deserialize, Serialize};
 
+/// The file's name in the home.
+pub const FILE: &str = "session.json";
+
 #[derive(Debug, Default, Serialize, Deserialize)]
 struct SessionDoc {
     /// Canonical paths of project dirs with a live window.
