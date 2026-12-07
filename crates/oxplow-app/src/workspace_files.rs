@@ -49,6 +49,13 @@ pub enum WorkspaceError {
     Io(#[from] std::io::Error),
     #[error("path resolves outside workspace")]
     PathEscape,
+    /// `a/../b` is refused as written, though it stays inside the
+    /// root: through a symlink `a` it need not.
+    #[error("a path can't contain `..`")]
+    ParentComponent,
+    /// The repository's own metadata (hooks, config) isn't a workspace file.
+    #[error("the repository's `.git` isn't a workspace file")]
+    GitDirectory,
     #[error("path does not exist")]
     NotFound,
     #[error("path already exists")]
@@ -555,6 +562,13 @@ fn resolve_target_path(root_dir: &Path, relative_path: &str) -> Result<PathBuf, 
 /// create paths).
 fn resolve_workspace_path(root_dir: &Path, relative_path: &str) -> Result<PathBuf, WorkspaceError> {
     let clean = clean_relative_path(relative_path);
+    let mut parts = Path::new(&clean).components();
+    if parts
+        .find(|c| !matches!(c, std::path::Component::CurDir))
+        .is_some_and(|c| c.as_os_str().eq_ignore_ascii_case(".git"))
+    {
+        return Err(WorkspaceError::GitDirectory);
+    }
     // Absolutize the root (lexically — no fs access, unlike
     // `canonicalize`) so the separator-prefix containment check below
     // can't false-positive on a relative root like `.`, where
@@ -576,6 +590,12 @@ fn resolve_workspace_path(root_dir: &Path, relative_path: &str) -> Result<PathBu
         && !abs_normalized.starts_with(&format!("{root_normalized}{}", std::path::MAIN_SEPARATOR))
     {
         return Err(WorkspaceError::PathEscape);
+    }
+    if Path::new(&clean)
+        .components()
+        .any(|c| matches!(c, std::path::Component::ParentDir))
+    {
+        return Err(WorkspaceError::ParentComponent);
     }
     Ok(abs)
 }
@@ -806,6 +826,53 @@ mod tests {
 
         let err = resolve_workspace_path(Path::new("."), "../escape.txt").unwrap_err();
         assert!(matches!(err, WorkspaceError::PathEscape));
+    }
+
+    /// `..` is refused wherever it stands (a symlink before it would walk
+    /// out), and the repository's own `.git` is no workspace file; a nested
+    /// `.git` further down is only a name.
+    #[test]
+    fn a_path_may_not_climb_or_enter_the_repositorys_git_directory() {
+        let dir = tempdir().unwrap();
+        let root = dir.path();
+        for bad in ["a/../b", "a/.."] {
+            assert!(
+                matches!(
+                    resolve_workspace_path(root, bad),
+                    Err(WorkspaceError::ParentComponent)
+                ),
+                "{bad}"
+            );
+        }
+        for bad in ["..", "./../x"] {
+            assert!(
+                matches!(
+                    resolve_workspace_path(root, bad),
+                    Err(WorkspaceError::PathEscape)
+                ),
+                "{bad}"
+            );
+        }
+        for bad in [
+            ".git",
+            ".git/config",
+            "./.git/hooks/pre-commit",
+            ".GIT/config",
+            "/.git/x",
+        ] {
+            assert!(
+                matches!(
+                    resolve_workspace_path(root, bad),
+                    Err(WorkspaceError::GitDirectory)
+                ),
+                "{bad}"
+            );
+        }
+        for ok in ["sub/.git/config", ".gitignore", ".github/ci.yml", "a/b.txt"] {
+            assert!(resolve_workspace_path(root, ok).is_ok(), "{ok}");
+        }
+        assert!(write_workspace_file(root, ".git/hooks/pre-commit", "x").is_err());
+        assert!(read_workspace_file(root, "a/../b").is_err());
     }
 
     #[test]

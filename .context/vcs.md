@@ -101,7 +101,10 @@ that runs each call under `spawn_blocking`. `Services.vcs` holds it as
   new caller goes through a provider; the list only shrinks.
 - **`WorkspaceFiles`** (`Services.workspace_files`): list, read, write,
   create, rename and delete under a stream's workspace, with
-  path-traversal protection, annotated with `vcs.status`. Writes
+  path-traversal protection (a path with a `..` component is refused even
+  when it stays inside the root, since a symlink before it need not, and a
+  path whose first component is `.git` — the repository's hooks and config —
+  is refused; a nested `.git` is only a name), annotated with `vcs.status`. Writes
   announce `WorkspaceChanged`. Every change (write, create, rename,
   delete) resolves its stream with `resolve_strict` — no stream, a bad
   id or an unknown stream is refused (`NoStream`, IPC `INVALID`), never

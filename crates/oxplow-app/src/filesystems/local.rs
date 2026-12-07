@@ -81,9 +81,10 @@ fn folder(parent: &str) -> Result<(), FsError> {
 
 fn workspace_error(e: WorkspaceError) -> FsError {
     match e {
-        WorkspaceError::PathEscape | WorkspaceError::WholeWorkspace => {
-            FsError::Invalid(e.to_string())
-        }
+        WorkspaceError::PathEscape
+        | WorkspaceError::WholeWorkspace
+        | WorkspaceError::ParentComponent
+        | WorkspaceError::GitDirectory => FsError::Invalid(e.to_string()),
         other => FsError::Storage(other.to_string()),
     }
 }
