@@ -7,7 +7,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use oxplow_app::extension::extension_deploy::{
-    deploy, new_dashboard, rollback, set_enabled, DeployError,
+    deploy, new_dashboard, remove, rollback, set_enabled, DeployError,
 };
 use oxplow_app::extension::extension_store;
 
@@ -185,5 +185,23 @@ async fn a_new_dashboard_that_asked_first_is_made_once_confirmed() {
         confirmed.is_ok(),
         "the confirmed call: {}",
         confirmed.err().map(|e| e.to_string()).unwrap_or_default()
+    );
+}
+/// 6. An extension that turns itself on, removed by a person, stays
+/// removed at the next start.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_removed_self_enabling_extension_stays_removed() {
+    let dir = tempfile::tempdir().unwrap();
+    git_init(dir.path());
+    source(dir.path(), &format!("{PLAIN}enabled_when: always\n"), "One");
+    let svc = oxplow_app::Services::in_memory(dir.path()).await.unwrap();
+    assert!(runs(&svc, "acme"), "it turned itself on at the start");
+    remove(&svc, "acme").await.unwrap();
+    assert!(!runs(&svc, "acme"));
+    drop(svc);
+    let again = oxplow_app::Services::in_memory(dir.path()).await.unwrap();
+    assert!(
+        !runs(&again, "acme"),
+        "the next start turned the removed extension on and deployed it again"
     );
 }

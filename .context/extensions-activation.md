@@ -26,7 +26,7 @@ switch `true` at the **local** level (per machine), each a logged change
 no undo); one that runs from a source and has no deployment is deployed, as
 Enable does. One that can't be written (an invalid name) is logged and leaves
 the others. A switch set either way is the person's and is never overridden,
-so turning one off sticks (unsetting it lets detection decide again).
+so turning one off sticks (unsetting it lets detection decide again). Removing one whose source stays and declares `enabled_when` writes that off switch at the local level (`auto_enable::declares_enabled_when`), so the next start doesn't turn it on again; the deploy asks again when a person turns it back on.
 `extension/auto_enable.rs` runs:
 
 - at the start of `ExtensionActivation::initialize`, before the first

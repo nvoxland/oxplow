@@ -137,6 +137,20 @@ fn evidence(mut paths: Vec<String>) -> Vec<String> {
     paths
 }
 
+/// Whether `name`'s source in the project says when it turns itself on: a
+/// removal of it must then leave a switch (off), or the next start turns it
+/// on again.
+pub(crate) fn declares_enabled_when(
+    project: &Path,
+    settings: &oxplow_config::ExtensionSettings,
+    name: &str,
+) -> bool {
+    std::fs::read_to_string(settings.source(project, name).join("extension.yaml"))
+        .ok()
+        .and_then(|manifest| condition_of(&manifest))
+        .is_some()
+}
+
 fn condition_of(manifest: &str) -> Option<EnabledWhen> {
     let doc: serde_yaml::Value = serde_yaml::from_str(manifest).ok()?;
     enabled_when::parse(doc.get("enabled_when")?).ok()

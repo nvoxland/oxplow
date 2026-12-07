@@ -1531,6 +1531,20 @@ pub async fn remove(svc: &Arc<Services>, name: &str) -> Result<(), DomainError> 
         .any(|e| e.name != name && e.namespace == namespace);
     write_enabled(svc, name, None, oxplow_config::settings::Level::Local)?;
     write_enabled(svc, name, None, oxplow_config::settings::Level::Project)?;
+    // Its source stays: one that turns itself on would come back at the next
+    // start. A switch set off is the person's, and stays.
+    if crate::extension::auto_enable::declares_enabled_when(
+        &project,
+        &svc.extension_catalog.settings(&project),
+        name,
+    ) {
+        write_enabled(
+            svc,
+            name,
+            Some(false),
+            oxplow_config::settings::Level::Local,
+        )?;
+    }
     activate(svc, &LiveChanges::from([(name.to_string(), None)])).await?;
     extension_store::remove_all(&project, name);
     crate::extension::extension_services::remove_store_file(&project, name);
