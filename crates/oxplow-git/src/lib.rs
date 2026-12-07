@@ -56,7 +56,9 @@ pub use repo::{
     detect_current_branch, init_repository, is_git_repo, is_git_worktree, main_checkout,
     merge_base, resolve_revision,
 };
-pub use smart_merge::{auto_resolve_conflicts, merge3, merge3_str, tokenize, AutoResolveReport};
+pub use smart_merge::{
+    auto_resolve_conflicts, auto_resolve_paths, merge3, merge3_str, tokenize, AutoResolveReport,
+};
 pub use status::{
     head_commit_sha, ignored_untracked, list_git_statuses, list_staged_paths, read_blob,
     worktree_status, worktree_status_of, GitCleanBaseline, GitFileStatus, WorktreeStatus,

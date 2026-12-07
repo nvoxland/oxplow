@@ -71,8 +71,7 @@ impl GitProvider {
         let languages = self.languages.current();
         blocking(move || {
             repo_check(&ws)?;
-            let r = oxplow_git::rebase(&ws, &onto).map_err(|e| VcsError::Failed(e.to_string()))?;
-            Ok(with_auto_resolve(&ws, r, &languages))
+            with_auto_resolve(&ws, &languages, || oxplow_git::rebase(&ws, &onto))
         })
         .await
     }
@@ -98,9 +97,7 @@ impl GitProvider {
         let languages = self.languages.current();
         blocking(move || {
             repo_check(&ws)?;
-            let r =
-                oxplow_git::cherry_pick(&ws, &rev).map_err(|e| VcsError::Failed(e.to_string()))?;
-            Ok(with_auto_resolve(&ws, r, &languages))
+            with_auto_resolve(&ws, &languages, || oxplow_git::cherry_pick(&ws, &rev))
         })
         .await
     }
@@ -111,8 +108,7 @@ impl GitProvider {
         let languages = self.languages.current();
         blocking(move || {
             repo_check(&ws)?;
-            let r = oxplow_git::revert(&ws, &rev).map_err(|e| VcsError::Failed(e.to_string()))?;
-            Ok(with_auto_resolve(&ws, r, &languages))
+            with_auto_resolve(&ws, &languages, || oxplow_git::revert(&ws, &rev))
         })
         .await
     }
@@ -430,19 +426,23 @@ fn cli(r: std::io::Result<oxplow_git::GitOpResult>) -> Result<oxplow_git::GitOpR
     }
 }
 
-/// A merge-like op, then oxplow's smart merge over what it left
-/// conflicted.
+/// A merge-like op, then oxplow's smart merge over the conflicts it made.
+/// A path already conflicted before it (a merge in a terminal, a refused
+/// op over unmerged files) may be a person's work in progress: left alone.
 fn with_auto_resolve(
     ws: &Path,
-    mut r: oxplow_git::GitOpResult,
     languages: &oxplow_code_metrics::Languages,
-) -> OpOutcome {
+    op: impl FnOnce() -> std::io::Result<oxplow_git::GitOpResult>,
+) -> Result<OpOutcome, VcsError> {
+    let before = oxplow_git::list_conflicted_paths(ws);
+    let mut r = op().map_err(|e| VcsError::Failed(e.to_string()))?;
     if !r.success {
-        r.auto_resolved = oxplow_git::auto_resolve_conflicts(ws, languages)
-            .resolved
-            .len() as u32;
+        r.auto_resolved =
+            oxplow_git::auto_resolve_paths(ws, languages, &|p| !before.iter().any(|b| b == p))
+                .resolved
+                .len() as u32;
     }
-    outcome(ws, r)
+    Ok(outcome(ws, r))
 }
 
 fn branch_err(e: oxplow_git::BranchOpError) -> VcsError {
@@ -857,12 +857,10 @@ impl Vcs for GitProvider {
         let languages = self.languages.current();
         blocking(move || {
             repo_check(&ws)?;
-            let r = match &from {
+            with_auto_resolve(&ws, &languages, || match &from {
                 Some(rb) => oxplow_git::pull_remote_into_current(&ws, &rb.remote, &rb.branch),
                 None => oxplow_git::pull(&ws),
-            }
-            .map_err(|e| VcsError::Failed(e.to_string()))?;
-            Ok(with_auto_resolve(&ws, r, &languages))
+            })
         })
         .await
     }
@@ -891,8 +889,7 @@ impl Vcs for GitProvider {
         let languages = self.languages.current();
         blocking(move || {
             repo_check(&ws)?;
-            let r = oxplow_git::merge(&ws, &rev).map_err(|e| VcsError::Failed(e.to_string()))?;
-            Ok(with_auto_resolve(&ws, r, &languages))
+            with_auto_resolve(&ws, &languages, || oxplow_git::merge(&ws, &rev))
         })
         .await
     }
@@ -936,7 +933,7 @@ impl Vcs for GitProvider {
                 )
                 .map(|_| ()),
                 ConflictChoice::Auto => {
-                    let report = oxplow_git::auto_resolve_conflicts(&ws, &languages);
+                    let report = oxplow_git::auto_resolve_paths(&ws, &languages, &|p| p == path);
                     if report.resolved.contains(&path)
                         || !oxplow_git::list_conflicted_paths(&ws).contains(&path)
                     {
@@ -1161,6 +1158,34 @@ mod tests {
             "ALPHA beta GAMMA\n"
         );
         assert_eq!(conflicted(&wt), 0);
+    }
+
+    /// A conflict made outside oxplow (a merge in a terminal) is a person's
+    /// to resolve: a later op that git refuses over it doesn't rewrite it,
+    /// though smart merge could.
+    #[tokio::test]
+    async fn a_refused_op_leaves_a_conflict_made_before_it() {
+        let (_p, wt, _dirs) = diverged(
+            "alpha beta gamma\n",
+            "ALPHA beta gamma\n",
+            "alpha beta GAMMA\n",
+        );
+        let terminal = std::process::Command::new("git")
+            .args(["merge", "main"])
+            .current_dir(&wt)
+            .output()
+            .unwrap();
+        assert!(
+            !terminal.status.success(),
+            "control: the terminal merge conflicts"
+        );
+        let left = std::fs::read_to_string(wt.join("cfg.txt")).unwrap();
+        assert!(left.contains("<<<<<<<"), "{left}");
+        let out = GitProvider::default().merge(&wt, "main").await.unwrap();
+        assert!(!out.success, "{}", out.log);
+        assert_eq!(out.auto_resolved, 0, "{}", out.log);
+        assert_eq!(std::fs::read_to_string(wt.join("cfg.txt")).unwrap(), left);
+        assert_eq!(conflicted(&wt), 1);
     }
 
     #[tokio::test]

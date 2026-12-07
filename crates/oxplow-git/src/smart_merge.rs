@@ -306,6 +306,17 @@ pub fn auto_resolve_conflicts(
     repo_path: &Path,
     languages: &oxplow_code_metrics::Languages,
 ) -> AutoResolveReport {
+    auto_resolve_paths(repo_path, languages, &|_| true)
+}
+
+/// [`auto_resolve_conflicts`] over the conflicted paths `only` accepts:
+/// the ones an operation just made, or the one a person asked for, never
+/// a conflict someone else is resolving.
+pub fn auto_resolve_paths(
+    repo_path: &Path,
+    languages: &oxplow_code_metrics::Languages,
+    only: &dyn Fn(&str) -> bool,
+) -> AutoResolveReport {
     let Ok(repo) = git2::Repository::open(repo_path) else {
         return AutoResolveReport::default();
     };
@@ -327,6 +338,9 @@ pub fn auto_resolve_conflicts(
             let Ok(path) = std::str::from_utf8(&our.path) else {
                 continue;
             };
+            if !only(path) {
+                continue;
+            }
             // REGULAR BLOBS ONLY. A symlink's blob is its target path, so it
             // reads back as ordinary small UTF-8 and merges like any other
             // file — then `std::fs::write` FOLLOWS the link and overwrites an
@@ -366,6 +380,14 @@ pub fn auto_resolve_conflicts(
             continue; // neither tier could resolve — leave git's markers.
         };
         let abs = repo_path.join(&path);
+        // The working copy is what git wrote, markers and all, unless a
+        // person has started resolving it: then it is theirs to finish.
+        let Ok(as_left) = std::fs::read(&abs) else {
+            continue;
+        };
+        if !has_conflict_markers(&as_left) {
+            continue;
+        }
         if std::fs::write(&abs, merged).is_err() {
             continue;
         }
@@ -378,6 +400,10 @@ pub fn auto_resolve_conflicts(
                 ast_resolved += 1;
             }
             resolved.push(path);
+        } else {
+            // Unstaged, the path is still unmerged: put back git's markers,
+            // so it doesn't look resolved while it isn't.
+            let _ = std::fs::write(&abs, as_left);
         }
     }
 
@@ -396,6 +422,13 @@ pub fn auto_resolve_conflicts(
         ast_resolved,
         remaining,
     }
+}
+
+/// Whether `text` still holds a conflict git marked: a line starting
+/// `<<<<<<<` and a later one starting `>>>>>>>`.
+fn has_conflict_markers(text: &[u8]) -> bool {
+    let mut lines = text.split(|b| *b == b'\n');
+    lines.any(|l| l.starts_with(b"<<<<<<<")) && lines.any(|l| l.starts_with(b">>>>>>>"))
 }
 
 /// Tier-2 fallback: when Tier-1 can't merge a file, try the AST
@@ -627,6 +660,49 @@ mod tests {
         std::fs::write(dir.join("cfg.txt"), contents).unwrap();
         run_git(dir, &["add", "-A"]);
         run_git(dir, &["commit", "-q", "-m", msg]);
+    }
+
+    /// A revert of `c2` over `c3` that leaves `cfg.txt` conflicted, where
+    /// the token merge resolves it to "ALPHA beta gamma".
+    fn conflicted_revert(p: &Path) {
+        run_git(p, &["init", "-q", "--initial-branch=main"]);
+        run_git(p, &["config", "user.email", "t@example.com"]);
+        run_git(p, &["config", "user.name", "t"]);
+        commit(p, "alpha beta gamma\n", "base");
+        commit(p, "alpha beta GAMMA\n", "c2: word3");
+        let c2 = crate::status::head_commit_sha(p).unwrap();
+        commit(p, "ALPHA beta GAMMA\n", "c3: word1");
+        assert!(!crate::sync::revert(p, &c2).unwrap().success);
+        assert_eq!(count_unmerged(p), 1);
+    }
+
+    /// A conflicted file a person has already edited (git's markers are
+    /// gone) is theirs: the pass leaves it, unstaged and unmerged.
+    #[test]
+    fn auto_resolve_leaves_a_file_being_resolved_by_hand() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path();
+        conflicted_revert(p);
+        let by_hand = "ALPHA beta GAMMA (kept on purpose)\n";
+        std::fs::write(p.join("cfg.txt"), by_hand).unwrap();
+        let report = auto_resolve_conflicts(p, &oxplow_code_metrics::for_tests::shipped());
+        assert!(report.resolved.is_empty(), "{report:?}");
+        assert_eq!(std::fs::read_to_string(p.join("cfg.txt")).unwrap(), by_hand);
+        assert_eq!(count_unmerged(p), 1);
+    }
+
+    /// The pass resolves only the paths it is given.
+    #[test]
+    fn auto_resolve_paths_takes_only_the_paths_given() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path();
+        conflicted_revert(p);
+        let langs = oxplow_code_metrics::for_tests::shipped();
+        let report = auto_resolve_paths(p, &langs, &|path| path != "cfg.txt");
+        assert!(report.resolved.is_empty(), "{report:?}");
+        assert_eq!(count_unmerged(p), 1);
+        let report = auto_resolve_paths(p, &langs, &|path| path == "cfg.txt");
+        assert_eq!(report.resolved, ["cfg.txt"], "control");
     }
 
     /// `git revert` leaving a line-level conflict (the reverted commit and

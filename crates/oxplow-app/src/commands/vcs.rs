@@ -213,9 +213,10 @@ async fn announcement(
 /// so its command run row says `error` rather than `ok` with a result that says
 /// otherwise. One that stopped at conflicts did what it does — the
 /// repository is mid-merge for a person to resolve — and answers with them,
-/// readable on its row after the fact.
+/// readable on its row after the fact, as is one whose conflicts smart
+/// merge resolved (the merge waits to be committed).
 fn outcome(o: OpOutcome) -> Result<Value, CommandError> {
-    if !o.success && o.conflicts.is_empty() {
+    if !o.success && o.conflicts.is_empty() && o.auto_resolved == 0 {
         let log = o.log.trim();
         return Err(CommandError::Failed {
             message: if log.is_empty() {
@@ -714,6 +715,15 @@ mod tests {
             super::outcome(conflicted).unwrap()["conflicts"],
             json!(["a.txt"])
         );
+        // Smart merge resolved every conflict git stopped at: the merge
+        // waits to be committed, and the answer says what was resolved.
+        let resolved = OpOutcome {
+            success: false,
+            log: "CONFLICT".into(),
+            conflicts: Vec::new(),
+            auto_resolved: 2,
+        };
+        assert_eq!(super::outcome(resolved).unwrap()["auto_resolved"], json!(2));
         let silent = super::outcome(OpOutcome::default())
             .unwrap_err()
             .to_string();

@@ -30,6 +30,17 @@ oversized files are left exactly as git produced them. This is wired
 into the git provider's merge/pull/rebase/cherry-pick/revert
 (`with_auto_resolve`, `crates/oxplow-app/src/vcs/git.rs`).
 
+The pass touches only conflicts that are oxplow's to resolve: an op runs
+it over the paths it made unmerged (`auto_resolve_paths`, filtered by the
+conflicted set taken before the op), so a conflict from a terminal merge
+or an earlier step stays the person's, even when git refuses the op over
+it; `resolve_conflict { choice: auto }` runs it over its one path. A file
+whose working copy no longer holds git's markers (`<<<<<<<` … `>>>>>>>`)
+is a person's resolution in progress and is skipped; a file whose `git
+add` fails gets git's text back, so it never looks resolved while still
+unmerged. An op whose conflicts were all resolved answers with
+`auto_resolved` (the merge waits to be committed), not as a failure.
+
 ## Tier 2 — AST structural merge (WIRED+++)
 
 **Status:** the language-neutral core ships as production code in
