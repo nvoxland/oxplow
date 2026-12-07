@@ -318,9 +318,6 @@ async fn open_target(
     .unwrap()
 }
 
-/// T1: a row with a whole-number REAL cell, sent back as a window sends it
-/// (JS writes 2.0 as `2`), is one of the node's rows.
-/// FAILS: Invalid { field: "/row", "that row isn't one of node `scores`'s rows now: the page changed" }
 /// A row with a whole-number REAL cell, sent back as a window sends it (JS
 /// writes 2.0 as `2`), is still one of the node's rows.
 #[tokio::test]
@@ -549,6 +546,268 @@ async fn an_open_run_of_a_removed_page_presses_nothing() {
          run still held: {}; threads: {:?}",
         runs.get(&id).is_some(),
         titles(&svc).await
+    );
+}
+
+async fn open_plain(
+    svc: &std::sync::Arc<crate::Services>,
+    runs: &PageRuns,
+    target: RunTarget,
+    params: &[(&str, &str)],
+) -> (String, super::runner::PageRun) {
+    open_target(svc, runs, target, params, ViewContext::default()).await
+}
+
+fn call3(run_id: &str, node: Option<&str>, action: &str) -> PageActionCall {
+    call(run_id, node, action, None)
+}
+
+const PICKY: &str = r#"
+title: Picky
+params:
+  - { name: mode, default: a, options: [{ value: a, label: A }, { value: b, label: B }] }
+loaders:
+  names: { sql: "SELECT :mode AS name" }
+actions:
+  - { id: add, label: Add, command: oxplow.thread.create, input: { stream: str1, title: made } }
+view: { viz: list, from: names }
+"#;
+
+/// a param change the page refuses (the window rolls its own copy back)
+/// must leave the run as it was: still pressable.
+#[tokio::test]
+async fn a_refused_param_change_leaves_the_run_pressable() {
+    let (_dir, svc) = fixture().await;
+    let runs = PageRuns::default();
+    let (id, _) = open_plain(&svc, &runs, page_of("picky", PICKY), &[]).await;
+    // Control: the action presses.
+    run_page_action(&svc, &runs, call3(&id, None, "add"))
+        .await
+        .expect("control: the action runs before the bad pick");
+    let bad = runs
+        .set_params(
+            &svc,
+            &id,
+            BTreeMap::from([("mode".to_string(), SqlCell::Text("zzz".into()))]),
+        )
+        .await;
+    assert!(bad.is_err(), "control: the bad value is refused");
+    // The window shows the old run (mode = a) and rolled its params back.
+    assert_eq!(
+        runs.get(&id).unwrap().params["mode"],
+        SqlCell::Text("a".into()),
+        "control: the held run is the old one"
+    );
+    let pressed = run_page_action(&svc, &runs, call3(&id, None, "add")).await;
+    assert!(pressed.is_ok(), "press after a refused pick: {pressed:?}");
+}
+
+/// after a refused param change, Refresh (and any change's re-run)
+/// keeps failing: the refused value stays in the run's request.
+#[tokio::test]
+async fn refresh_works_after_a_refused_param_change() {
+    let (_dir, svc) = fixture().await;
+    let runs = PageRuns::default();
+    let (id, _) = open_plain(&svc, &runs, page_of("picky", PICKY), &[]).await;
+    runs.rerun(&svc, &id).await.expect("control: refresh works");
+    let _ = runs
+        .set_params(
+            &svc,
+            &id,
+            BTreeMap::from([("mode".to_string(), SqlCell::Text("zzz".into()))]),
+        )
+        .await;
+    let refreshed = runs.rerun(&svc, &id).await;
+    assert!(
+        refreshed.is_ok(),
+        "refresh after a refused pick: {:?}",
+        refreshed.err()
+    );
+}
+
+const TABS_IMPLICIT: &str = r#"
+title: Tabs
+params: [{ name: tab, role: filter, default: list }]
+loaders:
+  items: { sql: "SELECT 7 AS total" }
+view:
+  switch:
+    param: tab
+    children:
+      - { id: list, title: List, viz: table, from: items }
+      - { id: detail, title: Detail, embed: { page: acme/picked } }
+"#;
+
+const STACK_IMPLICIT: &str = r#"
+title: Stack
+loaders:
+  items: { sql: "SELECT 7 AS total" }
+view:
+  stack:
+    - { id: list, title: List, viz: table, from: items }
+    - { id: detail, title: Detail, embed: { page: acme/picked } }
+"#;
+
+/// an embed that takes a param by name from a host loader's first row
+/// (no explicit `params:`) gets it whichever tab shows the loader.
+#[tokio::test]
+async fn an_embed_takes_a_param_by_name_from_a_loader_of_a_hidden_tab() {
+    let (_dir, svc) = fixture().await;
+    let runs = PageRuns::default();
+    // Control: with no switch, the column flows by name.
+    let (_, stack) = open_plain(&svc, &runs, page_of("stack", STACK_IMPLICIT), &[]).await;
+    let embed = stack.tree.children[1].embed.as_ref().expect("embed ran");
+    assert_eq!(
+        embed.loaders["echo"].result.rows,
+        vec![vec![SqlCell::Int(7)]],
+        "control"
+    );
+    let (_, run) = open_plain(
+        &svc,
+        &runs,
+        page_of("tabs", TABS_IMPLICIT),
+        &[("tab", "detail")],
+    )
+    .await;
+    let embed = run.tree.children[0].embed.as_ref().expect("embed ran");
+    assert_eq!(
+        embed.loaders["echo"].result.rows,
+        vec![vec![SqlCell::Int(7)]],
+        "host loaders that ran: {:?}",
+        run.loaders.keys().collect::<Vec<_>>()
+    );
+}
+
+fn see_also_page(switch: bool) -> String {
+    let view = if switch {
+        "view:\n  switch:\n    param: tab\n    children:\n      - { id: list, title: List, viz: table, from: items }\n      - { id: other, title: Other, viz: table, from: other }\n"
+    } else {
+        "view:\n  stack:\n    - { id: list, title: List, viz: table, from: items }\n    - { id: other, title: Other, viz: table, from: other }\n"
+    };
+    format!(
+        "title: Links\nparams: [{{ name: tab, role: filter, default: list }}]\nloaders:\n  items: {{ sql: \"SELECT 7 AS total\" }}\n  other: {{ sql: \"SELECT 1 AS x\" }}\n{view}see_also:\n  - {{ page: acme/numbers, params: {{ n: {{ from: items.total }} }} }}\n"
+    )
+}
+
+/// a see-also link whose param is a loader's column carries it
+/// whichever tab shows that loader.
+#[tokio::test]
+async fn a_see_also_param_comes_from_a_loader_of_a_hidden_tab() {
+    let (_dir, svc) = fixture().await;
+    let runs = PageRuns::default();
+    let (_, shown) = open_plain(
+        &svc,
+        &runs,
+        page_of("links", &see_also_page(true)),
+        &[("tab", "list")],
+    )
+    .await;
+    let control: Vec<String> = shown.see_also.iter().map(|s| s.uri.clone()).collect();
+    assert!(
+        control.iter().any(|u| u.contains("n=7")),
+        "control: {control:?}"
+    );
+    let (_, hidden) = open_plain(
+        &svc,
+        &runs,
+        page_of("links", &see_also_page(true)),
+        &[("tab", "other")],
+    )
+    .await;
+    let uris: Vec<String> = hidden.see_also.iter().map(|s| s.uri.clone()).collect();
+    assert_eq!(
+        uris,
+        control,
+        "host loaders that ran: {:?}",
+        hidden.loaders.keys().collect::<Vec<_>>()
+    );
+}
+
+const HIDDEN_EMBED: &str = r#"
+title: Tabs
+params: [{ name: tab, role: filter, default: list }]
+loaders:
+  first: { sql: "SELECT 1 AS x" }
+  items: { sql: "SELECT 7 AS total" }
+view:
+  switch:
+    param: tab
+    children:
+      - { id: list, title: List, viz: table, from: first }
+      - id: detail
+        title: Detail
+        stack:
+          - { id: t, title: T, viz: table, from: items }
+          - { id: e, title: E, embed: { page: acme/picked, params: { total: { from: items.total } } } }
+"#;
+
+/// a loader only a hidden tab's nodes read (a viz and an embed
+/// beside it) runs although neither is shown.
+#[tokio::test]
+async fn a_hidden_tabs_embed_column_does_not_run_its_loader() {
+    let (_dir, svc) = fixture().await;
+    let runs = PageRuns::default();
+    let (_, run) = open_plain(
+        &svc,
+        &runs,
+        page_of("tabs", HIDDEN_EMBED),
+        &[("tab", "list")],
+    )
+    .await;
+    assert!(
+        !run.loaders.contains_key("items"),
+        "loaders that ran with tab `list` shown: {:?}",
+        run.loaders.keys().collect::<Vec<_>>()
+    );
+}
+
+fn options_page(switch: bool) -> String {
+    let (open, list, legend) = if switch {
+        (
+            "view:\n  switch:\n    param: tab\n    children:\n",
+            "      ",
+            "      ",
+        )
+    } else {
+        ("view:\n  stack:\n", "    ", "    ")
+    };
+    format!(
+        "title: Opt\nparams: [{{ name: tab, role: filter, default: list }}]\nloaders:\n  names: {{ sql: \"SELECT 'alpha' AS name\" }}\n  stages: {{ sql: \"SELECT 'amber' AS value, 'Amber' AS label\" }}\n{open}{list}- id: list\n{list}  title: List\n{list}  viz: list\n{list}  from: names\n{list}  actions:\n{list}    - {{ id: mark, label: Mark, command: oxplow.thread.create, row: true, options_from: stages, input: {{ stream: str1, title: \"{{{{option.value}}}}\" }} }}\n{legend}- {{ id: legend, title: Legend, viz: table, from: stages }}\n"
+    )
+}
+
+/// a row action's `options_from` loader, also shown by a node of
+/// another tab, still holds the options when the action's tab is shown.
+#[tokio::test]
+async fn an_actions_options_come_from_a_loader_of_a_hidden_tab() {
+    let (_dir, svc) = fixture().await;
+    let runs = PageRuns::default();
+    let press = |id: &str| {
+        let mut c = call3(id, Some("list"), "mark");
+        c.row = Some(BTreeMap::from([(
+            "name".to_string(),
+            SqlCell::Text("alpha".into()),
+        )]));
+        c.option = Some("amber".into());
+        c
+    };
+    // Control: both nodes shown (a stack): the option presses.
+    let (id, _) = open_plain(&svc, &runs, page_of("opt", &options_page(false)), &[]).await;
+    run_page_action(&svc, &runs, press(&id))
+        .await
+        .expect("control: pressed with both nodes shown");
+    let (id, run) = open_plain(
+        &svc,
+        &runs,
+        page_of("opt", &options_page(true)),
+        &[("tab", "list")],
+    )
+    .await;
+    let out = run_page_action(&svc, &runs, press(&id)).await;
+    assert!(
+        out.is_ok(),
+        "{out:?}; loaders that ran: {:?}",
+        run.loaders.keys().collect::<Vec<_>>()
     );
 }
 

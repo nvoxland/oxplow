@@ -458,10 +458,13 @@ button; authors write nothing for it). `title`,
 author] }` shows the node only while every listed param is empty (absent,
 null or blank text), `when: { not_empty: [..] }` only while one is set
 (`NodeWhen`, `pages/schema.rs`). A hidden node is not in the run, so its
-loaders don't run (`hidden_loaders`), unless something besides a node reads
-them, whatever is shown (`pinned_loaders`: the alert's, the badge's, a
-see-also's rows, a column an embed or action point takes, the first's row a
-whole-page action binds), and a loader another page borrows runs its chain
+loaders don't run (`hidden_loaders`). What the shown nodes read runs: the
+loaders they show, the columns a shown embed or action point takes, a shown
+action's `options_from`; a shown slot, or a shown embed taking a param by
+name from the host's rows, needs every loader. So does what the page reads
+whatever is shown (`pinned_loaders`: the alert's, the badge's, a see-also's
+rows or link columns, the first's row a whole-page action binds, a
+whole-page action's options). A loader another page borrows runs its chain
 whatever that page's tabs show. The one node shown of a stack
 counts as the whole page (`railHas.ts` `wholeNode`). Each name is one of the
 page's params, or the page doesn't load. Git History is the case: the graph

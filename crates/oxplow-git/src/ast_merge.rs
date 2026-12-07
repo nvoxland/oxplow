@@ -948,7 +948,9 @@ mod tests {
         assert!(k.contains(&"function_declaration::g"));
         assert!(k.contains(&"class_declaration::D"));
         // `const` lands on the text fallback (declarator-named).
-        assert!(k.iter().any(|s| s.starts_with("text::lexical_declaration::")));
+        assert!(k
+            .iter()
+            .any(|s| s.starts_with("text::lexical_declaration::")));
     }
 
     #[test]
@@ -1043,7 +1045,9 @@ mod tests {
         assert!(k.contains(&"enum_declaration::E"));
         assert!(k.contains(&"record_declaration::R"));
         // package clause has no name field → text fallback.
-        assert!(k.iter().any(|s| s.starts_with("text::package_declaration::")));
+        assert!(k
+            .iter()
+            .any(|s| s.starts_with("text::package_declaration::")));
     }
 
     #[test]
