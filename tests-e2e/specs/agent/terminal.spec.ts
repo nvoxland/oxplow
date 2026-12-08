@@ -132,7 +132,10 @@ test("a second terminal from the strip is picked, renamed and closed", async ({ 
   await page.getByTestId("menu-item-terminal.close").click();
   await page.getByTestId("viz-action-confirm-run").click();
   await until("the close", 15_000, async () => (await rows()).length === 1);
-  await expect(shown(page).getByTestId("terminal-tab-strip")).toHaveCount(0);
+  // The strip stays for the one terminal left, so it can still be renamed
+  // or closed; the closed one's tab is gone.
+  await expect(shown(page).getByTestId(`terminal-tab-${second}`)).toHaveCount(0);
+  await expect(shown(page).getByTestId("terminal-tab-strip")).toBeVisible();
 });
 
 // A selection in the terminal goes in the basket from its right-click
