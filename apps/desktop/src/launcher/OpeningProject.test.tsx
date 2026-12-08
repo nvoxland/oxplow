@@ -101,7 +101,7 @@ test("Enter answers with the focused button: Tab to an answer, Enter gives that 
   await waitFor(() => v.getByTestId("opening-project-question"));
   pressEnter(v.getByTestId("opening-project-fresh"));
   await waitFor(() => expect(answers).toEqual(["fresh"]));
-  await waitFor(() => expect(v.queryByTestId("opening-project-question")).toBeNull());
+  await waitFor(() => expect(v.queryByTestId("opening-project-question") === null).toBe(true));
   expect(v.getByTestId("opening-project").textContent).toContain("Starting…");
   expect(closed).toBe(0);
 });

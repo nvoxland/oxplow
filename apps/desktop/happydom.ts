@@ -9,6 +9,22 @@ import { GlobalRegistrator } from "@happy-dom/global-registrator";
 // component's) without a server behind them.
 GlobalRegistrator.register({ settings: { disableIframePageLoading: true } });
 
+// A browser takes each promise a `ClipboardItem` is given, so one that is
+// later rejected is never unhandled; happy-dom only keeps it. Monaco reads
+// happy-dom (AppleWebKit, no Chrome) as a WebKit web view, as the app's
+// WKWebView is, and so, once any test has made an editor, every click and
+// key press hands the clipboard a promise it rejects on the next one: an
+// unhandled rejection that fails whichever test is running.
+const HappyClipboardItem = globalThis.ClipboardItem;
+globalThis.ClipboardItem = class extends HappyClipboardItem {
+  constructor(items: Record<string, string | Blob | PromiseLike<string | Blob>>, options?: ClipboardItemOptions) {
+    for (const value of Object.values(items)) {
+      if (value instanceof Promise) value.catch(() => {});
+    }
+    super(items, options);
+  }
+} as typeof ClipboardItem;
+
 // The test world has oxwiki's and oxtask's stores, as the app does once
 // their extensions are on: a bare `[[some-page]]` is one of oxwiki's pages
 // and `[[tsk42]]` a task (each fill's id pattern).
