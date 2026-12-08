@@ -2,11 +2,22 @@ import { useCallback, useEffect, useRef, useState } from "react";
 
 import { closeWindow, setupProject } from "../api.js";
 import { logUi } from "../logger.js";
+import {
+  ProjectScreen,
+  ScreenError,
+  screenActionsStyle,
+  screenButtonProps,
+  screenPrimaryButtonProps,
+  screenTextStyle,
+} from "./ProjectScreen.js";
 
 /// First-run confirmation shown when a directory without an `.oxplow/`
 /// dir is opened (see the setup launch mode in `.context/
-/// architecture.md`). Create initializes the project and relaunches
-/// into it; Cancel closes this window. Enter submits, Escape cancels.
+/// architecture.md`). It is the folder as the opening window shows a
+/// project (`ProjectScreen`), with the question in place of the progress:
+/// Create Project initializes the project and opens it (its opening
+/// window comes next, in this window's place); Cancel closes this window.
+/// Enter submits, Escape cancels.
 export function ProjectSetup({ dir }: { dir: string }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -21,7 +32,7 @@ export function ProjectSetup({ dir }: { dir: string }) {
     setError(null);
     try {
       await setupProject(dir);
-      // setupProject relaunches and exits this process; nothing to do.
+      // setupProject opens the project and closes this window; nothing to do.
     } catch (e) {
       const message = e instanceof Error ? e.message : String(e);
       setError(message);
@@ -43,37 +54,30 @@ export function ProjectSetup({ dir }: { dir: string }) {
   }, [handleCancel]);
 
   return (
-    <div data-testid="project-setup" style={rootStyle}>
+    <ProjectScreen testId="project-setup" dir={dir}>
       <form
-        style={cardStyle}
+        style={formStyle}
         onSubmit={(e) => {
           e.preventDefault();
           void handleCreate();
         }}
       >
-        <h1 style={titleStyle}>Create Oxplow Project?</h1>
-        <p style={bodyStyle}>
-          This folder isn’t an Oxplow project yet:
+        <p style={{ ...screenTextStyle, marginTop: 24, color: "var(--text-primary)" }}>
+          This folder isn’t an oxplow project yet. Create one here?
         </p>
-        <code style={pathStyle}>{dir}</code>
-        <p style={bodyStyle}>
-          Create one here? Oxplow will add a <code>.oxplow</code> directory to
-          store its state.
+        <p style={hintStyle}>
+          This adds a <code style={codeStyle}>.oxplow</code> folder to it, where oxplow keeps the project’s data.
         </p>
 
-        {error ? (
-          <div data-testid="project-setup-error" style={errorStyle}>
-            {error}
-          </div>
-        ) : null}
+        {error ? <ScreenError testId="project-setup-error" title="Couldn’t create the project" reason={error} /> : null}
 
-        <div style={actionsStyle}>
+        <div style={screenActionsStyle}>
           <button
             type="button"
             data-testid="project-setup-cancel"
             onClick={handleCancel}
             disabled={busy}
-            style={cancelButtonStyle}
+            {...screenButtonProps}
           >
             Cancel
           </button>
@@ -82,96 +86,32 @@ export function ProjectSetup({ dir }: { dir: string }) {
             type="submit"
             data-testid="project-setup-create"
             disabled={busy}
-            style={createButtonStyle}
+            {...screenPrimaryButtonProps}
           >
             {busy ? "Creating…" : "Create Project"}
           </button>
         </div>
       </form>
-    </div>
+    </ProjectScreen>
   );
 }
 
-const rootStyle: React.CSSProperties = {
-  height: "100vh",
+const formStyle: React.CSSProperties = {
+  alignSelf: "stretch",
   display: "flex",
+  flexDirection: "column",
   alignItems: "center",
-  justifyContent: "center",
-  background: "var(--surface-app)",
-  color: "var(--text-primary)",
-  fontSize: "var(--text-sm)",
+  margin: 0,
 };
 
-const cardStyle: React.CSSProperties = {
-  width: 480,
-  maxWidth: "90vw",
-  background: "var(--surface-card)",
-  border: "1px solid var(--border-subtle)",
-  borderRadius: 10,
-  padding: 28,
-  boxSizing: "border-box",
+const hintStyle: React.CSSProperties = {
+  ...screenTextStyle,
+  marginTop: 6,
+  fontSize: "var(--text-xs)",
+  color: "var(--text-muted)",
 };
 
-const titleStyle: React.CSSProperties = {
-  margin: "0 0 12px",
-  fontSize: 18,
-  fontWeight: "var(--weight-bold)" as unknown as number,
-};
-
-const bodyStyle: React.CSSProperties = {
-  margin: "8px 0",
-  color: "var(--text-secondary)",
-  lineHeight: 1.5,
-};
-
-const pathStyle: React.CSSProperties = {
-  display: "block",
+const codeStyle: React.CSSProperties = {
   fontFamily: "var(--font-mono)",
-  fontSize: "var(--text-xs)",
-  color: "var(--text-primary)",
-  background: "var(--surface-app)",
-  border: "1px solid var(--border-subtle)",
-  borderRadius: 6,
-  padding: "8px 10px",
-  margin: "8px 0",
-  wordBreak: "break-all",
-};
-
-const actionsStyle: React.CSSProperties = {
-  display: "flex",
-  justifyContent: "flex-end",
-  gap: 8,
-  marginTop: 20,
-};
-
-const baseButtonStyle: React.CSSProperties = {
-  padding: "8px 16px",
-  borderRadius: 6,
-  cursor: "pointer",
-  fontSize: "var(--text-sm)",
-  fontWeight: "var(--weight-medium)" as unknown as number,
-};
-
-const cancelButtonStyle: React.CSSProperties = {
-  ...baseButtonStyle,
-  background: "transparent",
   color: "var(--text-secondary)",
-  border: "1px solid var(--border-subtle)",
-};
-
-const createButtonStyle: React.CSSProperties = {
-  ...baseButtonStyle,
-  background: "var(--accent)",
-  color: "var(--accent-on-accent)",
-  border: "none",
-};
-
-const errorStyle: React.CSSProperties = {
-  background: "var(--accent-soft-bg)",
-  color: "var(--severity-critical)",
-  border: "1px solid var(--severity-critical)",
-  borderRadius: 6,
-  padding: "8px 12px",
-  marginTop: 12,
-  fontSize: "var(--text-xs)",
 };
