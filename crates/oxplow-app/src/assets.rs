@@ -703,19 +703,22 @@ impl SqlDatasetMaterializer {
         }
     }
 
-    /// Refill the table whole; report what it now holds. The answer is
-    /// written only when it differs from the rows the table holds (as a
-    /// multiset: a repeated row counts), so a recompute that finds the same
-    /// answer touches nothing and its readers hear nothing: an `on_change`
-    /// dataset over a busy input (the event log) re-announces only when its
-    /// answer moved.
+    /// Refill the table whole; report what it now holds. The query and the
+    /// comparison run on a read snapshot, outside the write lock, so a slow
+    /// dataset keeps no writer waiting. The answer is written only when it
+    /// differs from the rows the table holds (as a multiset: a repeated row
+    /// counts), so a recompute that finds the same answer takes no write
+    /// lock and its readers hear nothing: an `on_change` dataset over a busy
+    /// input (the event log) re-announces only when its answer moved.
     async fn refill(&self) -> Result<Recomputed, DomainError> {
         let table = oxplow_db::datasets::materialized_table(&self.view);
         let sql = self.sql.clone();
         let watermark = self.incremental.clone();
-        self.db
-            .transaction(move |tx| {
-                let quoted = table.replace('"', "\"\"");
+        let (t, w) = (table.clone(), watermark.clone());
+        let answer = self
+            .db
+            .read(move |tx| {
+                let quoted = t.replace('"', "\"\"");
                 let scratch = format!("refill_{quoted}");
                 // The scratch table takes the table's own columns, so the
                 // answer is held with the values the table would store.
@@ -755,47 +758,117 @@ impl SqlDatasetMaterializer {
                         |r| r.get(0),
                     )
                     .map_err(oxplow_db::map_sql_err)?;
-                if !same {
-                    tx.execute_batch(&format!(
-                        "DELETE FROM main.\"{quoted}\";
-                         INSERT INTO main.\"{quoted}\" SELECT * FROM temp.\"{scratch}\";"
-                    ))
-                    .map_err(oxplow_db::map_sql_err)?;
-                }
+                let answer = if same {
+                    Answer::Same(held(tx, &t, w.as_deref(), "full")?)
+                } else {
+                    Answer::Rows(all_rows(
+                        tx,
+                        &format!("SELECT * FROM temp.\"{scratch}\""),
+                        [],
+                    )?)
+                };
                 tx.execute_batch(&format!("DROP TABLE temp.\"{scratch}\";"))
                     .map_err(oxplow_db::map_sql_err)?;
+                Ok(answer)
+            })
+            .await?;
+        let rows = match answer {
+            Answer::Same(held) => return Ok(held),
+            Answer::Rows(rows) => rows,
+        };
+        self.db
+            .transaction_labeled(format!("refill {}", self.view), move |tx| {
+                tx.execute(&format!("DELETE FROM main.\"{table}\""), [])
+                    .map_err(oxplow_db::map_sql_err)?;
+                insert_rows(tx, &table, &rows)?;
                 held(tx, &table, watermark.as_deref(), "full")
             })
             .await
     }
 
-    /// Append the rows past the watermark the table holds.
+    /// Append the rows past the watermark the table holds. The query runs
+    /// on a read snapshot, outside the write lock; finding no new rows
+    /// writes nothing.
     async fn append(&self, column: &str) -> Result<Recomputed, DomainError> {
         let table = oxplow_db::datasets::materialized_table(&self.view);
         let sql = self.sql.clone();
         let column = column.to_string();
-        self.db
-            .transaction(move |tx| {
-                let quoted = column.replace('"', "\"\"");
+        let (t, c) = (table.clone(), column.clone());
+        let answer = self
+            .db
+            .read(move |tx| {
+                let quoted = c.replace('"', "\"\"");
                 let mark: Option<i64> = tx
-                    .query_row(
-                        &format!("SELECT max(\"{quoted}\") FROM \"{table}\""),
-                        [],
-                        |r| r.get(0),
-                    )
+                    .query_row(&format!("SELECT max(\"{quoted}\") FROM \"{t}\""), [], |r| {
+                        r.get(0)
+                    })
                     .map_err(oxplow_db::map_sql_err)?;
-                tx.execute(
-                    &format!(
-                        "INSERT INTO \"{table}\" SELECT * FROM ({sql}) \
-                         WHERE ?1 IS NULL OR \"{quoted}\" > ?1"
-                    ),
+                let rows = all_rows(
+                    tx,
+                    &format!("SELECT * FROM ({sql}) WHERE ?1 IS NULL OR \"{quoted}\" > ?1"),
                     [mark],
-                )
-                .map_err(oxplow_db::map_sql_err)?;
+                )?;
+                Ok(if rows.is_empty() {
+                    Answer::Same(held(tx, &t, Some(&c), "incremental")?)
+                } else {
+                    Answer::Rows(rows)
+                })
+            })
+            .await?;
+        let rows = match answer {
+            Answer::Same(held) => return Ok(held),
+            Answer::Rows(rows) => rows,
+        };
+        self.db
+            .transaction_labeled(format!("append {}", self.view), move |tx| {
+                insert_rows(tx, &table, &rows)?;
                 held(tx, &table, Some(&column), "incremental")
             })
             .await
     }
+}
+
+/// What a read of a recompute found: nothing to write, or the rows to write.
+enum Answer {
+    Same(Recomputed),
+    Rows(Vec<Vec<rusqlite::types::Value>>),
+}
+
+/// Every row `sql` answers, each as its column values.
+fn all_rows(
+    tx: &rusqlite::Connection,
+    sql: &str,
+    params: impl rusqlite::Params,
+) -> Result<Vec<Vec<rusqlite::types::Value>>, DomainError> {
+    let mut st = tx.prepare(sql).map_err(oxplow_db::map_sql_err)?;
+    let width = st.column_count();
+    st.query_map(params, |r| {
+        (0..width)
+            .map(|i| r.get(i))
+            .collect::<rusqlite::Result<Vec<_>>>()
+    })
+    .and_then(|rows| rows.collect::<rusqlite::Result<Vec<_>>>())
+    .map_err(oxplow_db::map_sql_err)
+}
+
+/// Insert `rows` into `table`, each row's values in the table's column order.
+fn insert_rows(
+    tx: &rusqlite::Connection,
+    table: &str,
+    rows: &[Vec<rusqlite::types::Value>],
+) -> Result<(), DomainError> {
+    let Some(width) = rows.first().map(Vec::len) else {
+        return Ok(());
+    };
+    let marks = vec!["?"; width].join(", ");
+    let mut st = tx
+        .prepare(&format!("INSERT INTO main.\"{table}\" VALUES ({marks})"))
+        .map_err(oxplow_db::map_sql_err)?;
+    for row in rows {
+        st.execute(rusqlite::params_from_iter(row))
+            .map_err(oxplow_db::map_sql_err)?;
+    }
+    Ok(())
 }
 
 /// What a materialized table holds after a recompute.
@@ -1585,6 +1658,68 @@ mod tests {
             )
             .await,
             vec![(1, 1), (2, 2)]
+        );
+    }
+
+    /// A recompute runs its dataset's query outside the write lock: one that
+    /// finds nothing to write (the same answer, or no rows past the
+    /// watermark) finishes while another connection holds the lock, so a
+    /// slow dataset never keeps other writers waiting.
+    #[tokio::test]
+    async fn a_recompute_with_nothing_to_write_takes_no_write_lock() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("refill.sqlite");
+        let db = Database::open(&path).unwrap();
+        write(
+            &db,
+            "CREATE TABLE src (id INTEGER PRIMARY KEY, v INTEGER NOT NULL);
+             CREATE TABLE m_v_whole (v INTEGER);
+             CREATE TABLE m_v_tail (id INTEGER, v INTEGER, PRIMARY KEY (id));
+             INSERT INTO src (v) VALUES (1), (2);"
+                .into(),
+        )
+        .await;
+        let whole = SqlDatasetMaterializer::new(
+            db.clone(),
+            "v_whole",
+            "SELECT v FROM src",
+            vec!["src".into()],
+            &oxplow_db::datasets::Materialize::Named(
+                oxplow_db::datasets::MaterializePolicy::OnChange,
+            ),
+        );
+        let tail = SqlDatasetMaterializer::new(
+            db.clone(),
+            "v_tail",
+            "SELECT id, v FROM src",
+            vec!["src".into()],
+            &oxplow_db::datasets::Materialize::Incremental {
+                incremental: "id".into(),
+            },
+        );
+        whole.recompute(true).await.unwrap();
+        tail.recompute(true).await.unwrap();
+
+        let holder = rusqlite::Connection::open(&path).unwrap();
+        holder.execute_batch("BEGIN IMMEDIATE").unwrap();
+        let limit = Duration::from_secs(2);
+        let refilled = tokio::time::timeout(limit, whole.recompute(true)).await;
+        let appended = tokio::time::timeout(limit, tail.recompute(false)).await;
+        holder.execute_batch("ROLLBACK").unwrap();
+
+        assert_eq!(
+            refilled
+                .expect("the refill waited for the write lock")
+                .unwrap()
+                .row_count,
+            Some(2)
+        );
+        assert_eq!(
+            appended
+                .expect("the append waited for the write lock")
+                .unwrap()
+                .row_count,
+            Some(2)
         );
     }
 

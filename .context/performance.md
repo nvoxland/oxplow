@@ -722,6 +722,18 @@ slow itself: on this repo's live database `SELECT count(*) FROM v_dataset`
 search restates holding the write lock (see the next entry), and a run
 queues behind it.
 
+### A stored dataset's recompute no longer holds the write lock to read (measured 2026-12-07)
+
+After the event pump's other long holders were fixed, the daemon log still
+showed `slow database write caller=crates/oxplow-app/src/assets.rs:717
+held_ms=1025..1957`, with other writers waiting up to 1.5 s. The
+`SqlDatasetMaterializer` ran the dataset's SELECT and the multiset compare
+inside the write transaction. Now both run in a read transaction; the write
+lock is taken only to replace (or append) rows that changed, and an answer
+that didn't move takes none. Pinned by
+`a_recompute_with_nothing_to_write_takes_no_write_lock` (a file database).
+Not yet re-measured live.
+
 ### A search index restate no longer holds the write lock to read (measured 2026-11-01)
 
 The daemon log showed `slow database write caller=crates/oxplow-app/src/kind_search.rs:105
