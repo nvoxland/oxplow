@@ -5,7 +5,7 @@
       "oneOf": [
         {
           "const": "local",
-          "description": "The local level (`.oxplow/local.yaml`).",
+          "description": "The local level (`<state>/local.yaml`).",
           "type": "string"
         },
         {

@@ -5,7 +5,7 @@
       "oneOf": [
         {
           "const": "local",
-          "description": "This person's override for this project (`.oxplow/local.yaml`).",
+          "description": "This person's override for this project (`<state>/local.yaml`).",
           "type": "string"
         },
         {
