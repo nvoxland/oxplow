@@ -85,6 +85,13 @@ export function uiRulesIn(dir: string, base = dir): string[] {
 }
 
 export default function globalSetup(): void {
+  // Git's own variables (set when a git command runs the suite: a hook,
+  // `git bisect run`) point every git call of a fixture at that repository:
+  // a fixture's `git init` then rewrites its config (it once set
+  // `core.bare`) and its commits land there. The workers inherit this env.
+  for (const name of Object.keys(process.env)) {
+    if (/^GIT_(DIR|WORK_TREE|INDEX_FILE|COMMON_DIR|OBJECT_DIRECTORY|ALTERNATE_OBJECT_DIRECTORIES|PREFIX|NAMESPACE)$/.test(name)) delete process.env[name];
+  }
   const specs = join(import.meta.dirname, "..", "specs");
   const sleeps = sleepsIn(specs);
   if (sleeps.length > 0) throw new Error(`these specs sleep; wait on what they expect instead:\n${sleeps.join("\n")}`);
