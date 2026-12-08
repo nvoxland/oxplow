@@ -423,6 +423,19 @@ the project go (no window is built, the hold is released), and closing
 the last one brings the launcher back (`on_window_closed` counts it as
 its project's).
 
+**The opening window and the setup window are one look**
+(`launcher/ProjectScreen.tsx`): the app's mark, the folder's name and its
+path, centred on the app surface with no card, then what the screen has
+to say. The opening window (`OpeningProject`) adds a progress bar that
+runs and "Starting…", after 10 s a line that the start is slow (the shell
+itself gives up after `OPEN_TIMEOUT`, and then says why), and Cancel; a
+failed start replaces the bar with what went wrong, and Close takes the
+focus. The setup window (`ProjectSetup`) adds the question, Cancel and
+Create Project (the focus). Neither window has a title bar, so the
+screen's empty space drags it (`data-tauri-drag-region` on the root and
+the column; the controls don't carry it). A new screen about one project
+before its daemon runs uses `ProjectScreen` too.
+
 **Creating and opening are separate doors**. `open_project`
 refuses a dir with no `.oxplow/project.yaml` — it never initializes one — and the
 error names File ▸ New Project…. Creating is `create_project`: it

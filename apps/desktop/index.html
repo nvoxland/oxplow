@@ -332,6 +332,42 @@
         0% { transform: translateX(-100%); }
         100% { transform: translateX(300%); }
       }
+      /* The shell's project screens (launcher/ProjectScreen.tsx: a project's
+         opening window, the create-project confirmation). Their content
+         comes in softly, so a window that shows for a moment doesn't flash;
+         the opening window's bar slides while its project starts. */
+      @keyframes oxplow-screen-in {
+        from { opacity: 0; transform: translateY(6px); }
+        to { opacity: 1; transform: none; }
+      }
+      .oxplow-screen-in { animation: oxplow-screen-in 280ms ease-out both; }
+      .oxplow-screen-progress { animation: oxplow-progress-indeterminate 1.4s ease-in-out infinite; }
+      .oxplow-screen-button {
+        background: var(--button-secondary-bg);
+        color: var(--button-secondary-fg);
+        border: 1px solid var(--border-subtle);
+      }
+      .oxplow-screen-button:not(:disabled):hover {
+        background: var(--button-secondary-bg-hover);
+        color: var(--button-secondary-fg-hover);
+        border-color: var(--border-strong);
+      }
+      .oxplow-screen-button-primary {
+        background: var(--button-primary-bg);
+        color: var(--button-primary-fg);
+        border-color: transparent;
+      }
+      .oxplow-screen-button-primary:not(:disabled):hover {
+        background: var(--button-primary-bg-hover);
+        color: var(--button-primary-fg);
+        border-color: transparent;
+      }
+      .oxplow-screen-button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+      /* Reduced motion: nothing slides; the bar fills its track and breathes. */
+      @media (prefers-reduced-motion: reduce) {
+        .oxplow-screen-in { animation: none; }
+        .oxplow-screen-progress { width: 100% !important; animation: oxplow-pulse 2s ease-in-out infinite; }
+      }
       /* Thin, unobtrusive scrollbars. */
       ::-webkit-scrollbar { width: 10px; height: 10px; }
       ::-webkit-scrollbar-track { background: transparent; }

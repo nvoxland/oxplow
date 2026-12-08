@@ -1,7 +1,15 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 import { answerOpening, closeWindow, openingStatus } from "../api.js";
 import type { OpeningAnswer, OpeningQuestion } from "../tauri-bridge/generated/bindings.js";
+import {
+  ProjectScreen,
+  ScreenError,
+  projectName,
+  screenActionsStyle,
+  screenButtonProps,
+  screenTextStyle,
+} from "./ProjectScreen.js";
 
 /// What each answer is called, by the kind of question.
 const ANSWER_LABELS: Record<OpeningQuestion["kind"], Record<OpeningAnswer, string>> = {
@@ -11,20 +19,36 @@ const ANSWER_LABELS: Record<OpeningQuestion["kind"], Record<OpeningAnswer, strin
 
 /// A project's opening window (`windows.rs` `KIND_OPENING`): shown at once
 /// while the project's daemon starts, so opening a project is never a few
-/// seconds of nothing. The project's own window takes its place when the
-/// daemon is ready. It asks the shell whether the start failed (an answer
-/// waits there, so none is missed) and then says why, with Close. Cancel
-/// or Escape while it starts closes it, which lets the project go.
+/// seconds of nothing. A project that was just created opens through it
+/// too. The project's own window takes its place when the daemon is ready.
+///
+/// While it starts: the project (`ProjectScreen`), a progress bar that
+/// runs, and "Starting…"; after `slowMs` it says the start is slow, so a
+/// long one doesn't read as stuck (the shell gives up by itself after
+/// minutes, and then says why). It asks the shell whether the start failed
+/// (an answer waits there, so none is missed) and then says why, with
+/// Close in focus. Cancel or Escape while it starts closes it, which lets
+/// the project go.
 ///
 /// Before the start, the shell may have a question for the person (a moved
 /// checkout taking over its old state; another project at a reused path).
 /// It shows here with its two answers. Either can lose or give away state,
 /// so neither is a default: the focus starts on Cancel, Enter acts on the
 /// focused button, and Escape cancels the open.
-export function OpeningProject({ dir, pollMs = 500 }: { dir: string; pollMs?: number }) {
+export function OpeningProject({
+  dir,
+  pollMs = 500,
+  slowMs = 10_000,
+}: {
+  dir: string;
+  pollMs?: number;
+  slowMs?: number;
+}) {
   const [failure, setFailure] = useState<string | null>(null);
   const [question, setQuestion] = useState<OpeningQuestion | null>(null);
-  const name = dir.replace(/\/+$/, "").split("/").pop() || dir;
+  const [slow, setSlow] = useState(false);
+  const name = projectName(dir);
+  const closeRef = useRef<HTMLButtonElement>(null);
 
   useEffect(() => {
     if (failure !== null || question !== null) return;
@@ -44,6 +68,16 @@ export function OpeningProject({ dir, pollMs = 500 }: { dir: string; pollMs?: nu
     };
   }, [failure, question, pollMs]);
 
+  useEffect(() => {
+    const timer = setTimeout(() => setSlow(true), slowMs);
+    return () => clearTimeout(timer);
+  }, [slowMs]);
+
+  // Failed: Close is all there is to do, so Enter does it.
+  useEffect(() => {
+    if (failure !== null) closeRef.current?.focus();
+  }, [failure]);
+
   const close = useCallback(() => void closeWindow(), []);
   const answer = useCallback((given: OpeningAnswer) => {
     setQuestion(null);
@@ -58,117 +92,81 @@ export function OpeningProject({ dir, pollMs = 500 }: { dir: string; pollMs?: nu
   }, [close]);
 
   return (
-    <div data-testid="opening-project" style={rootStyle}>
-      <div style={cardStyle}>
-        <h1 data-testid="opening-project-name" style={titleStyle}>
-          {name}
-        </h1>
-        <code style={pathStyle}>{dir}</code>
-        {question !== null ? (
-          <div data-testid="opening-project-question">
-            <p style={bodyStyle}>{question.text}</p>
-            <div style={actionsStyle}>
-              {(["fresh", "keep"] as const).map((given) => (
-                <button
-                  key={given}
-                  type="button"
-                  data-testid={`opening-project-${given}`}
-                  onClick={() => answer(given)}
-                  style={buttonStyle}
-                >
-                  {ANSWER_LABELS[question.kind][given]}
-                </button>
-              ))}
-            </div>
+    <ProjectScreen testId="opening-project" dir={dir}>
+      {question !== null ? (
+        <div data-testid="opening-project-question">
+          <p style={{ ...screenTextStyle, marginTop: 24 }}>{question.text}</p>
+          <div style={screenActionsStyle}>
+            {(["fresh", "keep"] as const).map((given) => (
+              <button
+                key={given}
+                type="button"
+                data-testid={`opening-project-${given}`}
+                onClick={() => answer(given)}
+                {...screenButtonProps}
+              >
+                {ANSWER_LABELS[question.kind][given]}
+              </button>
+            ))}
           </div>
-        ) : failure === null ? (
-          <p style={bodyStyle}>Starting…</p>
-        ) : (
-          <div data-testid="opening-project-error" style={errorStyle}>
-            Couldn’t open the project: {failure}
-          </div>
-        )}
-        <div style={actionsStyle}>
-          <button
-            // A new question takes the focus to Cancel: no answer is a default.
-            key={question === null ? "close" : "close-asking"}
-            type="button"
-            data-testid="opening-project-close"
-            autoFocus={question !== null}
-            onClick={close}
-            style={buttonStyle}
-          >
-            {failure === null ? "Cancel" : "Close"}
-          </button>
         </div>
+      ) : failure === null ? (
+        <>
+          <div role="progressbar" aria-label={`Starting ${name}`} style={trackStyle}>
+            <div className="oxplow-screen-progress" style={barStyle} />
+          </div>
+          <p role="status" style={{ ...screenTextStyle, marginTop: 14 }}>
+            Starting…
+          </p>
+          {slow ? (
+            <p data-testid="opening-project-slow" className="oxplow-screen-in" style={slowStyle}>
+              This is taking longer than usual, but it is still starting.
+            </p>
+          ) : null}
+        </>
+      ) : (
+        <ScreenError testId="opening-project-error" title={`Couldn’t open ${name}`} reason={failure} />
+      )}
+      <div style={screenActionsStyle}>
+        <button
+          ref={closeRef}
+          // A new question takes the focus to Cancel: no answer is a default.
+          key={question === null ? "close" : "close-asking"}
+          type="button"
+          data-testid="opening-project-close"
+          autoFocus={question !== null}
+          title={failure === null ? "Stop opening this project (Esc)" : "Close this window (Esc)"}
+          onClick={close}
+          {...screenButtonProps}
+        >
+          {failure === null ? "Cancel" : "Close"}
+        </button>
       </div>
-    </div>
+    </ProjectScreen>
   );
 }
 
-const rootStyle: React.CSSProperties = {
-  height: "100vh",
-  display: "flex",
-  alignItems: "center",
-  justifyContent: "center",
-  background: "var(--surface-app)",
-  color: "var(--text-primary)",
-  fontSize: "var(--text-sm)",
+const trackStyle: React.CSSProperties = {
+  position: "relative",
+  width: 200,
+  height: 3,
+  marginTop: 32,
+  borderRadius: "var(--radius-pill)",
+  background: "var(--border-subtle)",
+  overflow: "hidden",
 };
 
-const cardStyle: React.CSSProperties = {
-  width: 480,
-  maxWidth: "90vw",
-  background: "var(--surface-card)",
-  border: "1px solid var(--border-subtle)",
-  borderRadius: 10,
-  padding: 28,
-  boxSizing: "border-box",
+const barStyle: React.CSSProperties = {
+  position: "absolute",
+  inset: 0,
+  width: "33%",
+  borderRadius: "var(--radius-pill)",
+  background: "var(--accent)",
 };
 
-const titleStyle: React.CSSProperties = {
-  margin: "0 0 12px",
-  fontSize: 18,
-  fontWeight: "var(--weight-bold)" as unknown as number,
-};
-
-const bodyStyle: React.CSSProperties = {
-  margin: "8px 0",
-  color: "var(--text-secondary)",
-  lineHeight: 1.5,
-};
-
-const pathStyle: React.CSSProperties = {
-  display: "block",
-  fontFamily: "var(--font-mono)",
+const slowStyle: React.CSSProperties = {
+  ...screenTextStyle,
+  marginTop: 4,
   fontSize: "var(--text-xs)",
-  color: "var(--text-secondary)",
-  wordBreak: "break-all",
-  margin: "0 0 8px",
-};
-
-const actionsStyle: React.CSSProperties = {
-  display: "flex",
-  justifyContent: "flex-end",
-  gap: 8,
-  marginTop: 20,
-};
-
-const buttonStyle: React.CSSProperties = {
-  padding: "8px 16px",
-  borderRadius: 6,
-  cursor: "pointer",
-  fontSize: "var(--text-sm)",
-  background: "transparent",
-  color: "var(--text-secondary)",
-  border: "1px solid var(--border-subtle)",
-};
-
-const errorStyle: React.CSSProperties = {
-  color: "var(--severity-critical)",
-  border: "1px solid var(--severity-critical)",
-  borderRadius: 6,
-  padding: "8px 12px",
-  marginTop: 12,
-  fontSize: "var(--text-xs)",
+  color: "var(--text-muted)",
 };
