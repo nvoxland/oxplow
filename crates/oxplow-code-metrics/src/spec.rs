@@ -645,7 +645,7 @@ pub struct LanguageDef {
     grammar: GrammarSlot,
     spec: Option<LanguageSpec>,
     symbols_src: Option<(String, Option<String>)>,
-    symbols: OnceLock<Result<SymbolSpec, String>>,
+    symbols: OnceLock<Arc<Result<SymbolSpec, String>>>,
     tag: u64,
     fingerprint: u64,
 }
@@ -958,16 +958,23 @@ impl Language {
         self.0.fingerprint
     }
 
-    /// Its compiled symbol query, compiled on first use.
+    /// Its compiled symbol query, compiled on first use, once per process
+    /// for one fingerprint: a language built again from the same files (each
+    /// start loads the shipped packs) takes the query already compiled.
     pub(crate) fn symbol_spec(&self) -> Result<&SymbolSpec, String> {
         self.0
             .symbols
-            .get_or_init(|| match (&self.0.symbols_src, self.grammar()) {
-                (Some((scm, yaml)), Some(grammar)) => {
-                    SymbolSpec::compile(grammar, scm, yaml.as_deref())
-                }
-                _ => Err("no symbol query".into()),
+            .get_or_init(|| {
+                compiled_symbols(self.0.fingerprint, || {
+                    match (&self.0.symbols_src, self.grammar()) {
+                        (Some((scm, yaml)), Some(grammar)) => {
+                            SymbolSpec::compile(grammar, scm, yaml.as_deref())
+                        }
+                        _ => Err("no symbol query".into()),
+                    }
+                })
             })
+            .as_ref()
             .as_ref()
             .map_err(|e| format!("{}: {e}", self.name()))
     }
@@ -979,6 +986,35 @@ impl Language {
         }
         self.symbol_spec().map(|_| ())
     }
+}
+
+/// The symbol query compiled for a language `fingerprint` names, compiling
+/// it with `compile` the first time. The fingerprint covers everything the
+/// compile reads (the declaration and its grammar, the query, its YAML),
+/// so a changed pack is compiled anew.
+fn compiled_symbols(
+    fingerprint: u64,
+    compile: impl FnOnce() -> Result<SymbolSpec, String>,
+) -> Arc<Result<SymbolSpec, String>> {
+    type Compiled = std::collections::HashMap<u64, Arc<Result<SymbolSpec, String>>>;
+    static COMPILED: OnceLock<std::sync::Mutex<Compiled>> = OnceLock::new();
+    let compiled = COMPILED.get_or_init(Default::default);
+    if let Some(done) = compiled
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(&fingerprint)
+    {
+        return done.clone();
+    }
+    // Compiled outside the lock: two first uses at once each compile, and
+    // the first stored is kept.
+    let fresh = Arc::new(compile());
+    compiled
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .entry(fingerprint)
+        .or_insert(fresh)
+        .clone()
 }
 
 /// Path globs a corpus leaves out, compiled.
@@ -1271,6 +1307,25 @@ mod lazy_grammar_tests {
         assert!(lang.parser().is_some());
         assert!(lang.wasm_grammar_loaded());
         assert!(lang.check().is_ok());
+    }
+
+    /// A language built again from the same files compiles its symbol query
+    /// once: the shipped packs are loaded at every start (and in every test),
+    /// and compiling a query is seconds of work in a debug build.
+    #[test]
+    fn a_language_built_again_reuses_its_compiled_symbol_query() {
+        let source = crate::for_tests::shipped()
+            .sources()
+            .iter()
+            .find(|s| s.symbols.is_some())
+            .expect("a shipped language with a symbol query")
+            .clone();
+        let first = Language::build(&source).unwrap();
+        let again = Language::build(&source).unwrap();
+        assert!(std::ptr::eq(
+            first.symbol_spec().unwrap(),
+            again.symbol_spec().unwrap()
+        ));
     }
 
     /// A node kind the analysis names that the grammar lacks is found when

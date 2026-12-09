@@ -723,6 +723,23 @@ slow itself: on this repo's live database `SELECT count(*) FROM v_dataset`
 search restates holding the write lock (see the next entry), and a run
 queues behind it.
 
+### A start loaded the extension catalog once per extension it turned on (measured 2026-12-09)
+
+CI's Rust tests went from ~1200–1600 s to 4600 s (`oxplow-app` lib) and its
+browser suite from 7–12 to 17–23 min; a Mac showed it too
+(`indexer::tests::*` 0.8 s → 4.4 s each). A local bisect named the change
+that wrote each switch `enabled_when` turns on in a write of its own: each
+write changes the switches the catalog's load is keyed by, so the next
+read (the settings registry of the next write) loaded every extension
+again and checked its language packs, compiling their tree-sitter symbol
+queries (seconds in a debug build). Every `Services::in_memory` turns the
+OS packs on, so every test paid it. Now one write switches them all and
+one `deploy_together` deploys those from a source
+(`the_switches_a_start_writes_load_the_catalog_once`), and a compiled
+symbol query is kept per language fingerprint for the process
+(`a_language_built_again_reuses_its_compiled_symbol_query`). The indexer
+tests are 1.3 s each again; the rest of the gap to 0.8 s was not chased.
+
 ### No commit checkpoints the WAL; the slow-write log splits out the commit (measured 2026-12-08)
 
 With the recompute fixed, the live log still showed small writes holding

@@ -268,30 +268,43 @@ pub(crate) async fn at_start(svc: &Arc<Services>) -> Result<Vec<String>, DomainE
     Ok(turn_on(svc, on).await)
 }
 
-/// Write each one's switch on, at the local level, logged; deploy one that
+/// Write their switches on, at the local level, logged; deploy one that
 /// runs from a source and has no deployment (as Enable does); and tell the
 /// person about those the project's files decided. One that can't be turned
 /// on is logged and leaves the others. Returns the names turned on.
 async fn turn_on(svc: &Arc<Services>, on: Vec<Unswitched>) -> Vec<String> {
-    let mut turned = Vec::new();
-    for u in on {
-        let written = crate::commands::settings_commands::write_logged(
-            svc,
-            &oxplow_domain::Actor::System,
-            vec![(
-                format!("oxplow.extensions.{}.enabled", u.name),
-                Some(serde_json::json!(true)),
-            )],
-            oxplow_config::settings::Level::Local,
-            vec![oxplow_config::core_settings::extension_definition(&u.name)],
-        );
-        if let Err(error) = written {
-            tracing::warn!(%error, extension = %u.name, "turning an extension on by its enabled_when failed");
-            continue;
-        }
-        turned.push(u);
+    // One write for every switch: each write changes the switches the
+    // catalog's load is keyed by, so a write apiece loaded every extension
+    // again for each. A name no switch can be written for is left out first.
+    let (turned, invalid): (Vec<Unswitched>, Vec<Unswitched>) = on
+        .into_iter()
+        .partition(|u| crate::extension::extensions::is_valid_name(&u.name));
+    for u in &invalid {
+        tracing::warn!(extension = %u.name, "an extension whose name isn't valid can't turn itself on");
     }
     if turned.is_empty() {
+        return Vec::new();
+    }
+    let written = crate::commands::settings_commands::write_logged(
+        svc,
+        &oxplow_domain::Actor::System,
+        turned
+            .iter()
+            .map(|u| {
+                (
+                    format!("oxplow.extensions.{}.enabled", u.name),
+                    Some(serde_json::json!(true)),
+                )
+            })
+            .collect(),
+        oxplow_config::settings::Level::Local,
+        turned
+            .iter()
+            .map(|u| oxplow_config::core_settings::extension_definition(&u.name))
+            .collect(),
+    );
+    if let Err(error) = written {
+        tracing::warn!(%error, "turning extensions on by their enabled_when failed");
         return Vec::new();
     }
     if let Err(error) = svc.reload_config_from_disk() {
@@ -301,15 +314,24 @@ async fn turn_on(svc: &Arc<Services>, on: Vec<Unswitched>) -> Vec<String> {
         extensions = %turned.iter().map(|u| u.name.as_str()).collect::<Vec<_>>().join(", "),
         "turned on by their enabled_when"
     );
+    // Those that run from a source and have no deployment go live in one
+    // activation, as one change to what runs.
     let settings = svc.extension_catalog.settings(&svc.layout.paths);
-    for u in &turned {
-        let undeployed = crate::bundled_extensions::shipped(&u.name, &settings).is_none()
-            && !svc.extension_catalog.live().contains_key(&u.name);
-        if undeployed {
-            if let Err(error) =
-                crate::extension::extension_deploy::deploy(svc, &u.name, false).await
-            {
-                tracing::warn!(%error, extension = %u.name, "deploying an extension that turned itself on failed");
+    let live = svc.extension_catalog.live();
+    let undeployed: Vec<String> = turned
+        .iter()
+        .filter(|u| {
+            crate::bundled_extensions::shipped(&u.name, &settings).is_none()
+                && !live.contains_key(&u.name)
+        })
+        .map(|u| u.name.clone())
+        .collect();
+    if !undeployed.is_empty() {
+        for (name, result) in
+            crate::extension::extension_deploy::deploy_together(svc, &undeployed, false).await
+        {
+            if let Err(error) = result {
+                tracing::warn!(%error, extension = %name, "deploying an extension that turned itself on failed");
             }
         }
     }
@@ -512,6 +534,31 @@ mod tests {
             None,
             "the person's switch stays"
         );
+    }
+
+    /// Every extension a start turns on is switched by one write, and those
+    /// from a source go live in one deploy: each write or deploy changes what
+    /// the catalog's load is keyed by, so one apiece loaded (and checked)
+    /// every extension again for each — seconds of each start, and of every
+    /// test's services.
+    #[tokio::test]
+    async fn the_switches_a_start_writes_load_the_catalog_once() {
+        async fn loads_turning_on(names: &[&str]) -> usize {
+            let dir = tempfile::tempdir().unwrap();
+            let root = dir.path();
+            crate::test_fixtures::init_git_repo(root);
+            for name in names {
+                extension(root, name, "always");
+            }
+            let svc = crate::Services::in_memory(root).await.unwrap();
+            for name in names {
+                assert_eq!(local_switch(root, name), Some(true), "{name}");
+            }
+            svc.extension_catalog.loads()
+        }
+        let one = loads_turning_on(&["alpha"]).await;
+        let four = loads_turning_on(&["alpha", "beta", "gamma", "delta"]).await;
+        assert_eq!(four, one);
     }
 
     /// Evidence is what the project has now, and is its own: a file a take

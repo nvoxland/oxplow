@@ -21,11 +21,14 @@ Keys combine with AND, list items with OR; a map names at least one key.
 An extension that no settings level switches (`ExtensionSettings::is_switched`:
 an explicit `oxplow.extensions.<name>.enabled`, true or false, at local,
 project or global) and whose condition holds is turned on by writing its
-switch `true` at the **local** level (per machine), each a logged change
-(`settings_commands::write_logged`, actor System: a `config.changed` event,
-no undo); one that runs from a source and has no deployment is deployed, as
-Enable does. One that can't be written (an invalid name) is logged and leaves
-the others. A switch set either way is the person's and is never overridden,
+switch `true` at the **local** level (per machine), all of a pass's in one
+logged change (`settings_commands::write_logged`, actor System: a
+`config.changed` event, no undo); those that run from a source and have no
+deployment are deployed together (`deploy_together`, one activation), as
+Enable does. One write and one deploy, because each changes what the
+extension catalog's load is keyed by: one apiece loaded and checked every
+extension again per extension turned on. One whose name isn't valid is
+logged and left out; the others turn on. A switch set either way is the person's and is never overridden,
 so turning one off sticks (unsetting it lets detection decide again). Removing one whose source stays and declares `enabled_when` writes that off switch at the local level (`auto_enable::declares_enabled_when`), so the next start doesn't turn it on again; the deploy asks again when a person turns it back on.
 `extension/auto_enable.rs` runs:
 
