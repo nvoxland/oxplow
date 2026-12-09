@@ -503,9 +503,9 @@ impl Host {
     }
 
     /// The paths of the project checked out at `path`, its local state under
-    /// this host's home. Nothing is moved: the daemon does that.
+    /// this host's home. Nothing is made: the daemon opens it.
     fn layout_of(&self, path: &Path) -> std::io::Result<oxplow_config::layout::Layout> {
-        oxplow_app::boot::local_state_move::layout_in(path, &self.home)
+        oxplow_app::boot::local_state::layout_in(path, &self.home)
     }
 
     fn lock(&self) -> MutexGuard<'_, Inner> {

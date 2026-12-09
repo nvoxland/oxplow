@@ -55,8 +55,7 @@ impl Layout {
 
     /// The lock in the checkout's `.oxplow/` that the process running the
     /// project holds beside its [`instance_lock`](Self::instance_lock), so
-    /// that two homes never open one checkout at once (and an older oxplow,
-    /// which held this one, is seen). Trusted for nothing. None when the
+    /// that two homes never open one checkout at once. Trusted for nothing. None when the
     /// state is the checkout's own folder: the instance lock is that lock.
     pub fn checkout_lock(&self) -> Option<PathBuf> {
         let shared = self.shared_dir();

@@ -217,7 +217,7 @@ fn ui_events_have_their_pinned_sources() {
 
 /// Where production code may put a project's local state in its checkout
 /// (`Layout::in_checkout`, `AppLayout::in_checkout`), and how many times:
-/// everywhere else it is under the home (`boot::local_state_move`), so no commit
+/// everywhere else it is under the home (`boot::local_state`), so no commit
 /// can write it (`.context/architecture.md` "Local state never lives in the
 /// checkout").
 const LOCAL_STATE_IN_CHECKOUT: [(&str, usize); 4] = [
@@ -285,7 +285,7 @@ fn local_state_is_in_the_checkout_only_where_pinned() {
     assert!(
         wrong.is_empty(),
         "production code keeps local state in the checkout where it isn't pinned \
-         (use `boot::local_state_move`, or pin it with a reason): {wrong:#?}"
+         (use `boot::local_state`, or pin it with a reason): {wrong:#?}"
     );
 }
 

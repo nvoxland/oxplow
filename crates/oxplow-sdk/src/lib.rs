@@ -1430,10 +1430,10 @@ fn ai_bindings(root: &Path) -> oxplow_ai::config::AiConfig {
 }
 
 /// The paths of the project at `root` as they are: a check reads the
-/// person's settings and database but moves and makes nothing (the daemon
-/// moves an older oxplow's files; a folder never opened reads as empty).
+/// person's settings and database but makes nothing (a folder never opened
+/// reads as empty).
 pub(crate) fn local_layout(root: &Path) -> oxplow_config::layout::Layout {
-    oxplow_app::boot::local_state_move::layout_for_reading(root)
+    oxplow_app::boot::local_state::layout_for_reading(root)
 }
 
 pub fn render_services(report: &CheckReport) -> String {

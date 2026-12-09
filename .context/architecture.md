@@ -146,67 +146,31 @@ for nothing). An extension's own files (oxwiki's pages) are in
 `<state>/extension-files/`, the `local` folder root.
 
 - **Every path comes from `Layout`** (`oxplow_config::layout`). Production
-  builds it with `oxplow_app::boot::local_state_move`: `open_in` (the
-  daemon and `oxplow-dev`, which may move files, call it through
-  `oxplow_host::db::open_project`: it brings `host.db` up to date first,
-  so the leave to move is there whichever process opens first), `layout` / `layout_in` (the host
-  and the shell: they move and write nothing; the host's project list
-  makes a checkout's state folder when it adds the project), or
-  `layout_for_reading` (the SDK's checks and a standalone extension
-  catalog, which write a cache of the shipped extensions: before a daemon
-  moved into the state folder they get a stand-in folder,
-  `<OXPLOW_HOME>/unopened/<local id>/`, so nothing is made where the move
-  goes). Only tests and
-  the SDK's throwaway projects keep state in the checkout
-  (`Layout::in_checkout`), pinned by the source guard
-  `local_state_is_in_the_checkout_only_where_pinned`.
-- **The move.** The first `open` of a checkout moves an older oxplow's
-  local files from `.oxplow/` into `<state>/`, once (a marker records the
-  last step done; a move cut short resumes), and only for a checkout an
-  older oxplow on this machine opened in this home. That is the leave to
-  move, `<OXPLOW_HOME>/projects/adopt-from-checkout.json`: the host writes
-  it before it records `host.db` migration 3, with every path the home
-  knew (each `project` row, and every path in `recent-projects.json` and
-  `session.json`), there now or not, as written and canonical where it is
-  there. A checkout is on it when its canonical path matches, so a path
-  not mounted at the upgrade moves when it appears. The move removes the
-  checkout's entry when done. Any other checkout (a fresh clone) moves
-  nothing. At the same upgrade a listed folder an older oxplow made, with
-  `.oxplow/` and no `project.yaml`, gets one (`init_project`), so it
-  stays a project. Step 1 moves oxplow's own files (`LOCAL_ITEMS`; the
-  database's `local.sqlite`, `-wal` and `-shm` as one unit: none move
-  when `<state>/local.sqlite` is there); step 2 moves every other folder
-  directly in `.oxplow/` (an extension's own, such as `oxwiki`) into
-  `<state>/extension-files/<name>/`. Neither touches what stays shared
-  (`extensions`, and the names `KEPT_DIRS` lists). It takes only what git
-  doesn't track, names compared without case (the repository is found
-  from the checkout; no repository tracks nothing); a file a commit put
-  there is the repo's, never the person's state. It moves nothing when
-  `.oxplow` is a link or git tracks `.oxplow` itself. A repository whose
-  index can't be read refuses the open and spends nothing (no marker, the
-  entry kept). It holds the checkout's own `instance.lock` while it
-  moves, and refuses while another oxplow holds it. A link is copied as a
-  link, never followed. A file already in `<state>/` is kept and the
-  checkout's copy stays, a stray; only a copy across volumes that it
-  marked whole lets it delete an original it finds again.
+  builds it with `oxplow_app::boot::local_state`: `open_in` (the daemon
+  and `oxplow-dev`, which make the state folder and follow a take-over),
+  `layout` / `layout_in` (the host and the shell: they write nothing; the
+  host's project list makes a checkout's state folder when it adds the
+  project), or `layout_for_reading` (the SDK's checks and a standalone
+  extension catalog, which may write a cache of the shipped extensions
+  into the folder the checkout gets). Only tests and the SDK's throwaway
+  projects keep state in the checkout (`Layout::in_checkout`), pinned by
+  the source guard `local_state_is_in_the_checkout_only_where_pinned`.
+- **No checkout's `.oxplow/` is read for local state.** Nothing moves an
+  older layout's files out of it (the one-time move was removed on
+  2026-12-09); a checkout that still has them starts fresh.
 - **Worktrees share the project's state.** A checkout in a linked git
   worktree (its `.git` a file naming a folder with a `commondir`)
   resolves to the same folder in the main worktree
   (`local_state::main_checkout`), so `oxplow-dev` in a stream's worktree
   reaches the project's tracker, and a deleted worktree leaves no folder
   behind. Its layout keeps its own checkout with the project's state
-  folder. A worktree's own `.oxplow/` local files never move; `oxplow-dev`
-  names them in one line.
+  folder.
 - **One oxplow per checkout.** The daemon holds `<state>/instance.lock`
   and the checkout's `.oxplow/instance.lock` (trusted for nothing), so
-  two homes never open one checkout at once, and an older oxplow (which
-  held the checkout's lock) is seen. A commit controls the checkout's
-  lock: it is opened without following a link, anything but a regular
-  file is refused with a message, and the daemon exits when it can't take
-  either lock.
-- **Strays.** Local files still in `.oxplow/` after the move are not read.
-  At boot the daemon logs them and raises one Alerts notice naming them
-  (`boot::local_state_move::report_strays`); the person deletes them.
+  two homes never open one checkout at once. A commit controls the
+  checkout's lock: it is opened without following a link, anything but a
+  regular file is refused with a message, and the daemon exits when it
+  can't take either lock.
 - **`local.yaml` edits** are followed by polling its stamp in the loop that
   follows the global settings (`config_watch::follow_outside`), since the
   checkout's watch doesn't see the state folder.

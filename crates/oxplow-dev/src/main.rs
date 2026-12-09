@@ -94,23 +94,19 @@ async fn run(
     }
     let home = home.ok_or("this machine has no config folder to keep oxplow's state in")?;
     // `extension test` runs on a throwaway and reads only the project's
-    // settings, so it runs beside any oxplow and moves nothing; so does
-    // `state path`. The rest
-    // read or write the project's state: an older oxplow's local files move
-    // out of the checkout first, as the daemon would move them.
+    // settings, so it runs beside any oxplow and makes nothing; so does
+    // `state path`. The rest read or write the project's state, opened as
+    // the daemon opens it.
     let reads_only = matches!(
         args.as_slice(),
         [extension, test, ..] if extension == "extension" && test == "test"
     ) || matches!(args.as_slice(), [state, path] if state == "state" && path == "path");
     let layout = if reads_only {
-        oxplow_app::boot::local_state_move::layout_in(&project, home)
+        oxplow_app::boot::local_state::layout_in(&project, home)
     } else {
-        oxplow_host::db::open_project(&project, home).map(|l| l.paths)
+        oxplow_app::boot::local_state::open_in(&project, home).map(|l| l.paths)
     }
     .map_err(|e| format!("opening the local state of {}: {e}", project.display()))?;
-    if let Some(notice) = worktree_strays(&layout) {
-        eprintln!("oxplow-dev: {notice}");
-    }
     match args.first().map(String::as_str) {
         Some("task") => {
             // The tasks are oxtask's file's.
@@ -131,26 +127,6 @@ async fn run(
         }
         _ => Err(format!("usage:\n{USAGE}")),
     }
-}
-
-/// In a linked git worktree, which uses its project's state, the local
-/// files left in its own `.oxplow/`: oxplow never reads or moves them, and
-/// only the daemon (in the project's own checkout) raises a notice, so this
-/// one line says so.
-fn worktree_strays(layout: &Layout) -> Option<String> {
-    if !oxplow_app::boot::local_state_move::is_linked_worktree(layout.checkout()) {
-        return None;
-    }
-    let found = oxplow_app::boot::local_state_move::strays(layout);
-    (!found.is_empty()).then(|| {
-        let names: Vec<String> = found.iter().map(|p| p.display().to_string()).collect();
-        format!(
-            "local files in this worktree that oxplow doesn't read (its state is the project's, \
-             in {}): {}; delete them once you have what you need from them",
-            layout.state_dir().display(),
-            names.join(", ")
-        )
-    })
 }
 
 /// Deploy from outside oxplow, as the app does: `name`'s source, or with
@@ -458,11 +434,9 @@ mod tests {
         assert!(ok, "git {args:?}");
     }
 
-    /// A stream's worktree uses the project's state (its tracker included),
-    /// and the local files left in the worktree's own `.oxplow/` are named
-    /// in one line; a main checkout gets no such line.
+    /// A stream's worktree uses the project's state (its tracker included).
     #[tokio::test]
-    async fn a_worktree_uses_the_projects_state_and_names_its_strays() {
+    async fn a_worktree_uses_the_projects_state() {
         let co = checkout();
         let home = home(co.path());
         oxplow_app::init_project(co.path()).unwrap();
@@ -471,24 +445,12 @@ mod tests {
         git(co.path(), &["worktree", "add", "-q", wt.to_str().unwrap()]);
         let wt = wt.canonicalize().unwrap();
         oxplow_app::init_project(&wt).unwrap();
-        std::fs::write(wt.join(".oxplow/local.yaml"), "stray").unwrap();
         let state_path = |p: &Path| {
             let args = ["--project", p.to_str().unwrap(), "state", "path"];
             run(args.map(String::from).to_vec(), None, Some(&home))
         };
         let main_state = state_path(co.path()).await.unwrap();
         assert_eq!(state_path(&wt).await.unwrap(), main_state);
-
-        let layout = oxplow_app::boot::local_state_move::open_in(&wt, &home)
-            .unwrap()
-            .paths;
-        let notice = worktree_strays(&layout).expect("a notice");
-        assert!(notice.contains(".oxplow/local.yaml"), "{notice}");
-        let main = oxplow_app::boot::local_state_move::open_in(co.path(), &home)
-            .unwrap()
-            .paths;
-        std::fs::write(co.path().join(".oxplow/local.yaml"), "stray").unwrap();
-        assert_eq!(worktree_strays(&main), None);
     }
 
     /// The home of the checkout at `p`, beside it.
@@ -498,7 +460,7 @@ mod tests {
 
     /// The paths of the checkout at `p`, its local state under its home.
     fn layout(p: &Path) -> oxplow_app::AppLayout {
-        oxplow_app::boot::local_state_move::open_in(p, &home(p)).unwrap()
+        oxplow_app::boot::local_state::open_in(p, &home(p)).unwrap()
     }
 
     /// A project the app has set up: its database migrated with its

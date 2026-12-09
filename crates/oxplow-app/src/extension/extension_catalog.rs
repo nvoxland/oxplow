@@ -317,7 +317,7 @@ pub struct ExtensionCatalog {
     /// project, loaded from its sources.
     project: Option<Layout>,
     /// Standalone, the paths of a root as its own project: its local state
-    /// under the home, read and never made ([`crate::boot::local_state_move`]).
+    /// under the home, read and never made ([`crate::boot::local_state`]).
     own: fn(&Path) -> Layout,
     global: Option<PathBuf>,
     by_root: Mutex<HashMap<PathBuf, Entry>>,
@@ -354,7 +354,7 @@ impl Default for ExtensionCatalog {
     fn default() -> Self {
         Self {
             project: None,
-            own: crate::boot::local_state_move::layout_for_reading,
+            own: crate::boot::local_state::layout_for_reading,
             global: None,
             by_root: Mutex::default(),
             deployed: Mutex::default(),

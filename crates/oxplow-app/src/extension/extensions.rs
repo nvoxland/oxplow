@@ -1562,7 +1562,7 @@ fn parse_block<T: serde::de::DeserializeOwned>(
 /// where its problems get fixed.
 pub fn source_root(root: &Path, name: &str) -> Option<String> {
     let source =
-        oxplow_config::extension_settings(&crate::boot::local_state_move::layout_for_reading(root))
+        oxplow_config::extension_settings(&crate::boot::local_state::layout_for_reading(root))
             .source(root, name);
     source
         .join("extension.yaml")

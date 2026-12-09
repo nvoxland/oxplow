@@ -11,7 +11,7 @@
 //! intentionally leaked — they live for the life of the process).
 
 /// Opening a project's local state, before `Services::boot`.
-pub mod local_state_move;
+pub mod local_state;
 
 use std::sync::Arc;
 
@@ -122,9 +122,6 @@ pub async fn run_boot_orchestration(
         Ok(s) => tracing::info!(stream_id = %s.id, "primary stream ready"),
         Err(e) => tracing::warn!(error = %e, "ensure_primary failed at boot"),
     }
-    // Local files an older oxplow or a commit left in the checkout are
-    // told, not read.
-    crate::boot::local_state_move::report_strays(state, &state.layout.paths).await;
 
     // Activate the repairable baseline before extension consumers or requests
     // can run, then attempt one strict full generation. A failed full candidate

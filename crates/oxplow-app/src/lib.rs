@@ -250,7 +250,7 @@ pub struct AppLayout {
 impl AppLayout {
     /// The project at `project_dir`, its local state in its own `.oxplow/`:
     /// for tests and the SDK's throwaway projects only. Everywhere else the
-    /// state is under the home ([`boot::local_state_move`]).
+    /// state is under the home ([`boot::local_state`]).
     pub fn in_checkout(project_dir: impl Into<PathBuf>) -> Self {
         Self::new(oxplow_config::layout::Layout::in_checkout(project_dir))
     }

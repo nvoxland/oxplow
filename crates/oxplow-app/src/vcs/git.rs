@@ -320,64 +320,6 @@ impl CleanBaseline for GitBaseline {
     }
 }
 
-impl GitProvider {
-    /// The paths git's index tracks under `prefix` in the checkout at
-    /// `checkout`, relative to it, as the index spells them. The repository
-    /// is found from the checkout (a project may be a folder of one), and
-    /// `prefix` is matched without case: on a disk that ignores case,
-    /// `.OXPLOW/x` is written as `.oxplow/x`. An entry that is `prefix`
-    /// itself (a link or a submodule) is one path of one part. None in no
-    /// repository. An error when a repository can't say: a bare one, an
-    /// index it can't read.
-    /// Sync: it runs before a project's services (`boot::local_state_move`).
-    pub(crate) fn tracked_under(
-        checkout: &Path,
-        prefix: &Path,
-    ) -> Result<Option<std::collections::BTreeSet<PathBuf>>, String> {
-        let repo = match git2::Repository::discover(checkout) {
-            Ok(repo) => repo,
-            Err(e) if e.code() == git2::ErrorCode::NotFound => return Ok(None),
-            Err(e) => return Err(e.message().to_string()),
-        };
-        let workdir = repo
-            .workdir()
-            .ok_or("the repository has no working folder")?
-            .canonicalize()
-            .map_err(|e| e.to_string())?;
-        let checkout = checkout.canonicalize().map_err(|e| e.to_string())?;
-        let inside = checkout.strip_prefix(&workdir).map_err(|_| {
-            format!(
-                "{} is not inside the repository's folder {}",
-                checkout.display(),
-                workdir.display()
-            )
-        })?;
-        let parts = |p: &Path| -> Vec<String> {
-            p.components()
-                .map(|c| c.as_os_str().to_string_lossy().to_lowercase())
-                .collect()
-        };
-        let skip = inside.components().count();
-        let want = parts(&inside.join(prefix));
-        let index = repo.index().map_err(|e| e.message().to_string())?;
-        Ok(Some(
-            index
-                .iter()
-                .filter_map(|entry| {
-                    let path = String::from_utf8_lossy(&entry.path).into_owned();
-                    let names: Vec<&str> = path.split('/').collect();
-                    let under = names.len() >= want.len()
-                        && names
-                            .iter()
-                            .zip(&want)
-                            .all(|(name, want)| name.to_lowercase() == *want);
-                    under.then(|| names[skip..].iter().collect::<PathBuf>())
-                })
-                .collect(),
-        ))
-    }
-}
-
 /// Run `f` on the blocking pool; a panicked task is a failure, not a
 /// crash of the caller.
 /// Refuse a rev, branch or remote name that would read as an option on

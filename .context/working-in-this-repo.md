@@ -267,7 +267,7 @@ crate that gains a dependency on one of those three leaves the list.
 
 **Tests never see your oxplow home.** `test:fast` and `test:collect` set
 `OXPLOW_HOME` to a throwaway folder (`scripts/test-tmpdir.sh`), so a test
-that reaches the machine's home (a reader's stand-in state folder, global
+that reaches the machine's home (a reader's state folder, global
 settings) writes nothing into the home your own oxplow runs on. A bare
 `cargo test` gets no such folder: another reason not to use it.
 

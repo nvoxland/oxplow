@@ -126,13 +126,11 @@ pub async fn run_main(name: &str, secrets: Arc<dyn oxplow_ai::secrets::SecretSto
             std::process::exit(1);
         }
     }
-    // The daemon is the process that moves an older oxplow's local files
-    // out of the checkout, once.
     let layout = oxplow_config::global_config_dir()
         .ok_or_else(|| {
             std::io::Error::other("this machine has no config folder to keep oxplow's state in")
         })
-        .and_then(|home| oxplow_host::db::open_project(&project_dir, &home))
+        .and_then(|home| oxplow_app::boot::local_state::open_in(&project_dir, &home))
         .unwrap_or_else(|e| {
             eprintln!(
                 "{name}: could not open the local state of {}: {e}",
