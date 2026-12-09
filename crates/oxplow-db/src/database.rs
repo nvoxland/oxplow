@@ -235,6 +235,48 @@ pub struct Database {
     /// service last published them: per database, so two apps in one
     /// process (a test's throwaways) never read each other's.
     derived_dimensions: Arc<std::sync::RwLock<Vec<DerivedDimension>>>,
+    /// Keeps the WAL checkpointer of a database `open` made running while
+    /// any handle lives; none for another.
+    _checkpointer: Option<Arc<Checkpointer>>,
+}
+
+/// Checkpoints a database's WAL on a thread of its own, outside the write
+/// lock, since no commit does (`init_connection`). PASSIVE never waits for
+/// a reader or a writer: what a long read still needs is copied on a later
+/// pass. The thread ends when the last handle of the database is dropped.
+struct Checkpointer {
+    stop: std::sync::mpsc::Sender<()>,
+}
+
+/// How often the checkpointer copies the WAL into the database file.
+const CHECKPOINT_EVERY: std::time::Duration = std::time::Duration::from_secs(1);
+
+impl Checkpointer {
+    fn start(path: &Path) -> Result<Self, DbInitError> {
+        let conn = Connection::open(path).map_err(DbInitError::Sqlite)?;
+        let (stop, stopped) = std::sync::mpsc::channel::<()>();
+        std::thread::Builder::new()
+            .name("oxplow-db-checkpoint".into())
+            .spawn(move || {
+                // Ends on the stop signal or when the sender is dropped.
+                while let Err(std::sync::mpsc::RecvTimeoutError::Timeout) =
+                    stopped.recv_timeout(CHECKPOINT_EVERY)
+                {
+                    if let Err(e) = conn.query_row("PRAGMA wal_checkpoint(PASSIVE)", [], |_| Ok(()))
+                    {
+                        tracing::debug!(error = %e, "wal checkpoint didn't run");
+                    }
+                }
+            })
+            .map_err(|e| DbInitError::Migration(format!("checkpoint thread: {e}")))?;
+        Ok(Self { stop })
+    }
+}
+
+impl Drop for Checkpointer {
+    fn drop(&mut self) {
+        let _ = self.stop.send(());
+    }
 }
 
 /// A fact dimension an extension's dataset answers (`from:` in its
@@ -444,6 +486,12 @@ fn busy_handler(count: i32) -> bool {
 fn init_connection(c: &mut Connection) -> rusqlite::Result<()> {
     c.pragma_update(None, "foreign_keys", "ON")?;
     c.pragma_update(None, "synchronous", "NORMAL")?;
+    // No commit checkpoints the WAL: SQLite's automatic checkpoint runs
+    // inside the commit that crosses its limit, holding every other writer
+    // for the copy, and again on each commit while a long read keeps it
+    // from finishing. A file database checkpoints on its own thread
+    // (`Checkpointer`).
+    c.pragma_update(None, "wal_autocheckpoint", 0)?;
     // Waiting for the write lock is ours, not SQLite's fixed timeout
     // (`busy_handler`): a person's write goes ahead of the background's.
     c.busy_handler(Some(busy_handler))?;
@@ -569,6 +617,7 @@ impl Database {
             changes,
             lock_waits: LockWaits::default(),
             derived_dimensions: Arc::default(),
+            _checkpointer: None,
         })
     }
 
@@ -616,6 +665,7 @@ impl Database {
             }
         }
         info!("oxplow db opened at {}", path.as_ref().display());
+        let checkpointer = Checkpointer::start(path.as_ref())?;
 
         let permits = pool.max_size() as usize;
         Ok(Self {
@@ -628,6 +678,7 @@ impl Database {
             changes,
             lock_waits: LockWaits::default(),
             derived_dimensions: Arc::default(),
+            _checkpointer: Some(Arc::new(checkpointer)),
         })
     }
 
@@ -688,6 +739,7 @@ impl Database {
             changes,
             lock_waits: LockWaits::default(),
             derived_dimensions: Arc::default(),
+            _checkpointer: None,
         }
     }
 
@@ -1218,12 +1270,13 @@ impl Database {
                     .and_then(|tx| {
                         let locked = std::time::Instant::now();
                         let value = f(&tx)?;
+                        let ending = std::time::Instant::now();
                         if commit {
                             tx.commit().map_err(sql)?;
                         } else {
                             tx.rollback().map_err(sql)?;
                         }
-                        note_write(caller, label.as_deref(), queued, locked);
+                        note_write(caller, label.as_deref(), queued, locked, ending);
                         Ok(value)
                     });
                 match outcome {
@@ -1261,13 +1314,16 @@ pub fn write_caller(caller: &std::panic::Location<'_>, label: Option<&str>) -> S
 const SLOW_WRITE: std::time::Duration = std::time::Duration::from_millis(250);
 
 /// Say so when a write transaction was slow: `queued` is when its caller
-/// asked, `locked` when it had the write lock. Every other writer, and
-/// every request that writes (a stream switch), waits behind the holder.
+/// asked, `locked` when it had the write lock, `ending` when its work was
+/// done and its commit began (`commit_ms` is the commit's own share of
+/// `held_ms`). Every other writer, and every request that writes (a stream
+/// switch), waits behind the holder.
 fn note_write(
     caller: &std::panic::Location<'_>,
     label: Option<&str>,
     queued: std::time::Instant,
     locked: std::time::Instant,
+    ending: std::time::Instant,
 ) {
     let held = locked.elapsed();
     let waited = locked.saturating_duration_since(queued);
@@ -1276,6 +1332,7 @@ fn note_write(
             caller = %write_caller(caller, label),
             waited_ms = waited.as_millis() as u64,
             held_ms = held.as_millis() as u64,
+            commit_ms = ending.elapsed().as_millis() as u64,
             "slow database write"
         );
     }
@@ -3202,6 +3259,52 @@ mod tests {
             .query_row("PRAGMA journal_mode", [], |r| r.get(0))
             .unwrap();
         assert_eq!(mode.to_lowercase(), "wal");
+    }
+
+    /// A commit never checkpoints the WAL: SQLite's automatic checkpoint
+    /// runs inside the commit that crosses its limit, so the writer that
+    /// commits holds every other writer for the copy (seconds on a large
+    /// database). The pool's connections have it off.
+    #[tokio::test]
+    async fn a_commit_never_checkpoints_inside_the_write() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Database::open(dir.path().join("test.sqlite")).unwrap();
+        let auto: i64 = db
+            .read(|tx| {
+                tx.query_row("PRAGMA wal_autocheckpoint", [], |r| r.get(0))
+                    .map_err(map_sql_err)
+            })
+            .await
+            .unwrap();
+        assert_eq!(auto, 0);
+    }
+
+    /// What is written reaches the database file soon after, though no
+    /// commit checkpoints: the database checkpoints on a thread of its own,
+    /// outside the write lock — here a write far under SQLite's own limit.
+    #[tokio::test]
+    async fn a_write_is_checkpointed_in_the_background() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("test.sqlite");
+        let db = Database::open(&path).unwrap();
+        let before = std::fs::metadata(&path).unwrap().len();
+        db.transaction(|tx| {
+            tx.execute_batch(
+                "CREATE TABLE blob_probe (b BLOB);
+                 INSERT INTO blob_probe VALUES (zeroblob(2 * 1024 * 1024));",
+            )
+            .map_err(map_sql_err)
+        })
+        .await
+        .unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while std::fs::metadata(&path).unwrap().len() < before + 2 * 1024 * 1024 {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the write never reached the database file"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
     }
 
     /// Provoke real rusqlite errors through a scratch connection and

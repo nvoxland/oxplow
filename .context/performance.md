@@ -567,7 +567,8 @@ another. Every queued writer also held one of the pool's 8 connection
 slots, so a request that needed a slot queued behind them. It isn't CPU
 (reads were fast), a generation pin or an asset lock. Found with a log of
 slow writes (`slow database write`, with the caller's file and line, the
-time it waited for the lock and the time it held it; either past 250 ms).
+time it waited for the lock and the time it held it, and the commit's
+share of that; either past 250 ms).
 A caller whose one line serves many things names what it wrote:
 `Database::transaction_labeled(label, …)` logs `caller=file:line (label)`;
 the search index's restate says `(search kind <kind>)`.
@@ -721,6 +722,28 @@ slow itself: on this repo's live database `SELECT count(*) FROM v_dataset`
 300-1000 ms a run took was waiting: the same minutes show the 380-935 ms
 search restates holding the write lock (see the next entry), and a run
 queues behind it.
+
+### No commit checkpoints the WAL; the slow-write log splits out the commit (measured 2026-12-08)
+
+With the recompute fixed, the live log still showed small writes holding
+the lock without having waited for it: `hook_ingest.rs:270` (one hook's
+rows) `held_ms=264..1341`, 26 times in an afternoon, and others like it.
+The WAL file was 58 MB against SQLite's automatic checkpoint at 1000
+pages (4 MB). That checkpoint runs inside the commit that crosses the
+limit, under the write lock, and while a long read keeps it from
+finishing, again on every commit after. Now every pooled connection sets
+`wal_autocheckpoint = 0`, and a database `Database::open` made runs a
+`PRAGMA wal_checkpoint(PASSIVE)` each second on a thread of its own
+(`Checkpointer`; it stops when the last handle is dropped). PASSIVE never
+waits for a reader or a writer. Pinned by
+`a_commit_never_checkpoints_inside_the_write` and
+`a_write_is_checkpointed_in_the_background`. The cause is inferred, not
+measured: `slow database write` now also says `commit_ms`, the commit's
+share of `held_ms`, so the next log says whether commits were the cost.
+
+The file index (`indexer.rs`) wrote up to 500 files in one transaction,
+each up to 512 KB of text: one hold was 1.75 s. A chunk is now also at
+most 2 MB of text (`write_chunks`; a larger file goes alone).
 
 ### A stored dataset's recompute no longer holds the write lock to read (measured 2026-12-07)
 

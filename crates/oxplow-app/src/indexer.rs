@@ -101,9 +101,36 @@ const MAX_INDEX_FILE_BYTES: i64 = 512 * 1024;
 /// exceeds a few hundred bytes per line.
 const MAX_INDEX_LINE_BYTES: usize = 5_000;
 
-/// How many files one write transaction restates: a first index of a
-/// large tree doesn't hold the write lock for all of it.
+/// How many files, and how much of their text, one write transaction
+/// restates: a first index of a large tree, or a few large files, don't
+/// hold the write lock for all of it.
 const WRITE_CHUNK: usize = 500;
+const WRITE_CHUNK_BYTES: i64 = 2 * 1024 * 1024;
+
+/// Split `keys` into the chunks one write transaction each restates: at
+/// most `max_files` files and `max_bytes` of text, in order. A file larger
+/// than `max_bytes` is a chunk of its own.
+fn write_chunks(
+    keys: &[EntryKey],
+    size: impl Fn(&EntryKey) -> i64,
+    max_files: usize,
+    max_bytes: i64,
+) -> Vec<&[EntryKey]> {
+    let mut chunks = Vec::new();
+    let (mut start, mut bytes) = (0, 0);
+    for (at, key) in keys.iter().enumerate() {
+        let n = size(key);
+        if at > start && (at - start == max_files || bytes + n > max_bytes) {
+            chunks.push(&keys[start..at]);
+            (start, bytes) = (at, 0);
+        }
+        bytes += n;
+    }
+    if start < keys.len() {
+        chunks.push(&keys[start..]);
+    }
+    chunks
+}
 
 /// Length (bytes) of the longest `\n`-delimited line in `bytes`.
 fn longest_line_bytes(bytes: &[u8]) -> usize {
@@ -199,7 +226,14 @@ impl Indexer {
             }
             vec![&[]]
         } else {
-            keys.chunks(WRITE_CHUNK).collect()
+            // The text indexed is the file's, up to the indexed cap.
+            let size = |key: &EntryKey| {
+                files
+                    .get(key)
+                    .and_then(|(_, snap)| snap.as_ref())
+                    .map_or(0, |f| f.size_bytes.clamp(0, MAX_INDEX_FILE_BYTES))
+            };
+            write_chunks(&keys, size, WRITE_CHUNK, WRITE_CHUNK_BYTES)
         };
         let versions = std::sync::Arc::new(versions);
         let mut out = Restated::default();
@@ -367,6 +401,32 @@ mod tests {
             .into_iter()
             .map(|h| h.uri)
             .collect()
+    }
+
+    /// One write indexes a bounded amount of text, not a number of files
+    /// alone: 500 large files in one transaction held every other writer
+    /// for seconds.
+    #[test]
+    fn a_chunk_holds_at_most_its_files_and_its_bytes() {
+        let keys: Vec<EntryKey> = (0..7).map(|i| (format!("f{i}"), None)).collect();
+        let sizes = [40, 40, 30, 100, 10, 10, 10];
+        let size = |k: &EntryKey| sizes[k.0[1..].parse::<usize>().unwrap()];
+        let chunks: Vec<Vec<&str>> = write_chunks(&keys, size, 3, 80)
+            .into_iter()
+            .map(|c| c.iter().map(|k| k.0.as_str()).collect())
+            .collect();
+        // 40+40 fills the budget; a file larger than it goes alone; three
+        // files is the most one chunk takes.
+        assert_eq!(
+            chunks,
+            vec![
+                vec!["f0", "f1"],
+                vec!["f2"],
+                vec!["f3"],
+                vec!["f4", "f5", "f6"]
+            ]
+        );
+        assert!(write_chunks(&[], size, 3, 80).is_empty());
     }
 
     #[tokio::test]
