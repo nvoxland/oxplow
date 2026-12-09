@@ -674,11 +674,36 @@ fn view_cte_names(
         .query_map([], |r| r.get::<_, String>(0))
         .map_err(crate::database::map_sql_err)?;
     for row in rows {
-        out.extend(crate::sql_tokens::cte_names(
-            &row.map_err(crate::database::map_sql_err)?,
-        )?);
+        out.extend(
+            view_ctes_of(&row.map_err(crate::database::map_sql_err)?)?
+                .iter()
+                .cloned(),
+        );
     }
     Ok(out)
+}
+
+/// The CTE names one view's text defines. Every read session asks for
+/// every view's, so each text is tokenized once per process: the names
+/// depend on the text alone, and a changed view is a new text.
+fn view_ctes_of(
+    sql: &str,
+) -> Result<std::sync::Arc<std::collections::BTreeSet<String>>, DomainError> {
+    type Memo =
+        std::collections::HashMap<String, std::sync::Arc<std::collections::BTreeSet<String>>>;
+    /// Past this many texts (views replaced over a long run) it starts over.
+    const MAX_TEXTS: usize = 4096;
+    static MEMO: std::sync::LazyLock<std::sync::Mutex<Memo>> =
+        std::sync::LazyLock::new(Default::default);
+    if let Some(hit) = MEMO.lock().unwrap_or_else(|e| e.into_inner()).get(sql) {
+        return Ok(hit.clone());
+    }
+    let names = std::sync::Arc::new(crate::sql_tokens::cte_names(sql)?);
+    let mut memo = MEMO.lock().unwrap_or_else(|e| e.into_inner());
+    if memo.len() >= MAX_TEXTS {
+        memo.clear();
+    }
+    Ok(memo.entry(sql.to_string()).or_insert(names).clone())
 }
 
 /// Every view in the database, main and temp, named bare — as SQLite
@@ -1962,6 +1987,37 @@ mod tests {
         bounded.dataset_policy = Some(DatasetReadPolicy::new(|_| Err("not granted".into())));
         bounded.reader = Some("someone".into());
         assert!(sl.run(bounded).await.is_err());
+    }
+
+    /// Every read session needs the CTEs of every view: a view's text is
+    /// tokenized once, and a changed view (new text) is read again.
+    #[test]
+    fn a_views_ctes_are_read_once_per_text() {
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE VIEW v_memo_a AS WITH memo_one AS (SELECT 1 AS n) SELECT n FROM memo_one;",
+        )
+        .unwrap();
+        let sql: String = conn
+            .query_row(
+                "SELECT sql FROM sqlite_master WHERE name = 'v_memo_a'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let first = view_ctes_of(&sql).unwrap();
+        assert!(std::sync::Arc::ptr_eq(&first, &view_ctes_of(&sql).unwrap()));
+        assert!(view_cte_names(&conn).unwrap().contains("memo_one"));
+        conn.execute_batch(
+            "DROP VIEW v_memo_a;
+             CREATE VIEW v_memo_a AS WITH memo_two AS (SELECT 1 AS n) SELECT n FROM memo_two;",
+        )
+        .unwrap();
+        let now = view_cte_names(&conn).unwrap();
+        assert!(
+            now.contains("memo_two") && !now.contains("memo_one"),
+            "{now:?}"
+        );
     }
 
     /// An accessor the contract doesn't know (not a view, not a CTE of the
