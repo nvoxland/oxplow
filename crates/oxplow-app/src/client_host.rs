@@ -133,12 +133,33 @@ struct Pending {
 }
 
 /// The daemon's line to its window.
+/// How many expired calls are remembered: enough for any window's backlog.
+const EXPIRED_KEPT: usize = 256;
+
+struct Expired {
+    client: String,
+    call: String,
+    at: std::time::Instant,
+}
+
+/// An answer that came after its call's wait ran out.
+#[derive(Debug)]
+pub struct Late {
+    /// `<scope> <op>`.
+    pub call: String,
+    /// How long after the wait ran out.
+    pub by: Duration,
+}
+
 pub struct ClientHost {
     events: EventBus,
     /// The open windows, the most recently registered last: a call goes
     /// to the last one that hosts its scope.
     windows: parking_lot::Mutex<Vec<Window>>,
     pending: parking_lot::Mutex<HashMap<String, Pending>>,
+    /// The calls whose wait ran out, by id: an answer that comes for one
+    /// was late, not lost (`late`). The newest `EXPIRED_KEPT`.
+    expired: parking_lot::Mutex<HashMap<String, Expired>>,
     timeout: Duration,
     /// The wait for a call that waits on a person (a folder picker).
     person_timeout: Duration,
@@ -164,6 +185,7 @@ impl ClientHost {
             events,
             windows: parking_lot::Mutex::default(),
             pending: parking_lot::Mutex::default(),
+            expired: parking_lot::Mutex::default(),
             timeout,
             person_timeout: PERSON_TIMEOUT,
             devices,
@@ -207,10 +229,31 @@ impl ClientHost {
     pub fn answer(&self, client: &str, id: &str, answer: Result<Value, String>) -> bool {
         let mut pending = self.pending.lock();
         if pending.get(id).is_none_or(|p| p.client != client) {
+            drop(pending);
+            if let Some(late) = self.late(client, id) {
+                tracing::warn!(
+                    %client, call = %late.call, late_ms = late.by.as_millis() as u64,
+                    "a window answered after the daemon stopped waiting"
+                );
+            }
             return false;
         }
         let waiting = pending.remove(id).expect("checked above");
         waiting.answer.send(answer).is_ok()
+    }
+
+    /// Call `id` to window `client` whose wait ran out, and how long ago:
+    /// once, when its answer comes.
+    pub fn late(&self, client: &str, id: &str) -> Option<Late> {
+        let mut expired = self.expired.lock();
+        if expired.get(id).is_none_or(|e| e.client != client) {
+            return None;
+        }
+        let e = expired.remove(id).expect("checked above");
+        Some(Late {
+            call: e.call,
+            by: e.at.elapsed(),
+        })
     }
 
     /// Who ran call `id`, while it waits for window `client`'s answer: a
@@ -378,6 +421,21 @@ impl ClientHost {
             Ok(Ok(Err(message))) => Err(CommandError::Failed { message }),
             Ok(Err(_)) => Err(refused("the window closed before it answered".into())),
             Err(_) => {
+                tracing::warn!(%client, call = %format!("{scope} {op}"), wait_s = wait.as_secs(), "a window didn't answer in time");
+                {
+                    let mut expired = self.expired.lock();
+                    if expired.len() >= EXPIRED_KEPT {
+                        expired.clear();
+                    }
+                    expired.insert(
+                        id.clone(),
+                        Expired {
+                            client: client.clone(),
+                            call: format!("{scope} {op}"),
+                            at: std::time::Instant::now(),
+                        },
+                    );
+                }
                 // A window that doesn't answer is taken as gone until it
                 // registers again, so the next call is refused at once
                 // instead of waiting out the timeout too. Its socket is
@@ -1349,6 +1407,31 @@ mod tests {
         // another timeout.
         assert!(call(agent(Some(1))).await.contains("no window is open"));
         assert!(!host.answer("w1", "gone", Ok(json!(null))));
+    }
+
+    /// An answer that comes after the daemon stopped waiting is told
+    /// apart from one for no call: it was late (queued in the window, the
+    /// window busy), not lost, and the daemon says by how much.
+    #[tokio::test]
+    async fn an_answer_after_the_wait_is_known_as_late() {
+        let events = EventBus::new();
+        let mut seen = events.subscribe_ui();
+        let host = ClientHost::with_timeout(events, Arc::default(), Duration::from_millis(50));
+        host.register("w1", vec!["tabs.write".into()]);
+        let err = host
+            .call(&run_of(agent(Some(1))), "tabs.write", "open", json!({}))
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("didn't answer"), "{err}");
+        let OxplowEvent::ClientCall { id, .. } = seen.recv().await.unwrap() else {
+            panic!("a client call")
+        };
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        let late = host.late("w1", &id).expect("known as late");
+        assert_eq!(late.call, "tabs.write open");
+        assert!(late.by >= Duration::from_millis(20), "{:?}", late.by);
+        assert!(host.late("w1", &id).is_none(), "told once");
+        assert!(host.late("w1", "never").is_none());
     }
 
     /// The window that registered last takes the calls, and only it may

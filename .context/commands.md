@@ -416,7 +416,11 @@ in `CommandSpec::op`.
   its unanswered calls at once. With no window, one that doesn't host it,
   closes or doesn't answer, the run is `Unavailable`; a window that
   didn't answer is forgotten until it registers again, so the next call
-  is refused at once rather than waiting out another timeout.
+  is refused at once rather than waiting out another timeout. The daemon
+  logs the miss ("a window didn't answer in time", with the call) and
+  remembers the call: an answer that comes for it later is logged as late,
+  with by how much ("a window answered after the daemon stopped waiting",
+  `ClientHost::late`), so a slow window is told apart from a lost answer.
 - **What the window runs to answer a call runs as the caller.** A
   window handler that writes through the daemon — Save writing
   `oxplow.file.save` — calls `run_command_for_call { call, id,
