@@ -94,10 +94,7 @@ Logs, tab reports, the client host and the socket use the same `uiClientId.ts` i
   storm can fill all six, so `invoke` sends each call through one of two
   first-in first-out lanes
   (`createLanes`): **bulk** (4 in flight) and **priority** (2 in flight,
-  `PRIORITY_COMMANDS`: `switch_stream`, and the window's replies to the
-  daemon's calls, `register_client_host`, `answer_client_call` and
-  `run_command_for_call`: the daemon waits on a reply for 15 s and then
-  takes the window as gone). The two add up to six, so a full
+  `PRIORITY_COMMANDS`: `switch_stream`). The two add up to six, so a full
   bulk lane leaves the priority lane its connections; what waits in one
   never delays the other. Terminal output and input ride the `/events`
   WebSocket, not `/ipc`. Pinned by `request lanes` in

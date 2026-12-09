@@ -255,18 +255,10 @@ export function ipcRequest(name: string, args: Record<string, unknown> | undefin
   };
 }
 
-/// Calls that must not wait behind a burst of reads: the switch of a stream,
-/// whose latency a person feels, and the window's replies to the daemon's
-/// calls (an agent's or a link's navigate), which the daemon waits on with a
-/// deadline and takes as the window gone when it passes. They have a lane of
-/// their own (see `createLanes`). Keystrokes to a terminal aren't calls: they
-/// ride the socket (`sendSocketFrame`).
-export const PRIORITY_COMMANDS: ReadonlySet<string> = new Set([
-  "switch_stream",
-  "register_client_host",
-  "answer_client_call",
-  "run_command_for_call",
-]);
+/// Calls whose latency a person feels: the switch of a stream. They have a
+/// lane of their own (see `createLanes`). Keystrokes to a terminal aren't
+/// calls: they ride the socket (`sendSocketFrame`).
+export const PRIORITY_COMMANDS: ReadonlySet<string> = new Set(["switch_stream"]);
 
 /// How many `/ipc` requests each lane keeps in flight. The webview holds
 /// six HTTP/1.1 connections to the daemon; the lanes add up to that, so a

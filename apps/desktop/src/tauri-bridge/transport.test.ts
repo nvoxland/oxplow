@@ -223,12 +223,6 @@ describe("request lanes", () => {
     expect(PRIORITY_COMMANDS.has("switch_stream")).toBe(true);
     expect(PRIORITY_COMMANDS.has("list_streams")).toBe(false);
   });
-
-  test("a window's replies to the daemon's calls are priority calls: the daemon waits on them with a deadline", () => {
-    for (const name of ["register_client_host", "answer_client_call", "run_command_for_call"]) {
-      expect(PRIORITY_COMMANDS.has(name)).toBe(true);
-    }
-  });
 });
 
 describe("frames the window writes on the socket", () => {
