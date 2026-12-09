@@ -448,6 +448,7 @@ impl Assets {
                 self.db.clone(),
                 &view,
                 &dataset.sql,
+                dataset.contract.as_deref(),
                 dataset.tables.clone(),
                 &policy,
             )));
@@ -679,17 +680,22 @@ pub struct SqlDatasetMaterializer {
     db: Database,
     view: String,
     sql: String,
+    /// The table's contract (its columns and key): a new one recreates the
+    /// table, so it is part of what the table is built from.
+    contract: Option<String>,
     tables: Vec<String>,
     every: Option<Duration>,
     incremental: Option<String>,
 }
 
 impl SqlDatasetMaterializer {
-    /// A materializer for `view`, stored in `m_<view>`, reading `tables`.
+    /// A materializer for `view`, stored in `m_<view>` as `contract` shapes
+    /// it, reading `tables`.
     pub fn new(
         db: Database,
         view: &str,
         sql: &str,
+        contract: Option<&str>,
         tables: Vec<String>,
         materialize: &oxplow_db::datasets::Materialize,
     ) -> Self {
@@ -697,6 +703,7 @@ impl SqlDatasetMaterializer {
             db,
             view: view.to_string(),
             sql: sql.to_string(),
+            contract: contract.map(str::to_string),
             tables,
             every: materialize.every(),
             incremental: materialize.incremental().map(str::to_string),
@@ -918,10 +925,16 @@ impl Materializer for SqlDatasetMaterializer {
         self.every
     }
 
-    /// Its compiled SELECT, hashed.
+    /// Its compiled SELECT and its table's contract, hashed: a record of a
+    /// recompute that ended after the compiler recreated the table (its
+    /// write lands after the new contract's) is not the new table's.
     fn definition(&self) -> Option<String> {
         use sha2::{Digest, Sha256};
-        Some(hex::encode(Sha256::digest(self.sql.as_bytes())))
+        let mut hash = Sha256::new();
+        hash.update(self.sql.as_bytes());
+        hash.update([0]);
+        hash.update(self.contract.as_deref().unwrap_or("").as_bytes());
+        Some(hex::encode(hash.finalize()))
     }
 
     fn outputs(&self) -> Vec<String> {
@@ -1352,6 +1365,47 @@ mod tests {
         .unwrap();
     }
 
+    /// A recompute records itself after it filled the table, in a write of
+    /// its own. A compile that recreated the table for a new contract (a key
+    /// added, the SELECT the same) can land between the two: the old table's
+    /// record must not count as the new one's last build, or the new table
+    /// stays empty until its clock comes round.
+    #[tokio::test]
+    async fn a_record_of_the_table_before_its_contract_changed_is_not_its_last_build() {
+        let db = Database::in_memory();
+        let every = oxplow_db::datasets::Materialize::Every { every: "1h".into() };
+        let sql = "SELECT 1 AS id";
+        let old =
+            SqlDatasetMaterializer::new(db.clone(), "v_x", sql, Some("id TEXT"), vec![], &every);
+        let new = SqlDatasetMaterializer::new(
+            db.clone(),
+            "v_x",
+            sql,
+            Some("id TEXT; key id"),
+            vec![],
+            &every,
+        );
+        let now = Timestamp::now();
+        let (at, definition) = (now.to_string(), old.definition());
+        db.transaction(move |tx| {
+            tx.execute(
+                "INSERT INTO asset_state (asset, computed_at, events_to, elapsed_ms, definition)
+                 VALUES ('v_x', ?1, 0, 1, ?2)",
+                rusqlite::params![at, definition],
+            )
+            .map(|_| ())
+            .map_err(oxplow_db::map_sql_err)
+        })
+        .await
+        .unwrap();
+        assert_eq!(
+            until_due(&db, "v_x", new.definition(), HOUR, now).await,
+            Duration::ZERO
+        );
+        // The record does count for the table it was made for.
+        assert!(until_due(&db, "v_x", old.definition(), HOUR, now).await > Duration::ZERO);
+    }
+
     fn clocked(runs: &Arc<AtomicUsize>, definition: Option<&'static str>) -> Arc<Clocked> {
         Arc::new(Clocked {
             runs: runs.clone(),
@@ -1564,6 +1618,7 @@ mod tests {
             db.clone(),
             "v_inc",
             "SELECT id, v FROM src WHERE v % 3 != 0",
+            None,
             vec!["src".into()],
             &oxplow_db::datasets::Materialize::Incremental {
                 incremental: "id".into(),
@@ -1628,6 +1683,7 @@ mod tests {
             db.clone(),
             "v_same",
             "SELECT v FROM src WHERE v < 10",
+            None,
             vec!["src".into()],
             &oxplow_db::datasets::Materialize::Named(
                 oxplow_db::datasets::MaterializePolicy::OnChange,
@@ -1683,6 +1739,7 @@ mod tests {
             db.clone(),
             "v_whole",
             "SELECT v FROM src",
+            None,
             vec!["src".into()],
             &oxplow_db::datasets::Materialize::Named(
                 oxplow_db::datasets::MaterializePolicy::OnChange,
@@ -1692,6 +1749,7 @@ mod tests {
             db.clone(),
             "v_tail",
             "SELECT id, v FROM src",
+            None,
             vec!["src".into()],
             &oxplow_db::datasets::Materialize::Incremental {
                 incremental: "id".into(),
@@ -1840,6 +1898,7 @@ mod tests {
             "v_latest",
             "SELECT k, id AS seq FROM src s WHERE NOT EXISTS
                (SELECT 1 FROM src n WHERE n.k = s.k AND n.id > s.id)",
+            None,
             vec!["src".into()],
             &oxplow_db::datasets::Materialize::Incremental {
                 incremental: "seq".into(),
@@ -1890,6 +1949,7 @@ mod tests {
             db.clone(),
             "v_dup",
             "SELECT id, v FROM src",
+            None,
             vec!["src".into()],
             &oxplow_db::datasets::Materialize::Named(
                 oxplow_db::datasets::MaterializePolicy::OnChange,

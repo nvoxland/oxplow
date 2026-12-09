@@ -533,10 +533,13 @@ write. The runner wakes at the persisted `asset_state.computed_at +
 every` (at once when it never ran or is overdue), so a restart doesn't
 rebuild a fresh one; a contract change recreates the table and drops its
 `asset_state` row, so the next recompute is its first build. Each
-recompute records the asset's `definition` (a dataset's SELECT, hashed —
-`Materializer::definition`, V151), and a record of another definition
-doesn't hold the clock: an edited SELECT rebuilds at once rather than
-serving the old SQL's rows until the clock comes round.
+recompute records the asset's `definition` (a dataset's SELECT and its
+table's contract, hashed — `Materializer::definition`, V151), and a record
+of another definition doesn't hold the clock: an edited SELECT rebuilds at
+once rather than serving the old SQL's rows until the clock comes round.
+The contract is in it because a recompute records itself in a write after
+its fill: one that ends after the compiler recreated its table would
+otherwise leave the new, empty table a record that holds its clock.
 What a recompute records and what the clock waits on are one clock,
 `Assets`' `Now` (`Timestamp::now`; tests pass one that follows tokio's
 paused clock with `with_now`, so the `every:` tests run hours of virtual
