@@ -332,7 +332,7 @@ impl ExtensionActivation {
     }
 
     fn record_failure(&self, svc: &Services, error: TxError<VocabularyErrors>) {
-        *self.problems.lock() = match error {
+        let problems = match error {
             TxError::Aborted(problems) => problems,
             TxError::Storage(_) => VocabularyErrors::from([(
                 "<host>".into(),
@@ -342,8 +342,19 @@ impl ExtensionActivation {
                 )],
             )]),
         };
+        // Why, in the log too: a rejection is otherwise seen only on the
+        // Extensions page.
+        let why: Vec<String> = problems
+            .iter()
+            .flat_map(|(owner, found)| {
+                found
+                    .iter()
+                    .map(move |d| format!("{owner}: {} {}", d.code, d.message))
+            })
+            .collect();
+        *self.problems.lock() = problems;
         svc.extension_catalog.runtime_changed();
-        tracing::warn!("extension candidate rejected; retaining the active generation");
+        tracing::warn!(problems = ?why, "extension candidate rejected; retaining the active generation");
     }
 
     /// One serialized owner responds to file/config/entity changes. Consumers
