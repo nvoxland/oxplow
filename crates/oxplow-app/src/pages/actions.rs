@@ -560,9 +560,16 @@ pub async fn page_action_form(
     ) {
         (_, Some(target)) => {
             // A whole-page form action starts from the page's row, when it
-            // reads one.
-            let one = page_row(target, action_id)?;
-            if row.is_none() && one.is_some() {
+            // reads one. The window names the row it drew, which must be the
+            // one held, as its press must (`run_page_action`).
+            let one = match (page_row(target, action_id)?, &row) {
+                (Some(held), Some(given)) => Some(
+                    held_row(vec![held], given)
+                        .map_err(|why| invalid("/row", format!("{why} the page holds now")))?,
+                ),
+                (one, _) => one,
+            };
+            if one.is_some() {
                 let action = target
                     .page
                     .actions

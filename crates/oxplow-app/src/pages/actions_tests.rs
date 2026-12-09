@@ -183,6 +183,30 @@ async fn a_page_form_action_starts_from_the_first_loaders_row() {
     assert_eq!(form.values["title"], serde_json::json!("sess-1"));
 }
 
+/// The window opens a whole-page form action with the one row it drew, as
+/// its press names it: the form starts from that row, and a row the page
+/// doesn't hold now is refused.
+#[tokio::test]
+async fn a_page_form_action_starts_from_the_row_the_window_drew() {
+    let (_dir, svc) = fixture().await;
+    let runs = PageRuns::default();
+    let id = open(&svc, &runs, "acme/rename").await;
+    let drawn = call(&id, None, "rename", Some(&[("session", "sess-1")])).row;
+    let form = page_action_form(&svc, &runs, &id, None, "rename", drawn)
+        .await
+        .unwrap();
+    assert_eq!(form.values["title"], serde_json::json!("sess-1"));
+
+    let moved = call(&id, None, "rename", Some(&[("session", "sess-2")])).row;
+    let err = page_action_form(&svc, &runs, &id, None, "rename", moved)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(&err, CommandError::Invalid { message, .. } if message.contains("isn't one")),
+        "{err:?}"
+    );
+}
+
 /// An embed node names the embedded page: its whole-page actions press
 /// and open on the embedded run, with that run's row.
 #[tokio::test]

@@ -402,7 +402,9 @@ the user guide is `docs/guide/pages.md`.
       ("its first loader has N rows"), then binds and checks `when` as for a
       row action. A press may name the row it drew (`row`, the window's
       `drawnRow`); the press is refused unless the run holds that row now
-      (`held_row`), so it never runs on a row the person didn't see. A press
+      (`held_row`), so it never runs on a row the person didn't see; a form
+      action's start (`page_action_form`) takes the drawn row the same way,
+      and its form is still about the page (its subtitle the page's title). A press
       that names none (an agent, a script) runs on the row held now. A person's press, a
       form's prefill (a Rename… starting from the name) and
       `oxplow_run_page_action` are the one path. The window shows such a

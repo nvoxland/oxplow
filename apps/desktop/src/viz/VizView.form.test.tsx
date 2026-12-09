@@ -569,6 +569,18 @@ test("a page action's form names what it is about under its heading, from the pa
   expect(subtitle.textContent).toBe("Fix the build");
 });
 
+test("a page action on the page's one row names the page under its heading, though the window sends the row it drew", async () => {
+  actionCommand = AGENT;
+  actionExtras = { fields: ["title", "native_rename"] };
+  const { ActionForm } = await import("./VizView.js");
+  const action = { ...viz.actions[0]!, oneRow: true };
+  const view = render(
+    <ActionForm run={run as never} streamId={null} pressed={{ action, row: { uri: "u", title: "T" } }} subject="Fix the build" onClose={() => {}} />,
+  );
+  const subtitle = await waitFor(() => view.getByTestId("viz-action-form-subtitle"));
+  expect(subtitle.textContent).toBe("Fix the build");
+});
+
 test("a row action's form names its row under the heading by the action's `about` column", async () => {
   actionCommand = AGENT;
   actionExtras = { fields: ["title", "native_rename"] };

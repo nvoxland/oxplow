@@ -1721,11 +1721,13 @@ export function ActionForm({
   const submit = action.submit ?? name;
   // What the form is about, in words: the row's `about` column, else — for
   // a page's own action with fixed fields — the page's title. Never an id.
+  // A page's own action has no row, or the page's one row (`oneRow`, which
+  // the window sends as it drew it); a row of a list is not the page.
   const aboutCell = action.about && row ? row[action.about] : null;
   const about =
     aboutCell !== null && aboutCell !== undefined && String(aboutCell) !== ""
       ? String(aboutCell)
-      : row === null && start.fixed.length > 0
+      : (row === null || action.oneRow) && start.fixed.length > 0
         ? (subject ?? null)
         : null;
   // The actions `also` names: buttons at the left of the form's own, run
