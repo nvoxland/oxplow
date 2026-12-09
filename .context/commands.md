@@ -74,8 +74,13 @@ confirmation and the run of a `Tx` handler, including prepared effect commands,
 compositions and post-commit projections. An `External` handler runs after the
 pin is released (`Flow::External` / `run_external`): it makes its own host
 calls, each pinning for itself, so an activation never waits for a long
-collector run or a provider call. Its run carries no pin
-(`RunContext::without_host_generation`). A standalone
+collector run or a provider call. That holds for a `view` or `read` command's
+External handler too: pinned, a `window.show navigate` held the activation,
+the activation held the window's reads, and the window could not answer until
+the call ran out of time
+(`an_activation_does_not_wait_for_a_windows_answer`). Its run carries no pin
+(`RunContext::without_host_generation`). A composite's steps still run pinned,
+an External step included. A standalone
 bus retains its previous behavior. Production Services adopt the same boundary
 as the SQL gateway and provider registry during boot.
 

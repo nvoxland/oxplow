@@ -1312,6 +1312,55 @@ mod tests {
         assert_eq!(out.command_run_id, None);
     }
 
+    /// A command waiting for its window's answer holds no generation: an
+    /// activation goes ahead, and so do the window's own reads behind it,
+    /// which it may need before it can answer. Held, the three waited on
+    /// one another until the call ran out of time.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_activation_does_not_wait_for_a_windows_answer() {
+        let fx = crate::test_fixtures::services_with_thread().await;
+        let svc = fx.svc.clone();
+        let mut seen = svc.events.subscribe_ui();
+        svc.client_host.register("w1", vec!["window.show".into()]);
+        let navigating = {
+            let svc = svc.clone();
+            tokio::spawn(async move {
+                svc.commands
+                    .run(
+                        &Actor::Human,
+                        "oxplow.window.navigate",
+                        json!({ "uri": "oxplow:oxplow/file?path=src/auth.rs" }),
+                        false,
+                    )
+                    .await
+            })
+        };
+        let id = loop {
+            if let OxplowEvent::ClientCall { id, .. } = seen.recv().await.unwrap() {
+                break id;
+            }
+        };
+        let readers = svc.extension_activation.readers();
+        assert!(
+            !readers.iter().any(|r| r.held_by.starts_with("human")),
+            "{readers:?}"
+        );
+        // Shorter than the window's wait, so a held pin can't pass by the
+        // call running out of time.
+        tokio::time::timeout(
+            ANSWER_TIMEOUT / 2,
+            svc.extension_activation.activate(svc.clone()),
+        )
+        .await
+        .expect("the activation goes ahead before the window answers")
+        .unwrap();
+        assert!(svc
+            .client_host
+            .answer("w1", &id, Ok(json!({ "opened": true }))));
+        let out = navigating.await.unwrap().unwrap();
+        assert_eq!(out.result, json!({ "opened": true }));
+    }
+
     /// Opening a web page in the person's browser or putting text on their
     /// clipboard is a person's (or a page's): the window does it; an agent
     /// is refused before any window is asked.

@@ -1490,6 +1490,20 @@ impl CommandBus {
                 .unconfirmed(run, origin, prepared, input, preview, gates)
                 .await);
         }
+        // An External handler runs after the generation is released
+        // (`run_external`), a read's or a view's too: a window may need
+        // reads of its own before it answers, and a model call is long.
+        if matches!(resolved, Resolved::External(_)) {
+            return Ok(Flow::External(Box::new(ExternalRun {
+                command,
+                resolved,
+                run: run.clone().without_host_generation(),
+                input,
+                origin,
+                gates,
+                confirmed,
+            })));
+        }
         // 5a. A read records its run without an execution event.
         if spec.access.reads_only() {
             let read = self.run_read(&resolved, run, input).await;
@@ -1648,18 +1662,7 @@ impl CommandBus {
                 }
             }
             Resolved::Steps(_) => unreachable!("composite steps ran above"),
-            Resolved::External(_) => {
-                // Run after the generation is released (`run_external`).
-                return Ok(Flow::External(Box::new(ExternalRun {
-                    command,
-                    resolved,
-                    run: run.clone().without_host_generation(),
-                    input,
-                    origin,
-                    gates,
-                    confirmed,
-                })));
-            }
+            Resolved::External(_) => unreachable!("an external run was handed back above"),
         };
         self.settle(
             outcome,
@@ -1677,7 +1680,7 @@ impl CommandBus {
     }
 
     /// An External handler's run: after the bus released the generation,
-    /// then recorded and settled like any other.
+    /// then recorded and settled like any other (a read's: step 5a).
     async fn run_external(&self, external: ExternalRun) -> Result<CommandOutcome, CommandError> {
         let ExternalRun {
             command,
@@ -1689,6 +1692,12 @@ impl CommandBus {
             confirmed,
         } = external;
         let spec = &command.spec;
+        if spec.access.reads_only() {
+            let read = self.run_read(&resolved, &run, input).await;
+            self.ran_without_event(&run, &spec.id, read.as_ref().err())
+                .await;
+            return read;
+        }
         let Resolved::External(handler) = &resolved else {
             unreachable!("an external run holds an external handler")
         };
