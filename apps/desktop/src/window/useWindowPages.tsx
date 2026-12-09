@@ -354,6 +354,7 @@ export function useWindowPages({
     handleGoBack,
     handleGoForward,
     handleStepOrigin,
+    liveItems,
     closePageTab,
     pageTitles,
     setPageTitle,

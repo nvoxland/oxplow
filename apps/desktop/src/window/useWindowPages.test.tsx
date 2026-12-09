@@ -35,34 +35,53 @@ function setup(
   } = {},
 ) {
   const noop = () => {};
-  return renderHook(({ name }: { name: string }) =>
+  // Made once, as the window's own are: only what a test changes changes.
+  const stable = {
+    sessions: over.sessions ? null : { thr1: thread() },
+    update: over.update ?? ((thread: string, f: (s: Session) => Session) => void updates.push([thread, f(thread1)])),
+    editingSetterFor: () => noop,
+    openers: { handleOpenPage: noop, handleNavigateInTab: noop, handleOpenDiffInTab: noop, openRefRef: { current: noop } },
+    threadSessions: [{ id: "ses1", threadId: "thr1", harness: "claude", displayName: "", title: "", nativeTitle: "" }],
+    statuses: { ses1: { status: "working" } },
+    harnesses: [],
+    bookmarks: [],
+    pageTitles: over.pageTitles ?? {},
+    dirtyTabs: over.dirtyTabs ?? {},
+    thread: { id: "thr1" },
+  };
+  // The thread's sessions, a new list only when the name changes.
+  let named: { name: string; list: unknown[] } | null = null;
+  const sessionsNamed = (name: string) => {
+    if (named?.name !== name) named = { name, list: [{ ...stable.threadSessions[0]!, displayName: name }] };
+    return named.list;
+  };
+  return renderHook(({ name, liveItems = {} }: { name: string; liveItems?: Record<string, { key: string; items: never[] }> }) =>
     useWindowPages({
       stream: null,
-      selectedThread: { id: "thr1" } as never,
-      selectedThreadSessions: [{ id: "ses1", threadId: "thr1", harness: "claude", displayName: name, title: "", nativeTitle: "" }] as never,
+      selectedThread: stable.thread as never,
+      selectedThreadSessions: sessionsNamed(name) as never,
       extensions: (over.extensions ?? null) as never,
-      sessionStatuses: { ses1: { status: "working" } } as never,
-      harnesses: [],
-      bookmarks: [],
+      sessionStatuses: stable.statuses as never,
+      harnesses: stable.harnesses,
+      bookmarks: stable.bookmarks,
       tabs: {
-        sessions: over.sessions ? over.sessions() : { thr1: thread() },
-        updateSession:
-          over.update ?? ((thread: string, f: (s: Session) => Session) => void updates.push([thread, f(thread1)])),
+        sessions: over.sessions ? over.sessions() : stable.sessions!,
+        updateSession: stable.update,
         openTab: noop,
         closePageTab: noop,
         handleGoBack: noop,
         handleGoForward: noop,
         handleStepOrigin: noop,
-        liveItems: {},
-        pageTitles: over.pageTitles ?? {},
+        liveItems,
+        pageTitles: stable.pageTitles,
         setPageTitle: noop,
-        dirtyTabs: over.dirtyTabs ?? {},
-        editingSetterFor: () => noop,
+        dirtyTabs: stable.dirtyTabs,
+        editingSetterFor: stable.editingSetterFor,
       },
-      openers: { handleOpenPage: noop, handleNavigateInTab: noop, handleOpenDiffInTab: noop, openRefRef: { current: noop } },
+      openers: stable.openers,
       tabLabelByIdRef: { current: {} },
     }),
-    { initialProps: { name: "Fixing" } },
+    { initialProps: { name: "Fixing" } as { name: string; liveItems?: Record<string, { key: string; items: never[] }> } },
   );
 }
 
@@ -77,6 +96,16 @@ test("each tab shows its current page, its Back page kept but hidden, the sessio
   expect(session.pinned).toBe(true);
   expect(session.agentStatus).toBe("working");
   expect(session.label).toBe("Fixing");
+});
+
+// A page opened from a page's link column steps through that page's rows
+// as they are now (its live origin): a new list of them rebuilds the tabs,
+// whose nav bars read it.
+test("a live origin's new rows rebuild the tabs", () => {
+  const hook = setup();
+  const before = hook.result.current.windowTabs;
+  hook.rerender({ name: "Fixing", liveItems: { s2: { key: "k", items: [] } } });
+  expect(hook.result.current.windowTabs).not.toBe(before);
 });
 
 test("a page's own title and unsaved edits show on its tab", () => {
