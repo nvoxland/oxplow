@@ -48,7 +48,9 @@ afterEach(() => {
   cleanup();
   dockStore.close();
 });
-afterAll(() => mock.module("../../api.js", () => realApi));
+afterAll(() => {
+  mock.module("../../api.js", () => realApi);
+});
 
 const choice = (value: string) => ({
   name: "mode",

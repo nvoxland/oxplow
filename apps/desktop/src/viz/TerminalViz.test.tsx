@@ -17,7 +17,9 @@ afterAll(() => {
   mock.module("../personCommands.js", () => realPerson);
 });
 const realSession = { ...(await import("../terminal/useTerminalSession.js")) };
-afterAll(() => mock.module("../terminal/useTerminalSession.js", () => realSession));
+afterAll(() => {
+  mock.module("../terminal/useTerminalSession.js", () => realSession);
+});
 // The panes that would mark their shells running are stubbed: every shell runs.
 mock.module("../terminal/useTerminalSession.js", () => ({
   ...realSession,

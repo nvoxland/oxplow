@@ -7,7 +7,9 @@ import { cleanup, fireEvent, render, waitFor } from "@testing-library/react";
 // is offered again.
 
 const realBindings = { ...(await import("../tauri-bridge/generated/bindings.js")) }; // a copy: `mock.module` patches a loaded module in place
-afterAll(() => mock.module("../tauri-bridge/generated/bindings.js", () => realBindings));
+afterAll(() => {
+  mock.module("../tauri-bridge/generated/bindings.js", () => realBindings);
+});
 
 const ok = <T,>(data: T) => ({ status: "ok" as const, data });
 let created: string[] = [];

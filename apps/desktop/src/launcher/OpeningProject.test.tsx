@@ -9,7 +9,9 @@ import { cleanup, fireEvent, render, waitFor } from "@testing-library/react";
 // Only the opening window's commands are stubbed on the bindings module (the reals are
 // spread, so sibling tests keep the full surface).
 const realBindings = { ...(await import("../tauri-bridge/generated/bindings.js")) }; // a copy: `mock.module` patches a loaded module in place
-afterAll(() => mock.module("../tauri-bridge/generated/bindings.js", () => realBindings));
+afterAll(() => {
+  mock.module("../tauri-bridge/generated/bindings.js", () => realBindings);
+});
 
 const ok = <T,>(data: T) => ({ status: "ok" as const, data });
 type Question = { kind: "takeOver" | "otherProject"; text: string };
