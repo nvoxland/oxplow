@@ -255,19 +255,88 @@ impl AsyncEventConsumer for CollectorTriggers {
         let Some(svc) = self.services.upgrade() else {
             return Err(DomainError::Busy("services are shutting down".into()));
         };
-        svc.sql
-            .read_generation(async { self.handle_pinned_impl(&svc, event).await })
-            .await?
+        self.handle_impl(&svc, event).await
     }
 }
 
 impl CollectorTriggers {
-    async fn handle_pinned_impl(
+    /// The generation is pinned while the collectors are picked and then
+    /// once per run, never across the event's whole chain: an activation
+    /// waits for the run in progress, not for every collector the event has
+    /// left. A collector an activation removes between runs is skipped
+    /// (`run_for_event` looks it up again).
+    async fn handle_impl(
         &self,
         svc: &Arc<Services>,
         event: &StoredEvent,
     ) -> Result<(), DomainError> {
         let event = Arc::new(event.clone());
+        let picked = svc
+            .sql
+            .read_generation(self.pick(svc, event.clone()))
+            .await??;
+        let Picked {
+            levels,
+            level_of,
+            facts,
+            entities,
+        } = picked;
+        let event_type = event.envelope.event_type.as_str();
+        let level = |owner: &str, id: &str| {
+            level_of
+                .get(&(owner.to_string(), id.to_string()))
+                .copied()
+                .unwrap_or(0)
+        };
+        let root = svc.layout.project_dir.clone();
+        let ctx = Collectors::of(svc, &root);
+        for at in levels {
+            if facts
+                .iter()
+                .any(|c| !c.defers(event_type) && level(&c.owner, &c.key) == at)
+            {
+                svc.sql
+                    .read_generation(run_fact_collectors(svc, event.clone(), &|c| {
+                        level(&c.owner, &c.key) == at
+                    }))
+                    .await??;
+            }
+            let mut here: Vec<&(String, CollectorSpec)> = entities
+                .iter()
+                .filter(|(o, s)| level(o, &s.id) == at)
+                .collect();
+            here.sort_by(|a, b| (&a.0, &a.1.id).cmp(&(&b.0, &b.1.id)));
+            for (owner, spec) in here {
+                let ran = svc
+                    .sql
+                    .read_generation(collector_runner::run_for_event(
+                        &ctx,
+                        owner,
+                        &spec.id,
+                        event.clone(),
+                    ))
+                    .await??;
+                match ran {
+                    EventRun::Ran(Err(error)) => {
+                        tracing::warn!(collector = %format!("{owner}/{}", spec.id), %error, "collector failed");
+                    }
+                    EventRun::Guarded => {
+                        tracing::warn!(collector = %format!("{owner}/{}", spec.id), "collector skipped by the loop guard");
+                    }
+                    EventRun::Ran(Ok(_)) | EventRun::Skipped | EventRun::Denied => {}
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// The collectors `event` runs now, by level, with the paced ones
+    /// recorded pending.
+    async fn pick(
+        &self,
+        svc: &Arc<Services>,
+        event: Arc<StoredEvent>,
+    ) -> Result<Picked, DomainError> {
         let event_type = event.envelope.event_type.as_str();
         let now = oxplow_domain::Timestamp::now().to_text();
         let level_of: std::collections::BTreeMap<(String, String), u32> = Self::triggers(svc)
@@ -315,34 +384,22 @@ impl CollectorTriggers {
             .collect();
         levels.sort();
         levels.dedup();
-        let root = svc.layout.project_dir.clone();
-        let ctx = Collectors::of(svc, &root);
-        for at in levels {
-            if facts
-                .iter()
-                .any(|c| !c.defers(event_type) && level(&c.owner, &c.key) == at)
-            {
-                run_fact_collectors(svc, event.clone(), &|c| level(&c.owner, &c.key) == at).await?;
-            }
-            let mut here: Vec<&(String, CollectorSpec)> = entities
-                .iter()
-                .filter(|(o, s)| level(o, &s.id) == at)
-                .collect();
-            here.sort_by(|a, b| (&a.0, &a.1.id).cmp(&(&b.0, &b.1.id)));
-            for (owner, spec) in here {
-                match collector_runner::run_for_event(&ctx, owner, &spec.id, event.clone()).await? {
-                    EventRun::Ran(Err(error)) => {
-                        tracing::warn!(collector = %format!("{owner}/{}", spec.id), %error, "collector failed");
-                    }
-                    EventRun::Guarded => {
-                        tracing::warn!(collector = %format!("{owner}/{}", spec.id), "collector skipped by the loop guard");
-                    }
-                    EventRun::Ran(Ok(_)) | EventRun::Skipped | EventRun::Denied => {}
-                }
-            }
-        }
-        Ok(())
+        Ok(Picked {
+            levels,
+            level_of,
+            facts,
+            entities,
+        })
     }
+}
+
+/// What one event runs: the levels in order, each collector's level, and
+/// the fact and entity collectors that run at once.
+struct Picked {
+    levels: Vec<u32>,
+    level_of: std::collections::BTreeMap<(String, String), u32>,
+    facts: Vec<crate::metrics_service::FactCollector>,
+    entities: Vec<(String, CollectorSpec)>,
 }
 
 #[cfg(test)]
@@ -893,6 +950,77 @@ mod tests {
             )
             .await,
             json!([["work/sooner"], ["work/later"]])
+        );
+    }
+
+    /// An event's collectors pin the generation one run at a time: an
+    /// activation that comes while one runs waits for that run, not for
+    /// every collector the event has left (a deploy once waited 27 s behind
+    /// one event's chain).
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_activation_waits_for_the_running_collector_not_the_events_rest() {
+        use std::os::unix::fs::PermissionsExt;
+        let fx = crate::test_fixtures::services_with_thread().await;
+        let gates = tempfile::tempdir().unwrap();
+        let g = gates.path().display().to_string();
+        let one = |id: &str, after: &str| {
+            format!(
+                "  - id: {id}\n    runtime: exec\n    entry: {id}.sh\n    on: [thread.closed]\n{after}    sync: upsert\n    entities:\n      - {{ name: {id}, key: n, columns: {{ n: int }} }}\n"
+            )
+        };
+        let script = |id: &str| {
+            format!(
+                "#!/bin/sh\ntouch {g}/{id}.started\nwhile [ ! -e {g}/{id}.go ]; do sleep 0.05; done\necho '{{\"entities\":{{\"{id}\":[{{\"n\":1}}]}}}}'\n"
+            )
+        };
+        let collectors = format!(
+            "{}{}",
+            one("first", ""),
+            one("second", "    after: [first]\n")
+        );
+        let (s1, s2) = (script("first"), script("second"));
+        // Executable before the activation deploys its copy.
+        let dir = fx.svc.layout.project_dir.join(".oxplow/extensions/work");
+        std::fs::create_dir_all(&dir).unwrap();
+        for (f, body) in [("first.sh", &s1), ("second.sh", &s2)] {
+            std::fs::write(dir.join(f), body).unwrap();
+            std::fs::set_permissions(dir.join(f), std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        extension(
+            &fx.svc,
+            &collectors,
+            &[("first.sh", &s1), ("second.sh", &s2)],
+        )
+        .await;
+        let wait_for = |name: &'static str| {
+            let path = gates.path().join(name);
+            async move {
+                for _ in 0..400 {
+                    if path.exists() {
+                        return;
+                    }
+                    tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+                }
+                panic!("{name} never appeared");
+            }
+        };
+        let ev = log(&fx.svc, fx.thread, "e").await;
+        let consumer = CollectorTriggers::new(Arc::downgrade(&fx.svc));
+        let handling = tokio::spawn(async move { consumer.handle(&ev).await });
+        wait_for("first.started").await;
+        let svc = fx.svc.clone();
+        let activating =
+            tokio::spawn(async move { crate::test_fixtures::activate_with_problems(&svc).await });
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        std::fs::write(gates.path().join("first.go"), "").unwrap();
+        wait_for("second.started").await;
+        let activated = tokio::time::timeout(std::time::Duration::from_secs(5), activating).await;
+        std::fs::write(gates.path().join("second.go"), "").unwrap();
+        handling.await.unwrap().unwrap();
+        assert!(
+            activated.is_ok(),
+            "the activation waited for the event's next collector too"
         );
     }
 
