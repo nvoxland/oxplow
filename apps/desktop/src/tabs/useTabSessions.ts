@@ -49,15 +49,27 @@ type Step = { kind: "save"; json: string } | { kind: "forget" };
  *  window owns its device's tabs, so a refused save (the row moved on: an
  *  answer lost on the way, a page load before this one) is sent again over
  *  the revision the daemon named. A step that fails stays, and `retry` sends
- *  it again. Exported for tests. */
-export function createSessionSaver(write: Writer, revisions: Record<string, number>) {
+ *  it again. `onSaving` hears when some thread's step is not yet answered
+ *  and when every one is. Exported for tests. */
+export function createSessionSaver(
+  write: Writer,
+  revisions: Record<string, number>,
+  onSaving: (saving: boolean) => void = () => {},
+) {
   const known = new Map<string, number>(Object.entries(revisions));
   const queues = new Map<string, Step[]>();
   const running = new Set<string>();
   const idle = new Map<string, Array<() => void>>();
+  let saving = false;
+  const busy = (thread: string) => running.has(thread) || (queues.get(thread)?.length ?? 0) > 0;
+  const report = () => {
+    const now = [...queues.keys(), ...running].some(busy);
+    if (now !== saving) onSaving((saving = now));
+  };
   // A thread with nothing waiting or in flight has had every save answered.
   const settle = (thread: string) => {
-    if (running.has(thread) || (queues.get(thread)?.length ?? 0) > 0) return;
+    report();
+    if (busy(thread)) return;
     for (const done of idle.get(thread) ?? []) done();
     idle.delete(thread);
   };
@@ -98,6 +110,7 @@ export function createSessionSaver(write: Writer, revisions: Record<string, numb
     if (step.kind === "save" && last?.kind === "save") queue[queue.length - 1] = step;
     else queue.push(step);
     queues.set(thread, queue);
+    report();
     if (!running.has(thread)) void drain(thread);
   };
   return {
@@ -148,7 +161,10 @@ export function useTabSessions() {
       try {
         const stored = sessionsFromStored(await listTabSessions());
         savedRef.current = Object.fromEntries(Object.entries(stored.sessions).map(([t, s]) => [t, serializeSession(s)]));
-        saverRef.current = createSessionSaver({ save: saveTabSession, forget: forgetTabSession }, stored.revisions);
+        // `data-oxplow-tabs-saving` on the page while a change is not yet
+        // stored: what a reload would lose.
+        saverRef.current = createSessionSaver({ save: saveTabSession, forget: forgetTabSession }, stored.revisions, (saving) =>
+          document.documentElement.toggleAttribute("data-oxplow-tabs-saving", saving));
         setSessions(applyEarly(stored.sessions, earlyRef.current));
         earlyRef.current = [];
         setLoaded(true);

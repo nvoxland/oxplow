@@ -108,6 +108,21 @@ test("a thread is kept once every save before the question has been answered", a
   expect(kept).toBe(101);
 });
 
+test("the saver says when any thread has a save not yet answered", async () => {
+  const b = backend();
+  const seen: boolean[] = [];
+  const saver = createSessionSaver(b.write, {}, (saving) => seen.push(saving));
+  saver.save("thr1", "a");
+  saver.save("thr2", "b");
+  expect(seen).toEqual([true]);
+  b.answers.shift()!({ saved: true, revision: 1 });
+  await flush();
+  expect(seen).toEqual([true]); // thr2's is still on its way
+  b.answers.shift()!({ saved: true, revision: 1 });
+  await flush();
+  expect(seen).toEqual([true, false]);
+});
+
 test("changes made before the stored tabs arrive are made over them", () => {
   const stored = open(emptySession(), { ref: knowledgePageRef("oxwiki", "kept") });
   const early: Array<[string, (s: Session) => Session]> = [

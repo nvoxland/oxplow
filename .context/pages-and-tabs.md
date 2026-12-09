@@ -1796,7 +1796,9 @@ start (`list_tab_sessions`; until they load no thread is known to be new, and
 a change made before they arrive stays), and saves each thread's session as it
 changes (`save_tab_session`), one save at a time per thread, each giving the
 revision the last one answered. A save refused as stale takes the daemon's copy
-of that thread. A thread's text that isn't a session reads as none. The browser
+of that thread. While a change is not yet stored (a step queued, in flight or
+failed) the page's `<html>` has `data-oxplow-tabs-saving`: what a reload would
+lose. The e2e `reload` waits until it is gone. A thread's text that isn't a session reads as none. The browser
 keeps nothing of the tabs, so two projects never mix theirs, and another device
 of the same person has its own. A session holds every tab's history and the
 active tab, so a restart comes back to the same pages at the same params. A diff's spec rides in

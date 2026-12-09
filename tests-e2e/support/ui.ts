@@ -104,6 +104,9 @@ export async function loadScreen(page: Page, path: string, testId: string): Prom
 /** Reload the window and wait until it is ready again (a reloaded page is
  *  a new document: not ready until it registers again). */
 export async function reload(page: Page): Promise<void> {
+  // A reload loses a tab change the daemon has not stored yet: wait until
+  // the window has no save on its way (`useTabSessions`).
+  await expect(page.locator("html[data-oxplow-tabs-saving]")).toHaveCount(0);
   await page.reload();
   await windowReady(page);
 }
