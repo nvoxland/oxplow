@@ -185,6 +185,8 @@ export async function startDaemon({
       stderr.push(b.toString());
       logFile.write(b);
     });
+    // How it ended goes in its log: a daemon gone mid-test says nothing else.
+    spawned.once("exit", (code, sig) => logFile.write(`e2e: the daemon exited (${code ?? sig})\n`));
     spawned.once("close", () => logFile.end());
     // Stdin stays open: it's the daemon's lifeline, and closing it stops
     // the daemon. A daemon that is already gone refuses the write

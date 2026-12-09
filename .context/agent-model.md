@@ -2351,7 +2351,10 @@ No findings passes.
   command, and its binary posts a scripted session to the live hook route
   and OTLP receiver with its launch's identity. The fake renders its own
   answer shape (`{"fake": …}`) and fails on any other, so a pass also
-  shows every answer was the harness's to render.
+  shows every answer was the harness's to render. After its turn the
+  binary waits for stdin to close, as an agent CLI waits for its next
+  prompt: in a terminal (the e2e suite's agent) the session stays live,
+  and the conformance test, which gives it no stdin, sees it end at once.
 - **Every built-in renders the golden deny**
   (`hook_goldens.rs::every_built_in_harness_renders_the_golden_deny`,
   byte-equal to `pre_tool_write_guard_path.json`).

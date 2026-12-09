@@ -1,8 +1,9 @@
-//! The fake harness's agent: one scripted session posted to oxplow's hook
+//! The fake harness's agent: one scripted turn posted to oxplow's hook
 //! route (`$OXPLOW_HOOK_BASE_URL/<event>`) and OTLP receiver
 //! (`$OXPLOW_FAKE_OTLP_URL`) with the identity its launch gave it. Every
 //! hook answer must be the fake's own shape (`{"fake": …}`): anything else
-//! means core rendered it, and the process fails.
+//! means core rendered it, and the process fails. After its turn it waits
+//! for stdin to close, as an agent CLI waits for its next prompt.
 
 use opentelemetry_proto::tonic::collector::metrics::v1::ExportMetricsServiceRequest;
 use opentelemetry_proto::tonic::common::v1::{any_value, AnyValue, KeyValue};
@@ -138,4 +139,8 @@ async fn main() {
         eprintln!("oxplow-harness-fake: {e}");
         std::process::exit(2);
     }
+    // Its turn done, it waits for the next prompt as an agent CLI does: in
+    // a terminal the session stays live until the terminal ends it, and
+    // run with no stdin (a test's `output()`) it ends at once.
+    let _ = std::io::copy(&mut std::io::stdin(), &mut std::io::sink());
 }
