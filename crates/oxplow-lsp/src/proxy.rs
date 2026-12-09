@@ -8,7 +8,7 @@ use serde_json::{json, Value};
 use thiserror::Error;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::process::{Child, Command};
-use tokio::sync::{broadcast, mpsc, oneshot, Mutex};
+use tokio::sync::{broadcast, mpsc, oneshot, watch, Mutex};
 use tracing::{debug, warn};
 
 use crate::codec::{self, CodecError};
@@ -75,6 +75,9 @@ pub struct LspProxy {
     child: std::sync::Mutex<Child>,
     pid: Option<u32>,
     request_timeout: std::time::Duration,
+    /// True once the server is killed or its output ends: no answer can
+    /// come, so a request waiting or made then fails at once.
+    closed: Arc<watch::Sender<bool>>,
 }
 
 impl LspProxy {
@@ -85,6 +88,9 @@ impl LspProxy {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .kill_on_drop(true);
+        // Its own process group, so a kill reaches what it started too.
+        #[cfg(unix)]
+        cmd.process_group(0);
         if let Some(cwd) = cfg.cwd.as_ref() {
             cmd.current_dir(cwd);
         }
@@ -96,12 +102,18 @@ impl LspProxy {
         let (write_tx, write_rx) = mpsc::channel::<String>(64);
         let (event_tx, _) = broadcast::channel::<ServerEvent>(256);
         let pending: PendingMap = Arc::new(Mutex::new(HashMap::new()));
+        let closed = Arc::new(watch::channel(false).0);
 
         // Writer task.
         tokio::spawn(writer_task(stdin, write_rx));
 
         // Reader task.
-        tokio::spawn(reader_task(stdout, pending.clone(), event_tx.clone()));
+        tokio::spawn(reader_task(
+            stdout,
+            pending.clone(),
+            event_tx.clone(),
+            closed.clone(),
+        ));
 
         // Stderr drain so the child doesn't block on a full pipe.
         tokio::spawn(stderr_drain(stderr));
@@ -114,6 +126,7 @@ impl LspProxy {
             pid: child.id(),
             child: std::sync::Mutex::new(child),
             request_timeout: REQUEST_TIMEOUT,
+            closed,
         })
     }
 
@@ -128,14 +141,19 @@ impl LspProxy {
         self.pid
     }
 
-    /// Kill the server now, though others still hold this proxy; their
-    /// requests then fail as for a server that closed.
+    /// Kill the server and what it started now, though others still hold
+    /// this proxy; their requests then fail as for a server that closed,
+    /// even while a child it left keeps its output open.
     pub fn kill(&self) {
-        let _ = self
-            .child
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .start_kill();
+        self.closed.send_replace(true);
+        let mut child = self.child.lock().unwrap_or_else(|e| e.into_inner());
+        // Only a group whose leader is not reaped is still ours to signal.
+        #[cfg(unix)]
+        if let (Some(pid), Ok(None)) = (self.pid, child.try_wait()) {
+            // SAFETY: a plain signal to the process group spawn made.
+            unsafe { libc::killpg(pid as libc::pid_t, libc::SIGKILL) };
+        }
+        let _ = child.start_kill();
     }
 
     /// Send a JSON-RPC request and await the response.
@@ -159,6 +177,10 @@ impl LspProxy {
             "params": params,
         })
         .to_string();
+        let mut closed = self.closed.subscribe();
+        if *closed.borrow() {
+            return Err(LspError::ServerClosed);
+        }
         let (tx, rx) = oneshot::channel();
         {
             let mut pending = self.pending.lock().await;
@@ -168,15 +190,17 @@ impl LspProxy {
             .send(frame)
             .await
             .map_err(|_| LspError::Dropped)?;
-        match tokio::time::timeout(timeout, rx).await {
-            Ok(Ok(result)) => result,
-            Ok(Err(_)) => Err(LspError::ServerClosed),
-            Err(_) => {
-                // Its answer, if it comes late, has nobody to go to.
-                self.pending.lock().await.remove(&id);
-                Err(LspError::TimedOut(timeout))
-            }
-        }
+        let ended = tokio::select! {
+            answer = tokio::time::timeout(timeout, rx) => match answer {
+                Ok(Ok(result)) => return result,
+                Ok(Err(_)) => return Err(LspError::ServerClosed),
+                Err(_) => LspError::TimedOut(timeout),
+            },
+            _ = closed.wait_for(|c| *c) => LspError::ServerClosed,
+        };
+        // Its answer, if it comes late, has nobody to go to.
+        self.pending.lock().await.remove(&id);
+        Err(ended)
     }
 
     /// Send a JSON-RPC notification (no reply expected).
@@ -233,6 +257,7 @@ async fn reader_task(
     mut stdout: tokio::process::ChildStdout,
     pending: PendingMap,
     events: broadcast::Sender<ServerEvent>,
+    closed: Arc<watch::Sender<bool>>,
 ) {
     let mut buf = bytes::BytesMut::with_capacity(8192);
     let mut chunk = vec![0u8; 8192];
@@ -266,6 +291,7 @@ async fn reader_task(
     debug!("lsp reader exiting");
     // No answer can come now: fail what waits (dropping the sender reads as
     // `ServerClosed`), so no caller waits for ever.
+    closed.send_replace(true);
     pending.lock().await.clear();
     let _ = events.send(ServerEvent::Closed);
 }
@@ -383,6 +409,79 @@ mod tests {
         .await
         .expect("the request must not hang");
         assert!(answer.is_err());
+    }
+
+    /// A server whose own child holds its output open (a wrapper such as a
+    /// shell or `npx` that runs the real server): killing the server fails
+    /// a request that waits at once, though the output never closes.
+    #[tokio::test]
+    async fn a_kill_fails_a_waiting_request_though_a_child_keeps_the_output_open() {
+        // `; true` keeps the shell from replacing itself with `sleep`, as
+        // dash, Linux's `sh`, never does: `sleep` is the shell's child.
+        let proxy = Arc::new(
+            LspProxy::spawn(SpawnConfig {
+                command: "sh".into(),
+                args: vec!["-c".into(), "sleep 30; true".into()],
+                cwd: None,
+            })
+            .unwrap(),
+        );
+        let waiting = {
+            let proxy = proxy.clone();
+            tokio::spawn(async move {
+                proxy
+                    .request_within("initialize", json!({}), Duration::from_secs(30))
+                    .await
+            })
+        };
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        proxy.kill();
+        let answer = timeout(Duration::from_secs(2), waiting)
+            .await
+            .expect("the request must end with the kill")
+            .unwrap();
+        assert!(matches!(answer, Err(LspError::ServerClosed)), "{answer:?}");
+        let after = timeout(Duration::from_secs(2), proxy.request("x", json!({})))
+            .await
+            .expect("a request after the kill must not wait");
+        assert!(matches!(after, Err(LspError::ServerClosed)), "{after:?}");
+    }
+
+    /// Killing a server kills the processes it started too: none of them
+    /// outlives it.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_kill_ends_the_servers_children() {
+        let dir = tempfile::tempdir().unwrap();
+        let pid_file = dir.path().join("child.pid");
+        let proxy = LspProxy::spawn(SpawnConfig {
+            command: "sh".into(),
+            args: vec![
+                "-c".into(),
+                format!("sleep 30 & echo $! > {}; wait", pid_file.display()),
+            ],
+            cwd: None,
+        })
+        .unwrap();
+        let child: i32 = loop {
+            if let Some(pid) = std::fs::read_to_string(&pid_file)
+                .ok()
+                .and_then(|t| t.trim().parse().ok())
+            {
+                break pid;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        };
+        proxy.kill();
+        let gone = async {
+            // SAFETY: signal 0 only asks whether the process is there.
+            while unsafe { libc::kill(child, 0) } == 0 {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        };
+        timeout(Duration::from_secs(5), gone)
+            .await
+            .expect("the server's child outlived the kill");
     }
 
     /// Spawn a fake LSP server using a one-off shell script. The script

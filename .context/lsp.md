@@ -65,7 +65,10 @@ manager owns:
   daemon's exit (`shutdown_all`, from `Services::shutdown`, whose
   `process::exit` runs no destructors) remove the sessions and **kill**
   each server (`LspProxy::kill`): a request in flight holds the proxy, so
-  dropping the session alone would leave it running. No orderly LSP
+  dropping the session alone would leave it running. A server runs in its
+  own process group and the kill signals the group (Unix), so what a
+  wrapper started (a shell, `npx`) dies with it; a request waiting then
+  fails at once, even while a child keeps the output open. No orderly LSP
   `shutdown`; the session is removed first, so the pump reports no crash.
 - **Config resolution**: the setting `oxplow.lsp.servers` (`.oxplow/project.yaml`, settings.md) first, then the
   Mason-installed registry (`InstalledServers`, carries package
