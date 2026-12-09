@@ -695,6 +695,10 @@ mod tests {
         let capture = rig.registry.inner.captures.get(&primary).unwrap();
         std::fs::write(rig.project.join("edit.txt"), "1").unwrap();
         capture.enqueue_startup_diff().await.unwrap();
+        // A path no take has recorded waits out the settle gate first; the
+        // edits after it are to a file the takes know. Without this wait a
+        // fast watch (Linux's) runs every take inside the gate.
+        tokio::time::sleep(crate::snapshot_capture::DEFAULT_SETTLE_DURATION).await;
         capture
             .request_snapshot(oxplow_domain::snapshot::SnapshotTrigger::Startup)
             .await
