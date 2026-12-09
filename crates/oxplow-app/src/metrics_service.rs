@@ -2121,7 +2121,15 @@ impl MetricsService {
         ctx: &CollectorRunContext,
         files: Arc<HashMap<String, String>>,
     ) -> FactRun {
-        match self.fact_runner(collector) {
+        // Building the runner reads its declaration: pinned, and only that.
+        let runner = match self.run_log.as_ref().map(|l| l.layer.clone()) {
+            Some(layer) => layer
+                .read_generation(async { self.fact_runner(collector) })
+                .await
+                .unwrap_or_else(|error| Err(error.to_string())),
+            None => self.fact_runner(collector),
+        };
+        match runner {
             Ok(runner) => self.run_fact_runner(collector, runner, ctx, files).await,
             Err(e) => {
                 tracing::warn!(key = %collector.key, error = %e, "fact collector: not run");

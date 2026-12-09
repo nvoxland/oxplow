@@ -386,7 +386,11 @@ picked and then once per run, never across the event's whole chain: an
 activation waits for the run in progress, not for every collector the event
 has left (one event's chain once held a deploy 27 s), and a collector it
 removes between runs is skipped (`run_for_event` looks it up again). Pinned by
-`an_activation_waits_for_the_running_collector_not_the_events_rest`. A carried RunContext pin can re-enter a reader on another task
+`an_activation_waits_for_the_running_collector_not_the_events_rest`. A fact
+collector pins less: only while its runner is built from its declaration and
+while its facts are published. Its script computes unpinned, and a revocation
+of its extension's authority stops it (one snapshot's code collectors once held
+a disable 36 s; `an_activation_does_not_wait_for_a_fact_collectors_script`). A carried RunContext pin can re-enter a reader on another task
 without acquiring a second fair-lock reader behind a waiting writer. Entity-run
 notifications compare the current entity view/version/SQL/column/key contracts
 with the signature captured in the activation transaction. Data-only runs do

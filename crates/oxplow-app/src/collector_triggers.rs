@@ -295,11 +295,9 @@ impl CollectorTriggers {
                 .iter()
                 .any(|c| !c.defers(event_type) && level(&c.owner, &c.key) == at)
             {
-                svc.sql
-                    .read_generation(run_fact_collectors(svc, event.clone(), &|c| {
-                        level(&c.owner, &c.key) == at
-                    }))
-                    .await??;
+                // Unpinned: each run pins its own publish, and its script
+                // stops when its extension's authority is revoked.
+                run_fact_collectors(svc, event.clone(), &|c| level(&c.owner, &c.key) == at).await?;
             }
             let mut here: Vec<&(String, CollectorSpec)> = entities
                 .iter()
@@ -1021,6 +1019,57 @@ mod tests {
         assert!(
             activated.is_ok(),
             "the activation waited for the event's next collector too"
+        );
+    }
+
+    /// A fact collector's script runs unpinned: only its facts' publish
+    /// holds the generation, so an activation that comes while the script
+    /// computes does not wait for it (a disable once waited 36 s behind the
+    /// code collectors of one snapshot).
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_activation_does_not_wait_for_a_fact_collectors_script() {
+        use std::os::unix::fs::PermissionsExt;
+        let fx = crate::test_fixtures::services_with_thread().await;
+        let gates = tempfile::tempdir().unwrap();
+        let g = gates.path().display().to_string();
+        let script = format!(
+            "#!/bin/sh\ntouch {g}/slow.started\nwhile [ ! -e {g}/slow.go ]; do sleep 0.05; done\necho '{{\"facts\":[{{\"measure\":\"work.n\",\"value\":1}}]}}'\n"
+        );
+        let dir = fx.svc.layout.project_dir.join(".oxplow/extensions/work");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("slow.sh"), &script).unwrap();
+        std::fs::set_permissions(dir.join("slow.sh"), std::fs::Permissions::from_mode(0o755))
+            .unwrap();
+        std::fs::write(
+            dir.join("extension.yaml"),
+            format!("{HEAD}measures:\n  - {{ key: work.n, title: N }}\ncollectors:\n  - {{ id: work.slow, runtime: exec, entry: slow.sh, on: [thread.closed], facts: [work.n] }}\n"),
+        )
+        .unwrap();
+        let held = crate::test_fixtures::activate_with_problems(&fx.svc).await;
+        assert!(held.is_empty(), "{held:?}");
+        let started = gates.path().join("slow.started");
+        let ev = log(&fx.svc, fx.thread, "e").await;
+        let consumer = CollectorTriggers::new(Arc::downgrade(&fx.svc));
+        let handling = tokio::spawn(async move { consumer.handle(&ev).await });
+        for _ in 0..400 {
+            if started.exists() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+        assert!(started.exists(), "the fact collector never started");
+        let svc = fx.svc.clone();
+        let activated = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            tokio::spawn(async move { crate::test_fixtures::activate_with_problems(&svc).await }),
+        )
+        .await;
+        std::fs::write(gates.path().join("slow.go"), "").unwrap();
+        handling.await.unwrap().unwrap();
+        assert!(
+            activated.is_ok(),
+            "the activation waited for the fact collector's script"
         );
     }
 
