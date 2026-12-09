@@ -275,8 +275,12 @@ export function threadName(page: Page): Locator {
  *  shows when the window's stream has loaded, and keys typed before that
  *  (or while a late page takes the focus) go nowhere. */
 export async function searchLauncher(page: Page, query: string): Promise<void> {
-  await page.getByTestId("title-bar-search").click();
-  await expect(page.getByPlaceholder(/^Search everything/)).toBeFocused();
+  // A retry (`toPass`) searches again in the launcher still open, which
+  // covers the title bar's button.
+  const input = page.getByPlaceholder(/^Search everything/);
+  if (await input.isVisible()) await input.fill("");
+  else await page.getByTestId("title-bar-search").click();
+  await expect(input).toBeFocused();
   await page.keyboard.type(query);
 }
 
