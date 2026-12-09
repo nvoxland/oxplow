@@ -28,8 +28,9 @@ Page File.
 Build One with Your Agent… drafts a prompt for a new dashboard in the
 agent's input. **New dashboard…** is a whole-page form action on
 `oxplow.extension.new_dashboard`. The index fixes `extension: my-pages`
-and asks for the title; the command derives the page slug, creates an
-empty grid, writes the page and deploys it. An existing slug is refused
+and asks for the title; the command derives the page slug, creates a
+grid (empty, or of the `tiles` it is given: `{ id, page, title?, params? }`
+embeds), writes the page and deploys it. An existing slug is refused
 rather than overwritten. The command is foundation's and carries the
 New Dashboard… menu entry: its `ui.form` is foundation's `new-dashboard`
 page, a title form (`extension` fixed to `my-pages`; Escape or closing it
@@ -60,7 +61,9 @@ has no compare-and-swap against concurrent filesystem changes.
 The nav bar's **Pin to Dashboard** lists writable dashboard pages and
 adds an embed with the page's current params and a stable tile id. Its
 **New dashboard…** path uses the remembered `pages.extension` preference,
-defaulting to `my-pages`. An inline view is saved as a page before pinning.
+defaulting to `my-pages`, and makes the dashboard with the page as its tile
+(`new_dashboard { tiles }`): one write and one deploy, where an empty
+dashboard and then a second write took over 15 s on a loaded CI runner. An inline view is saved as a page before pinning.
 
 ## Agent authoring
 

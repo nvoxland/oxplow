@@ -337,8 +337,8 @@ in the primary checkout, whichever stream asks. The spec must parse as a
 page and the extension must still load with it, or the file is put back
 and the call fails with the loader's reason. With `deploy: true` it then
 deploys, like any deploy (it asks when the source gained a permission).
-`oxplow.extension.new_dashboard` writes an empty dashboard page the same
-way; a name already used is refused, and a call whose deploy asks for approval or fails takes back the page it just wrote (and the manifest it scaffolded), so the confirmed call starts clean. A bundled extension is never written to
+`oxplow.extension.new_dashboard` writes a dashboard page (an empty grid,
+or the tiles it is given) the same way; a name already used is refused, and a call whose deploy asks for approval or fails takes back the page it just wrote (and the manifest it scaffolded), so the confirmed call starts clean. A bundled extension is never written to
 (`extensions::writable_extension_dir`).
 
 A malformed extension shows an error for that extension only; it never

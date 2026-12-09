@@ -270,13 +270,29 @@ pub struct PageWritten {
     pub deployed: Option<Deployed>,
 }
 
-/// A new, empty dashboard: a page in the Dashboards launcher category whose
-/// view is an empty grid (tiles are embeds the app adds), named from
+/// A tile a new dashboard starts with: an embed of `page`.
+#[derive(Debug, Clone, Serialize, serde::Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DashboardTile {
+    /// Unique in the dashboard.
+    pub id: String,
+    /// The embedded page, `<namespace>/<slug>`.
+    pub page: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    /// The embedded page's params.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub params: Option<serde_json::Map<String, serde_json::Value>>,
+}
+
+/// A new dashboard: a page in the Dashboards launcher category whose view
+/// is a grid of `tiles` (embeds; none is an empty grid), named from
 /// `title`, in `extension`'s source, deployed. Refused when that page exists.
 pub async fn new_dashboard(
     svc: &Arc<Services>,
     extension: &str,
     title: &str,
+    tiles: &[DashboardTile],
     confirmed: bool,
 ) -> Result<PageWritten, DeployError> {
     let mut slug = String::new();
@@ -299,10 +315,28 @@ pub async fn new_dashboard(
         &project,
         extension,
     )?;
-    let spec = format!(
-        "title: {}\nicon: layout-dashboard\ncategory: Dashboards\nview:\n  grid: []\n",
-        serde_json::Value::String(title.trim().to_string())
-    );
+    let grid: Vec<serde_json::Value> = tiles
+        .iter()
+        .map(|t| {
+            let mut embed = serde_json::json!({ "page": t.page });
+            if let Some(params) = &t.params {
+                embed["params"] = serde_json::Value::Object(params.clone());
+            }
+            let mut node = serde_json::json!({ "id": t.id });
+            if let Some(title) = &t.title {
+                node["title"] = serde_json::Value::String(title.clone());
+            }
+            node["embed"] = embed;
+            node
+        })
+        .collect();
+    let spec = serde_yaml::to_string(&serde_json::json!({
+        "title": title.trim(),
+        "icon": "layout-dashboard",
+        "category": "Dashboards",
+        "view": { "grid": grid },
+    }))
+    .map_err(|e| invalid(format!("the dashboard can't be written: {e}")))?;
     let file = dir.join("pages").join(format!("{slug}.yaml"));
     if file.exists() {
         return Err(invalid(format!(
@@ -2524,6 +2558,72 @@ mod tests {
             .await
             .unwrap_err();
         assert!(err.to_string().contains("already"), "{err}");
+    }
+
+    /// A new dashboard can start with tiles: Pin to Dashboard's New
+    /// dashboard… makes it with the pinned page in one write and one deploy, not an
+    /// empty one and then a second write and deploy (over 15 s on CI).
+    #[tokio::test]
+    async fn a_new_dashboard_starts_with_the_tiles_it_is_given() {
+        let fx = crate::test_fixtures::services_with_thread().await;
+        let svc = &fx.svc;
+        // The page it embeds.
+        new_dashboard(svc, "my-pages", "Release health", &[], true)
+            .await
+            .unwrap();
+        let out = svc
+            .commands
+            .run(
+                &Actor::Human,
+                "oxplow.extension.new_dashboard",
+                json!({
+                    "title": "Numbats",
+                    "tiles": [{
+                        "id": "tile-1",
+                        "page": "my_pages/release-health",
+                        "title": "Release health",
+                        "params": { "since": "7d" },
+                    }],
+                }),
+                true,
+            )
+            .await
+            .unwrap();
+        assert_eq!(out.result["page"], json!("my_pages/numbats"));
+        let text = std::fs::read_to_string(
+            svc.layout
+                .project_dir
+                .join(".oxplow/extensions/my-pages/pages/numbats.yaml"),
+        )
+        .unwrap();
+        let page = crate::pages::schema::parse_page(
+            "my-pages",
+            "my_pages",
+            "numbats",
+            "x",
+            &text,
+            crate::pages::schema::PageKind::Page,
+        )
+        .unwrap();
+        let crate::pages::schema::NodeKind::Grid { children } = &page.view.kind else {
+            panic!("{text}");
+        };
+        assert_eq!(children.len(), 1, "{text}");
+        assert_eq!(children[0].id, "tile-1", "{text}");
+        assert!(
+            text.contains("page: my_pages/release-health") && text.contains("since: 7d"),
+            "{text}"
+        );
+        let listed = svc
+            .sql
+            .query_sql(
+                "SELECT title FROM v_page WHERE category = 'Dashboards'",
+                vec![],
+                None,
+            )
+            .await
+            .unwrap();
+        assert_eq!(listed.rows.len(), 2, "deployed: {:?}", listed.rows);
     }
 
     /// An agent in a worktree stream may not write into an in-project

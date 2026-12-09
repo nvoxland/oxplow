@@ -43,8 +43,9 @@ view:
     - { id: tests, embed: { page: oxplow/problems }, size: wide }
 ```
 
-- **Start one:** `oxplow.extension.new_dashboard { title, extension? }` writes
-  an empty dashboard (an empty grid), deploys it and opens it.
+- **Start one:** `oxplow.extension.new_dashboard { title, extension?, tiles? }`
+  writes a dashboard, deploys it and opens it. Its grid is empty, or the
+  `tiles` given, each `{ id, page, title?, params? }`: an embed of that page.
 - **Add a tile:** the person's **Pin to Dashboard** (a page's ☰ menu) embeds
   that page, with its params, in the dashboard they pick. You add one by
   editing the page file: an `embed` node, or a `viz` over a new loader.

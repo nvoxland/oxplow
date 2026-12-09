@@ -47,6 +47,10 @@ pub struct NewDashboardInput {
     /// missing).
     #[serde(default)]
     pub extension: Option<String>,
+    /// The tiles it starts with, in order (Pin to Dashboard's New
+    /// dashboard… gives the page it pins): one write and one deploy.
+    #[serde(default)]
+    pub tiles: Vec<crate::extension::extension_deploy::DashboardTile>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -233,6 +237,7 @@ fn new_dashboard_op(services: ServicesSlot) -> Op {
                     &svc,
                     extension,
                     &input.title,
+                    &input.tiles,
                     invocation.confirmed,
                 )
                 .await

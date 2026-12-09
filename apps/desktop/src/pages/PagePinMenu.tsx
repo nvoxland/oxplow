@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type CSSProperties } from "react";
-import { querySql, runCommand } from "../api.js";
+import { querySql } from "../api.js";
 import { refFromTabId } from "../tabs/pageRefs.js";
 import { pageUri } from "../uri/uri.js";
 import type { TabRef } from "../tabs/tabState.js";
@@ -62,11 +62,16 @@ export function PagePinMenu({ tile, testId, onOpenPage, onDone, style }: {
         else {
           const name = title?.trim();
           if (!name) return;
-          const out = await runCommand("oxplow.extension.new_dashboard", { extension, title: name });
-          const id = (out.result as { page: string }).page;
-          const spec = await authoring.read(id);
-          // Its id is its namespace's (`spec.page`), not its extension's name.
-          await pin({ id, title: name, uri: pageUri(spec.page) });
+          // Made with the tile: one write and one deploy.
+          const { page: id } = await authoring.create({
+            extension, title: name,
+            tiles: [{ id: `tile-${newId()}`, page: tile.page, title: tile.title, params: tile.params }],
+          });
+          showToast({ message: `Pinned to ${name}.` });
+          // Its id is its namespace's, not its extension's name.
+          const ref = refFromTabId(pageUri(id));
+          if (ref) onOpenPage(ref);
+          onDone();
         }
       }, { anchor });
     } finally { saving.current = false; setBusy(false); }

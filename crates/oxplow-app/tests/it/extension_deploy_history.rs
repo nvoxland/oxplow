@@ -178,14 +178,16 @@ async fn enabling_an_extension_that_is_held_is_an_error() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_new_dashboard_that_asked_first_is_made_once_confirmed() {
     let (_dir, svc) = project().await;
-    new_dashboard(&svc, "my-pages", "Team", true).await.unwrap();
+    new_dashboard(&svc, "my-pages", "Team", &[], true)
+        .await
+        .unwrap();
     set_enabled(&svc, "my-pages", false, false).await.unwrap();
-    let asked = new_dashboard(&svc, "my-pages", "Second", false).await;
+    let asked = new_dashboard(&svc, "my-pages", "Second", &[], false).await;
     assert!(
         matches!(asked, Err(DeployError::NeedsApproval { .. })),
         "{asked:?}"
     );
-    let confirmed = new_dashboard(&svc, "my-pages", "Second", true).await;
+    let confirmed = new_dashboard(&svc, "my-pages", "Second", &[], true).await;
     assert!(
         confirmed.is_ok(),
         "the confirmed call: {}",

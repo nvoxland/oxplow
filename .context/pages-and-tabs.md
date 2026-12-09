@@ -1361,7 +1361,7 @@ A page says **what** goes in the bar, as data:
   the writable pages in the Dashboards category (`v_page`) and adds the
   embed to the one picked, through `dashboardEdits.ts` and `write_page`
   ("Writing a page"). "New dashboard…" runs
-  `oxplow.extension.new_dashboard` first.
+  `oxplow.extension.new_dashboard` with the embed as its one tile.
 
 **A pinned tab has no history:** it leads the strip and is always itself,
 so its bar leaves out back and forward (`PageNavigation.pinned`, set from
