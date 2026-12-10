@@ -1,7 +1,7 @@
 import { expect, test } from "../../support/fixtures.js";
 import { installExtension } from "../../support/pages.js";
 import { run } from "../../support/daemon.js";
-import { open, reload, shown, tabOf } from "../../support/ui.js";
+import { open, reload, SAVED_PAGE, shown, tabOf } from "../../support/ui.js";
 
 const source = `title: Results
 params: [{ name: q }]
@@ -12,6 +12,7 @@ view: { stack: [{ id: results, title: Results, viz: table, chartable: true, from
 `;
 
 test("a page table can change presentation and keep a live saved view", async ({ page, daemon }) => {
+  test.setTimeout(120_000);
   await installExtension(daemon, "e2e-show-as", { files: { "pages/results.yaml": source } });
   await open(page, daemon, "oxplow:oxplow/page?page=e2e_show_as/results&q=Selected");
   const results = shown(page).getByTestId("node-results");
@@ -31,10 +32,11 @@ test("a page table can change presentation and keep a live saved view", async ({
   await title.fill("Saved Result Curve");
   await title.press("Enter");
   const saved = shown(page, "my_pages/saved-result-curve");
-  await expect(saved.getByTestId("viz-line-series")).toContainText("Selected");
+  await expect(saved.getByTestId("viz-line-series")).toContainText("Selected", { timeout: SAVED_PAGE });
 });
 
 test("a temporary table saves the selected value with its original loader", async ({ page, daemon }) => {
+  test.setTimeout(120_000);
   await open(page, daemon, "oxplow:oxplow/page?page=e2e/home");
   const { result } = await run<{ result: { uri: string; opened: boolean } }>(daemon, "oxplow.page.show", {
     spec: source.replace("name: q", "name: q, default: Temporary"),
@@ -50,5 +52,5 @@ test("a temporary table saves the selected value with its original loader", asyn
   const title = table.getByTestId("save-view-title");
   await title.fill("Saved Temporary Number");
   await title.press("Enter");
-  await expect(shown(page, "my_pages/saved-temporary-number").getByTestId("viz-number")).toHaveText("3");
+  await expect(shown(page, "my_pages/saved-temporary-number").getByTestId("viz-number")).toHaveText("3", { timeout: SAVED_PAGE });
 });

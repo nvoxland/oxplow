@@ -2,12 +2,22 @@
 // One person on two clients of the same projects: what each client keeps of
 // its own, and what they share. A test that fails on today's code is marked
 // `test.fail()`: the mark comes off in the change that makes it pass.
-import { ipc, run, settle, startDaemon } from "../../support/daemon.js";
+import type { Page } from "@playwright/test";
+
+import { ipc, run, settle, startDaemon, type Calls } from "../../support/daemon.js";
 import { client, connectContext, expect, test } from "../../support/fixtures.js";
 import { load, open, reload, streamName, tabOf, threadName } from "../../support/ui.js";
 
 /** Where a browser keeps its device id (`device.ts`). */
 const DEVICE_KEY = "oxplow.device";
+
+/** Open `uri` on `page`'s window, by its device: with several clients
+ *  connected, a command that names none goes to the one used last, which the
+ *  daemon hears of on another connection than the command's. */
+async function openOn(page: Page, daemon: Calls, uri: string): Promise<void> {
+  const device = await page.evaluate((key) => localStorage.getItem(key), DEVICE_KEY);
+  await open(page, daemon, uri, { client: device });
+}
 
 /// The thread a client shows is that client's own: another client picking a
 /// thread doesn't move it, even across a reload.
@@ -76,10 +86,8 @@ test("a terminal another client opens keeps the size of the client typing", asyn
   // A narrow client opens the same terminal.
   const b = await client(browser, baseURL!, daemon, { width: 700, height: 600 });
   try {
-    // The command opens a page on the window used last: this one, now.
     await load(b.page);
-    await b.page.mouse.click(5, 5);
-    await open(b.page, daemon, "oxplow:oxplow/page?page=terminal");
+    await openOn(b.page, daemon, "oxplow:oxplow/page?page=terminal");
     await expect(b.page.locator(".xterm")).toBeVisible();
 
     await terminal.click();
@@ -106,10 +114,8 @@ test("a watching client draws the owner's grid, and Fit takes it", async ({ page
 
   const b = await client(browser, baseURL!, daemon, { width: 700, height: 600 });
   try {
-    // The command opens a page on the window used last: this one, now.
     await load(b.page);
-    await b.page.mouse.click(5, 5);
-    await open(b.page, daemon, "oxplow:oxplow/page?page=terminal");
+    await openOn(b.page, daemon, "oxplow:oxplow/page?page=terminal");
     const sized = b.page.getByTestId("terminal-sized-elsewhere");
     await expect(sized).toBeVisible();
     // The owner's grid, drawn in a smaller font to fit the narrow pane. A
@@ -156,8 +162,7 @@ test("a watching client that types takes the terminal's size", async ({ page, br
   const b = await client(browser, baseURL!, daemon, { width: 700, height: 600 });
   try {
     await load(b.page);
-    await b.page.mouse.click(5, 5);
-    await open(b.page, daemon, "oxplow:oxplow/page?page=terminal");
+    await openOn(b.page, daemon, "oxplow:oxplow/page?page=terminal");
     const sized = b.page.getByTestId("terminal-sized-elsewhere");
     await expect(sized).toBeVisible();
     // Opening and its replies took nothing: once the replay is drawn (the

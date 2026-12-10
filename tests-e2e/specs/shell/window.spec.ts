@@ -78,6 +78,9 @@ test("past the tab cap the least recently used page tab closes and the session t
   await page.locator('[data-node="start"]').getByRole("button", { name: "Start a new session", exact: true }).click();
   const session = tabsWith(page, "oxplow:oxplow/agent_session?").first();
   await expect(session).toBeVisible();
+  // The person's session takes the front once it is started, later than its
+  // tab shows: a page opened before that would be behind it.
+  await expect(shown(page, "oxplow:oxplow/agent_session?")).toHaveCount(1);
 
   // Distinct pages: one page with a param of its own each.
   const uris = Array.from({ length: cap + 1 }, (_, i) => `oxplow:oxplow/page?page=e2e/item&uri=cap-${String(i).padStart(2, "0")}`);

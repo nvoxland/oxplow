@@ -1502,14 +1502,20 @@ mod tests {
         reg.send(&first.session_id, Some(&b), &typed_message(b"x"))
             .await
             .unwrap();
-        let event = tokio::time::timeout(Duration::from_secs(2), events.recv())
-            .await
-            .unwrap()
-            .unwrap();
-        let m: serde_json::Value = serde_json::from_str(&event.message).unwrap();
+        // What the shell prints (its prompt) comes whenever it comes.
+        let size = tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                let event = events.recv().await.unwrap();
+                let m: serde_json::Value = serde_json::from_str(&event.message).unwrap();
+                if m["type"] == "size" {
+                    break m;
+                }
+            }
+        })
+        .await
+        .expect("a size event");
         let _ = reg.close(&first.session_id).await;
-        assert_eq!(m["type"], "size");
-        assert_eq!(m["owner"], b.as_str());
+        assert_eq!(size["owner"], b.as_str());
     }
 
     /// The owner's socket drops for a moment (a network blip, the daemon's

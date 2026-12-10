@@ -159,6 +159,9 @@ any script, in the top frame only, and CORS is permissive for exactly this
   is a second client of the spec's daemon: a browser context of its own, so
   its own storage, connected to the same daemon. The caller closes the
   returned `context`. `specs/shell/two-clients.spec.ts` uses it.
+  With several connected, name the device a navigate is for (`client`): one
+  that names none goes to the window used last, which the daemon may hear of
+  after the command.
 - **CI**: the `e2e` job in `.github/workflows/ci.yml` — Chromium and WebKit,
   three workers, the JUnit report uploaded always and traces and daemon
   logs on failure. `daemon-contract` stays browser-free. A failed test is

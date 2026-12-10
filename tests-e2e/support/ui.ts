@@ -92,6 +92,10 @@ export async function windowReady(page: Page, timeout = WINDOW_START): Promise<v
  *  a slow CI runner took 14 s and more. */
 const WINDOW_START = 30_000;
 
+/** How long a page made by Save as Page may take to show: saving deploys its
+ *  extension, which a slow CI runner took 14 s for. */
+export const SAVED_PAGE = 60_000;
+
 /** How long it may take when the host starts the project's daemon for it. */
 const DAEMON_START = 180_000;
 

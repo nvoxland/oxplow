@@ -3,7 +3,7 @@ import { join } from "node:path";
 import type { Page } from "@playwright/test";
 import { expect, test } from "../../support/fixtures.js";
 import { fileTask, run, stateDir } from "../../support/daemon.js";
-import { open, shown, load, reload, panelsReady, tabOf } from "../../support/ui.js";
+import { open, SAVED_PAGE, shown, load, reload, panelsReady, tabOf } from "../../support/ui.js";
 
 type Daemon = Parameters<typeof run>[0];
 const source = (title: string, prefix: string) => `# Keep the source comment
@@ -46,13 +46,14 @@ test("show_page opens a temp page (a file on oxplow:temp) whose live run survive
 });
 
 test("Save as Page writes the view's file as a deployed page and opens it", async ({ page, daemon }) => {
+  test.setTimeout(120_000);
   await show(page, daemon, source("Saved Wombat Count", "Saved Wombat "));
   await action(page, "view-save-page");
   const form = shown(page).getByTestId("save-view-form");
   await form.getByTestId("save-view-title").fill("Saved Wombat View");
   await form.getByTestId("save-view-title").press("Enter");
-  await expect(tabOf(page, "oxplow:oxplow/page?page=my_pages/saved-wombat-view")).toBeVisible();
-  await expect(shown(page).getByTestId("page-file").locator('[data-node="count"]')).toContainText("0");
+  await expect(tabOf(page, "oxplow:oxplow/page?page=my_pages/saved-wombat-view")).toBeVisible({ timeout: SAVED_PAGE });
+  await expect(shown(page).getByTestId("page-file").locator('[data-node="count"]')).toContainText("0", { timeout: SAVED_PAGE });
 });
 
 test("Definition in About on a view opens Definition of its temp file", async ({ page, daemon }) => {

@@ -33,7 +33,12 @@ test("a device pairs at the host's home, opens a project and its window is ready
   const origins = new Set<string>();
   const failed: string[] = [];
   page.on("request", (r) => origins.add(new URL(r.url()).origin));
-  page.on("requestfailed", (r) => failed.push(`${r.method()} ${r.url()}: ${r.failure()?.errorText}`));
+  page.on("requestfailed", (r) => {
+    const why = r.failure()?.errorText;
+    // Pairing and Open each leave the page shown, which drops what it was
+    // still loading (a font): that is the browser's doing, not a failure.
+    if (why !== "net::ERR_ABORTED") failed.push(`${r.method()} ${r.url()}: ${why}`);
+  });
   const errors: string[] = [];
   page.on("pageerror", (e) => errors.push(String(e)));
 
