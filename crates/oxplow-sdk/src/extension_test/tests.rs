@@ -4564,3 +4564,41 @@ async fn project_setup_uses_registered_flat_keys_and_rejects_legacy_vocabulary()
     );
     assert!(!contents.contains("\ntesting:"), "{contents}");
 }
+
+/// A page's scenario runs the runner inside itself (a step's `when`), then
+/// the page, its loaders and their SQL: in a debug build all of it fits
+/// well inside a worker thread's 2 MiB, which a deeper run then has left.
+#[test]
+fn a_page_scenario_leaves_most_of_a_worker_stack() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().to_path_buf();
+    write(
+        &root,
+        ".oxplow/extensions/acme/extension.yaml",
+        "manifest: 2\nname: acme\ndescription: Acme\nintent:\n  purpose: x\n  origin: null\n  examples:\n    - { name: one, input: { page: one }, expect: the page }\n",
+    );
+    write(
+        &root,
+        ".oxplow/extensions/acme/pages/one.yaml",
+        "title: One\ncategory: Data\nloaders:\n  n:\n    sql: SELECT 1 AS n\nview: { from: n, viz: table }\n",
+    );
+    write(
+        &root,
+        ".oxplow/extensions/acme/fixtures/one.yaml",
+        "when: { page: one }\nsteps:\n  - when: { page: one }\n    expect: { loaders: { n: { rows: 1 } } }\n",
+    );
+    let report = std::thread::Builder::new()
+        .stack_size(1280 * 1024)
+        .spawn(move || {
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap()
+                .block_on(test_extension(&root, "acme", false))
+                .unwrap()
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+    assert_eq!(report.error_lines(), Vec::<String>::new());
+}

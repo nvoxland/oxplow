@@ -1,4 +1,15 @@
 use super::*;
+use std::future::Future;
+use std::pin::Pin;
+
+/// The future `make` builds, on the heap. A debug build gives a function's
+/// frame room for every future it builds, all at once, even one it boxes:
+/// made in here, it takes the caller's frame nothing. A fixture nests the
+/// runner (a page's step runs a fixture), on a worker's 2 MiB stack.
+#[inline(never)]
+pub(super) fn boxed<F: Future>(make: impl FnOnce() -> F) -> Pin<Box<F>> {
+    Box::pin(make())
+}
 
 /// Run example `ex` on `host` as one test case: its `given` steps, what
 /// its `when` names checked against `expect`, then its `steps`, each
@@ -42,9 +53,9 @@ pub(super) async fn run_example(
                 .iter()
                 .any(|k| ex.when.get(k).is_some())
             {
-                dispatch(host, ext, ex, report).await;
+                boxed(|| dispatch(host, ext, ex, report)).await;
             } else {
-                scenario(host, ext, ex, report).await;
+                boxed(|| scenario(host, ext, ex, report)).await;
             }
         }
         Some(Err(e)) => report.errors.push(error(
@@ -205,7 +216,7 @@ pub(super) async fn step_run(
                 ..ex.clone()
             };
             // A page's scenario runs steps, so this nests.
-            Box::pin(dispatch(host, ext, &run, report)).await;
+            boxed(|| dispatch(host, ext, &run, report)).await;
         }
         (Err(e), _) | (_, Err(e)) => {
             report
@@ -232,42 +243,42 @@ pub(super) async fn dispatch(
 ) {
     let shown = ex.shown;
     if let Some(page) = ex.when.get("page").and_then(Value::as_str) {
-        page_example(host, ext, ex, page, PageKind::Page, report).await;
+        boxed(|| page_example(host, ext, ex, page, PageKind::Page, report)).await;
     } else if let Some(part) = ex.when.get("part").and_then(Value::as_str) {
-        page_example(host, ext, ex, part, PageKind::Part, report).await;
+        boxed(|| page_example(host, ext, ex, part, PageKind::Part, report)).await;
     } else if let Some(query) = ex.when.get("query").and_then(Value::as_str) {
-        query_example(host, ext, ex, query, report).await;
+        boxed(|| query_example(host, ext, ex, query, report)).await;
     } else if let Some(panel) = ex.when.get("panel").and_then(Value::as_str) {
-        panel_example(host, ext, ex, panel, report).await;
+        boxed(|| panel_example(host, ext, ex, panel, report)).await;
     } else if let Some(slug) = ex.when.get("form").and_then(Value::as_str) {
-        form_example(host, ext, ex, slug, report).await;
+        boxed(|| form_example(host, ext, ex, slug, report)).await;
     } else if let Some(id) = ex.when.get("job").and_then(Value::as_str) {
-        job_example(host, ext, ex, id, report).await;
+        boxed(|| job_example(host, ext, ex, id, report)).await;
     } else if let Some(id) = ex.when.get("component").and_then(Value::as_str) {
-        component_example(host, ext, ex, id, report).await;
+        boxed(|| component_example(host, ext, ex, id, report)).await;
     } else if ex.when.get("event").is_some()
         && ex.when.get("effect").is_none()
         && ex.when.get("collector").is_none()
     {
-        event_example(host, ext, ex, report).await;
+        boxed(|| event_example(host, ext, ex, report)).await;
     } else if let Some(id) = ex.when.get("effect").and_then(Value::as_str) {
-        effect_example(host, ext, ex, id, report).await;
+        boxed(|| effect_example(host, ext, ex, id, report)).await;
     } else if let Some(t) = ex.when.get("event_type").and_then(Value::as_str) {
         event_type_example(ext, ex, t, report);
     } else if let Some(id) = ex.when.get("advisory").and_then(Value::as_str) {
-        advisory_example(host, ext, ex, id, report).await;
+        boxed(|| advisory_example(host, ext, ex, id, report)).await;
     } else if let Some(point) = ex.when.get("action_point").and_then(Value::as_str) {
-        action_point_example(host, ext, ex, point, report).await;
+        boxed(|| action_point_example(host, ext, ex, point, report)).await;
     } else if let Some(uri) = ex.when.get("item_commands").and_then(Value::as_str) {
-        item_commands_example(host, ex, uri, report).await;
+        boxed(|| item_commands_example(host, ex, uri, report)).await;
     } else if let Some(text) = ex.when.get("link_text").and_then(Value::as_str) {
         link_text_example(ext, ex, text, report);
     } else if let Some(id) = ex.when.get("context").and_then(Value::as_str) {
-        context_example(host, ext, ex, id, report).await;
+        boxed(|| context_example(host, ext, ex, id, report)).await;
     } else if let Some(id) = ex.when.get("language").and_then(Value::as_str) {
-        language_example(host, ex, id, report).await;
+        boxed(|| language_example(host, ex, id, report)).await;
     } else if let Some(sql) = ex.when.get("sql").and_then(Value::as_str) {
-        sql_example(host, ex, sql, report).await;
+        boxed(|| sql_example(host, ex, sql, report)).await;
     } else if let Some(link) = ex.when.get("wikilink").and_then(Value::as_str) {
         wikilink_example(ext, ex, link, report);
     } else if let Some(id) = ex
@@ -276,9 +287,9 @@ pub(super) async fn dispatch(
         .and_then(Value::as_str)
         .filter(|_| ex.when.get("trigger").is_some())
     {
-        observer_example(host, ext, ex, id, report).await;
+        boxed(|| observer_example(host, ext, ex, id, report)).await;
     } else if let Some(id) = ex.when.get("collector").and_then(Value::as_str) {
-        collector_example(host, ext, ex, id, report).await;
+        boxed(|| collector_example(host, ext, ex, id, report)).await;
     } else if let Some(cmd) = ex
         .when
         .get("command")
@@ -286,11 +297,11 @@ pub(super) async fn dispatch(
         .and_then(|name| ext.commands.iter().find(|c| c.name == name))
         .filter(|_| ex.when.get("answers").is_some())
     {
-        command_example(host, ex, cmd, report).await;
+        boxed(|| command_example(host, ex, cmd, report)).await;
     } else if let Some(command) = ex.when.get("undo").and_then(Value::as_str) {
-        undo_run(host, ex, command, report).await;
+        boxed(|| undo_run(host, ex, command, report)).await;
     } else if let Some(command) = ex.when.get("command").and_then(Value::as_str) {
-        command_run(host, ex, command, report).await;
+        boxed(|| command_run(host, ex, command, report)).await;
     } else if ex.when.get("command").is_none() || ext.providers.is_empty() {
         report.errors.push(
             error(
