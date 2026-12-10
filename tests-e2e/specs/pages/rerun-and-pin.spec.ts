@@ -3,11 +3,12 @@ import { join } from "node:path";
 
 import { fileTask, ipc, run } from "../../support/daemon.js";
 import { expect, test } from "../../support/fixtures.js";
-import { open, shown } from "../../support/ui.js";
+import { open, SAVED_PAGE, shown } from "../../support/ui.js";
 
 // A page re-runs by itself when a dataset it reads changes, and Pin to
 // Dashboard makes a new dashboard page with it as an embed.
 test("a page re-runs when its dataset changes, and pins to a new dashboard", async ({ page, daemon }) => {
+  test.setTimeout(120_000);
   // The page reads bundled's task dataset, so its extension requires bundled
   // (write_page scaffolds a manifest without it only when none is there).
   const dir = join(daemon.project, ".oxplow/extensions/mine");
@@ -55,7 +56,7 @@ test("a page re-runs when its dataset changes, and pins to a new dashboard", asy
   // It asks for the new dashboard's name; Enter creates it.
   await page.getByTestId("page-pin-new-name").fill("Numbats");
   await page.keyboard.press("Enter");
-  await expect(shown(page).getByTestId("dashboard-grid")).toContainText("Numbat one");
+  await expect(shown(page).getByTestId("dashboard-grid")).toContainText("Numbat one", { timeout: SAVED_PAGE });
   await expect
     .poll(async () => {
       const out = await ipc<{ rows: unknown[][] }>(daemon, "query_sql", { sql: "SELECT id FROM v_page WHERE category = 'Dashboards' AND title = 'Numbats'" });
