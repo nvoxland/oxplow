@@ -16,7 +16,7 @@
 //! extension marks build output (`node_modules`, `.venv`), on or off, is a tool's
 //! output, not the project's: no evidence.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Weak};
 
 use oxplow_config::layout::Layout;
@@ -270,8 +270,11 @@ pub(crate) async fn at_start(svc: &Arc<Services>) -> Result<Vec<String>, DomainE
 
 /// Write their switches on, at the local level, logged; deploy one that
 /// runs from a source and has no deployment (as Enable does); and tell the
-/// person about those the project's files decided. One that can't be turned
-/// on is logged and leaves the others. Returns the names turned on.
+/// person about those the project's files decided, and any whose deploy
+/// didn't go through. Such a one keeps its switch: its page offers the
+/// deploy, and a fix isn't met by a pass that tries again on every take.
+/// One whose switch can't be written is logged and leaves the others.
+/// Returns the names turned on that run.
 async fn turn_on(svc: &Arc<Services>, on: Vec<Unswitched>) -> Vec<String> {
     // One write for every switch: each write changes the switches the
     // catalog's load is keyed by, so a write apiece loaded every extension
@@ -326,27 +329,43 @@ async fn turn_on(svc: &Arc<Services>, on: Vec<Unswitched>) -> Vec<String> {
         })
         .map(|u| u.name.clone())
         .collect();
+    let mut failed: BTreeMap<String, String> = BTreeMap::new();
     if !undeployed.is_empty() {
         for (name, result) in
             crate::extension::extension_deploy::deploy_together(svc, &undeployed, false).await
         {
             if let Err(error) = result {
                 tracing::warn!(%error, extension = %name, "deploying an extension that turned itself on failed");
+                failed.insert(name, error.to_string());
             }
         }
     }
     // The person is told what the project's files decided: what is on
-    // unless turned off, and what the machine's OS decides, are no news.
-    let told: Vec<&Unswitched> = turned.iter().filter(|u| u.when.needs_files()).collect();
+    // unless turned off, and what the machine's OS decides, are no news; one
+    // that isn't running is.
+    let told: Vec<&Unswitched> = turned
+        .iter()
+        .filter(|u| u.when.needs_files() || failed.contains_key(&u.name))
+        .collect();
     if !told.is_empty() {
-        if let Err(error) = tell(svc, &told).await {
+        if let Err(error) = tell(svc, &told, &failed).await {
             tracing::warn!(%error, "telling the person what turned itself on failed");
         }
     }
-    turned.into_iter().map(|u| u.name).collect()
+    turned
+        .into_iter()
+        .map(|u| u.name)
+        .filter(|name| !failed.contains_key(name))
+        .collect()
 }
 
-async fn tell(svc: &Services, told: &[&Unswitched]) -> Result<(), DomainError> {
+/// Tell the person what turned itself on, and which of it isn't running
+/// (`failed`: its name and why).
+async fn tell(
+    svc: &Services,
+    told: &[&Unswitched],
+    failed: &BTreeMap<String, String>,
+) -> Result<(), DomainError> {
     let Some(thread) = svc
         .db
         .read(|c| {
@@ -364,15 +383,22 @@ async fn tell(svc: &Services, told: &[&Unswitched]) -> Result<(), DomainError> {
         return Ok(());
     };
     for u in told {
+        let name = &u.name;
+        let link = format!("[{name}](oxplow:oxplow/extension?name={name})");
+        let why = u.when.reason();
+        let message = match failed.get(name) {
+            None => format!(
+                "Turned on {link}: {why}. Turn it off on its page if this project doesn't want it."
+            ),
+            Some(error) => format!(
+                "Switched on {link}: {why}. It isn't running: {error}. Deploy it or turn it off on its page."
+            ),
+        };
         svc.nudge_store
             .record(oxplow_db::NewAgentNudge {
                 thread_id: oxplow_domain::ThreadId::new(thread).to_string(),
                 kind: "oxplow/extension-turned-on".into(),
-                message: format!(
-                    "Turned on [{name}](oxplow:oxplow/extension?name={name}): {why}. Turn it off on its page if this project doesn't want it.",
-                    name = u.name,
-                    why = u.when.reason()
-                ),
+                message,
                 trigger: None,
                 turn_id: None,
                 cause: Some(format!("enabled:{}", u.name)),
@@ -645,5 +671,43 @@ mod tests {
             .await
             .unwrap();
         assert!(told.contains("foos") && told.contains("**/*.foo"), "{told}");
+    }
+
+    /// One whose deploy didn't go through stays switched on (its page offers
+    /// the deploy), and the person is told it isn't running and why, never
+    /// that it was turned on.
+    #[tokio::test]
+    async fn one_that_would_not_deploy_is_told_as_not_running() {
+        let f = crate::test_fixtures::services_with_thread().await;
+        let svc = &f.svc;
+        let root = svc.layout.project_dir.clone();
+        write(&root, "src/a.foo", "x");
+        crate::test_fixtures::commit_all(&root, "a foo file");
+        extension(&root, "foos", "{ files: ['**/*.foo'] }");
+        let manifest = root.join(".oxplow/extensions/foos/extension.yaml");
+        let text = std::fs::read_to_string(&manifest).unwrap();
+        std::fs::write(&manifest, format!("{text}permissions: [everything]\n")).unwrap();
+        svc.extension_catalog.changed();
+
+        assert!(at_start(svc).await.unwrap().is_empty(), "it doesn't run");
+        assert_eq!(local_switch(&root, "foos"), Some(true));
+        let told: Vec<String> = svc
+            .db
+            .read(|c| {
+                c.prepare(
+                    "SELECT message FROM agent_nudge WHERE kind = 'oxplow/extension-turned-on'",
+                )
+                .and_then(|mut s| s.query_map([], |r| r.get(0))?.collect())
+                .map_err(oxplow_db::map_sql_err)
+            })
+            .await
+            .unwrap();
+        assert_eq!(told.len(), 1, "{told:?}");
+        assert!(
+            !told[0].contains("Turned on")
+                && told[0].contains("isn't running")
+                && told[0].contains("everything"),
+            "{told:?}"
+        );
     }
 }

@@ -55,7 +55,10 @@ For a `files:` condition, an Alerts notice tells the person (nudge
 kind `oxplow/extension-turned-on`, audience person, on the project's first
 thread): "Turned on [name](oxplow:oxplow/extension?name=name): why. Turn it off
 on its page if this project doesn't want it." Alerts offers **Turn off**
-(`oxplow.extension.disable`) on it.
+(`oxplow.extension.disable`) on it. One whose deploy didn't go through (its
+source has errors, or asks for permissions) keeps its switch and is told
+whatever its condition: "Switched on …: why. It isn't running: <error>." It is
+`undeployed` until a person deploys it; no later pass tries again.
 
 Fixture throwaways (the SDK) write an explicit switch for every bundled
 extension, so detection never changes what a fixture runs.
