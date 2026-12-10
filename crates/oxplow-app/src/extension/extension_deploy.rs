@@ -785,10 +785,7 @@ fn held_others(svc: &Services, before: &VocabularyErrors, changes: &LiveChanges)
         .into_iter()
         .filter(|(name, _)| !changes.contains_key(name) && !before.contains_key(name))
         .map(|(name, why)| {
-            let why = problems_of(
-                svc,
-                TxError::Aborted(VocabularyErrors::from([(name.clone(), why)])),
-            );
+            let why = problem_lines(svc, &VocabularyErrors::from([(name.clone(), why)]));
             format!(
                 "this holds `{name}`, which runs as before or not at all until it is fixed:\n{why}"
             )
@@ -796,19 +793,22 @@ fn held_others(svc: &Services, before: &VocabularyErrors, changes: &LiveChanges)
         .collect()
 }
 
-/// A refusal as text: `<extension>: <line>` per problem, each shown under
+/// `problems` as text: `<extension>: <line>` per problem, each shown under
 /// the folder of the extension it belongs to.
+fn problem_lines(svc: &Services, problems: &VocabularyErrors) -> String {
+    crate::vocabulary_reactor::render_problems(
+        problems,
+        svc.extension_catalog
+            .snapshot(&svc.layout.project_dir)
+            .extensions(),
+    )
+    .join("\n")
+}
+
+/// A refusal, its problems as [`problem_lines`] says them.
 fn problems_of(svc: &Services, error: TxError<VocabularyErrors>) -> DomainError {
     match error {
-        TxError::Aborted(problems) => invalid(
-            crate::vocabulary_reactor::render_problems(
-                &problems,
-                svc.extension_catalog
-                    .snapshot(&svc.layout.project_dir)
-                    .extensions(),
-            )
-            .join("\n"),
-        ),
+        TxError::Aborted(problems) => invalid(problem_lines(svc, &problems)),
         TxError::Storage(error) => error,
     }
 }
@@ -4490,6 +4490,7 @@ mod tests {
             said[0].contains("holds `zeta-lang`") && said[0].contains("zedlang"),
             "{said:?}"
         );
+        assert!(!said[0].contains("invalid value"), "{said:?}");
 
         language("alpha-lang", "two");
         let again = deploy(svc, "alpha-lang", true).await.unwrap();

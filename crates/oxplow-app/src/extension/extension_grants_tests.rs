@@ -248,6 +248,20 @@ async fn no_spelling_of_a_query_gets_round_a_bounded_read() {
         );
     }
     for sql in [
+        "SELECT MEASURE('oxplow.loc') FROM metric_grid('day')",
+        "SELECT path FROM metric_findings('oxplow.loc')",
+    ] {
+        let error = ask(sql)
+            .await
+            .err()
+            .unwrap_or_else(|| panic!("read: {sql}"));
+        assert!(
+            error.to_string().contains("bounded dataset grants"),
+            "{sql}: {error}"
+        );
+    }
+    // What no query may do, bounded or not: a bound opens none of it.
+    for sql in [
         "SELECT title FROM threads",
         "SELECT name FROM sqlite_master",
         "SELECT name FROM sqlite_schema",
@@ -257,13 +271,13 @@ async fn no_spelling_of_a_query_gets_round_a_bounded_read() {
         "SELECT * FROM dbstat",
         "PRAGMA table_info(threads)",
         "SELECT id FROM v_thread; SELECT id FROM v_request",
-        "SELECT MEASURE('oxplow.loc') FROM metric_grid('day')",
-        "SELECT path FROM metric_findings('oxplow.loc')",
         "SELECT load_extension('x')",
         "SELECT writefile('x', 'y')",
         "SELECT readfile('/etc/hosts')",
     ] {
         assert!(ask(sql).await.is_err(), "read: {sql}");
+        let unbounded = fx.svc.sql.run(oxplow_db::SqlQuery::new(sql)).await;
+        assert!(unbounded.is_err(), "read unbounded: {sql}");
     }
 }
 
