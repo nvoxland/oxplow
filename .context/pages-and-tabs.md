@@ -44,7 +44,8 @@ pages are THE shell.
   thread) come last. The page is headed **New session**, as its tab is.
   Taking one open in the thread shows its tab and keeps the picker;
   reopening or resuming one, like **New Session**, closes the picker and
-  activates that session's tab. A closed session's ref (a search hit)
+  activates that session's tab once its row is listed, unless the person
+  showed another page or thread meanwhile. A closed session's ref (a search hit)
   opens its transcript page, not a missing tab. The picker says nothing
   of the thread's open sessions (its tabs show them) and has no way to
   decline one (its × closes it). The launcher's New Agent Session… opens

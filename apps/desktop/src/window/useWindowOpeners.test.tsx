@@ -65,7 +65,10 @@ function setup() {
 beforeEach(() => {
   missing.clear();
 });
-afterEach(() => cleanup());
+afterEach(() => {
+  sessionRead = Promise.resolve();
+  cleanup();
+});
 
 test("a page opens its tab, and the opener ref reaches the same opener", async () => {
   const { hook } = setup();
@@ -127,6 +130,74 @@ test("a session read that ends in another thread is not shown on the way back", 
   expect(hook.result.current.tabs.pendingSessionRef.current).toBeNull();
   sessionRead = Promise.resolve();
 });
+
+// A session's tab takes the front when the list has its row, unless the
+// person showed something else since they asked for it.
+type Rows = Parameters<typeof useWindowTabs>[0]["selectedThreadSessions"];
+function setupWithSessions() {
+  return renderHook(
+    ({ rows }: { rows: Rows }) => {
+      const tabs = useWindowTabs({ selectedThreadId: "thr1", stream, threadStates: {}, selectedThreadSessions: rows });
+      const openers = useWindowOpeners({
+        stream,
+        selectedThread: thread,
+        selectedThreadSessions: rows,
+        setError: () => {},
+        streams: { threadStatesRef: { current: {} }, selectThread: async () => {}, streamCreated: async () => {}, switchStream: async () => {} },
+        tabs,
+      });
+      return { tabs, openers };
+    },
+    { initialProps: { rows: [] as Rows } },
+  );
+}
+const ses9 = "oxplow:oxplow/agent_session?id=ses9";
+const ses9Row = [{ id: "ses9" }] as unknown as Rows;
+
+/** Two pages open, the second shown, and the session asked for: its read
+ *  ends with `readEnds`, its row is listed with `listed`. */
+async function askForSession() {
+  const hook = setupWithSessions();
+  await waitFor(() => expect(hook.result.current.tabs.threadPageTabs.thr1).toHaveLength(1));
+  act(() => hook.result.current.tabs.openTab(page(1)));
+  act(() => hook.result.current.tabs.openTab(page(2)));
+  let release!: () => void;
+  sessionRead = new Promise<void>((r) => (release = r));
+  act(() => hook.result.current.openers.handleOpenPage({ id: ses9 }));
+  const readEnds = () =>
+    act(async () => {
+      release();
+      await new Promise((r) => setTimeout(r, 0));
+    });
+  const listed = async () => act(() => hook.rerender({ rows: ses9Row }));
+  return { hook, readEnds, listed };
+}
+
+for (const order of [["readEnds", "listed"], ["listed", "readEnds"]] as const) {
+  const then = order.join(", then ");
+  test(`a session just opened takes the front (${then})`, async () => {
+    const asked = await askForSession();
+    for (const step of order) await asked[step]();
+    expect(asked.hook.result.current.tabs.centerActive).toBe(ses9);
+  });
+
+  for (const [how, go] of [
+    ["opened", (h) => h.result.current.openers.handleOpenPage(page(3))],
+    ["chosen", (h) => h.result.current.tabs.setCenterActive(page(1).id)],
+    ["gone to in the shown tab", (h) => h.result.current.openers.handleNavigateInTab(page(2).id, page(3))],
+  ] as Array<[string, (h: ReturnType<typeof setupWithSessions>) => void]>) {
+    test(`a page ${how} meanwhile stays in front of it (${then})`, async () => {
+      const asked = await askForSession();
+      act(() => go(asked.hook));
+      const shown = asked.hook.result.current.tabs.centerActive;
+      expect(shown).not.toBe(page(2).id);
+      for (const step of order) await asked[step]();
+      const { tabs } = asked.hook.result.current;
+      expect(tabs.threadPageTabs.thr1.map((t) => t.id)).toContain(ses9);
+      expect(tabs.centerActive).toBe(shown);
+    });
+  }
+}
 
 // Openers handed down and memoized on are the same function from one render
 // to the next: a render of the window does not rebuild what depends on them.

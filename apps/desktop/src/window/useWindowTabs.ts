@@ -117,11 +117,22 @@ export function useWindowTabs({ selectedThreadId, stream, threadStates, selected
     : homeTabOf(pageTabsForActiveThread);
   // The working-tree file the shown tab edits, if it does.
   const shownFilePath = diskFilePath(centerActive);
+  // A session the person asked for whose tab isn't there yet: it takes the
+  // front once the window's list of sessions has it, unless they showed
+  // something else meanwhile (`openTab`, `setCenterActive`, a navigation in
+  // a tab) or went to another thread, which drop it.
+  const pendingSessionRef = useRef<string | null>(null);
+  const [pendingSessionTick, setPendingSessionTick] = useState(0);
+  const showSessionWhenListed = useCallback((id: string) => {
+    pendingSessionRef.current = id;
+    setPendingSessionTick((tick) => tick + 1);
+  }, []);
   /** Make the tab showing `id` active in the shown thread (`HOME_TAB`:
    *  none). An id no tab shows changes nothing. */
   const setCenterActive = useCallback(
     (next: string | ((prev: string) => string)) => {
       if (!selectedThreadId) return;
+      pendingSessionRef.current = null;
       updateSession(selectedThreadId, (session) => {
         const now = activeRef(session)?.id ?? HOME_TAB;
         const id = typeof next === "function" ? next(now) : next;
@@ -155,26 +166,12 @@ export function useWindowTabs({ selectedThreadId, stream, threadStates, selected
   const openTab = useCallback(
     (ref: TabRef, opts: { historyState?: Record<string, unknown> } = {}) => {
       if (!selectedThreadId) return;
+      pendingSessionRef.current = null;
       const entry = opts.historyState ? { ref, historyState: opts.historyState } : { ref };
       updateSession(selectedThreadId, (session) => sessionOpen(session, entry, { pinned: !!ref.pinned }));
     },
     [selectedThreadId, updateSession],
   );
-
-  // A session just opened, to show once the window's list of sessions has it.
-  const pendingSessionRef = useRef<string | null>(null);
-  const [pendingSessionTick, setPendingSessionTick] = useState(0);
-  // It is the shown thread's: another thread shown drops it.
-  useEffect(() => {
-    pendingSessionRef.current = null;
-  }, [selectedThreadId]);
-  useEffect(() => {
-    const id = pendingSessionRef.current;
-    if (id && selectedThreadSessions?.some((candidate) => candidate.id === id)) {
-      pendingSessionRef.current = null;
-      setCenterActive(agentSessionRef(id).id);
-    }
-  }, [selectedThreadSessions, pendingSessionTick]);
 
   const handleReorderCenterTabs = useCallback((orderedIds: string[]) => {
     // The session's tabs are the strip's order for every kind; pinned tabs
@@ -206,6 +203,16 @@ export function useWindowTabs({ selectedThreadId, stream, threadStates, selected
     }
     updateSession(selectedThreadId, (session) => setStrip(session, reconcileSessionTabs(refsOf(session), selectedThreadSessions)));
   }, [sessionsLoaded, selectedThreadId, selectedThreadSessions, sessions, updateSession]);
+
+  useEffect(() => {
+    pendingSessionRef.current = null;
+  }, [selectedThreadId]);
+  // After the effect above, which puts a listed session's tab in the strip:
+  // a tab that isn't there can't be made active.
+  useEffect(() => {
+    const id = pendingSessionRef.current;
+    if (id && selectedThreadSessions?.some((candidate) => candidate.id === id)) setCenterActive(agentSessionRef(id).id);
+  }, [selectedThreadSessions, pendingSessionTick, setCenterActive]);
 
   async function openNewThread(threadId: string) {
     try {
@@ -316,7 +323,7 @@ export function useWindowTabs({ selectedThreadId, stream, threadStates, selected
     setCenterBeside,
     openTab,
     pendingSessionRef,
-    setPendingSessionTick,
+    showSessionWhenListed,
     handleReorderCenterTabs,
     openingThread,
     closePageTab,

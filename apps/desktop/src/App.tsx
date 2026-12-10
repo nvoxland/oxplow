@@ -204,7 +204,7 @@ export function App() {
     setCenterBeside,
     openTab,
     pendingSessionRef,
-    setPendingSessionTick,
+    showSessionWhenListed,
     handleReorderCenterTabs,
     openingThread,
     closePageTab,
@@ -232,7 +232,7 @@ export function App() {
     selectedThreadSessions,
     setError,
     streams: { threadStatesRef, selectThread: handleSelectThread, streamCreated: handleStreamCreated, switchStream: handleSwitch },
-    tabs: { sessions, updateSession, openTab, closePageTab, setCenterActive, pendingSessionRef, setPendingSessionTick },
+    tabs: { sessions, updateSession, openTab, closePageTab, setCenterActive, pendingSessionRef, showSessionWhenListed },
   });
 
   // A failed operation from no named thread is the one on screen's.

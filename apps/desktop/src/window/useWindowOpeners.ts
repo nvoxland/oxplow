@@ -38,7 +38,7 @@ export interface WindowOpenersOptions {
   /** The tabs they open into (`useWindowTabs`). */
   tabs: Pick<
     ReturnType<typeof useWindowTabs>,
-    "sessions" | "updateSession" | "openTab" | "closePageTab" | "setCenterActive" | "pendingSessionRef" | "setPendingSessionTick"
+    "sessions" | "updateSession" | "openTab" | "closePageTab" | "setCenterActive" | "pendingSessionRef" | "showSessionWhenListed"
   >;
 }
 
@@ -49,10 +49,8 @@ export interface WindowOpenersOptions {
  *  `handleOpenPage`, for the callers made before it. Shell-neutral. */
 export function useWindowOpeners({ stream, selectedThread, selectedThreadSessions, setError, streams, tabs }: WindowOpenersOptions) {
   const { threadStatesRef, selectThread: handleSelectThread, streamCreated: handleStreamCreated, switchStream: handleSwitch } = streams;
-  const { sessions, updateSession, openTab, closePageTab, setCenterActive, pendingSessionRef, setPendingSessionTick } = tabs;
+  const { sessions, updateSession, openTab, closePageTab, setCenterActive, pendingSessionRef, showSessionWhenListed } = tabs;
   const selectedThreadId = selectedThread?.id ?? null;
-  const shownThreadRef = useRef(selectedThreadId);
-  shownThreadRef.current = selectedThreadId;
   // Forward ref so the forms and offers (declared above handleOpenPage) can
   // route through the same page-tab opener used by every other caller.
   // The ref is populated in a useEffect after handleOpenPage is defined.
@@ -197,18 +195,14 @@ export function useWindowOpeners({ stream, selectedThread, selectedThreadSession
           setCenterActive(ref.id);
         } else if (sessionId && selectedThread) {
           // A session opened a moment ago (a form's `open_after`) isn't in
-          // the window's list yet: read the model, and show its tab once the
-          // list has it; a closed one, or another thread's, shows its transcript.
-          const readFor = selectedThread.id;
-          void readThreadSessions(readFor).then(({ sessions: open }) => {
-            // The person may have gone to another thread meanwhile: the
-            // session is that one's, not shown here (or on the way back).
-            if (shownThreadRef.current !== readFor) return;
-            if (open.some((candidate) => candidate.id === sessionId)) {
-              pendingSessionRef.current = sessionId;
-              setPendingSessionTick((tick) => tick + 1);
-            }
-            else transcript();
+          // the window's list yet: its tab shows once the list has it. The
+          // model says whether it will: a closed one, or another thread's,
+          // shows its transcript.
+          showSessionWhenListed(sessionId);
+          void readThreadSessions(selectedThread.id).then(({ sessions: open }) => {
+            // Shown already, or the person went elsewhere meanwhile.
+            if (pendingSessionRef.current !== sessionId) return;
+            if (!open.some((candidate) => candidate.id === sessionId)) transcript();
           });
         } else {
           transcript();
@@ -323,6 +317,7 @@ export function useWindowOpeners({ stream, selectedThread, selectedThreadSession
       handleOpenPage(ref);
       return;
     }
+    pendingSessionRef.current = null;
     updateSession(selectedThreadId, (session) =>
       sessionNavigate(session, slot, { ref, from: originOf(origin, ref) }, { replace }),
     );
