@@ -1314,7 +1314,12 @@ its log tree equals its parent's (`snapshot.tree_hash` is the log tree's).
 looks at (`latest_stat_for_paths`), and a rescan of a directory only those under
 it (`latest_stat_under`), each a seek on `recorded_file`'s key. Only a
 stream's first sweep reads every path (`latest_stat_per_path`, one row per path
-since V97; over all history it took 15.8 s at 5 million rows).
+since V97; over all history it took 15.8 s at 5 million rows). Its
+`tree_hash` still needs every path: the whole tree is read before the write
+lock (`read_ahead_conn`: the files the stream's next snapshot would have,
+HEAD's moves included) and the take's rows are laid over it under the lock,
+which reads it again only when a take landed or HEAD moved in between
+(`HeadMark`). A quiet take reads no tree.
 
 **Ignoring build output.** The watch, the snapshot seeder and a stream's tree
 share one filter, `WorkspaceFilter` (`crates/oxplow-fs-watch/src/filter.rs`),

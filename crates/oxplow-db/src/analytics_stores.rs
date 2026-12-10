@@ -1251,8 +1251,18 @@ fn tree_files_at_conn(
     let Some(stream_id) = stream_of_snapshot(conn, snapshot_id)? else {
         return Ok(Vec::new());
     };
+    stream_files_at_conn(conn, stream_id, snapshot_id)
+}
+
+/// [`TREE_AT`] for `stream` at snapshot id `at`, which may be one not made
+/// yet.
+fn stream_files_at_conn(
+    conn: &rusqlite::Connection,
+    stream: i64,
+    at: i64,
+) -> rusqlite::Result<Vec<FileSnapshot>> {
     let mut stmt = conn.prepare_cached(&format!("{TREE_AT} ORDER BY path"))?;
-    let rows = stmt.query_map(params![stream_id, snapshot_id], row_to_snapshot)?;
+    let rows = stmt.query_map(params![stream, at], row_to_snapshot)?;
     rows.collect()
 }
 
@@ -1428,10 +1438,78 @@ fn insert_op_tx(
     Ok(conn.last_insert_rowid())
 }
 
-/// The tree of the stream's current snapshot, read before the write lock is
-/// taken: the take only lays its own rows over it. (Reading it under the
-/// lock was 140 ms of the write on a 2.7k-file tree with 46k snapshot rows.)
-type ParentTree = Option<(i64, SnapshotTree)>;
+/// The tree a take's rows go over, read before the write lock is taken: the
+/// stream's files as its next snapshot would have them with no rows of its
+/// own (HEAD's moves since the last one included). Reading it under the lock
+/// was 140 ms of the write on a 2.7k-file tree with 46k snapshot rows.
+#[derive(Clone)]
+struct ReadAhead {
+    /// The stream's snapshot when it was read.
+    parent: Option<i64>,
+    head: HeadMark,
+    tree: SnapshotTree,
+}
+
+/// Where a stream's HEAD part stood: the newest entry of `head_file_log`, and
+/// the stream's last [`SqliteSnapshotStore::set_head_tree`] (one may only
+/// yield rows to HEAD, and log no entry).
+type HeadMark = (i64, Option<(String, String)>);
+
+fn head_mark_conn(conn: &rusqlite::Connection, stream: StreamId) -> rusqlite::Result<HeadMark> {
+    let newest = conn.query_row("SELECT coalesce(max(id), 0) FROM head_file_log", [], |r| {
+        r.get(0)
+    })?;
+    let set = conn
+        .query_row(
+            "SELECT commit_oid, updated_at FROM recorded_file_head WHERE stream_id = ?1",
+            [stream.value()],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?;
+    Ok((newest, set))
+}
+
+/// Whether `stream`'s HEAD part changed since its snapshot `since` (a
+/// worktree's tree holds HEAD's files).
+fn head_moved_since(
+    conn: &rusqlite::Connection,
+    stream: StreamId,
+    since: i64,
+) -> rusqlite::Result<bool> {
+    conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM head_file_log
+                         WHERE stream_id = ?1 AND after_snapshot >= ?2)
+             OR EXISTS (SELECT 1 FROM file_snapshot
+                         WHERE stream_id = ?1 AND yielded_after >= ?2)",
+        params![stream.value(), since],
+        |r| r.get(0),
+    )
+}
+
+/// What `take` lays its rows over, or `None` when it has none and HEAD
+/// didn't move since a snapshot: it makes none, and needs no tree.
+fn read_ahead_conn(
+    conn: &rusqlite::Connection,
+    take: &TakeRecord,
+) -> rusqlite::Result<Option<ReadAhead>> {
+    let stream = take.stream_id;
+    let parent = current_snapshot_tx(conn, stream)?;
+    if take.rows.is_empty() {
+        let moved = parent.map(|p| head_moved_since(conn, stream, p));
+        if !moved.transpose()?.unwrap_or(false) {
+            return Ok(None);
+        }
+    }
+    // The id its snapshot will have, or one before it: past every entry there is.
+    let next: i64 = conn.query_row("SELECT coalesce(max(id), 0) + 1 FROM snapshot", [], |r| {
+        r.get(0)
+    })?;
+    Ok(Some(ReadAhead {
+        parent,
+        head: head_mark_conn(conn, stream)?,
+        tree: tree_of(stream_files_at_conn(conn, stream.value(), next)?),
+    }))
+}
 
 /// The tree `rows` make over `parent`'s: each row replaces its path's entry,
 /// a deleted one removes it. What [`tree_at_conn`] reads back once the rows
@@ -1460,14 +1538,6 @@ fn overlay(mut tree: SnapshotTree, rows: &[FileSnapshot]) -> SnapshotTree {
         );
     }
     tree
-}
-
-/// A take's snapshot and rows, stored before its last transaction.
-struct StoredRows {
-    snapshot_id: i64,
-    /// The tree at the snapshot, read outside the write lock: what its last
-    /// transaction would otherwise read under it.
-    tree: Option<SnapshotTree>,
 }
 
 /// The take's rows under snapshot `sid`.
@@ -1536,26 +1606,15 @@ fn record_take_tx(
     tx: &rusqlite::Connection,
     vocabulary: &Vocabulary,
     take: &TakeRecord,
-    read_before: ParentTree,
-    stored: Option<StoredRows>,
+    read_ahead: Option<ReadAhead>,
+    stored: Option<i64>,
 ) -> Result<Option<TakeOutcome>, DomainError> {
     use crate::database::map_sql_err;
     let parent = current_snapshot_tx(tx, take.stream_id).map_err(map_sql_err)?;
-    // HEAD moved since `since` (a worktree's tree holds HEAD's files).
-    let head_moved_since = |since: i64| -> rusqlite::Result<bool> {
-        tx.query_row(
-            "SELECT EXISTS (SELECT 1 FROM head_file_log
-                             WHERE stream_id = ?1 AND after_snapshot >= ?2)
-                 OR EXISTS (SELECT 1 FROM file_snapshot
-                             WHERE stream_id = ?1 AND yielded_after >= ?2)",
-            params![take.stream_id.value(), since],
-            |r| r.get(0),
-        )
-    };
     // A take with no rows is a new snapshot only when HEAD moved since the
     // last one: the tree changed though the worktree didn't.
     let head_moved = match parent {
-        Some(p) => head_moved_since(p).map_err(map_sql_err)?,
+        Some(p) => head_moved_since(tx, take.stream_id, p).map_err(map_sql_err)?,
         None => false,
     };
     let (snapshot_id, unchanged, file_count) = if take.rows.is_empty() && !head_moved {
@@ -1566,8 +1625,8 @@ fn record_take_tx(
     } else {
         // A take too big for one transaction stored its snapshot and rows
         // already (`record_take`); this one finishes it.
-        let sid = match &stored {
-            Some(stored) => stored.snapshot_id,
+        let sid = match stored {
+            Some(sid) => sid,
             None => {
                 let sid = insert_snapshot_tx(tx, take).map_err(map_sql_err)?;
                 let rows = rows_of(take, sid);
@@ -1578,18 +1637,10 @@ fn record_take_tx(
         let rows = rows_of(take, sid);
         // The tree read before the lock holds when no take landed since and
         // HEAD didn't move after it; otherwise it is read here.
-        let tree = match read_before {
-            Some((read_at, tree))
-                if Some(read_at) == parent
-                    && !head_moved_since(read_at).map_err(map_sql_err)? =>
-            {
-                overlay(tree, &rows)
-            }
-            _ => match stored.and_then(|s| s.tree).filter(|_| !head_moved) {
-                // Read by the caller, outside the write lock.
-                Some(tree) => tree,
-                None => tree_at_conn(tx, sid).map_err(map_sql_err)?,
-            },
+        let head = head_mark_conn(tx, take.stream_id).map_err(map_sql_err)?;
+        let tree = match read_ahead {
+            Some(read) if read.parent == parent && read.head == head => overlay(read.tree, &rows),
+            _ => tree_at_conn(tx, sid).map_err(map_sql_err)?,
         };
         let hash = manifest_hash(&tree);
         let parent_hash: Option<String> = match parent {
@@ -1898,19 +1949,12 @@ impl SqliteSnapshotStore {
     /// at all yet and nothing to record.
     pub async fn record_take(&self, take: TakeRecord) -> Result<Option<TakeOutcome>, DomainError> {
         let vocabulary = self.vocabulary.clone();
-        let stream = take.stream_id;
-        let read_before: ParentTree = if take.rows.is_empty() {
-            None
-        } else {
+        let take = std::sync::Arc::new(take);
+        let read_ahead = {
+            let take = take.clone();
             self.db
                 .read(move |conn| {
-                    let Some(parent) =
-                        current_snapshot_tx(conn, stream).map_err(crate::database::map_sql_err)?
-                    else {
-                        return Ok(None);
-                    };
-                    let tree = tree_at_conn(conn, parent).map_err(crate::database::map_sql_err)?;
-                    Ok(Some((parent, tree)))
+                    read_ahead_conn(conn, &take).map_err(crate::database::map_sql_err)
                 })
                 .await?
         };
@@ -1918,14 +1962,13 @@ impl SqliteSnapshotStore {
             return self
                 .db
                 .transaction(move |tx| {
-                    record_take_tx(tx, &vocabulary.current(), &take, read_before.clone(), None)
+                    record_take_tx(tx, &vocabulary.current(), &take, read_ahead.clone(), None)
                 })
                 .await;
         }
         // A big take (the first one of a big project): the snapshot, then
         // its rows in batches, then the rest. Nothing reads the snapshot
         // before its op is written, which only the last transaction does.
-        let take = std::sync::Arc::new(take);
         let sid = {
             let take = take.clone();
             self.db
@@ -1946,10 +1989,6 @@ impl SqliteSnapshotStore {
                     })
                     .await?;
             }
-            let tree = self
-                .db
-                .read(move |conn| tree_at_conn(conn, sid).map_err(crate::database::map_sql_err))
-                .await?;
             let take = take.clone();
             self.db
                 .transaction(move |tx| {
@@ -1957,11 +1996,8 @@ impl SqliteSnapshotStore {
                         tx,
                         &vocabulary.current(),
                         &take,
-                        read_before.clone(),
-                        Some(StoredRows {
-                            snapshot_id: sid,
-                            tree: Some(tree.clone()),
-                        }),
+                        read_ahead.clone(),
+                        Some(sid),
                     )
                 })
                 .await
@@ -4259,10 +4295,14 @@ mod tests {
         let two = store.record_take(second).await.unwrap().unwrap();
         check(&db, two.snapshot_id);
         // A tree read before a take that has since landed is not used.
-        let stale: ParentTree = Some((
-            one.snapshot_id,
-            tree_at_conn(&db.conn().unwrap(), one.snapshot_id).unwrap(),
-        ));
+        let stale = {
+            let conn = db.conn().unwrap();
+            Some(ReadAhead {
+                parent: Some(one.snapshot_id),
+                head: head_mark_conn(&conn, StreamId::new(1)).unwrap(),
+                tree: tree_at_conn(&conn, one.snapshot_id).unwrap(),
+            })
+        };
         let vocabulary = VocabularyHandle::core();
         let third = take(1, vec![("d.txt", "d1")], SnapshotTrigger::Manual);
         let out = db
@@ -4273,6 +4313,94 @@ mod tests {
             .unwrap()
             .unwrap();
         check(&db, out.snapshot_id);
+    }
+
+    /// A take after HEAD moved reads the whole tree before the write lock
+    /// too, with rows or without, and lays its rows over that; one that HEAD
+    /// moved under again reads it anew.
+    #[tokio::test]
+    async fn a_take_after_head_moved_uses_the_tree_read_before_the_lock() {
+        let db = Database::in_memory();
+        seed_stream(&db, 1);
+        let store = SqliteSnapshotStore::new(db.clone());
+        let s = StreamId::new(1);
+        let head = |commit: &str, oid: &str| {
+            let change = ("h.txt".to_string(), Some((oid.to_string(), None)));
+            store.set_head_tree(s, commit.into(), vec![change], vec![])
+        };
+        let ahead = || {
+            read_ahead_conn(
+                &db.conn().unwrap(),
+                &take(1, vec![], SnapshotTrigger::Manual),
+            )
+            .unwrap()
+        };
+        let record = |take: TakeRecord, read: Option<ReadAhead>| {
+            let vocabulary = VocabularyHandle::core();
+            db.transaction(move |tx| {
+                record_take_tx(tx, &vocabulary.current(), &take, read.clone(), None)
+            })
+        };
+        let hash = |id: i64| -> (String, String) {
+            let conn = db.conn().unwrap();
+            let stored = conn
+                .query_row("SELECT tree_hash FROM snapshot WHERE id = ?1", [id], |r| {
+                    r.get(0)
+                })
+                .unwrap();
+            (stored, manifest_hash(&tree_at_conn(&conn, id).unwrap()))
+        };
+        head("c1", "o1").await.unwrap();
+        // The first take of a stream: HEAD's files are its tree before it.
+        assert!(ahead().is_none(), "no rows and no snapshot to move from");
+        let first = take(1, vec![("a.txt", "a1")], SnapshotTrigger::Startup);
+        let read = read_ahead_conn(&db.conn().unwrap(), &first)
+            .unwrap()
+            .unwrap();
+        assert_eq!(read.tree.len(), 1);
+        let one = store.record_take(first).await.unwrap().unwrap();
+        assert!(
+            ahead().is_none(),
+            "nothing moved: a quiet take reads no tree"
+        );
+
+        head("c2", "o2").await.unwrap();
+        let mut read = ahead().unwrap();
+        // What it read is what it hashes: a file only `read` has shows.
+        let extra = read.tree["a.txt"].clone();
+        read.tree.insert("only-in-the-read.txt".into(), extra);
+        let want = manifest_hash(&read.tree);
+        let two = record(take(1, vec![], SnapshotTrigger::Manual), Some(read))
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(!two.unchanged && two.snapshot_id != one.snapshot_id);
+        assert_eq!(hash(two.snapshot_id).0, want);
+
+        head("c3", "o3").await.unwrap();
+        let read = ahead();
+        head("c4", "o4").await.unwrap();
+        let three = record(
+            take(1, vec![("b.txt", "b1")], SnapshotTrigger::Manual),
+            read,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        let (stored, real) = hash(three.snapshot_id);
+        assert_eq!(stored, real, "HEAD moved after the read: it is read again");
+
+        // As `record_take` runs them.
+        for rows in [vec![], vec![("a.txt", "a2")]] {
+            head("c5", &format!("o5-{}", rows.len())).await.unwrap();
+            let four = store
+                .record_take(take(1, rows, SnapshotTrigger::Manual))
+                .await
+                .unwrap()
+                .unwrap();
+            let (stored, real) = hash(four.snapshot_id);
+            assert_eq!(stored, real);
+        }
     }
 
     fn big_take(n: usize, trigger: SnapshotTrigger) -> TakeRecord {
