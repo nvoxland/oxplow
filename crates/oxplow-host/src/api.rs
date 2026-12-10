@@ -190,8 +190,12 @@ pub(crate) fn bearer(headers: &HeaderMap) -> Option<&str> {
         .and_then(|v| v.strip_prefix("Bearer "))
 }
 
-fn unauthorized() -> Response {
-    refuse(StatusCode::UNAUTHORIZED, "missing or wrong token")
+/// What the host says when it refuses a token, which is how its client
+/// knows the refusal is the host's own ([`crate::client`]).
+pub(crate) const UNAUTHORIZED: &str = "missing or wrong token";
+
+pub(crate) fn unauthorized() -> Response {
+    refuse(StatusCode::UNAUTHORIZED, UNAUTHORIZED)
 }
 
 fn caller(s: &ApiState, headers: &HeaderMap) -> Result<Caller, Box<Response>> {
@@ -503,7 +507,7 @@ async fn hold(State(s): State<ApiState>, headers: HeaderMap, bytes: axum::body::
     match &who {
         Caller::Device(d) => match s.access.hold_for(&s.host, d, &req.project) {
             Ok(Some(view)) => answer(Ok(view)),
-            Ok(None) => refuse(StatusCode::UNAUTHORIZED, "missing or wrong token"),
+            Ok(None) => unauthorized(),
             Err(e) => answer(Err(e)),
         },
         Caller::Owner => answer(

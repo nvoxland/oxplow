@@ -296,4 +296,21 @@ mod tests {
         assert_eq!(secrets.get(&account(&url)).unwrap(), None);
         assert_eq!(list(home.path()), vec![host], "its entry stays to connect");
     }
+
+    /// A 401 that isn't the host's own (something in front of it) is no
+    /// removal: the token stays.
+    #[tokio::test]
+    async fn anothers_401_keeps_the_token() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let app = axum::Router::new()
+            .fallback(|| async { (axum::http::StatusCode::UNAUTHORIZED, "sign in first") });
+        tokio::spawn(async move { axum::serve(listener, app).await });
+        let secrets = MemorySecrets::default();
+        secrets.set(&account(&url), "tok").unwrap();
+
+        let refused = open(&secrets, &url, "prj-none").await.err().unwrap();
+        assert!(refused.contains("sign in first"), "{refused}");
+        assert_eq!(secrets.get(&account(&url)).unwrap().as_deref(), Some("tok"));
+    }
 }

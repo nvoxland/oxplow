@@ -84,7 +84,7 @@ pub(crate) async fn rest(
     };
     let device = if needs_token && !is_preflight(&req) {
         match caller(&web, req.headers(), None) {
-            None => return refuse(StatusCode::UNAUTHORIZED, "missing or wrong token"),
+            None => return crate::api::unauthorized(),
             Some(Caller::Owner) => None,
             Some(Caller::Device(d)) => Some(d.id),
         }
@@ -290,7 +290,7 @@ pub(crate) async fn events(
 ) -> Response {
     let given = pairs(query.as_deref());
     let Some(who) = caller(&web, &headers, Some(&given)) else {
-        return refuse(StatusCode::UNAUTHORIZED, "missing or wrong token");
+        return crate::api::unauthorized();
     };
     let endpoint = match reach(&web, &id).await {
         Ok(endpoint) => endpoint,
@@ -331,7 +331,7 @@ pub(crate) async fn events(
             .iter()
             .any(|known| known.id == d.id)
         {
-            return refuse(StatusCode::UNAUTHORIZED, "missing or wrong token");
+            return crate::api::unauthorized();
         }
     }
     let beat = web.client_beat;

@@ -450,13 +450,17 @@ impl HostClient {
                 return Err(ClientError::Ask(Box::new(asked.question)));
             }
         }
-        if status == reqwest::StatusCode::UNAUTHORIZED {
-            return Err(ClientError::Unauthorized);
-        }
         // The host says why in `error`; anything else as it came.
         let said = serde_json::from_str::<serde_json::Value>(&text)
             .ok()
             .and_then(|body| body["error"].as_str().map(str::to_owned));
+        // Another's 401 (something in front of the host) says nothing of
+        // the token.
+        if status == reqwest::StatusCode::UNAUTHORIZED
+            && said.as_deref() == Some(crate::api::UNAUTHORIZED)
+        {
+            return Err(ClientError::Unauthorized);
+        }
         Err(ClientError::Refused(match said {
             Some(why) => why,
             None if text.is_empty() => status.to_string(),
