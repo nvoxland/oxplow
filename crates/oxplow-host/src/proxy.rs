@@ -1,7 +1,7 @@
 //! `/p/<project>/…`: forward to that project's daemon with the prefix
 //! removed.
 //!
-//! `ipc/…`, `health`, `components/…`, `component-lib/…` go over HTTP and
+//! `ipc/…`, `health`, `components/…` go over HTTP and
 //! `events` is a WebSocket tunnel. A client proves itself to the host with
 //! its token (bearer on HTTP, `?token=` on the socket): the owner's or a
 //! paired device's (`crate::access`). The host drops it and puts the daemon's
@@ -59,7 +59,6 @@ fn daemon_route(rest: &str) -> Option<bool> {
         Some("ipc") if rest.len() > 4 => Some(true),
         Some("health") if rest == "health" => Some(false),
         Some("components") if rest.len() > 11 => Some(false),
-        Some("component-lib") if rest.len() > 14 => Some(false),
         _ => None,
     }
 }

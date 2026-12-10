@@ -424,7 +424,7 @@ webviews, and the real bounds are the declared list, the person's policy
 and the host's confirmation.
 
 **The client library.** A bundle does not speak the protocol by
-hand. The daemon serves `oxplow-component.js` (and its `.d.ts`) at
+hand. The daemon (and, for a page it serves, the host) serves `oxplow-component.js` (and its `.d.ts`) at
 `/component-lib/<file>` — embedded in the daemon
 (`crates/oxplow-app/assets/component/`, `component_http::library`), served
 like a bundle (loopback `Host` only, ungated, outside CORS, `nosniff`),

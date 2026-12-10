@@ -11,13 +11,13 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-use axum::extract::{Request, State};
-use axum::http::{header, StatusCode};
+use axum::extract::{Path, Request, State};
+use axum::http::{header, HeaderName, HeaderValue, StatusCode};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{any, get};
 use axum::{Json, Router};
-use oxplow_app::component_http::loopback_host;
+use oxplow_app::component_http::{self, loopback_host};
 
 use crate::host::Host;
 use crate::{api, proxy, ui};
@@ -139,6 +139,7 @@ pub fn app(cfg: ServeConfig) -> Router {
                 async move { root_certificate(root) }
             }),
         )
+        .route("/component-lib/{file}", get(component_library))
         .route("/", get(ui::host_home))
         .route("/p/{id}", get(ui::project_redirect))
         .route("/p/{id}/", get(ui::project_page))
@@ -228,6 +229,27 @@ fn root_certificate(root: Option<String>) -> Response {
     }
 }
 
+/// A file of the component client library. A bundle asks for it by an
+/// absolute path, so a browser asks the host's root for it, with no token (a
+/// sandboxed frame has none). It is oxplow's own, the same in every project,
+/// so no daemon is asked.
+async fn component_library(Path(file): Path<String>) -> Response {
+    let Some(served) = component_http::library(&file) else {
+        return refuse(StatusCode::NOT_FOUND, "no such library file");
+    };
+    let mut headers = vec![("content-type", served.content_type.to_string())];
+    headers.extend(served.headers);
+    let mut response = served.body.into_response();
+    for (name, value) in headers {
+        if let Ok(value) = HeaderValue::from_str(&value) {
+            response
+                .headers_mut()
+                .insert(HeaderName::from_static(name), value);
+        }
+    }
+    response
+}
+
 /// A short JSON reason.
 pub(crate) fn refuse(status: StatusCode, reason: &str) -> Response {
     (status, Json(serde_json::json!({ "error": reason }))).into_response()
@@ -256,12 +278,11 @@ mod tests {
     type Log = Arc<Mutex<Seen>>;
 
     /// A daemon's routes, reduced to what the host forwards: one echo of
-    /// the headers that matter, a redirect, a bundle, a library file and
-    /// the event socket.
+    /// the headers that matter, a redirect, a bundle and the event
+    /// socket.
     fn fake_daemon(log: Log) -> Router {
         let log_ipc = log.clone();
         let log_ws = log.clone();
-        let log_lib = log.clone();
         let log_preflight = log.clone();
         Router::new()
             .route(
@@ -331,19 +352,6 @@ mod tests {
                         .to_string();
                     let has_auth = h.contains_key("authorization");
                     ([("x-public-base", base)], format!("bundle auth={has_auth}"))
-                }),
-            )
-            .route(
-                "/component-lib/{file}",
-                get(move |Path(file): Path<String>| {
-                    let log = log_lib.clone();
-                    async move {
-                        log.lock()
-                            .unwrap()
-                            .paths
-                            .push(format!("/component-lib/{file}"));
-                        "lib"
-                    }
                 }),
             )
             .route(
@@ -611,7 +619,7 @@ mod tests {
         for path in [
             "components/../ipc/x",
             "components/%2e%2e/ipc/x",
-            "component-lib/./../ipc/x",
+            "components/./../ipc/x",
             "components//../ipc/x",
             "components/.%09./ipc/x",
             "components/%252e%252e/ipc/x",
@@ -640,13 +648,6 @@ mod tests {
         let health = http().get(rig.p("health")).send().await.unwrap();
         assert_eq!(health.status(), 200);
         assert_eq!(health.text().await.unwrap(), "ok");
-        let lib = http()
-            .get(rig.p("component-lib/a.js"))
-            .send()
-            .await
-            .unwrap();
-        assert_eq!(lib.text().await.unwrap(), "lib");
-
         let bundle = http().get(rig.p("components/v/abc/")).send().await.unwrap();
         let origin = rig.url.trim_start_matches("http://");
         assert_eq!(
@@ -654,6 +655,28 @@ mod tests {
             format!("http://{origin}/p/{}", rig.id)
         );
         assert_eq!(bundle.text().await.unwrap(), "bundle auth=true");
+    }
+
+    /// A bundle names the client library by an absolute path
+    /// (`/component-lib/…`), which a browser asks of the host's root, not
+    /// under the project's prefix: the host serves it there itself, with no
+    /// token (a sandboxed frame has none) and no daemon.
+    #[tokio::test]
+    async fn the_component_library_is_served_at_the_hosts_root() {
+        let rig = Rig::running().await;
+        let get = |path: &str| http().get(format!("{}{path}", rig.url)).send();
+        for (file, kind) in [
+            ("oxplow-component.js", "text/javascript; charset=utf-8"),
+            ("oxplow-kit.css", "text/css; charset=utf-8"),
+        ] {
+            let lib = get(&format!("/component-lib/{file}")).await.unwrap();
+            assert_eq!(lib.status(), 200, "{file}");
+            assert_eq!(lib.headers()["content-type"], kind);
+            assert_eq!(lib.headers()["x-content-type-options"], "nosniff");
+            let want = oxplow_app::component_http::library(file).unwrap().body;
+            assert_eq!(lib.bytes().await.unwrap(), want, "{file}");
+        }
+        assert_eq!(get("/component-lib/other.js").await.unwrap().status(), 404);
     }
 
     #[tokio::test]

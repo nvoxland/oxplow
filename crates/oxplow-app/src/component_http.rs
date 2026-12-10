@@ -107,7 +107,7 @@ pub async fn bundle_file(
         .ok()??;
     let name = if path.is_empty() { "index.html" } else { path };
     let source = format!("{base}/components/v/{version}/");
-    let lib = format!("{base}{LIB_PATH}");
+    let lib = format!("{}{LIB_PATH}", origin_of(base));
     Some(Served {
         body,
         content_type: content_type_for(Path::new(name)),
@@ -118,6 +118,17 @@ pub async fn bundle_file(
             ("referrer-policy", "no-referrer".into()),
         ],
     })
+}
+
+/// The origin of `base`, an `http(s)` URL with or without a path. A bundle
+/// asks for the client library by an absolute path ([`LIB_PATH`]), so a
+/// browser asks this origin for it, whatever prefix the bundle itself is
+/// served under.
+fn origin_of(base: &str) -> &str {
+    let host = base.find("://").map_or(0, |at| at + 3);
+    base[host..]
+        .find('/')
+        .map_or(base, |slash| &base[..host + slash])
 }
 
 /// The `Content-Type` for a bundle file, by extension; unknown types are

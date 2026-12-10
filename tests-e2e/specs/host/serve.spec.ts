@@ -5,7 +5,7 @@
 import { expect, test, type Page } from "@playwright/test";
 
 import { startHost, type Host } from "../../support/host.js";
-import { loadScreen, open, openHostProject, shown } from "../../support/ui.js";
+import { inFrame, loadScreen, open, openHostProject, shown } from "../../support/ui.js";
 
 let host: Host;
 test.beforeAll(async () => {
@@ -106,6 +106,20 @@ test("the Devices page shows this device and makes a pairing code", async ({ pag
   await pairForm.getByTestId("viz-form-fields-submit").click();
   await expect(devices.getByRole("cell", { name: "Garage tablet" })).toBeVisible();
   await expect(devices.getByText(/Waiting: Garage tablet/)).toHaveCount(0);
+});
+
+// A component's frame names oxplow's client library and stylesheet by an
+// absolute path, which a browser asks of the host's root: without them it
+// draws nothing, as it can't talk to its page.
+test("a component draws behind the host, with oxplow's library and stylesheet", async ({ page }) => {
+  test.setTimeout(240_000);
+  const id = host.addProject("epsilon");
+  await pair(page, "Studio");
+  await openHostProject(page, id);
+  await open(page, host.project(id), "oxplow:oxplow/page?page=oxplow/work");
+  const board = await inFrame(shown(page));
+  await expect(board.locator("#toolbar")).toHaveCSS("display", "flex");
+  await expect(board.locator("#board > *").first()).toBeVisible();
 });
 
 test("a project that is not held has no daemon to reach", async () => {

@@ -1091,7 +1091,8 @@ mod tests {
             ok.headers()["content-security-policy"].to_str().unwrap(),
             oxplow_app::component_http::bundle_csp(
                 &format!("{public}{folder}"),
-                &format!("{public}/component-lib/")
+                // The bundle asks for it by an absolute path: the root's.
+                "http://tablet.lan:7400/component-lib/"
             ),
         );
         let lib = get(

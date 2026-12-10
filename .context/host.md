@@ -374,7 +374,7 @@ mac.tailnet.ts.net`.
 ## Routing: `/p/<project>/…`
 
 `web::app` builds the one router; `proxy.rs` forwards. A request under
-`/p/<id>/` for `ipc/…`, `health`, `components/…` or `component-lib/…` goes to
+`/p/<id>/` for `ipc/…`, `health` or `components/…` goes to
 that project's daemon with the prefix removed; `/p/<id>/events` is a
 WebSocket tunnel to its `/events`.
 
@@ -388,7 +388,7 @@ WebSocket tunnel to its `/events`.
   `Access-Control-Request-Method`): a Mac window is `tauri://localhost`, so
   its calls are cross-origin, WebKit asks first and never sends a token
   then, and the daemon's CORS layer answers it. The host drops it and sends the daemon's own, which only the
-  host holds. `health`, `components/…` and `component-lib/…` need no client
+  host holds. `health` and `components/…` need no client
   token, as the daemon's need none (a sandboxed frame cannot send one); the
   `Host` check is their guard. A device's identity comes from its record (see
   "Pairing").
@@ -404,8 +404,12 @@ WebSocket tunnel to its `/events`.
   http://<Host>/p/<id>` (any copy a client sent is dropped); the daemon
   believes it only on a request with its own token and only when it is a plain
   `http(s)` URL (`component_http::public_base`), else it keeps the loopback
-  `Host` check. The CSP's sources are `<base>/components/v/<v>/` and
-  `<base>/component-lib/`.
+  `Host` check. The CSP's sources are `<base>/components/v/<v>/` and the
+  client library at the **root** of that base's origin,
+  `http://<Host>/component-lib/`: a bundle names the library by an absolute
+  path, which has no project prefix. The host serves it there itself
+  (`component_library`, the same embedded files as the daemon's), with no
+  token.
 
 ## The served UI
 
