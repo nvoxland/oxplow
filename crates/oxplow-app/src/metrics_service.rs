@@ -3975,6 +3975,11 @@ def transform(input):
             "metrics/unsafe.star",
             vec!["code_metrics.ast_hit".into()],
         );
+        declare_project_collectors(
+            dir.path(),
+            "- { id: repo.unsafe_blocks, runtime: starlark, entry: metrics/unsafe.star, on: [snapshot.taken], facts: [code_metrics.ast_hit], needs: [tree.read] }",
+        );
+        crate::test_fixtures::activate_with_problems(&svc).await;
 
         let mut files = HashMap::new();
         files.insert(
@@ -4757,6 +4762,34 @@ def transform(input):
         assert_eq!(turns, vec![Some(5)], "the capture is the turn's");
     }
 
+    /// A collector its extension no longer declares (removed or redeployed
+    /// since the run was asked for) has no authority, so it reads nothing.
+    #[tokio::test]
+    async fn a_collector_nothing_declares_any_more_reads_no_files() {
+        let (svc, dir) = fixture().await;
+        std::fs::write(
+            project_ext_file(dir.path(), "gone.star"),
+            "def transform(input):\n    return {\"facts\": [{\"measure\": \"code_metrics.ast_hit\", \"value\": len(files(\"**\"))}]}\n",
+        )
+        .unwrap();
+        let gone = starlark_collector_emits(
+            "repo.gone",
+            "gone.star",
+            vec!["code_metrics.ast_hit".into()],
+        );
+        let mut ctx = sweep_ctx();
+        ctx.trigger = "on-snapshot";
+        let files = HashMap::from([("src/a.rs".to_string(), "fn a() {}".to_string())]);
+        match svc
+            .metrics
+            .run_one_collector(&gone, &ctx, Arc::new(files))
+            .await
+        {
+            FactRun::Failed(why) => assert!(why.contains("runs with no authority"), "{why}"),
+            other => panic!("{other:?}"),
+        }
+    }
+
     #[tokio::test]
     async fn run_one_collector_records_per_item_facts() {
         let (svc, dir) = fixture().await;
@@ -4779,6 +4812,11 @@ def transform(input):
             "metrics/longfns.star",
             vec!["oxplow.fn_length".into()],
         );
+        declare_project_collectors(
+            dir.path(),
+            "- { id: repo.long_fns, runtime: starlark, entry: metrics/longfns.star, on: [snapshot.taken], facts: [oxplow.fn_length], needs: [tree.read] }",
+        );
+        crate::test_fixtures::activate_with_problems(&svc).await;
 
         let mut files = HashMap::new();
         files.insert(

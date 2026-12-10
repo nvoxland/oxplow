@@ -1005,6 +1005,18 @@ mod tests {
             oxplow_domain::Actor::Human,
             oxplow_domain::run::Mode::External,
         )
+        .authorized(oxplow_domain::run::Authority {
+            declared: crate::grants::script_request(&needs(&["sql.read", "ai.discover"])),
+            grant: oxplow_domain::grant::Grant::from_permissions(
+                "acme",
+                &oxplow_domain::permissions::Permissions {
+                    sql: Some(oxplow_domain::permissions::SqlAccess::Read),
+                    ai: true,
+                    ..Default::default()
+                },
+            ),
+            enforcement: crate::grants::enforcement(),
+        })
     }
 
     /// `ai.discover` says whether a model serves a role, and why not when

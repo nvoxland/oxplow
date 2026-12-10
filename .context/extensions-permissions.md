@@ -402,7 +402,9 @@ extension may reach (its `permissions:`, approved when it was deployed —
   `grants::authority(ext, declared)`). Every extension run has one: a
   collector, an effect, a job, a script command,
   a provider's `host/call`s. Core's own work has none and is allowed what
-  it does (core commands). A page runs as its viewer, with one exception:
+  it does (core commands); a contribution's run without one (a collector
+  its extension stopped declaring before the run began) is refused
+  everything (`RunContext::unbounded`). A page runs as its viewer, with one exception:
   its `grep` loader reads repo files only under its extension's
   `files.read` (`PageRunner::file_grant`, no `Authority`: the glob is fixed
   in the page, so the check is the permission alone), and another
@@ -513,8 +515,6 @@ extension may reach (its `permissions:`, approved when it was deployed —
   - a shebang's interpreter resolves from `PATH`;
   - credentials are handed to a process at spawn: stopping it can't take
     a credential back, and a keychain deletion mid-run isn't watched;
-  - a run built without authority is unbounded (core's own runs, by
-    design; not yet a tested invariant);
   - network confinement is `sandbox-exec` on macOS only.
 
 ## Host-owned secret references

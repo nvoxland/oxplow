@@ -470,26 +470,35 @@ impl RunContext {
             .downcast_ref::<T>()
     }
 
+    /// Whether nothing bounds it: core's own work, which has no authority
+    /// because no extension's code is behind it. A contribution's run nobody
+    /// authorized is the opposite: it may do nothing.
+    fn unbounded(&self) -> bool {
+        self.authority.is_none() && (self.contribution.is_none() || self.core_command)
+    }
+
     /// A bounded SQL grant needs a policy at preparation, before any rows
     /// are evaluated. Bare `sql.read` explicitly grants the whole layer.
     pub fn has_dataset_bounds(&self) -> bool {
-        self.authority
-            .as_ref()
-            .is_some_and(|a| !a.declared.scopes.contains("sql.read"))
+        match &self.authority {
+            Some(a) => !a.declared.scopes.contains("sql.read"),
+            None => !self.unbounded(),
+        }
     }
 
     pub fn has_path_bounds(&self) -> bool {
-        self.authority
-            .as_ref()
-            .is_some_and(|a| !a.declared.scopes.contains("tree.read"))
+        match &self.authority {
+            Some(a) => !a.declared.scopes.contains("tree.read"),
+            None => !self.unbounded(),
+        }
     }
 
     /// Filtering a captured tree is not an attempted read of every
     /// excluded file. Record service use, without a denial per hidden path.
     pub fn permits_path(&self, path: &str) -> bool {
         crate::service::valid_path(path)
-            && self.authority.as_ref().is_none_or(|a| {
-                matches!(
+            && match &self.authority {
+                Some(a) => matches!(
                     crate::grant::decide(
                         &crate::grant::Need::Path(path.into()),
                         &a.declared,
@@ -497,8 +506,9 @@ impl RunContext {
                         a.enforcement
                     ),
                     crate::grant::Decision::Allowed
-                )
-            })
+                ),
+                None => self.unbounded(),
+            }
     }
 
     pub fn check_authority(&self) -> Result<(), String> {
@@ -810,17 +820,25 @@ impl RunContext {
         self.accounting().usage.ai_calls += 1;
     }
 
-    /// Decide `need` against its authority and record it. A run with no
-    /// authority (core's own work) is allowed what it does.
+    /// Decide `need` against its authority and record it. Core's own work
+    /// has none and is allowed what it does; a contribution's run that was
+    /// never authorized is refused everything.
     pub fn decide(&self, need: crate::grant::Need) -> crate::grant::Decision {
         let decision = match self.check_authority() {
             Err(reason) => crate::grant::Decision::Denied(reason),
             Ok(()) => match &self.authority {
                 Some(a) => crate::grant::decide(&need, &a.declared, &a.grant, a.enforcement),
-                None => crate::grant::Decision::Allowed,
+                None if self.unbounded() => crate::grant::Decision::Allowed,
+                None => crate::grant::Decision::Denied(format!(
+                    "`{}` runs with no authority: nothing said what it may do",
+                    self.contribution
+                        .as_ref()
+                        .map(|c| c.id.to_string())
+                        .unwrap_or_default()
+                )),
             },
         };
-        if self.authority.is_some() {
+        if !self.unbounded() {
             self.decided
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
@@ -1058,5 +1076,41 @@ mod tests {
         assert_eq!(json["anchors"]["thread_id"], "thr3");
         assert_eq!(json["anchors"]["turn_id"], 7);
         assert_eq!(json["mode"], "external");
+    }
+
+    /// Only core's own work goes without an authority: a contribution's run
+    /// nobody authorized, and another contribution's nested one, may do
+    /// nothing, whatever its parent may.
+    #[test]
+    fn a_contributions_run_without_authority_may_do_nothing() {
+        use crate::grant::{Decision, Need};
+        let refused = |run: &RunContext| {
+            assert!(matches!(
+                run.decide(Need::Scope("sql.read".into())),
+                Decision::Denied(_)
+            ));
+            assert!(run.was_denied());
+            assert!(run.has_dataset_bounds() && run.has_path_bounds());
+            assert!(!run.permits_path("src/a.rs"));
+        };
+        let core = RunContext::core(Actor::System, Mode::External);
+        refused(&RunContext::contribution(
+            effect("g1"),
+            Actor::System,
+            Mode::External,
+        ));
+        refused(&core.child(Some(effect("g1")), Mode::External));
+        for run in [
+            core.child(None, Mode::External),
+            core.core_command_child(effect("g1"), Mode::External),
+            core,
+        ] {
+            assert_eq!(
+                run.decide(Need::Scope("sql.read".into())),
+                Decision::Allowed
+            );
+            assert!(!run.has_dataset_bounds() && !run.has_path_bounds());
+            assert!(run.permits_path("src/a.rs"));
+        }
     }
 }
