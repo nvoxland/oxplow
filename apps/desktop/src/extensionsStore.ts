@@ -18,21 +18,39 @@ const listeners = new Set<() => void>();
 /** The latest load; an older answer is dropped. */
 let seq = 0;
 let offEvents: (() => void) | null = null;
+/** Ends when the newest load's answer is in. */
+let latest: Promise<void> = Promise.resolve();
 
-function load() {
+/** Ends once this load's answer is in, or a newer load's that replaced it. */
+function load(): Promise<void> {
   const mine = ++seq;
   const settle = (next: Extension[]) => {
     if (mine !== seq || listeners.size === 0) return;
     value = next;
     for (const l of listeners) l();
   };
-  listExtensions()
+  const run: Promise<void> = listExtensions()
     .then(settle)
     .catch((e: unknown) => {
       if (mine !== seq || listeners.size === 0) return;
       recordOpError({ label: "Load extensions", message: e instanceof Error ? e.message : String(e) });
       settle(value ?? []);
-    });
+    })
+    .then(() => (latest === run ? undefined : latest));
+  latest = run;
+  return run;
+}
+
+let asked: Promise<void> | null = null;
+/** Read the extensions again now; ends once every reader has the answer.
+ *  Asked for several times at once (tabs drawn together), it is one load. */
+export function reloadExtensions(): Promise<void> {
+  if (asked) return asked;
+  asked = load();
+  queueMicrotask(() => {
+    asked = null;
+  });
+  return asked;
 }
 
 function subscribe(listener: () => void): () => void {

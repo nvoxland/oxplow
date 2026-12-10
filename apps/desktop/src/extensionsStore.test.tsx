@@ -10,12 +10,15 @@ const pristineApi = { ...realApi };
 let loads = 0;
 let names = ["a"];
 let lastArgs: unknown[] = [];
+/** While set, a load answers once it resolves. */
+let held: Promise<void> | null = null;
 const listeners: Array<(e: Record<string, unknown>) => void> = [];
 mock.module("./api.js", () => ({
   ...realApi,
   listExtensions: async (...args: unknown[]) => {
     loads++;
     lastArgs = args;
+    await held;
     return names.map((name) => ({ name, enabled: true, ui: { slots: [], commands: [], decorators: [] } }));
   },
   subscribeOxplowEvents: (l: (e: Record<string, unknown>) => void) => {
@@ -23,12 +26,14 @@ mock.module("./api.js", () => ({
     return () => listeners.splice(listeners.indexOf(l), 1);
   },
 }));
-const { useExtensions } = await import("./extensionsStore.js");
+const { reloadExtensions, useExtensions } = await import("./extensionsStore.js");
+const { MissingPage } = await import("./pages/MissingPage.js");
 
 afterEach(() => {
   cleanup();
   loads = 0;
   names = ["a"];
+  held = null;
 });
 
 function Names({ id }: { id: string }) {
@@ -74,6 +79,55 @@ test("nothing is kept once no reader is mounted", async () => {
   names = ["c"];
   const again = render(<Names id="one" />);
   await waitFor(() => expect(again.getByTestId("one").textContent).toBe("c"));
+});
+
+/** Loads answer when the returned function is called. */
+function hold(): () => Promise<void> {
+  let release!: () => void;
+  held = new Promise<void>((r) => (release = r));
+  return () => act(async () => {
+    release();
+    await new Promise((r) => setTimeout(r, 0));
+  });
+}
+
+test("a reload ends once the newest list is shown, and those asked for together are one load", async () => {
+  const view = render(<Names id="one" />);
+  await waitFor(() => expect(view.getByTestId("one").textContent).toBe("a"));
+  const answer = hold();
+  names = ["a", "b"];
+  let ended = 0;
+  act(() => {
+    void reloadExtensions().then(() => ended++);
+    void reloadExtensions().then(() => ended++);
+  });
+  expect(loads).toBe(2);
+  // A change meanwhile loads again: the reload ends with that answer.
+  act(() => listeners.forEach((l) => l({ kind: "extensionsChanged" })));
+  expect(loads).toBe(3);
+  expect(ended).toBe(0);
+  await answer();
+  expect(ended).toBe(2);
+  expect(view.getByTestId("one").textContent).toBe("a,b");
+});
+
+// A page just made opens as its command answers, before the window has read
+// the extensions again: until it has, nothing says the page is missing.
+test("a page is called missing only once the extensions were read again", async () => {
+  const view = render(<Names id="one" />);
+  await waitFor(() => expect(view.getByTestId("one").textContent).toBe("a"));
+  const answer = hold();
+  view.rerender(
+    <>
+      <Names id="one" />
+      <MissingPage page={{ namespace: "my_pages", page: "numbats", params: {} } as never} />
+    </>,
+  );
+  expect(loads).toBe(2);
+  expect(view.queryByText("No such page")).toBeNull();
+  expect(view.getByText(/Loading/)).toBeTruthy();
+  await answer();
+  expect(view.getByText("No such page")).toBeTruthy();
 });
 
 // `mock.module` is process-wide: put the real module back so the files that

@@ -363,7 +363,8 @@ in the system browser ([web-links.md](./web-links.md)). It returns
 `null` for anything else, and callers (rail History, Go To, the
 launcher's Recent) drop the row rather than open a blank tab. Whether a
 page by a route's id exists is the declaration's business, and an
-undeclared one draws "No such page"; a URI nothing renders draws the
+undeclared one draws "No such page" (once the extensions were read again:
+a page just made opens before the window has heard of it); a URI nothing renders draws the
 fallback `resource` page. `newTaskRef(payload)` names the `new-task`
 page (an oxplow-bundled form page, `new-task`) with its `parent` param.
 
