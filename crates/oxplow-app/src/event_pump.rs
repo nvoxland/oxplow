@@ -590,7 +590,15 @@ impl EventPump {
         let outcome = if wanted {
             match run_async_handler(self.log.vocabulary().clone(), consumer, event).await {
                 Ok(()) => Delivery::Handled,
-                Err(err) if err.is_retryable() => return Ok(Delivery::Deferred),
+                Err(err) if err.is_retryable() => {
+                    tracing::warn!(
+                        consumer = name,
+                        seq,
+                        error = %err,
+                        "event pump: the event waits for the next run"
+                    );
+                    return Ok(Delivery::Deferred);
+                }
                 Err(err) => {
                     let message = err.to_string();
                     self.db
@@ -955,9 +963,16 @@ fn run_handler(
             .execute_batch("RELEASE handler")
             .map_err(|e| DomainError::Storage(format!("release savepoint: {e}"))),
         Err(err) => {
-            conn.execute_batch("ROLLBACK TO handler; RELEASE handler")
-                .map_err(|e| DomainError::Storage(format!("rollback savepoint: {e}")))?;
-            Err(err)
+            let undone = conn.execute_batch("ROLLBACK TO handler; RELEASE handler");
+            // On a full disk SQLite may have rolled the whole transaction
+            // back already, the savepoint with it: the delivery fails as a
+            // whole, so why it did is what to say.
+            match undone {
+                Err(e) if !err.is_retryable() => {
+                    Err(DomainError::Storage(format!("rollback savepoint: {e}")))
+                }
+                _ => Err(err),
+            }
         }
     }
 }
@@ -1831,6 +1846,54 @@ mod tests {
         assert!(err.to_string().contains("retried"), "{err}");
         let err = pump.retry_dead_letter(id2).await.unwrap_err();
         assert!(err.to_string().contains("discarded"), "{err}");
+    }
+
+    /// Writes more than its database may hold until `room` says there is some.
+    struct Filling {
+        room: std::sync::atomic::AtomicBool,
+    }
+    impl EventConsumer for Filling {
+        fn name(&self) -> &'static str {
+            "filling"
+        }
+        fn handles(&self, _event_type: &str) -> bool {
+            true
+        }
+        fn handle(
+            &self,
+            conn: &rusqlite::Connection,
+            _event: &StoredEvent,
+        ) -> Result<(), DomainError> {
+            // One page is below what the file has: no page can be added.
+            let room = self.room.load(std::sync::atomic::Ordering::SeqCst);
+            let pages = if room { 1_000_000 } else { 1 };
+            conn.query_row(&format!("PRAGMA max_page_count = {pages}"), [], |_| Ok(()))
+                .map_err(oxplow_db::map_sql_err)?;
+            conn.execute_batch(
+                "CREATE TABLE IF NOT EXISTS filling (b BLOB);
+                 INSERT INTO filling VALUES (zeroblob(20000000));",
+            )
+            .map_err(oxplow_db::map_sql_err)
+        }
+    }
+
+    /// A full disk says nothing about the event: it waits, and is handled
+    /// once there is room. It was parked, and its work lost.
+    #[tokio::test]
+    async fn an_event_waits_while_the_disk_is_full() {
+        let (db, store) = setup().await;
+        store.append(config_changed("a")).await.unwrap();
+        let filling = Arc::new(Filling { room: false.into() });
+        let pump = pump(&db, &store, vec![filling.clone()]);
+        let err = pump.run_once().await.unwrap_err().to_string();
+        assert!(err.contains("database or disk is full"), "{err}");
+        assert!(pump.list_dead_letters(true).await.unwrap().is_empty());
+        assert_eq!(store.checkpoint("filling".into()).await.unwrap(), 0);
+        filling
+            .room
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        assert_eq!(pump.run_once().await.unwrap().handled, 1);
+        assert_eq!(store.checkpoint("filling".into()).await.unwrap(), 1);
     }
 
     /// Fails with a retryable `Busy` a set number of times, then handles.

@@ -274,8 +274,10 @@ left open.
 **Error typing.** Store failures surface as typed `DomainError`
 variants, not stringified blobs: `map_sql_err`
 (`crates/oxplow-db/src/database.rs`) classifies rusqlite errors —
-constraint violations → `Constraint`, `SQLITE_BUSY`/`SQLITE_LOCKED` →
-`Busy` (the only `is_retryable()` variant), everything else →
+constraint violations → `Constraint`, `SQLITE_BUSY`/`SQLITE_LOCKED`, and a
+full disk (`SQLITE_FULL`, and `SQLITE_CANTOPEN`, which is SQLite failing to
+open a temporary file on one) → `Busy` (the only `is_retryable()` variant),
+everything else →
 `Storage`. `Invalid` is reserved for caller-supplied validation
 failures. The IPC layer maps these to `CONSTRAINT` / `BUSY` /
 `STORAGE` codes (`crates/oxplow-rpc/src/error.rs`). Don't map SQL
@@ -1713,8 +1715,8 @@ consumer restarts it from the beginning of the log. `Services.event_pump`
 is spawned by `boot.rs` (catches up on boot, then runs on `wake()` — which
 producers call after their commit — or every 5s). A handler error that is retryable (`DomainError::
 Busy`) is not a poison event: the delivery transaction fails and retries,
-and if the database stays busy the event waits, checkpoint unmoved
-(review).
+and if the database stays busy (or its disk full) the event waits,
+checkpoint unmoved.
 
 **The consumers (after P3).** Every reaction to the log, by checkpoint
 name. "Boot" consumers are registered by `Services::boot` and run wherever

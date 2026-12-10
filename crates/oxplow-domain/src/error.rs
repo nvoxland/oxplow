@@ -15,8 +15,10 @@ pub enum DomainError {
     /// retryable, but distinguishable from validation errors.
     #[error("constraint violated: {0}")]
     Constraint(String),
-    /// The storage layer was busy or locked (`SQLITE_BUSY` /
-    /// `SQLITE_LOCKED`). Transient — retrying may succeed.
+    /// The storage layer couldn't take the work now: busy or locked
+    /// (`SQLITE_BUSY` / `SQLITE_LOCKED`), or its disk is full
+    /// (`SQLITE_FULL`, `SQLITE_CANTOPEN`). Transient — it says nothing
+    /// about the work, and retrying may succeed.
     #[error("storage busy: {0}")]
     Busy(String),
     /// Any other storage-layer failure (I/O, corruption, pool
@@ -27,7 +29,7 @@ pub enum DomainError {
 }
 
 impl DomainError {
-    /// Transient storage contention — a retry may succeed. Everything
+    /// Storage that can't take the work now — a retry may succeed. Everything
     /// else is deterministic and retrying just repeats the failure.
     pub fn is_retryable(&self) -> bool {
         matches!(self, DomainError::Busy(_))

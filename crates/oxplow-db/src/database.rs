@@ -1447,9 +1447,13 @@ pub fn map_sql_err(e: rusqlite::Error) -> oxplow_domain::DomainError {
             ErrorCode::ConstraintViolation => {
                 oxplow_domain::DomainError::Constraint(format!("sql: {e}"))
             }
-            ErrorCode::DatabaseBusy | ErrorCode::DatabaseLocked => {
-                oxplow_domain::DomainError::Busy(format!("sql: {e}"))
-            }
+            // A full disk says nothing about the write, which lands once
+            // there is room; SQLite can't open its own temporary files then
+            // either.
+            ErrorCode::DatabaseBusy
+            | ErrorCode::DatabaseLocked
+            | ErrorCode::DiskFull
+            | ErrorCode::CannotOpen => oxplow_domain::DomainError::Busy(format!("sql: {e}")),
             _ => oxplow_domain::DomainError::Storage(format!("sql: {e}")),
         },
         _ => oxplow_domain::DomainError::Storage(format!("sql: {e}")),
@@ -3341,6 +3345,17 @@ mod tests {
         let mapped = map_sql_err(busy);
         assert!(matches!(mapped, oxplow_domain::DomainError::Busy(_)));
         assert!(mapped.is_retryable());
+        // A full disk, which also keeps SQLite from opening a file of its
+        // own, passes as a lock does.
+        for code in [
+            rusqlite::ffi::SQLITE_FULL,
+            rusqlite::ffi::SQLITE_CANTOPEN,
+            rusqlite::ffi::SQLITE_IOERR_WRITE,
+        ] {
+            let e = rusqlite::Error::SqliteFailure(rusqlite::ffi::Error::new(code), None);
+            let retryable = code != rusqlite::ffi::SQLITE_IOERR_WRITE;
+            assert_eq!(map_sql_err(e).is_retryable(), retryable, "{code}");
+        }
     }
 
     #[test]
