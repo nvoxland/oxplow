@@ -8,9 +8,16 @@ loaders:
   # re-run this read (it re-runs `latest` and `work` below only).
   tasks:
     sql: |
-      SELECT w.grp, w.title, w.icon, w.uri, w.depth, w.active, w.g, w.ord
+      SELECT w.grp, w.title, w.icon, w.uri, w.depth, w.active, w.g, w.ord,
+             (SELECT t.stage FROM v_oxplow_task t WHERE t.uri = w.uri) AS stage
       FROM v_oxplow_thread_tasks w
       WHERE w.thread_id = :thread_id
+  # The list's stages: Mark's options.
+  stages:
+    page: oxplow/task-stages
+    loader: task_stages
+  marks:
+    sql: SELECT value, label FROM stages ORDER BY ord
   # What a task in progress on this thread is doing now is the state of
   # the thread's latest request (a follow-up is linked to a task only
   # at its turn's end; the thread's request is live), for this thread
@@ -22,7 +29,7 @@ loaders:
       ORDER BY r.last_activity_at DESC, r.id DESC LIMIT 1
   work:
     sql: |
-      SELECT w.grp, w.title, w.icon, w.uri, w.depth, w.active,
+      SELECT w.grp, w.title, w.icon, w.uri, w.depth, w.active, w.stage,
              CASE WHEN NOT w.active THEN ''
                   ELSE CASE (SELECT state FROM latest)
                          WHEN 'running' THEN 'working'
@@ -32,6 +39,7 @@ loaders:
       FROM tasks w
       ORDER BY w.g, w.ord
 view:
+  id: work-panel
   from: work
   viz: list
   # In the rail, In progress shows whole and the others two rows each;
@@ -50,3 +58,15 @@ view:
       kind: page
       from: uri
   empty: No active work
+  actions:
+  # Mark ▸ the list's stages, the row's own checked.
+  - id: mark
+    label: Mark
+    point: oxplow/task.move
+    row: true
+    bulk: true
+    options_from: marks
+    current: stage
+    context:
+      uri: '{{row.uri}}'
+      stage: '{{option.value}}'

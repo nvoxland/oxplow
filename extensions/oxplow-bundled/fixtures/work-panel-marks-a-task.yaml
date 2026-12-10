@@ -1,0 +1,19 @@
+# A row of the Work panel changes its task's stage with Mark ▸ the list's
+# stages, as the Task List's does: here one from Up next to finished, and
+# one to in progress.
+requires: [oxtask]
+given:
+  - { command: oxtask.task.create, input: { title: Next up, stage: ready } }
+  - { command: oxplow.tasks.assign, input: { uri: "oxplow:oxplow/task?id=tsk1&provider=oxtask", to: "oxplow:oxplow/thread?id=thr1" } }
+  - { command: oxtask.task.create, input: { title: Stuck, stage: blocked } }
+  - { command: oxplow.tasks.assign, input: { uri: "oxplow:oxplow/task?id=tsk2&provider=oxtask", to: "oxplow:oxplow/thread?id=thr1" } }
+when: { part: oxplow/work-panel, params: { thread_id: 1 } }
+expect:
+  loaders: { work: { rows: [{ grp: Up next, title: Next up, stage: ready }, { grp: Up next, title: Stuck, stage: blocked }] } }
+steps:
+  - press: { action: mark, node: work-panel, row: { uri: "oxplow:oxplow/task?id=tsk2&provider=oxtask" }, option: in_progress }
+    expect: { ok: true }
+  - expect: { loaders: { work: { rows: { contains: [{ grp: In progress, title: Stuck }, { grp: Up next, title: Next up }] } } } }
+  - press: { action: mark, node: work-panel, row: { uri: "oxplow:oxplow/task?id=tsk1&provider=oxtask" }, option: done }
+    expect: { ok: true }
+  - expect: { loaders: { work: { rows: { contains: [{ grp: In progress, title: Stuck }] } } } }
