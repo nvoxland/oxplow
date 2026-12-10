@@ -105,8 +105,9 @@ export function PageHost({ pageKey, runs, focus = null, expanded = null, onExpan
   };
   // A page whose view is one component *is* that component: it says the
   // title and the actions, which core draws. One another extension stands
-  // in for (`replaceable:`) is drawn as any replaced node, by `PageTree`.
-  const whole = page?.view.kind === "component" && !run?.tree.replacedBy;
+  // in for (`replaceable:`) is drawn as any replaced node, by `PageTree`, as
+  // is one that didn't run for want of a capability.
+  const whole = page?.view.kind === "component" && !run?.tree.replacedBy && !run?.inactive;
   const [frameTitle, setFrameTitle] = useState<string | null>(null);
   const [frameActions, setFrameActions] = useState<FrameAction[]>([]);
   const frameHost = useRef<BridgeHost | null>(null);

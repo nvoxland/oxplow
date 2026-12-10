@@ -182,6 +182,9 @@ export function PageTree(props: PageTreeProps) {
         : null,
     [onExpand, sections, expanded],
   );
+  // It ran nothing, for want of a capability or a store: it says so where
+  // its body would be. On another page it has nothing to say.
+  if (props.run.inactive) return props.prefix ? null : <p className="ox-muted" data-testid="page-inactive">{props.run.inactive.message}</p>;
   // Outermost only: an embed's sections fold under the page they're on.
   if (props.prefix) return tree;
   return (

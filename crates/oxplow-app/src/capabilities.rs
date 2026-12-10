@@ -358,29 +358,46 @@ impl Active {
     }
 }
 
-/// What a person reads when `unmet` needs keep something from showing.
+/// What a person reads when `unmet` needs keep something from showing: what
+/// is missing, and where to turn it on — a capability's implementation is
+/// chosen, a model's store comes with an extension.
 pub fn needs_message(unmet: &[String]) -> String {
-    let named: Vec<String> = unmet
+    let (stores, capabilities): (Vec<_>, Vec<_>) = unmet
         .iter()
-        .map(|need| {
-            if let Some(model) = oxplow_domain::capability::model_need(need) {
-                return format!("a store of `{model}` (an extension that keeps them)");
-            }
-            let (id, feature) = match need.split_once('.') {
-                Some((id, f)) => (id, Some(f)),
-                None => (need.as_str(), None),
-            };
-            let title = capability::spec(id).map_or(id, |c| c.title);
-            match feature {
-                Some(f) => format!("{title} with {f}"),
-                None => title.to_string(),
-            }
-        })
-        .collect();
-    format!(
-        "Needs: {} (choose one in Settings → Capabilities).",
-        named.join(", ")
-    )
+        .partition(|need| oxplow_domain::capability::model_need(need).is_some());
+    let mut said = Vec::new();
+    if !capabilities.is_empty() {
+        let named: Vec<String> = capabilities
+            .iter()
+            .map(|need| {
+                let (id, feature) = match need.split_once('.') {
+                    Some((id, f)) => (id, Some(f)),
+                    None => (need.as_str(), None),
+                };
+                let title = capability::spec(id).map_or(id, |c| c.title);
+                match feature {
+                    Some(f) => format!("{title} with {f}"),
+                    None => title.to_string(),
+                }
+            })
+            .collect();
+        said.push(format!(
+            "Needs: {} (choose one in Settings → Capabilities).",
+            named.join(", ")
+        ));
+    }
+    if !stores.is_empty() {
+        let named: Vec<String> = stores
+            .iter()
+            .filter_map(|need| oxplow_domain::capability::model_need(need))
+            .map(|model| format!("`{model}`"))
+            .collect();
+        said.push(format!(
+            "Needs an extension that keeps {} (turn one on in Settings → Extensions).",
+            named.join(" and ")
+        ));
+    }
+    said.join(" ")
 }
 
 #[derive(Clone)]
@@ -1401,6 +1418,24 @@ pub fn offered_text(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A capability is chosen; a model's store is an extension to turn on.
+    #[test]
+    fn unmet_needs_say_where_each_kind_is_turned_on() {
+        let needs =
+            |n: &[&str]| needs_message(&n.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+        assert_eq!(
+            needs(&["model:oxplow/task_record"]),
+            "Needs an extension that keeps `oxplow/task_record` (turn one on in Settings → Extensions)."
+        );
+        let both = needs(&["snapshots.contents", "model:oxplow/task_record"]);
+        assert!(
+            both.contains(
+                "with contents (choose one in Settings → Capabilities). Needs an extension"
+            ),
+            "{both}"
+        );
+    }
 
     fn builtin(capability: &str, id: &str, entry: &'static str) -> Implementation {
         Implementation {

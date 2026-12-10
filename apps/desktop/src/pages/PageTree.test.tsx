@@ -28,6 +28,20 @@ test("every node kind draws with its id; an embed's nodes are prefixed with the 
   expect(container.querySelector('[data-node="chart"] [data-testid="custom-component-fallback"]')).not.toBeNull();
 });
 
+// The daemon runs nothing of a page whose needs are unmet, so the page says
+// what it needs where its body would be. A part mounted on another page has
+// nothing to say there.
+test("a page whose needs are unmet says what it needs; one embedded in another page draws nothing", () => {
+  const unmet = { needs: ["model:oxplow/task_record"], message: "Needs a task store." };
+  const inactive: PageRun = { ...stackPage(), inactive: unmet };
+  const own = render(<PageTree run={inactive} runId="run-1" />);
+  expect(own.getByTestId("page-inactive").textContent).toBe("Needs a task store.");
+  expect(nodeIds(own.container)).toEqual([]);
+  cleanup();
+  const embedded = render(<PageTree run={inactive} runId="run-1" prefix="notes/" />);
+  expect(embedded.container.textContent).toBe("");
+});
+
 // A section's `description` is the ⓘ after its heading: the sentence is
 // its hover and its accessible name, and the page stays quiet.
 test("a section's description is a ⓘ after its heading with the text as its hover", () => {

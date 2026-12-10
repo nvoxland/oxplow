@@ -437,8 +437,10 @@ unknown one is a load error). A page run checks them against what's
 active (`ViewContext.active`, a `capabilities::Active` snapshot that
 `view_context` fills): unmet, it runs no loader and `PageRun.inactive`
 is set (`PageInactive { needs, message }`: "Needs: <capability title> (choose one
-in Settings → Capabilities)."). The page view shows that instead of its
-empty state. An advisory whose
+in Settings → Capabilities).", or for a model's store "Needs an extension
+that keeps `<model>` (turn one on in Settings → Extensions)."). A page drawn
+itself (a tab, a panel, an expanded row) shows that in place of its body
+(`PageTree`); one embedded in another page draws nothing. An advisory whose
 needs aren't met doesn't run. A context built without `Services` (param
 checks) checks nothing. A capability's none declares every feature (it
 takes everything, keeping nothing), so a feature need is met by none and
