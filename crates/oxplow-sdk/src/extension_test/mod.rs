@@ -247,7 +247,7 @@ async fn run(
             let mark = report.mark();
             let case = format!("implementation {}", decl.id);
             report.ran.push(case.clone());
-            suites::script_suite(&host, decl, &env, &mut report).await;
+            suites::script_suite(&host, &ext, decl, &env, &mut report).await;
             report.finish_case(case, mark);
         }
         page_answers(&host, &ext, &mut report).await;

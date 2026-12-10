@@ -647,7 +647,7 @@ pub(super) async fn suite(
                 ) => {}
             other => return Err(format!("it didn't start: {other:?}")),
         }
-        let findings = capability_suite(&svc, &spec.capability, &spec.id, env).await?;
+        let findings = capability_suite(&svc, &ext.name, &spec.capability, &spec.id, env).await?;
         svc.providers
             .stop(&spec.approval_name(&ext.namespace))
             .await;
@@ -699,6 +699,7 @@ fn conformance_findings(
 /// capability's suite.
 pub(super) async fn script_suite(
     host: &Host,
+    ext: &Extension,
     decl: &oxplow_app::extension::extensions::implementations::ImplementationDecl,
     env: &host::HostEnv,
     report: &mut TestReport,
@@ -715,7 +716,7 @@ pub(super) async fn script_suite(
                 .insert(decl.capability.clone(), decl.id.clone());
         }
         activate_generation(&svc).await?;
-        capability_suite(&svc, &decl.capability, &decl.id, env).await
+        capability_suite(&svc, &ext.name, &decl.capability, &decl.id, env).await
     };
     let failed = |e: String| {
         error(
@@ -732,10 +733,11 @@ pub(super) async fn script_suite(
     conformance_findings(&decl.capability, run.await.map_err(failed), report);
 }
 
-/// Run `capability`'s conformance suite on `svc` against its
+/// Run `capability`'s conformance suite on `svc` against `extension`'s
 /// implementation `id` (an instance's or a script's, already active).
 async fn capability_suite(
     svc: &Arc<oxplow_app::Services>,
+    extension: &str,
     capability: &str,
     id: &str,
     env: &host::HostEnv,
@@ -768,6 +770,16 @@ async fn capability_suite(
                 .stream_id()
                 .to_owned();
             oxplow_app::snapshot_conformance::suite(svc, provider.as_ref(), stream).await
+        }
+        providers::filesystems::FileSystemsHost::CAPABILITY => {
+            let fs = svc
+                .filesystems
+                .resolve(Some(&format!("{extension}:{id}")))
+                .map_err(|e| e.to_string())?;
+            let cx = oxplow_domain::filesystem::FsCx {
+                stream: svc.snapshot_captures.primary().map(|c| *c.stream_id()),
+            };
+            oxplow_app::filesystem_conformance::suite(fs.as_ref(), &cx).await
         }
         other => return Err(format!("no conformance suite for `{other}`")),
     })

@@ -651,6 +651,64 @@ async fn extension_test_runs_the_snapshot_suite_over_a_snapshots_provider() {
     );
 }
 
+/// `extension test` runs the filesystem suite over a filesystem provider
+/// through the files it already holds, so a read-only one needs nothing
+/// put in it; a writable one says which file it was left with.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn extension_test_runs_the_filesystem_suite_over_a_filesystem_provider() {
+    use std::os::unix::fs::PermissionsExt as _;
+    for writable in [false, true] {
+        let dir = project().await;
+        let ext = dir.path().join(".oxplow/extensions/shelf");
+        std::fs::create_dir_all(ext.join("bin")).unwrap();
+        std::fs::create_dir_all(ext.join("fixtures")).unwrap();
+        let write = |name: &str, text: String| std::fs::write(ext.join(name), text).unwrap();
+        write("extension.yaml", "manifest: 2\nname: shelf\nintent:\n  purpose: Files over the protocol.\n  examples:\n    - { name: basic, input: { command: stat, input: { path: docs/a.txt } }, expect: a file }\npermissions: [process.run]\nproviders:\n  - id: store\n    capability: filesystem\n    entry: bin/provider\n    declarations: provider.json\n".into());
+        write("fixtures/basic.yaml", "when: { command: stat, input: { path: docs/a.txt } }\nexpect: { entry: { kind: file, size: 5, is_text: true, modified_at: $any } }\n".into());
+        write(
+            "fixtures/provider-store.yaml",
+            "config: { team: core }\n".into(),
+        );
+        write(
+            "provider.json",
+            serde_json::to_string_pretty(&oxplow_provider_fake::filesystem_declarations(writable))
+                .unwrap(),
+        );
+        write(
+            "bin/provider",
+            format!(
+                "#!/bin/sh\nOXPLOW_FAKE_CAPABILITY=filesystem OXPLOW_FAKE_FEATURES='{}' OXPLOW_FAKE_FILES='{{\"docs/a.txt\":\"YWxwaGE=\"}}' exec '{}' \"$@\"\n",
+                if writable { "writable" } else { "" },
+                fake_bin().display()
+            ),
+        );
+        std::fs::set_permissions(
+            ext.join("bin/provider"),
+            std::fs::Permissions::from_mode(0o755),
+        )
+        .unwrap();
+        let blessed = test_extension(dir.path(), "shelf", true).await.unwrap();
+        assert_eq!(blessed.error_lines(), Vec::<String>::new());
+        let report = test_extension(dir.path(), "shelf", false).await.unwrap();
+        assert_eq!(report.error_lines(), Vec::<String>::new());
+        assert!(
+            report.ran.iter().any(|r| r == "filesystem suite"),
+            "{:?}",
+            report.ran
+        );
+        assert_eq!(
+            report
+                .left
+                .iter()
+                .any(|l| l.contains("oxplow-conformance.txt")),
+            writable,
+            "{:?}",
+            report.left
+        );
+    }
+}
+
 /// A scaffolded snapshots provider is red until a program speaks for it; the
 /// fake in snapshots mode behind it passes the kit — its scaffolded example
 /// (a mark of the extension's own directory) and the snapshots suite.

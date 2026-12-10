@@ -365,9 +365,11 @@ unregisters its filesystem: readers and `v_file` then refuse the id with
 the registry's "no filesystem `acme:s3`" message. The fake serves it as
 described in "The fake provider"; the conformance checks of
 `filesystem_conformance` run through the host against it
-(`providers/tests.rs`). `oxplow extension test` has no filesystem suite
-yet: the checks need the fixture tree in the provider, and the kit has no
-way to put it in a read-only one.
+(`providers/tests.rs`). `oxplow extension test` runs
+`filesystem_conformance::suite` over the files the provider already holds,
+taken from its own listing, so a read-only one needs nothing put in it; a
+provider whose configuration lists no readable file fails the run, and a
+`writable` one is left with `oxplow-conformance.txt`, which the report names.
 
 **A harness provider** answers what a built-in harness answers in code
 (`.context/agent-model.md` "What a harness implements"). Its title is its

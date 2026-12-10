@@ -196,7 +196,10 @@ registry's "no filesystem" message ([providers.md](./providers.md)).
 
 ## Tests
 
-`crates/oxplow-app/src/filesystem_conformance.rs` is the contract as plain
+`crates/oxplow-app/src/filesystem_conformance.rs` is the contract as the
+suite `oxplow extension test` runs over an extension's filesystem: findings,
+over the files it already holds. Beside it, `fixture_checks.rs` (test code)
+is the contract over a tree of known content, as plain
 async functions over `&dyn FileSystem` and a `rev`: stat matches read,
 absent is `None`, reads round-trip and ranges slice, listings are one
 level or the whole tree, a path never leaves the filesystem, only a
