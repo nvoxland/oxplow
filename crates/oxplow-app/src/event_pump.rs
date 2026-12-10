@@ -164,6 +164,11 @@ pub struct EventPump {
     /// The newest `seq` the loop has routed to the consumers that handle it
     /// (`-1`: not started).
     routed_through: std::sync::atomic::AtomicI64,
+    /// The event each consumer waits on, its handler answering that storage
+    /// can't take the work now, and since when ([`Self::waited_too_long`]).
+    waiting: parking_lot::Mutex<std::collections::HashMap<&'static str, (i64, std::time::Instant)>>,
+    /// [`MAX_WAIT`]; a test's own.
+    max_wait: Duration,
     /// Set by [`Self::spawn`], so a consumer registered later gets its loop.
     spawned: std::sync::OnceLock<std::sync::Weak<EventPump>>,
 }
@@ -185,6 +190,12 @@ struct AsyncSlot {
 /// How long the loop sleeps between unprompted runs.
 const IDLE_INTERVAL: Duration = Duration::from_secs(5);
 
+/// How long one event may wait for storage to take its handler's work. What
+/// looks passing may not be (a temporary folder that is gone, a query that
+/// needs more room than the disk will have), and every later event of its
+/// consumer waits behind it.
+const MAX_WAIT: Duration = Duration::from_secs(30 * 60);
+
 impl EventPump {
     pub fn new(
         db: Database,
@@ -202,6 +213,8 @@ impl EventPump {
             log_reads: std::sync::atomic::AtomicU64::new(0),
             sync_through: std::sync::atomic::AtomicI64::new(0),
             routed_through: std::sync::atomic::AtomicI64::new(-1),
+            waiting: Default::default(),
+            max_wait: MAX_WAIT,
             spawned: std::sync::OnceLock::new(),
         }
     }
@@ -590,7 +603,7 @@ impl EventPump {
         let outcome = if wanted {
             match run_async_handler(self.log.vocabulary().clone(), consumer, event).await {
                 Ok(()) => Delivery::Handled,
-                Err(err) if err.is_retryable() => {
+                Err(err) if err.is_retryable() && !self.waited_too_long(name, seq) => {
                     tracing::warn!(
                         consumer = name,
                         seq,
@@ -599,16 +612,7 @@ impl EventPump {
                     );
                     return Ok(Delivery::Deferred);
                 }
-                Err(err) => {
-                    let message = err.to_string();
-                    self.db
-                        .transaction(move |tx| {
-                            dead_letter_tx(tx, name, seq, &message)?;
-                            set_checkpoint_tx(tx, name, seq)
-                        })
-                        .await?;
-                    return Ok(Delivery::DeadLettered);
-                }
+                Err(err) => return self.park(name, seq, &err).await,
             }
         } else {
             Delivery::Skipped
@@ -617,6 +621,39 @@ impl EventPump {
             .transaction(move |tx| set_checkpoint_tx(tx, name, seq))
             .await?;
         Ok(outcome)
+    }
+
+    /// Whether `consumer` has waited on the event `seq` for [`MAX_WAIT`]:
+    /// called each time its handler answers that storage can't take the
+    /// work now. On a disk that is full the dead letter can't be written
+    /// either, so there the event goes on waiting.
+    fn waited_too_long(&self, consumer: &'static str, seq: i64) -> bool {
+        let now = std::time::Instant::now();
+        let mut waiting = self.waiting.lock();
+        match waiting.get(consumer) {
+            Some((on, since)) if *on == seq => now.duration_since(*since) >= self.max_wait,
+            _ => {
+                waiting.insert(consumer, (seq, now));
+                false
+            }
+        }
+    }
+
+    /// Park the event `seq` for `consumer` and move past it.
+    async fn park(
+        &self,
+        consumer: &'static str,
+        seq: i64,
+        error: &DomainError,
+    ) -> Result<Delivery, DomainError> {
+        let message = error.to_string();
+        self.db
+            .transaction(move |tx| {
+                dead_letter_tx(tx, consumer, seq, &message)?;
+                set_checkpoint_tx(tx, consumer, seq)
+            })
+            .await?;
+        Ok(Delivery::DeadLettered)
     }
 
     /// Whether every consumer in `after` has checkpointed at or past `seq`.
@@ -645,14 +682,17 @@ impl EventPump {
         event: Arc<StoredEvent>,
     ) -> Result<Delivery, DomainError> {
         let vocabulary = self.log.vocabulary().clone();
-        self.db
+        let (name, seq) = (consumer.name(), event.seq);
+        let delivered = self
+            .db
             .transaction(move |tx| {
                 let outcome = if delivers(consumer.handles(&event.envelope.event_type), &event) {
                     match run_handler(&vocabulary.current(), consumer.as_ref(), tx, &event) {
                         Ok(()) => Delivery::Handled,
                         // A lock blip isn't a poison event: fail the whole
                         // delivery so the transaction retries it, and if it
-                        // stays busy the event waits (checkpoint unmoved).
+                        // stays busy the event waits (checkpoint unmoved),
+                        // up to `MAX_WAIT`.
                         Err(err) if err.is_retryable() => return Err(err),
                         Err(err) => {
                             dead_letter_tx(tx, consumer.name(), event.seq, &err.to_string())?;
@@ -665,7 +705,13 @@ impl EventPump {
                 set_checkpoint_tx(tx, consumer.name(), event.seq)?;
                 Ok(outcome)
             })
-            .await
+            .await;
+        match delivered {
+            Err(err) if err.is_retryable() && self.waited_too_long(name, seq) => {
+                self.park(name, seq, &err).await
+            }
+            delivered => delivered,
+        }
     }
 
     /// Run the parked event through its consumer again, now. On success
@@ -1875,6 +1921,38 @@ mod tests {
             )
             .map_err(oxplow_db::map_sql_err)
         }
+    }
+
+    /// What never passes holds up the consumer's later events only so long:
+    /// then the event is parked, where a person sees it and can retry it.
+    #[tokio::test]
+    async fn an_event_that_waited_too_long_is_parked() {
+        let (db, store) = setup().await;
+        for key in ["a", "b"] {
+            store.append(config_changed(key)).await.unwrap();
+        }
+        let busy = || Err(DomainError::Busy("unable to open database file".into()));
+        let rec = AsyncRecorder::new(vec![busy(), busy()]);
+        let mut pump = EventPump::new(db.clone(), store.clone(), vec![]);
+        pump.max_wait = Duration::ZERO;
+        pump.register_async(rec.clone());
+        assert_eq!(pump.run_once().await.unwrap().deferred, 1);
+        let second = pump.run_once().await.unwrap();
+        assert_eq!((second.dead_lettered, second.handled), (1, 1));
+        assert_eq!(rec.seen(), vec!["a", "a", "b"]);
+
+        // A projection's too: every other consumer waits behind it.
+        let filling = Arc::new(Filling { room: false.into() });
+        let mut pump = EventPump::new(db.clone(), store.clone(), vec![filling]);
+        pump.max_wait = Duration::ZERO;
+        pump.run_once().await.unwrap_err();
+        let letters = || pump.list_dead_letters(false);
+        assert_eq!(letters().await.unwrap().len(), 1);
+        pump.run_once().await.unwrap_err();
+        let letters = letters().await.unwrap();
+        let parked = letters.iter().find(|l| l.consumer == "filling").unwrap();
+        assert!(parked.error.contains("disk is full"), "{}", parked.error);
+        assert_eq!(store.checkpoint("filling".into()).await.unwrap(), 1);
     }
 
     /// A full disk says nothing about the event: it waits, and is handled

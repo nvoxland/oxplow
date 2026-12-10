@@ -1176,8 +1176,8 @@ pub enum CommandError {
         message: String,
         retry_after_ms: Option<u64>,
     },
-    /// The database stayed busy through the run's retries; nothing was
-    /// written. Worth retrying.
+    /// The database stayed busy through the run's retries, or its disk is
+    /// full; nothing was written. Worth retrying.
     Busy { message: String },
 }
 
@@ -1228,7 +1228,7 @@ impl std::fmt::Display for CommandError {
             // in `message`, for the log).
             CommandError::Busy { .. } => write!(
                 f,
-                "oxplow is busy saving its own data in the background, so this was not done and nothing was changed. Try again in a moment."
+                "oxplow couldn't save just now: it is busy saving its own data in the background, or the disk is full. This was not done and nothing was changed. Try again in a moment; if it still fails, check that the disk has free space."
             ),
         }
     }
@@ -1445,6 +1445,8 @@ mod tests {
         assert!(said.contains("nothing was changed"), "{said}");
         assert!(!said.contains("sql"), "{said}");
         assert!(!said.contains("locked"), "{said}");
+        // A full disk is the same error, and waiting doesn't end it.
+        assert!(said.contains("free space"), "{said}");
     }
 
     /// The window's own forms only shrink: a new form is a page's form, not

@@ -1716,7 +1716,10 @@ is spawned by `boot.rs` (catches up on boot, then runs on `wake()` — which
 producers call after their commit — or every 5s). A handler error that is retryable (`DomainError::
 Busy`) is not a poison event: the delivery transaction fails and retries,
 and if the database stays busy (or its disk full) the event waits,
-checkpoint unmoved.
+checkpoint unmoved, its consumer's later events behind it. After 30 minutes
+(`MAX_WAIT`) it is parked as a poison event is, since some causes never pass
+(a temporary folder that is gone); a full disk refuses that write too, so
+there it goes on waiting.
 
 **The consumers (after P3).** Every reaction to the log, by checkpoint
 name. "Boot" consumers are registered by `Services::boot` and run wherever
