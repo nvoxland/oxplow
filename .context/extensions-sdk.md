@@ -343,7 +343,7 @@ check already reported is not repeated.
   **One rule compares every `expect`** (`compare`): an object only on the
   keys it names (a key the result lacks matches only `null`, not even
   `$any`); a list every item, in order; `{ contains: [..] }` the items a
-  list has, in any order, among others; `$any` any value that's there;
+  list has, in any order, among others; `$any` any value that's there, null too;
   `{ $exact: v }` the whole value, every key; `refused: <text>` a reason
   that contains the text. **One way to say no**: a command, an invoke or a
   command example that refuses or fails is `refused: <its reason>`. Then, per declared provider, the conformance kit
@@ -469,8 +469,8 @@ job and component forms are in "The SDK"). A fixture's keys are `given`
 (steps run first), `when` (what it does: one key names the kind, the rest
 are that kind's), `expect`, `steps`, `view` and `model` (`{ replies }`, the
 fixture model's answers); any other key is an error (`FIXTURE_KEYS`), and
-so is one nothing reads below them, in a `when`, an `expect`, a step, `view`
-or `model` (`extension_test/keys.rs`, before the fixture runs): a misspelled
+so is one nothing reads below them, in a `when`, an `expect`, a step, `view`,
+`model` or an `observe` (`extension_test/keys.rs`, before the fixture runs): a misspelled
 `params` or `loaders` would otherwise pass and check nothing.
 **The kinds are one list** (`extension_test/runner.rs` `KINDS`: each kind's key, its
 `when` and its `expect`): the runner's "fix:" hints and the skill's table

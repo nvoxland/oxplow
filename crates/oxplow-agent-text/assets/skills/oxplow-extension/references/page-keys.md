@@ -39,7 +39,7 @@ A page (`pages/`), a part (`parts/`) or a query (`queries/`).
 
 A node of `view` or `rail`: one of `stack`, `grid`, `switch`, `viz`, `embed`, `slot`, `markdown`, `component` or `action_point` says which, and every node also takes:
 
-- `id` (text) — Its name in the page: unique, and what a link to the section names. Left out, it is the node's loader, page or kind.
+- `id` (text) — Its name in the page: unique, and what a link to the section names. Left out, it is what the node draws: its loader, page, component or slot, else its kind (the second `grid` is `grid-2`).
 - `title` (text) — Its heading.
 - `description` (text) — What the section holds, in a sentence: the ⓘ beside its heading.
 - `hide_title` (true or false) — Draw no heading; the title still names it for Contents and agents.
@@ -227,10 +227,10 @@ A question a page answers, with the params that answer it: what an agent finds t
 
 ## Badge
 
-What a page's badge counts: a loader's first row's `column` (else its first), or its row count when the column isn't a number.
+What a page's badge counts: a loader's first row's `column` (else its first), a number.
 
 - `loader` (text, required) — The loader it counts.
-- `column` (text) — A column of its first row that is the count; left out, its first. One that is no number counts the rows.
+- `column` (text) — A column of its first row that is the count; left out, its first. It must be a number.
 
 ## ContentFile
 
@@ -259,24 +259,6 @@ A resource page's `content:` key.
 - `empty` (text) — What a node says when it has no rows.
 - `live` (text) — A column of URIs: a row whose URI names something that is gone is left out.
 - `anchors` (text) — A column of anchors (a symbol or a file's lines) resolved in the reader's stream: each row gains `anchor_path`, `anchor_from`, `anchor_to` and `anchor_state`.
-
-## NodeKeys
-
-The keys every node takes, beside the one that says what it is (`NODE_KINDS`) and that one's own.
-
-- `id` (text) — Its name in the page: unique, and what a link to the section names. Left out, it is the node's loader, page or kind.
-- `title` (text) — Its heading.
-- `description` (text) — What the section holds, in a sentence: the ⓘ beside its heading.
-- `hide_title` (true or false) — Draw no heading; the title still names it for Contents and agents.
-- `callout` (true or false) — Draw it as a panel that stands apart: the state of what the page is about, and what to do about it.
-- `title_from` (text) — The column of its first row that is its heading.
-- `icon` (text) — The icon beside a callout's heading, by lucide name.
-- `collapsible` (true or false) — Its heading folds it.
-- `collapsed` (true or false) — It starts folded (and is collapsible).
-- `link` (text) — The page the arrow beside its heading opens (`<extension>/<slug>`; a bare slug is this extension's).
-- `replaceable` (text) — A contract under which another extension may draw in its place.
-- `size` (`small` or `wide` or `tall` or `full`) — Its size in a grid.
-- `when` (map of name to list of text) — It shows only while the page's params say: `{ empty: [params] }` (every one is empty) or `{ not_empty: [params] }` (one is set).
 
 ## SeeAlsoFile
 

@@ -188,6 +188,8 @@ fn page_keys() -> String {
          ## The file\n\n\
          A page (`pages/`), a part (`parts/`) or a query (`queries/`).\n\n",
     );
+    // It has its own section, below.
+    r.listed.insert("NodeKeys".into());
     let page = r.schema::<PageFile>();
     out.push_str(&r.keys(&page, &|key| {
         KIND_KEYS
@@ -205,7 +207,6 @@ fn page_keys() -> String {
             .unwrap_or_default()
     }));
     // The node and what each kind of node holds.
-    r.listed.insert("NodeKeys".into());
     let node = r.schema::<NodeKeys>();
     out.push_str(&format!(
         "\n## NodeKeys\n\nA node of `view` or `rail`: one of {NODE_KINDS} says which, and every node also takes:\n\n{}",

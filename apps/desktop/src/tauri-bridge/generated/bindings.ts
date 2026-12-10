@@ -1063,14 +1063,14 @@ export type BacklinkEdge = {
 
 /**
  *  What a page's badge counts: a loader's first row's `column` (else
- *  its first), or its row count when the column isn't a number.
+ *  its first), a number.
  */
 export type Badge = {
 	/**  The loader it counts. */
 	loader: string,
 	/**
-	 *  A column of its first row that is the count; left out, its first. One
-	 *  that is no number counts the rows.
+	 *  A column of its first row that is the count; left out, its first. It
+	 *  must be a number.
 	 */
 	column?: string | null,
 };

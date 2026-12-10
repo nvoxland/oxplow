@@ -371,14 +371,14 @@ impl SeeAlsoFile {
 }
 
 /// What a page's badge counts: a loader's first row's `column` (else
-/// its first), or its row count when the column isn't a number.
+/// its first), a number.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Badge {
     /// The loader it counts.
     pub loader: String,
-    /// A column of its first row that is the count; left out, its first. One
-    /// that is no number counts the rows.
+    /// A column of its first row that is the count; left out, its first. It
+    /// must be a number.
     #[serde(default)]
     pub column: Option<String>,
 }
@@ -895,7 +895,8 @@ pub(super) struct PageFile {
 #[serde(deny_unknown_fields)]
 pub(super) struct NodeKeys {
     /// Its name in the page: unique, and what a link to the section names.
-    /// Left out, it is the node's loader, page or kind.
+    /// Left out, it is what the node draws: its loader, page, component or
+    /// slot, else its kind (the second `grid` is `grid-2`).
     #[serde(default)]
     id: Option<String>,
     /// Its heading.

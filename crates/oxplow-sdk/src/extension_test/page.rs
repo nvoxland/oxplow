@@ -231,7 +231,7 @@ pub(super) async fn query_example(
         &host.svc,
         &format!("{id}#{loader}"),
         &supplied,
-        &ctx,
+        &ctx_now(host, &ctx),
         &oxplow_domain::Actor::Human,
         id.split_once('/').map(|(ext, _)| ext),
     )
@@ -393,7 +393,10 @@ pub(super) async fn page_form_start(
             oxplow_app::pages::runner::RunRequest {
                 target: oxplow_app::pages::runner::RunTarget::Page(page.id.clone()),
                 params,
-                ctx: oxplow_app::pages::spec::ViewContext::default(),
+                ctx: oxplow_app::pages::spec::ViewContext {
+                    active: Some(on_now(host)),
+                    ..Default::default()
+                },
                 viewer: oxplow_domain::Actor::Human,
             },
             "extension-test",
@@ -584,7 +587,7 @@ pub(super) async fn run_page(
         .run(RunRequest {
             target,
             params,
-            ctx: ctx.clone(),
+            ctx: ctx_now(host, ctx),
             viewer: Actor::Human,
         })
         .await
@@ -606,6 +609,24 @@ pub(super) fn device_of(v: Option<&Value>) -> Result<Option<oxplow_domain::Devic
         None | Some(Value::Null) => Ok(None),
         Some(Value::String(s)) => oxplow_domain::DeviceId::parse(s).map(Some).map_err(|_| ()),
         Some(_) => Err(()),
+    }
+}
+
+/// What is on in the throwaway now: a `given` or a step may have changed it.
+fn on_now(host: &Host) -> oxplow_app::capabilities::Active {
+    host.svc
+        .capabilities
+        .snapshot(&oxplow_app::config_service::read_config(&host.svc.config))
+}
+
+/// `ctx` for a run made now: one that says what is on says it as it is.
+fn ctx_now(
+    host: &Host,
+    ctx: &oxplow_app::pages::spec::ViewContext,
+) -> oxplow_app::pages::spec::ViewContext {
+    oxplow_app::pages::spec::ViewContext {
+        active: ctx.active.as_ref().map(|_| on_now(host)),
+        ..ctx.clone()
     }
 }
 
@@ -667,11 +688,7 @@ pub(super) async fn view_context(
             thread_id,
             device_id: device.map(|d| d.as_str().to_string()),
             // As the app: a page that needs what isn't on says so.
-            active: Some(
-                host.svc
-                    .capabilities
-                    .snapshot(&oxplow_app::config_service::read_config(&host.svc.config)),
-            ),
+            active: Some(on_now(host)),
         }),
         _ => {
             report.errors.push(
@@ -911,7 +928,7 @@ impl PageAt<'_> {
                 oxplow_app::pages::runner::RunRequest {
                     target: self.target.clone(),
                     params: cells(&params),
-                    ctx: self.ctx.clone(),
+                    ctx: ctx_now(self.host, self.ctx),
                     viewer: Actor::Human,
                 },
                 "fixture",

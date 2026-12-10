@@ -336,7 +336,10 @@ async fn examples(
         let unknown = keys::unknown_keys(&doc, &|when| runner::is_provided(ext, when));
         if !unknown.is_empty() {
             for keys::UnknownKey { at, key, fix } in unknown {
-                let line = oxplow_app::extension::extensions::manifest_v2::key_line(&text, &key);
+                // The line of the fixture's own key it is under: the only
+                // one known.
+                let under = at.split(['.', '[']).next().unwrap_or(&at);
+                let line = oxplow_app::extension::extensions::manifest_v2::key_line(&text, under);
                 report.errors.push(
                     error(
                         &shown,

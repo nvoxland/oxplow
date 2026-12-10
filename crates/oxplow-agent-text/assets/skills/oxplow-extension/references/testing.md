@@ -72,7 +72,9 @@ dataset the SQL reads and the command it runs. Prefer `answers:` on pages.
    **How `expect` is compared, everywhere:** an object only on the keys it
    names (a key the result lacks matches only `null`); a list every item,
    in order; `{ contains: [..] }` items a list has, in any order, among
-   others; `$any` any value that's there; `{ $exact: v }` the whole value;
+   others; `$any` any value that's there, null too (so
+   name what you expect when null would be wrong); `{ $exact: v }` the
+   whole value;
    `refused: <text>` a reason containing the text (anything that refuses
    or fails says `refused`). So a row `{ title: A }` checks its title only.
    Every `fixtures/<example>.yaml` runs, whether or not an
@@ -90,9 +92,9 @@ dataset the SQL reads and the command it runs. Prefer `answers:` on pages.
 <!-- fixture-kinds -->
 | kind | `when` | `expect` |
 |---|---|---|
-| page | `{ page: <slug \| ext/slug>, params? }` | `{ loaders?, nodes?, text?, alert?, badge?, label?, inactive?, actions?, see_also? }` |
-| part | `{ part: <slug \| ext/slug>, params? }` | `{ loaders?, nodes?, text?, alert?, badge?, label?, inactive?, actions?, see_also? }` |
-| query | `{ query: <slug \| ext/slug>, params? } or { query: <page>#<loader>, params? } (any page file's loader)` | `{ rows, columns? }` |
+| page | `{ page: <slug \| ext/slug>, params?, rows? }` | `{ loaders?, nodes?, text?, alert?, badge?, label?, inactive?, actions?, see_also? }` |
+| part | `{ part: <slug \| ext/slug>, params?, rows? }` | `{ loaders?, nodes?, text?, alert?, badge?, label?, inactive?, actions?, see_also? }` |
+| query | `{ query: <slug \| ext/slug>, params? } or { query: <page>#<loader>, params? } (any page file's loader)` | `{ rows, columns?, truncated? }` |
 | panel | `{ panel: <id \| ext/id>, thread?, stream?, device?, choices? } (the panel run whole, as the rail shows it)` | `{ body?, collapsed?, count_page?, badge? (each a part's run, as a page's expect), count?, alert?, choices?, text? }` |
 | form | `{ form: <page \| part>, node?, params? }` | `{ values?, fixed?, fields? }` |
 | job | `{ job: <id>, intentKey, request, cancel?, setup?, rows? }` | `{ state, result?, text?, toolCalls?, output?, effects?, commands?, pages? }` |
@@ -106,9 +108,9 @@ dataset the SQL reads and the command it runs. Prefer `answers:` on pages.
 | link_text | `{ link_text: <text> } (the links the extension's `links:` make in the text)` | `{ links: [{ text, uri }] }` |
 | context | `{ context: <id>, thread? }` | `{ text: <string> \| null }` |
 | language | `{ language: <id>, path, body } (the file `body` at `path`, read as that language)` | `{ symbols?: [{ kind, id, name, container, line }], functions?: [{ name, id, complexity, length, parameter_count, visibility, has_doc, start_line }], imports?: [{ module, kind, line }] }` |
-| sql | `{ sql, params? }` | `{ rows, columns? }` |
+| sql | `{ sql, params? }` | `{ rows, columns?, truncated? }` |
 | wikilink | `{ wikilink }` | `{ uri }` |
-| collector | `{ collector: <id>, rows?, event? } \| { collector: <id>, files } \| { collector: <id>, trigger: start \| sqlite \| { files: [{ path, op }] } } (run for real, as that trigger fires; `given: - { store_sql: { extension, sql, params? } }` writes an extension's own SQLite file first)` | `{ entities?, events? } \| { facts } \| { ok?, result?, problems? } (`problems` also checks the rows an ok run quarantined; `[]` says none)` |
+| collector | `{ collector: <id>, rows?, event? } \| { collector: <id>, files, rows?, event?, report? } \| { collector: <id>, trigger: start \| sqlite \| { files: [{ path, op }] } } (run for real, as that trigger fires; `given: - { store_sql: { extension, sql, params? } }` writes an extension's own SQLite file first)` | `{ entities?, events? } \| { facts } \| { ok?, result?, problems? } (`problems` also checks the rows an ok run quarantined; `[]` says none)` |
 | command | `{ command, input?, as?, confirmed? } \| { command, input?, answers } (with `answers`, what its services say: the extension's own command, a dry run)` | `{ ok, result?, inverse?, commands? } \| { ok: false, refused }` |
 | undo | `{ undo: <command>, as?, confirmed? } (runs the undo of that command's newest run not yet undone)` | `{ ok: true } \| { ok: false, refused }` |
 <!-- /fixture-kinds -->
@@ -125,13 +127,18 @@ A `given` step is one of:
 - `{ observe: { <kind>: {..} } }`
 - `{ command, input?, as?, confirmed?, bind? }`
 
-A step of a page's, a part's or a query's `steps` (`press` is `{ action, node?, row?, input?, option?, confirmed? }`, `submit` `{ node, input?, confirmed? }`):
+A step of a page's or a part's `steps` (`press` is `{ action, node?, row?, input?, option?, confirmed? }`, `submit` `{ node, input?, confirmed? }`):
 
 - `{ given?, ui, node?, params? }`
 - `{ given?, when, expect? }`
 - `{ given?, press, params?, expect?, bind? }`
 - `{ given?, submit, params?, expect?, bind? }`
 - `{ given?, expect, params?, bind? }`
+- `{ given }`
+
+A step of a query's:
+
+- `{ given?, when, expect? }`
 - `{ given }`
 
 A step of any other kind's:
@@ -142,7 +149,7 @@ A step of any other kind's:
 `observe` names one of:
 
 - `turn: { prompt?, during?: [{ command, input?, as?, confirmed? }], runs?: [{ at?, producer?, branch?, cases?: [{ name, status, suite?, classname? }], asserted_failed? }], tools?: [{ name, kind?, paths?, root?, pre?, command?, detail?, call_id?, duration_ms?, sent?: { to, text, notify_when_idle? }, started_job?, ok?, exit_code?, question?, input?, output?, subagent?: { id, kind? } }], write?: [{ path, body }], answer?, compactions?, context?: { tokens?, window? }, thread?, session?, subagent?: { id, kind? }, peer?, conversation?, job?, open? }`
-- `event: { type, v?, payload?, subject?, anchors?, id?, seq?, at?, source?, cause? }`
+- `event: { type, v?, payload?, subject?, anchors? }`
 - `commit: { sha, at?, author?, email?, subject?, body?, parents?, files?: [{ path, status?, additions?, deletions?, blob? }] }`
 - `change: { kind?, target, files?: [{ path, status?, additions?, deletions?, is_test?, staged?, untracked? }], functions?: [{ path, symbol, name?, status?, container?, signature_changed?, body_changed?, start_line?, visibility?, is_test?, length?, params_before?, params_after?, complexity?, complexity_delta? }], analyzed_files? }`
 - `test_run: { turn, at?, producer?, branch?, cases?: [{ name, status, suite?, classname? }], asserted_failed? }`

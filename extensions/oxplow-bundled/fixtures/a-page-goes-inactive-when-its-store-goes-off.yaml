@@ -1,0 +1,7 @@
+# What is on is read at each run, so a step may turn off what a page needs.
+requires: [oxtask]
+when: { page: work }
+steps:
+  - expect: { inactive: null }
+  - given: [{ project: { oxplow.extensions.oxtask.enabled: false } }]
+    expect: { inactive: { needs: ["model:oxplow/task_record"] } }

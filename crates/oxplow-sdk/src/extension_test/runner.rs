@@ -334,20 +334,20 @@ pub(super) struct Kind {
 pub(super) const KINDS: &[Kind] = &[
     Kind {
         key: "page",
-        when: "{ page: <slug | ext/slug>, params? }",
+        when: "{ page: <slug | ext/slug>, params?, rows? }",
         expect:
             "{ loaders?, nodes?, text?, alert?, badge?, label?, inactive?, actions?, see_also? }",
     },
     Kind {
         key: "part",
-        when: "{ part: <slug | ext/slug>, params? }",
+        when: "{ part: <slug | ext/slug>, params?, rows? }",
         expect:
             "{ loaders?, nodes?, text?, alert?, badge?, label?, inactive?, actions?, see_also? }",
     },
     Kind {
         key: "query",
         when: "{ query: <slug | ext/slug>, params? } or { query: <page>#<loader>, params? } (any page file's loader)",
-        expect: "{ rows, columns? }",
+        expect: "{ rows, columns?, truncated? }",
     },
     Kind {
         key: "panel",
@@ -417,7 +417,7 @@ pub(super) const KINDS: &[Kind] = &[
     Kind {
         key: "sql",
         when: "{ sql, params? }",
-        expect: "{ rows, columns? }",
+        expect: "{ rows, columns?, truncated? }",
     },
     Kind {
         key: "wikilink",
@@ -426,7 +426,7 @@ pub(super) const KINDS: &[Kind] = &[
     },
     Kind {
         key: "collector",
-        when: "{ collector: <id>, rows?, event? } | { collector: <id>, files } | { collector: <id>, trigger: start | sqlite | { files: [{ path, op }] } } (run for real, as that trigger fires; `given: - { store_sql: { extension, sql, params? } }` writes an extension's own SQLite file first)",
+        when: "{ collector: <id>, rows?, event? } | { collector: <id>, files, rows?, event?, report? } | { collector: <id>, trigger: start | sqlite | { files: [{ path, op }] } } (run for real, as that trigger fires; `given: - { store_sql: { extension, sql, params? } }` writes an extension's own SQLite file first)",
         expect: "{ entities?, events? } | { facts } | { ok?, result?, problems? } (`problems` also checks the rows an ok run quarantined; `[]` says none)",
     },
     Kind {
@@ -453,7 +453,7 @@ pub(super) fn kinds_hint() -> String {
 /// What the skill lists of the steps and of `observe:` (`testing.md`).
 #[cfg(test)]
 pub(super) fn steps_list() -> String {
-    use super::keys::{GIVEN_STEPS, OBSERVED, PAGE_STEPS, STEPS};
+    use super::keys::{GIVEN_STEPS, OBSERVED, PAGE_STEPS, QUERY_STEPS, STEPS};
     let lines = |title: &str, shapes: &[(&str, &str)]| {
         let shapes: String = shapes
             .iter()
@@ -468,11 +468,12 @@ pub(super) fn steps_list() -> String {
     [
         lines("A `given` step is one of:", GIVEN_STEPS),
         lines(
-            "A step of a page's, a part's or a query's `steps` (`press` is \
+            "A step of a page's or a part's `steps` (`press` is \
              `{ action, node?, row?, input?, option?, confirmed? }`, `submit` \
              `{ node, input?, confirmed? }`):",
             PAGE_STEPS,
         ),
+        lines("A step of a query's:", QUERY_STEPS),
         lines("A step of any other kind's:", STEPS),
         format!("`observe` names one of:\n\n{observed}"),
     ]

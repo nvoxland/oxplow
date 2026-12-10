@@ -25,7 +25,7 @@ pub(super) const GIVEN_STEPS: &[(&str, &str)] = &[
 /// one statement of it, as `KINDS` is of a `when`.
 pub(super) const OBSERVED: &[(&str, &str)] = &[
     ("turn", "{ prompt?, during?: [{ command, input?, as?, confirmed? }], runs?: [{ at?, producer?, branch?, cases?: [{ name, status, suite?, classname? }], asserted_failed? }], tools?: [{ name, kind?, paths?, root?, pre?, command?, detail?, call_id?, duration_ms?, sent?: { to, text, notify_when_idle? }, started_job?, ok?, exit_code?, question?, input?, output?, subagent?: { id, kind? } }], write?: [{ path, body }], answer?, compactions?, context?: { tokens?, window? }, thread?, session?, subagent?: { id, kind? }, peer?, conversation?, job?, open? }"),
-    ("event", "{ type, v?, payload?, subject?, anchors?, id?, seq?, at?, source?, cause? }"),
+    ("event", "{ type, v?, payload?, subject?, anchors? }"),
     ("commit", "{ sha, at?, author?, email?, subject?, body?, parents?, files?: [{ path, status?, additions?, deletions?, blob? }] }"),
     ("change", "{ kind?, target, files?: [{ path, status?, additions?, deletions?, is_test?, staged?, untracked? }], functions?: [{ path, symbol, name?, status?, container?, signature_changed?, body_changed?, start_line?, visibility?, is_test?, length?, params_before?, params_after?, complexity?, complexity_delta? }], analyzed_files? }"),
     ("test_run", "{ turn, at?, producer?, branch?, cases?: [{ name, status, suite?, classname? }], asserted_failed? }"),
@@ -54,6 +54,13 @@ pub(super) const PAGE_STEPS: &[(&str, &str)] = &[
     ("press", "{ given?, press, params?, expect?, bind? }"),
     ("submit", "{ given?, submit, params?, expect?, bind? }"),
     ("expect", "{ given?, expect, params?, bind? }"),
+    ("given", "{ given }"),
+];
+
+/// A query scenario's steps, as `query_steps` tells them apart: a query has
+/// no actions, so it changes what it reads or runs again.
+pub(super) const QUERY_STEPS: &[(&str, &str)] = &[
+    ("when", "{ given?, when, expect? }"),
     ("given", "{ given }"),
 ];
 
@@ -132,7 +139,11 @@ pub(super) fn unknown_keys(doc: &Value, provided: &dyn Fn(&Value) -> bool) -> Ve
     let paged = matches!(kind, Some("page" | "part" | "query"));
     for (index, step) in items(&doc["steps"]) {
         let at = format!("steps[{index}]");
-        let shapes = if paged { PAGE_STEPS } else { STEPS };
+        let shapes = match kind {
+            Some("page" | "part") => PAGE_STEPS,
+            Some("query") => QUERY_STEPS,
+            _ => STEPS,
+        };
         let Some((name, shape)) = shapes.iter().find(|(name, _)| step.get(name).is_some()) else {
             continue; // The runner says a step names nothing it can do.
         };
@@ -239,13 +250,7 @@ impl Unknown<'_> {
         if (self.provided)(when) {
             return;
         }
-        // `$any`, `{ $exact: v }` and `{ contains: [..] }` are forms, not keys.
-        let form = |o: &serde_json::Map<String, Value>| {
-            o.len() == 1 && o.keys().all(|k| k.starts_with('$') || k == "contains")
-        };
-        if expect.as_object().is_some_and(form) {
-            return;
-        }
+        let (at, expect) = unwrapped(at, expect);
         self.object(&at, expect, &[kind.expect]);
         match kind.key {
             "page" | "part" => self.parts(&at, expect),
@@ -264,11 +269,28 @@ impl Unknown<'_> {
     /// What a page run's `expect` says of its loaders and nodes.
     fn parts(&mut self, at: &str, expect: &Value) {
         for (name, want) in expect["loaders"].as_object().into_iter().flatten() {
-            self.object(&format!("{at}.loaders.{name}"), want, &[LOADER]);
+            let (at, want) = unwrapped(format!("{at}.loaders.{name}"), want);
+            self.object(&at, want, &[LOADER]);
         }
-        for (index, want) in items(&expect["nodes"]) {
-            self.object(&format!("{at}.nodes[{index}]"), want, &[NODE]);
+        let (mut at, mut nodes) = unwrapped(format!("{at}.nodes"), &expect["nodes"]);
+        if let Some(some) = nodes.get("contains") {
+            (at, nodes) = (format!("{at}.contains"), some);
         }
+        for (index, want) in items(nodes) {
+            let (at, want) = unwrapped(format!("{at}[{index}]"), want);
+            self.object(&at, want, &[NODE]);
+        }
+    }
+}
+
+/// `want`, or what its `{ $exact: want }` holds: that is a form of
+/// `compare`'s, not a key.
+fn unwrapped(at: String, want: &Value) -> (String, &Value) {
+    match want.as_object() {
+        Some(o) if o.len() == 1 && o.contains_key("$exact") => {
+            (format!("{at}.$exact"), &want["$exact"])
+        }
+        _ => (at, want),
     }
 }
 
@@ -360,6 +382,57 @@ mod tests {
                 "expect.body: nods",
                 "expect.body.loaders.a: cols"
             ]
+        );
+    }
+
+    /// What the runner reads is never refused: a collector's whole input,
+    /// the rows a page runs over, and a compare form wherever one may be.
+    #[test]
+    fn a_key_the_runner_reads_is_never_refused() {
+        for doc in [
+            json!({ "when": { "collector": "c", "files": {}, "report": {}, "event": {} }, "expect": { "facts": [] } }),
+            json!({ "when": { "page": "p", "rows": { "thing": [] } }, "expect": { "loaders": {
+                "a": { "$exact": { "rows": 1 } } }, "nodes": [{ "$exact": { "id": "n" } }] } }),
+            json!({ "when": { "page": "p" }, "expect": { "nodes": { "contains": [{ "id": "n" }] } } }),
+            json!({ "when": { "query": "q" }, "expect": { "rows": 1, "truncated": true } }),
+            json!({ "when": { "sql": "SELECT 1" }, "expect": { "rows": 1, "truncated": false } }),
+        ] {
+            assert_eq!(said(doc), [""; 0]);
+        }
+    }
+
+    /// A query's steps change or run, as `query_steps` does: an `expect`
+    /// beside a `given` would be compared with nothing.
+    #[test]
+    fn a_query_step_takes_what_a_query_runs() {
+        let steps = json!([
+            { "given": [], "expect": { "rows": 1 } },
+            { "given": [], "when": { "query": "q" }, "expect": { "rows": 1 } },
+        ]);
+        assert_eq!(
+            said(json!({ "when": { "query": "q" }, "expect": { "rows": 1 }, "steps": steps })),
+            ["steps[0]: expect"]
+        );
+    }
+
+    /// A `{ contains: [..] }` list's items are checked as the list's are.
+    #[test]
+    fn a_node_under_contains_is_checked() {
+        assert_eq!(
+            said(
+                json!({ "when": { "page": "p" }, "expect": { "nodes": { "contains": [{ "idd": "n" }] } } })
+            ),
+            ["expect.nodes.contains[0]: idd"]
+        );
+    }
+
+    /// A logged event is the fixture's own: when, where from and why are
+    /// the run's to say.
+    #[test]
+    fn an_observed_event_takes_what_is_read() {
+        assert_eq!(
+            said(json!({ "given": [{ "observe": { "event": { "type": "a.b", "cause": "x" } } }] })),
+            ["given[0].observe.event: cause"]
         );
     }
 
