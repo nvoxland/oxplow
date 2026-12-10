@@ -40,6 +40,8 @@ pub struct SqlGateway {
     /// The active language set the scripts a check or a review dry-runs
     /// parse with (the app's; none declared until it is set).
     languages: crate::extension::language_set::LanguagesHandle,
+    /// How long each read made before a query runs may take.
+    read_deadline: std::time::Duration,
 }
 
 /// What a query result says about the data behind it: which collectors
@@ -58,20 +60,22 @@ pub struct Collection {
     pub secrets: std::sync::Arc<dyn oxplow_ai::secrets::SecretStore>,
 }
 
-/// How long reading the live datasets a query names may take before it runs:
-/// git and the file tree are real work, so the 5 s a query's execution gets
-/// is not enough, but a stuck read must still end the call.
-const LIVE_READ_DEADLINE: std::time::Duration = std::time::Duration::from_secs(30);
+/// How long reading what a query names may take before it runs: its live
+/// datasets, its `metric_grid()` and its `metric_findings()`. Git, the file
+/// tree and a metric's history are real work, so the 5 s a query's execution
+/// gets is not enough, but a stuck read must still end the call.
+const READ_DEADLINE: std::time::Duration = std::time::Duration::from_secs(30);
 
-/// `work`, or an error once `deadline` passes: a stuck live read ends the
-/// call rather than holding it forever.
+/// `work`, which reads `what`, or an error once `deadline` passes: a stuck
+/// read ends the call rather than holding it forever.
 async fn within<T>(
     deadline: std::time::Duration,
+    what: &str,
     work: impl std::future::Future<Output = Result<T, DomainError>>,
 ) -> Result<T, DomainError> {
     tokio::time::timeout(deadline, work).await.map_err(|_| {
         DomainError::Invalid(format!(
-            "query_sql: reading the live datasets it names timed out after {deadline:?}"
+            "query_sql: reading {what} timed out after {deadline:?}"
         ))
     })?
 }
@@ -91,7 +95,15 @@ impl SqlGateway {
             live: std::sync::Arc::new(crate::live_datasets::LiveDatasets::default()),
             on_demand: std::sync::Arc::new(crate::on_demand::OnDemand::default()),
             languages: Default::default(),
+            read_deadline: READ_DEADLINE,
         }
+    }
+
+    /// Give each read made before a query runs `deadline`.
+    #[cfg(test)]
+    pub(crate) fn with_read_deadline(mut self, deadline: std::time::Duration) -> Self {
+        self.read_deadline = deadline;
+        self
     }
 
     /// Dry-run scripts with the app's active `languages`.
@@ -409,21 +421,30 @@ impl SqlGateway {
             }
         }
         let (live_tables, live_views) = within(
-            LIVE_READ_DEADLINE,
+            self.read_deadline,
+            "the live datasets it names",
             self.live.materialize(&live, stream, &sql, params),
         )
         .await?;
         temp.extend(live_tables);
         if let Some(plan) = crate::metric_grid::plan(&sql)? {
-            let grid = plan
-                .materialize(&sql, self.engine()?, stream, with_rows)
-                .await?;
+            let grid = within(
+                self.read_deadline,
+                "its metric_grid()",
+                plan.materialize(&sql, self.engine()?, stream, with_rows),
+            )
+            .await?;
             sql = grid.sql;
             temp.push(grid.table);
             measures.extend(grid.measures);
         }
         if let Some(plan) = crate::metric_findings::plan(&sql)? {
-            let found = plan.materialize(&sql, self.engine()?, with_rows).await?;
+            let found = within(
+                self.read_deadline,
+                "its metric_findings()",
+                plan.materialize(&sql, self.engine()?, with_rows),
+            )
+            .await?;
             sql = found.sql;
             temp.push(found.table);
             measures.extend(found.measures);
@@ -594,6 +615,7 @@ mod deadline_tests {
     async fn a_stuck_live_read_ends_at_the_deadline() {
         let stuck = within(
             Duration::from_secs(30),
+            "a dataset",
             std::future::pending::<Result<(), DomainError>>(),
         )
         .await
@@ -603,7 +625,7 @@ mod deadline_tests {
             "{stuck:?}"
         );
         assert_eq!(
-            within(Duration::from_secs(30), async { Ok(7) })
+            within(Duration::from_secs(30), "a dataset", async { Ok(7) })
                 .await
                 .unwrap(),
             7

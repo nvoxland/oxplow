@@ -505,6 +505,27 @@ mod tests {
         assert!(out.reads.datasets.contains(&"v_capture".to_string()));
     }
 
+    /// A metric read that doesn't answer ends the query at the deadline,
+    /// naming what it read, as a live dataset's read does.
+    #[tokio::test]
+    async fn a_stuck_metric_read_ends_at_the_deadline() {
+        let (gateway, _, _) = fixture().await;
+        let gateway = gateway.with_read_deadline(std::time::Duration::ZERO);
+        for (sql, says) in [
+            (
+                "SELECT MEASURE('acme.size_sum') FROM metric_grid('day')",
+                "reading its metric_grid() timed out",
+            ),
+            (
+                "SELECT path FROM metric_findings('acme.size_sum')",
+                "reading its metric_findings() timed out",
+            ),
+        ] {
+            let err = gateway.query_sql(sql, vec![], None).await.unwrap_err();
+            assert!(err.to_string().contains(says), "{sql}: {err}");
+        }
+    }
+
     #[tokio::test]
     async fn a_bad_measure_is_named() {
         let (gateway, _, _) = fixture().await;

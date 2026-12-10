@@ -1037,13 +1037,12 @@ An extension entity `<entity>` owned by extension `<ext>` is exposed as
     session ends), so `hex(zeroblob(…))` can't build hundreds of MB. The
     temp database's schema tables (`temp.sqlite_master`) are refused like
     `sqlite_master`.
-  - Reading the live datasets a query names (git, the file tree) happens
-    before the query runs and ends with an error after 30 s
-    (`LIVE_READ_DEADLINE`). `metric_grid()` and `metric_findings()` are
-    computed before it too, with no deadline: they run through the
-    gateway again, and a wrapper there breaks the compiler's `Send` proof.
-    Making a stored dataset on demand (`OnDemand::ensure`: a commit indexed,
-    a change analysed) has no deadline either.
+  - What a query names that isn't stored is read before it runs: its live
+    datasets (git, the file tree), its `metric_grid()` and its
+    `metric_findings()`. Each read ends with an error after 30 s
+    (`READ_DEADLINE`). Making a stored dataset on demand
+    (`OnDemand::ensure`: a commit indexed, a change analysed) has no
+    deadline: what it makes is kept for the next read.
   - A run bounded to some datasets (`dataset_policy`) has its policy asked
     before the gateway reads a live dataset or makes a stored one on demand
     (`v_commit` by sha, `v_change`), so a dataset it isn't granted costs
