@@ -4832,7 +4832,7 @@ checksum = "1a80800c0488c3a21695ea981a54918fbb37abf04f4d0720c453632255e2ff0e"
 
 [[package]]
 name = "oxplow-agent-text"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "oxplow-domain",
  "oxplow-unified-deps",
@@ -4842,7 +4842,7 @@ dependencies = [
 
 [[package]]
 name = "oxplow-ai"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "async-trait",
  "keyring",
@@ -4863,7 +4863,7 @@ dependencies = [
 
 [[package]]
 name = "oxplow-ai-fake"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "axum",
  "futures",
@@ -4874,7 +4874,7 @@ dependencies = [
 
 [[package]]
 name = "oxplow-ai-rig"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "async-trait",
  "futures",
@@ -4891,7 +4891,7 @@ dependencies = [
 
 [[package]]
 name = "oxplow-app"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "async-trait",
  "base64 0.23.1",
@@ -4966,7 +4966,7 @@ dependencies = [
 
 [[package]]
 name = "oxplow-code-deps"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "oxplow-code-metrics",
  "oxplow-unified-deps",
@@ -4978,7 +4978,7 @@ dependencies = [
 
 [[package]]
 name = "oxplow-code-dup"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "oxplow-code-metrics",
  "serde_json",
@@ -4987,7 +4987,7 @@ dependencies = [
 
 [[package]]
 name = "oxplow-code-metrics"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "base64 0.23.1",
  "globset",
@@ -5010,7 +5010,7 @@ dependencies = [
 
 [[package]]
 name = "oxplow-config"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "dirs",
  "fs2",
@@ -5033,7 +5033,7 @@ dependencies = [
 
 [[package]]
 name = "oxplow-control-plane"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "axum",
  "bytes",
@@ -5068,7 +5068,7 @@ dependencies = [
 
 [[package]]
 name = "oxplow-coverage"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -5077,7 +5077,7 @@ dependencies = [
 
 [[package]]
 name = "oxplow-daemon"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "axum",
  "base64 0.23.1",
@@ -5106,7 +5106,7 @@ dependencies = [
 
 [[package]]
 name = "oxplow-daemon-sim"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "oxplow-ai",
  "oxplow-daemon",
@@ -5119,7 +5119,7 @@ dependencies = [
 
 [[package]]
 name = "oxplow-db"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "async-trait",
  "globset",
@@ -5145,7 +5145,7 @@ dependencies = [
 
 [[package]]
 name = "oxplow-desktop"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "block2",
  "objc2",
@@ -5178,7 +5178,7 @@ dependencies = [
 
 [[package]]
 name = "oxplow-dev"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "oxplow-ai",
  "oxplow-app",
@@ -5195,7 +5195,7 @@ dependencies = [
 
 [[package]]
 name = "oxplow-domain"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "async-trait",
  "jsonschema",
@@ -5217,7 +5217,7 @@ dependencies = [
 
 [[package]]
 name = "oxplow-fs-watch"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "globset",
  "ignore",
@@ -5231,7 +5231,7 @@ dependencies = [
 
 [[package]]
 name = "oxplow-git"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "git2",
  "oxplow-code-metrics",
@@ -5252,7 +5252,7 @@ dependencies = [
 
 [[package]]
 name = "oxplow-harness-fake"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "async-trait",
  "opentelemetry-proto",
@@ -5266,7 +5266,7 @@ dependencies = [
 
 [[package]]
 name = "oxplow-harnesses"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "async-trait",
  "futures",
@@ -5282,7 +5282,7 @@ dependencies = [
 
 [[package]]
 name = "oxplow-host"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "axum",
  "bytes",
@@ -5321,7 +5321,7 @@ dependencies = [
 
 [[package]]
 name = "oxplow-host-access"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "if-addrs",
  "oxplow-unified-deps",
@@ -5334,7 +5334,7 @@ dependencies = [
 
 [[package]]
 name = "oxplow-lsp"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "bytes",
  "libc",
@@ -5350,7 +5350,7 @@ dependencies = [
 
 [[package]]
 name = "oxplow-lsp-installer"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "flate2",
  "oxplow-unified-deps",
@@ -5367,7 +5367,7 @@ dependencies = [
 
 [[package]]
 name = "oxplow-mcp"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "async-trait",
  "git2",
@@ -5393,7 +5393,7 @@ dependencies = [
 
 [[package]]
 name = "oxplow-oauth-redirect"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "oxplow-unified-deps",
  "parking_lot 0.13.0",
@@ -5403,7 +5403,7 @@ dependencies = [
 
 [[package]]
 name = "oxplow-oauth-sim"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "axum",
  "base64 0.23.1",
@@ -5418,7 +5418,7 @@ dependencies = [
 
 [[package]]
 name = "oxplow-provider-fake"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "base64 0.23.1",
  "oxplow-domain",
@@ -5433,7 +5433,7 @@ dependencies = [
 
 [[package]]
 name = "oxplow-provider-protocol"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "jsonschema",
  "schemars 1.2.3",
@@ -5445,7 +5445,7 @@ dependencies = [
 
 [[package]]
 name = "oxplow-pty"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "bytes",
  "libc",
@@ -5463,7 +5463,7 @@ dependencies = [
 
 [[package]]
 name = "oxplow-rpc"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "base64 0.23.1",
  "oxplow-ai",
@@ -5492,7 +5492,7 @@ dependencies = [
 
 [[package]]
 name = "oxplow-runtime"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "async-trait",
  "oxplow-unified-deps",
@@ -5507,7 +5507,7 @@ dependencies = [
 
 [[package]]
 name = "oxplow-script"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "anyhow",
  "globset",
@@ -5537,7 +5537,7 @@ dependencies = [
 
 [[package]]
 name = "oxplow-sdk"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "axum",
  "jsonschema",
@@ -5569,7 +5569,7 @@ dependencies = [
 
 [[package]]
 name = "oxplow-session"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "async-trait",
  "oxplow-db",
@@ -5584,7 +5584,7 @@ dependencies = [
 
 [[package]]
 name = "oxplow-surface-parity"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "oxplow-app",
  "oxplow-db",
@@ -5600,7 +5600,7 @@ dependencies = [
 
 [[package]]
 name = "oxplow-tauri-ipc"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "git2",
  "oxplow-ai",
