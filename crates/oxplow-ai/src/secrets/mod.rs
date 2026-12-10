@@ -4,12 +4,14 @@
 //! project. Behind a trait so tests never touch the real ones.
 
 mod key;
+mod old_keychain;
 mod sealed;
 
 use std::collections::HashMap;
 use std::sync::Mutex;
 
 pub use key::{take_provided_key, KEY_FILE_VAR, KEY_VAR};
+pub use old_keychain::{OldKeychain, OldSecrets};
 pub use sealed::{SealedSecrets, FILE};
 
 /// The service name of oxplow's items in the OS keychain.

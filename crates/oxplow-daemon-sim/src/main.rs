@@ -12,8 +12,10 @@ use std::sync::Arc;
 #[tokio::main]
 async fn main() {
     eprintln!("oxplow-daemon-sim: secrets are kept in memory — for tests only");
-    oxplow_daemon::run_main("oxplow-daemon-sim", |_| {
-        Arc::new(oxplow_ai::secrets::MemorySecrets::default())
-    })
+    oxplow_daemon::run_main(
+        "oxplow-daemon-sim",
+        |_| Arc::new(oxplow_ai::secrets::MemorySecrets::default()),
+        |_| {},
+    )
     .await;
 }

@@ -85,9 +85,11 @@ fn parse_args(name: &str) -> Args {
 /// with the home's `secrets`, serve until killed. `name` is the binary's, for
 /// its messages. The shipped `oxplow-daemon` passes the encrypted ones, always;
 /// `oxplow-daemon-sim` (the browser suite's, dev-only) passes memory.
+/// `started` runs once the project is up.
 pub async fn run_main(
     name: &str,
     secrets: impl FnOnce(&std::path::Path) -> Arc<dyn oxplow_ai::secrets::SecretStore>,
+    started: impl FnOnce(&Arc<Services>),
 ) {
     let args = parse_args(name);
     // The UI token: from the supervising shell over stdin (never an env
@@ -183,6 +185,7 @@ pub async fn run_main(
         std::process::exit(1);
     }
     oxplow_app::diagnostics::spawn_watchdog(state.layout.paths.logs());
+    started(&state);
 
     // Hook + MCP control plane (agents spawned on this box
     // talk to it over its own loopback listener).

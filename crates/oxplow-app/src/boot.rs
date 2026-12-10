@@ -12,6 +12,7 @@
 
 /// Opening a project's local state, before `Services::boot`.
 pub mod local_state;
+pub mod secrets_move;
 
 use std::sync::Arc;
 

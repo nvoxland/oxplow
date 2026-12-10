@@ -213,6 +213,16 @@ hosts are all in it.
   they start need them; the daemon's first act takes them out of its
   environment (`take_provided_key`), so no agent, terminal or language server
   inherits them.
+- **The one-time move.** oxplow 0.10 and older kept each secret as a keychain item
+  of its own. The daemon, in the background after each start, moves those of
+  its home (`boot::secrets_move::of_the_home`; every project's at once) and the
+  app the tokens of its paired hosts (`of_hosts`). An item goes once its value
+  is read back from the new store; one that can't be moved stays for the next
+  start, and one set since is not overwritten. An old sign-in of the global
+  level names no home, so it moves when this home has that instance. Secrets an
+  extension kept by `secretRef` stay behind: nothing reads them. It looks at
+  names only, so a keychain with none of ours asks nothing. It goes, with
+  `secrets/old_keychain.rs`, once a public release has had it.
 - It guards a file that leaves the machine (a backup, a sync), and mistakes. It
   does not guard against a program that runs as the person.
 

@@ -72,6 +72,10 @@ export OXPLOW_SECRETS_KEY_FILE=~/.oxplow-secrets-key
 The key is 64 hexadecimal characters. A password is refused. The agents and
 programs that oxplow starts do not get these two variables.
 
+Oxplow 0.10 and older kept each secret as its own keychain item. This version moves
+them into the file when it starts. macOS can ask you to allow that. An older oxplow
+does not find secrets that were moved.
+
 Keep the key, or a copy of it, in a safe place. Without it the secrets can't be
 read: oxplow says so and does not start a second key. If the key is gone, remove
 `secrets.sqlite` and set the secrets again. To move them to another computer, copy

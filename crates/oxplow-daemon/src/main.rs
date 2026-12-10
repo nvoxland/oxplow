@@ -22,7 +22,9 @@ fn main() {
         .enable_all()
         .build()
         .expect("tokio runtime")
-        .block_on(oxplow_daemon::run_main("oxplow-daemon", |home| {
-            oxplow_ai::secrets::SealedSecrets::for_home(home)
-        }));
+        .block_on(oxplow_daemon::run_main(
+            "oxplow-daemon",
+            |home| oxplow_ai::secrets::SealedSecrets::for_home(home),
+            oxplow_app::boot::secrets_move::of_the_home,
+        ));
 }

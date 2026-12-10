@@ -486,7 +486,15 @@ impl Default for ShellWindows {
     fn default() -> Self {
         let home = oxplow_config::global_config_dir();
         let secrets: std::sync::Arc<dyn oxplow_ai::secrets::SecretStore> = match &home {
-            Some(home) => oxplow_ai::secrets::SealedSecrets::for_home(home),
+            Some(home) => {
+                let secrets = oxplow_ai::secrets::SealedSecrets::for_home(home);
+                let hosts = oxplow_host::remote::list(home);
+                oxplow_app::boot::secrets_move::of_hosts(
+                    hosts.into_iter().map(|host| host.origin).collect(),
+                    secrets.clone(),
+                );
+                secrets
+            }
             None => std::sync::Arc::new(oxplow_ai::secrets::MemorySecrets::default()),
         };
         Self::new(home, secrets)

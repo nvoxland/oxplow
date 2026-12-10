@@ -757,6 +757,15 @@ fn validate_value(validator: &jsonschema::Validator, value: &Value) -> Result<()
 
 const SECRET_PREFIX: &str = "setting:";
 
+/// What the secret setting `key` is kept under at `level`, for the project
+/// whose [`Layout::state_id`] is `project` (none at the global level).
+pub fn secret_name(level: Level, project: Option<&str>, key: &str) -> String {
+    format!(
+        "{SECRET_PREFIX}{}",
+        serde_json::to_string(&(level, project, key)).expect("a name serializes")
+    )
+}
+
 /// The setting a secret's name ([`SecretStore`]) is of; none for a secret
 /// that is no setting.
 pub fn secret_setting(name: &str) -> Option<String> {
@@ -905,10 +914,7 @@ impl SettingsStore {
         // Global values share an identity across projects; other levels never
         // do. JSON keeps the parts apart.
         let project = (level != Level::Global).then(|| self.layout.state_id());
-        format!(
-            "{SECRET_PREFIX}{}",
-            serde_json::to_string(&(level, project, key)).expect("identity serializes")
-        )
+        secret_name(level, project.as_deref(), key)
     }
 }
 
