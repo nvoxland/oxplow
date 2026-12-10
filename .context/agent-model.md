@@ -154,7 +154,7 @@ session last got from it (`would_emit_extension_context`, keyed by
 session and `<namespace>/<id>`). It is not a nudge: no ledger row, no
 muting, its own budget: one is cut to `CONTEXT_BUDGET`, and one that doesn't
 fit whole in what is left of `CONTEXTS_BUDGET` waits for a later prompt, the
-one that waited longest going first. The first
+one that waited longest going first (kept once the prompt is delivered). The first
 prompt of a session always carries it, which is why the launch prompt
 leaves the session context out for a harness with `prompt_context`.
 Between them rides the thread's undelivered nudges, prompt advisories

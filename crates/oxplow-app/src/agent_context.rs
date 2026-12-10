@@ -99,7 +99,7 @@ impl AgentContext {
         let session = self
             .refreshed_session_context(svc, thread_id, session_id, agent_session)
             .await;
-        let contexts = self
+        let (contexts, waiting) = self
             .changed_extension_contexts(svc, thread_id, session_id)
             .await;
         let text = session
@@ -113,6 +113,7 @@ impl AgentContext {
             contexts
                 .into_iter()
                 .map(|(from, block)| (key.to_string(), from, block)),
+            Some((key.to_string(), waiting)),
         );
         (!text.is_empty()).then_some(text)
     }
@@ -123,8 +124,12 @@ impl AgentContext {
         &self,
         sessions: impl IntoIterator<Item = (String, String)>,
         contexts: impl IntoIterator<Item = (String, String, String)>,
+        waiting: Option<(String, Vec<String>)>,
     ) {
         let mut state = self.state.lock();
+        if let Some((session, waiting)) = waiting {
+            state.waiting.insert(session, waiting);
+        }
         for (key, block) in sessions {
             state.last_context_by_session_id.insert(key, block);
         }
@@ -248,6 +253,7 @@ impl AgentContext {
             text: String::new(),
             baselines: Vec::new(),
             contexts: Vec::new(),
+            waiting: None,
             nudges: Vec::new(),
             basket: Vec::new(),
             agent_session,
@@ -264,11 +270,12 @@ impl AgentContext {
         let session_us = timer.lap_us();
         // What the extensions say the agent should know now, each block
         // once, then when it changes.
-        let extension_blocks = self
+        let (extension_blocks, waiting) = self
             .changed_extension_contexts(svc, thread_id, session_id)
             .await;
         let extension_count = extension_blocks.len();
         if let Some(key) = session_id {
+            pending.waiting = Some((key.to_string(), waiting));
             pending.contexts = extension_blocks
                 .iter()
                 .map(|(from, block)| (key.to_string(), from.clone(), block.clone()))
@@ -348,7 +355,7 @@ impl AgentContext {
         if let Some(session) = &built.session {
             self.state.lock().compacted.remove(session);
         }
-        self.remember(built.baselines, built.contexts);
+        self.remember(built.baselines, built.contexts, built.waiting);
         // The turn this prompt opened (or went into) took the baskets: linked
         // from the turn; the items it carried are deleted and their baskets
         // detached.
@@ -412,17 +419,21 @@ impl AgentContext {
     /// doesn't fit whole waits for a later prompt (a fragment would read as
     /// a change, and be sent again, on every prompt); the one that waited
     /// longest goes first, so ones that change on every prompt can't keep it
-    /// waiting.
+    /// waiting. With them, who waits now: [`Self::remember`] keeps it once
+    /// the blocks are sent.
     async fn changed_extension_contexts(
         &self,
         svc: &Services,
         thread_id: &ThreadId,
         session_id: Option<&str>,
-    ) -> Vec<(String, String)> {
+    ) -> (Vec<(String, String)>, Vec<String>) {
         // Nothing is known when the generation can't be read: nothing new is
         // said and nothing taken back.
         let Ok(current) = extension_contexts(svc, thread_id).await else {
-            return Vec::new();
+            let waiting = session_id
+                .and_then(|s| self.state.lock().waiting.get(s).cloned())
+                .unwrap_or_default();
+            return (Vec::new(), waiting);
         };
         // One the session was sent that is silent now (or gone, with its
         // extension) tells it so, once: what it said no longer holds. One
@@ -489,13 +500,7 @@ impl AgentContext {
             let block = context_block(&from, &text, cut);
             out.push((from, block));
         }
-        if let Some(session) = session_id {
-            self.state
-                .lock()
-                .waiting
-                .insert(session.to_string(), waiting);
-        }
-        out
+        (out, waiting)
     }
 
     /// Whether `block` is new from `from` for `session_id` (as
@@ -542,6 +547,8 @@ pub struct PendingContext {
     baselines: Vec<(String, String)>,
     /// The extensions' agent contexts it carries: (session, from, block).
     contexts: Vec<(String, String, String)>,
+    /// The session, and the extensions whose contexts found no room in it.
+    waiting: Option<(String, Vec<String>)>,
     nudges: Vec<i64>,
     /// The context items it carries (`context_item.id`): the thread's own
     /// basket's, or the named basket's set to go next.
@@ -562,6 +569,7 @@ impl PendingContext {
             text: text.into(),
             baselines: Vec::new(),
             contexts: Vec::new(),
+            waiting: None,
             nudges: Vec::new(),
             basket: Vec::new(),
             agent_session: None,
@@ -1885,6 +1893,36 @@ mod tests {
             );
         }
         assert_eq!(d, ["old", "new"]);
+    }
+
+    /// A context built and never delivered moves nobody in the queue: the
+    /// one that waited longest is still first.
+    #[tokio::test]
+    async fn a_prompt_not_delivered_keeps_the_waiting_order() {
+        let fx = crate::test_fixtures::services_with_thread().await;
+        let of = |id: &str| {
+            format!("  - id: {id}\n    doc: One.\n    query: \"SELECT title || replace(printf('%1390s', ''), ' ', 'x') AS text FROM v_thread WHERE id = :thread_id\"\n")
+        };
+        with_context(&fx.svc, "big", &["a", "b", "c", "d"].map(of).concat()).await;
+        let ctx = AgentContext::default();
+        let sent = |text: String| {
+            ["big/a", "big/b", "big/c", "big/d"]
+                .into_iter()
+                .filter(|from| text.contains(from))
+                .collect::<Vec<_>>()
+        };
+        prompt(&ctx, &fx).await;
+        retitle(&fx.svc, fx.thread, "T2").await;
+        let mut built = Vec::new();
+        for _ in 0..3 {
+            let pending = ctx
+                .build_context(&fx.svc, &fx.thread, Some("s1"), Some(fx.session), None)
+                .await
+                .unwrap();
+            built.push(sent(pending.text.clone()));
+        }
+        assert!(built[0].contains(&"big/d"), "{built:?}");
+        assert!(built.iter().all(|b| *b == built[0]), "{built:?}");
     }
 
     /// What reaches the agent's context needs `agent.write`: without it
