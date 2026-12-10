@@ -71,6 +71,10 @@ update it in the same commit when behavior changes. The
     person quits oxplow and runs `bun run run:dev` (build, deploy, start):
     say so when you finish. That also deploys foundation when its source
     changed with core (a removed built-in, a renamed operation).
+  - **An extension change that needs a core change** runs only with that
+    core: check it with `bun run test:ext`, which builds the core from
+    source. Don't deploy it or judge it by `oxplow_run_page { draft: true }`,
+    which run it on the app's running core; `run:dev` brings both live.
   - **Recovering** when oxplow boots without foundation (no agents, no
     Alerts, no Settings; the shell shows "oxplow-foundation isn't
     running") or an extension is held: `cargo run -q -p oxplow-dev --

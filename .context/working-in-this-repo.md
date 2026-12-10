@@ -297,7 +297,7 @@ request's "Coverage & tests" panel.
 | Only files under `extensions/` or `.oxplow/extensions/` | `bun run test:ext [<name>]` — seconds, no compile; `bun run test:ext <name> --only <fixture>[,…]` runs the check and just those fixtures while you iterate |
 | A Rust crate | `bun run test:fast -p <crate> [filter]` |
 | `apps/desktop/src` | `bun run test:fast:ts` (and `bun run e2e` for a user path) |
-| Core and an extension together | both: `test:ext` rebuilds through `cargo run` first (and builds `oxplow-script-worker` first: a fixture's scripts run in it, from `target/debug/`). `test:fast` doesn't run any extension's fixtures, the shipped ones included: a core change that could break one needs `test:ext` too |
+| Core and an extension together | both: `test:ext` rebuilds through `cargo run` first (and builds `oxplow-script-worker` first: a fixture's scripts run in it, from `target/debug/`). `test:fast` doesn't run any extension's fixtures, the shipped ones included: a core change that could break one needs `test:ext` too. Until `run:dev` starts the new core, don't deploy the extension and don't trust a draft run of its page: both use the core that runs now |
 | Ready to push | `test:collect` with `lint:collect`, once |
 
 An extension's behavior is a fixture in its extension, written first
