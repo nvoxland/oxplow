@@ -634,3 +634,101 @@ fn kinds_are_named_and_known() {
     assert!(crate::kind("openrouter").unwrap().decides_natively);
     assert!(!crate::kind("openai").unwrap().decides_natively);
 }
+
+/// A 200 that holds no answer is an error, never an empty answer, and an
+/// error that echoes the key comes out without it. An answer whose token
+/// count makes no sense is kept and the count isn't: it is unknown, not a
+/// number made of it. A refusal is what the model said.
+#[tokio::test]
+async fn a_reply_no_provider_should_send_is_never_an_invented_answer() {
+    let chat = |message: Value, usage: Value| {
+        json!({ "id": "c", "object": "chat.completion", "created": 1, "model": "m",
+                "choices": [{ "index": 0, "message": message, "finish_reason": "stop" }],
+                "usage": usage })
+    };
+    let messages = |content: Value, usage: Value| {
+        json!({ "id": "msg", "type": "message", "role": "assistant", "model": "m",
+                "content": content, "stop_reason": "end_turn", "usage": usage })
+    };
+    let said = json!({ "role": "assistant", "content": "hi" });
+    let text = json!([{ "type": "text", "text": "hi" }]);
+    let (chats, anthropics) = ("/chat/completions", "/v1/messages");
+    for (what, kind, path, want, reply) in [
+        ("an array", "openai_compatible", chats, None, json!([])),
+        ("a string", "openai_compatible", chats, None, json!("ok")),
+        ("nothing", "openai_compatible", chats, None, json!({})),
+        (
+            "no choices",
+            "openai_compatible",
+            chats,
+            None,
+            json!({ "id": "c", "object": "chat.completion", "created": 1, "model": "m", "choices": [] }),
+        ),
+        (
+            "negative tokens",
+            "openai_compatible",
+            chats,
+            Some(("hi", None)),
+            chat(
+                said.clone(),
+                json!({ "prompt_tokens": -5, "completion_tokens": 1, "total_tokens": -4 }),
+            ),
+        ),
+        (
+            "fractional tokens",
+            "openai_compatible",
+            chats,
+            Some(("hi", None)),
+            chat(
+                said,
+                json!({ "prompt_tokens": 5.5, "completion_tokens": 1, "total_tokens": 6.5 }),
+            ),
+        ),
+        (
+            "a refusal",
+            "openai_compatible",
+            chats,
+            Some(("I can't", Some(5))),
+            chat(
+                json!({ "role": "assistant", "content": null, "refusal": "I can't" }),
+                json!({ "prompt_tokens": 5, "completion_tokens": 1, "total_tokens": 6 }),
+            ),
+        ),
+        (
+            "negative tokens",
+            "anthropic",
+            anthropics,
+            Some(("hi", None)),
+            messages(text, json!({ "input_tokens": -7, "output_tokens": 2 })),
+        ),
+        ("nothing", "anthropic", anthropics, None, json!({})),
+        (
+            "an error envelope that echoes the key",
+            "anthropic",
+            anthropics,
+            None,
+            json!({ "type": "error", "error": { "type": "api_error", "message": "bad key sk-secret" } }),
+        ),
+    ] {
+        let (base, _) = mock(path, 200, reply).await;
+        let provider = shipped(kind, None);
+        let at = at(&base, Some("sk-secret"));
+        let plain = provider.complete(&at, &ask(None, false)).await;
+        let typed = provider.complete_typed(&at, &tool_round()).await;
+        let Some((text, input)) = want else {
+            for error in [plain.err(), typed.err()] {
+                let error = error.unwrap_or_else(|| panic!("{kind} {what}: an answer"));
+                assert!(
+                    matches!(error, AiError::BadResponse { .. }),
+                    "{kind} {what}: {error:?}"
+                );
+                assert!(!format!("{error:?}").contains("sk-secret"), "{error:?}");
+            }
+            continue;
+        };
+        assert_eq!(plain.unwrap().text, text, "{kind} {what}");
+        let typed = typed.unwrap();
+        assert_eq!(typed.parts, [PartV1::Text { text: text.into() }]);
+        assert_eq!(typed.usage.input_tokens, input, "{kind} {what}");
+    }
+}

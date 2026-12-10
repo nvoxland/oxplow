@@ -1161,6 +1161,33 @@ mod tests {
         assert!(!other.cached);
     }
 
+    /// The same request asked by several at once has one answer: whichever
+    /// reply is recorded first is what every asker gets.
+    #[tokio::test]
+    async fn identical_typed_requests_at_once_get_one_answer() {
+        let fx = crate::test_fixtures::services_with_thread().await;
+        with_model(&fx.svc, Role::SUMMARIZE, chat("the answer")).await;
+        let request = typed_request("find x");
+        let ask = || {
+            fx.svc
+                .ai_compute
+                .complete_typed("test", &Role::SUMMARIZE, &request)
+        };
+        let (a, b, c) = tokio::join!(ask(), ask(), ask());
+        let ids: std::collections::BTreeSet<Option<i64>> = [a, b, c]
+            .into_iter()
+            .map(|answer| answer.unwrap().ai_call_id)
+            .collect();
+        assert_eq!(ids.len(), 1, "one recorded call answers all: {ids:?}");
+        let rows = fx
+            .svc
+            .sql
+            .query_sql("SELECT count(*) FROM v_ai_result", vec![], None)
+            .await
+            .unwrap();
+        assert_eq!(serde_json::to_value(&rows.rows).unwrap(), json!([[1]]));
+    }
+
     /// Images are refused before a call or a recorded result exists, and an
     /// unknown schema version never reaches the provider.
     #[tokio::test]
