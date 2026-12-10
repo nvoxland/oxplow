@@ -578,7 +578,9 @@ fn make(projects: &Path, path: &Path, named: &Option<String>) -> std::io::Result
         match std::fs::rename(&staging, &dir) {
             Ok(()) => return Ok((id, record)),
             Err(_) if dir.is_dir() => {
+                let adopted = adopt_cache(&staging, &dir);
                 let _ = std::fs::remove_dir_all(&staging);
+                adopted?;
                 match read_record_or_skip(&dir)? {
                     Ok(Some(found)) if found.path == path && !found.unlinked => {
                         return Ok((id, found))
@@ -599,6 +601,22 @@ fn make(projects: &Path, path: &Path, named: &Option<String>) -> std::io::Result
         }
     }
     Err(no_free_id(path, projects))
+}
+
+/// Give `dir`, a folder with no record, the one in `staging`. A reader may
+/// cache the extensions that ship with oxplow in the folder a checkout will
+/// get before any oxplow opened it ([`locate`]), so such a folder is the
+/// checkout's. One that holds a database is left as it is: it lost its
+/// record, and nothing says whose it is. A record another process wrote
+/// meanwhile stands (a link never replaces a file).
+fn adopt_cache(staging: &Path, dir: &Path) -> std::io::Result<()> {
+    if crate::layout::Layout::new(dir, dir).db().exists() {
+        return Ok(());
+    }
+    match std::fs::hard_link(staging.join(RECORD_FILE), dir.join(RECORD_FILE)) {
+        Err(e) if e.kind() != std::io::ErrorKind::AlreadyExists => Err(e),
+        _ => Ok(()),
+    }
 }
 
 /// Every checkout's state folder under `home`.
@@ -677,6 +695,40 @@ mod tests {
         let made = resolve(&home, &dir).unwrap();
         assert_eq!(planned, made);
         assert_eq!(locate(&home, &dir).unwrap(), made);
+    }
+
+    /// A reader (`oxplow extension check`) may cache the extensions that ship
+    /// with oxplow in the folder a checkout will get, before any oxplow
+    /// opened it. The first open takes that folder, with what it holds.
+    #[test]
+    fn a_folder_a_reader_cached_into_first_becomes_the_checkouts() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path().join("home");
+        let alpha = checkout(tmp.path(), "alpha", None);
+        let located = locate(&home, &alpha).unwrap();
+        std::fs::create_dir_all(located.dir.join("runtime")).unwrap();
+        std::fs::write(located.dir.join("runtime/cached"), "x").unwrap();
+
+        let state = resolve(&home, &alpha).unwrap();
+        assert_eq!(state.dir, located.dir);
+        assert!(state.dir.join("runtime/cached").exists());
+        assert_eq!(find(&home, &alpha).unwrap(), Some(state));
+    }
+
+    /// A folder with a project's database but no record says nothing of
+    /// whose it is: it is refused, not taken.
+    #[test]
+    fn a_folder_with_a_database_and_no_record_is_refused() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path().join("home");
+        let alpha = checkout(tmp.path(), "alpha", None);
+        let dir = locate(&home, &alpha).unwrap().dir;
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("local.sqlite"), "x").unwrap();
+
+        let err = resolve(&home, &alpha).expect_err("refused");
+        assert!(err.to_string().contains("has no checkout.json"), "{err}");
+        assert!(!dir.join(RECORD_FILE).exists());
     }
 
     /// Two clones of one project (same committed id) keep their own state.

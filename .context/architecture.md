@@ -152,7 +152,8 @@ for nothing). An extension's own files (oxwiki's pages) are in
   host's project list makes a checkout's state folder when it adds the
   project), or `layout_for_reading` (the SDK's checks and a standalone
   extension catalog, which may write a cache of the shipped extensions
-  into the folder the checkout gets). Only tests and the SDK's throwaway
+  into the folder the checkout gets; the first open takes that folder as
+  the checkout's, unless it holds a database). Only tests and the SDK's throwaway
   projects keep state in the checkout (`Layout::in_checkout`), pinned by
   the source guard `local_state_is_in_the_checkout_only_where_pinned`.
 - **No checkout's `.oxplow/` is read for local state.** Nothing moves an
