@@ -45,8 +45,8 @@ export interface TerminalSessionOptions {
 export interface TerminalSession {
   /** The surface opened: follow the session into `term`, opening it at
    *  `pane` (the room the pane measured; the terminal's own size when
-   *  omitted). Returns the stop. */
-  attach(term: Terminal, pane?: Grid): () => void;
+   *  omitted). It ends with the next attach, or when the pane unmounts. */
+  attach(term: Terminal, pane?: Grid): void;
   /** What xterm sent (oxplow never types at an agent), binary input, and a
    *  resize — in order. `typed` is whether a person made it (a key, a paste,
    *  the touch bar): only that takes the terminal's size; xterm's answers to
@@ -144,10 +144,15 @@ export function useTerminalSession(uri: string, opts: TerminalSessionOptions): T
     if (opts.shown) activateRef.current?.();
   }, [opts.shown]);
 
+  // Ends the attachment there is: its subscriptions, the reconnect's reopen
+  // among them.
+  const detachRef = useRef<(() => void) | null>(null);
+
   // Unmounted: detach, never kill (closing is the row's command). No pane
   // shows it now.
   useEffect(
     () => () => {
+      detachRef.current?.();
       const sessionId = sessionIdRef.current;
       sessionIdRef.current = null;
       if (sessionId) void desktopBridge().closeTerminalSession(sessionId);
@@ -158,6 +163,7 @@ export function useTerminalSession(uri: string, opts: TerminalSessionOptions): T
 
   const attach = useCallback(
     (term: Terminal, pane?: Grid) => {
+      detachRef.current?.();
       if (pane) paneRef.current = pane;
       const mounted = performance.now();
       let disposed = false;
@@ -294,7 +300,8 @@ export function useTerminalSession(uri: string, opts: TerminalSessionOptions): T
       const offReconnect = onRemoteReconnect(() => {
         if (!endedRef.current || launchFailedRef.current) openSession(true);
       });
-      return () => {
+      detachRef.current = () => {
+        detachRef.current = null;
         disposed = true;
         unsubscribe();
         offReconnect();

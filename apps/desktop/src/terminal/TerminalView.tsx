@@ -40,7 +40,6 @@ export function TerminalView({ uri, agent, worktreePath, onOpenFile, isLinkableP
     shown,
     conversation: agent?.conversation ?? null,
   });
-  const detach = useRef<(() => void) | null>(null);
   const term = useRef<Terminal | null>(null);
   const [confirmFresh, setConfirmFresh] = useState(false);
   const touch = useCoarsePointer();
@@ -64,8 +63,7 @@ export function TerminalView({ uri, agent, worktreePath, onOpenFile, isLinkableP
         onOpened={(opened, room) => {
           term.current = opened;
           setPane(room);
-          detach.current?.();
-          detach.current = session.attach(opened, room);
+          session.attach(opened, room);
         }}
         onData={(data, typed) => {
           if (ctrlOn.current && typed) {

@@ -25,7 +25,9 @@ mock.module("../api.js", () => ({
   ...realApi,
   onRemoteReconnect: (cb: () => void) => {
     reconnect = cb;
-    return () => {};
+    return () => {
+      if (reconnect === cb) reconnect = () => {};
+    };
   },
   desktopBridge: () => ({
     openTerminalSession: async (uri: string, cols: number, rows: number) => {
@@ -42,7 +44,9 @@ mock.module("../api.js", () => ({
     terminalSessionCwd: async () => null,
     onTerminalEvent: (cb: typeof listener) => {
       listener = cb;
-      return () => {};
+      return () => {
+        if (listener === cb) listener = () => {};
+      };
     },
   }),
 }));
@@ -112,6 +116,31 @@ test("a session that finishes opening takes the focus, unless a field elsewhere 
   } finally {
     field.remove();
   }
+});
+
+// A pane that stayed subscribed opened its session again on every reconnect:
+// each tab ever shown started its agent, with nobody looking at it.
+test("a pane that is gone opens nothing when the daemon comes back", async () => {
+  const { result, unmount } = renderHook(() => useTerminalSession(AGENT, { shown: true, startOnActivate: true }));
+  const { term, written } = fakeTerm();
+  act(() => void result.current.attach(term));
+  await waitFor(() => expect(written).toContain("hello"));
+  unmount();
+  calls.length = 0;
+  act(() => reconnect());
+  expect(calls).toEqual([]);
+});
+
+test("a pane that goes while its session opens detaches from it", async () => {
+  let opened = () => {};
+  answer = new Promise((resolve) => (opened = resolve));
+  const { result, unmount } = renderHook(() => useTerminalSession(SHELL, { shown: true }));
+  const { term, written } = fakeTerm();
+  act(() => void result.current.attach(term));
+  unmount();
+  opened();
+  await waitFor(() => expect(calls).toContain("detach term-1"));
+  expect(written).toEqual([]);
 });
 
 test("an agent's hidden tab looks it up and opens only one that runs", async () => {

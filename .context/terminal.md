@@ -63,7 +63,9 @@ three pieces:
   once to the terminal's URI (`terminalInput`, see "Paste path and input
   ordering"): it keeps no queue and no buffer. It is the one place the
   `{type:"input"}` messages are built (the no-automation guard names it).
-  Unmounting detaches; the process keeps running.
+  Unmounting detaches; the process keeps running. The hook ends its own
+  attachment (a new `attach`, the unmount): one left subscribed would open
+  its session again on every reconnect, starting an agent no pane shows.
 - **`TerminalView.tsx`** — the two together, its visibility measured
   (`useShown`: a hidden tab is `display: none`, so its box has no size),
   and what the session says when it isn't running: ended
