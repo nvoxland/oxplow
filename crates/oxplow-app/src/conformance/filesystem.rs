@@ -29,7 +29,7 @@ use std::collections::BTreeSet;
 
 use oxplow_domain::filesystem::{ByteRange, FileSystem, FsCx, FsEntry, FsKind, WRITABLE};
 
-pub use crate::conformance::{Finding, SuiteRun};
+use super::{Finding, SuiteRun};
 
 #[cfg(test)]
 mod fixture_checks;

@@ -4025,7 +4025,7 @@ async fn running_filesystem(name: &str, writable: bool) -> ThreadFixture {
     write_filesystem_extension(
         &project,
         name,
-        &crate::filesystem_conformance::fixture(),
+        &crate::conformance::filesystem::fixture(),
         writable,
     );
     let ext = crate::extension::extensions::load_extensions(&project)
@@ -4043,7 +4043,7 @@ async fn running_filesystem(name: &str, writable: bool) -> ThreadFixture {
 #[cfg(unix)]
 #[tokio::test]
 async fn a_filesystem_provider_passes_the_filesystem_conformance_checks() {
-    use crate::filesystem_conformance as c;
+    use crate::conformance::filesystem as c;
     let fx = running_filesystem("shelf", true).await;
     let fs = fx.svc.filesystems.resolve(Some("shelf:store")).unwrap();
     let cx = oxplow_domain::filesystem::FsCx::default();
@@ -4078,7 +4078,7 @@ async fn a_filesystem_provider_passes_the_filesystem_conformance_checks() {
 #[cfg(unix)]
 #[tokio::test]
 async fn a_read_only_filesystem_provider_refuses_writes() {
-    use crate::filesystem_conformance as c;
+    use crate::conformance::filesystem as c;
     let fx = running_filesystem("shelf", false).await;
     let fs = fx.svc.filesystems.resolve(Some("shelf:store")).unwrap();
     let cx = oxplow_domain::filesystem::FsCx::default();
@@ -4098,7 +4098,7 @@ async fn a_filesystem_provider_whose_process_dies_is_unavailable() {
     let fx = running_filesystem("shelf", false).await;
     let fs = fx.svc.filesystems.resolve(Some("shelf:store")).unwrap();
     let cx = oxplow_domain::filesystem::FsCx::default();
-    let path = format!("{}/a.txt", crate::filesystem_conformance::ROOT);
+    let path = format!("{}/a.txt", crate::conformance::filesystem::ROOT);
     assert!(fs.read(&cx, None, &path, None).await.unwrap().is_some());
     let instance = fx.svc.providers.get("shelf/store").await.expect("running");
     instance.hook("crash").await;

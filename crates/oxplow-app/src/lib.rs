@@ -79,7 +79,6 @@ pub mod external_process;
 #[cfg(test)]
 mod file_derived_tests;
 pub mod file_ref_version;
-pub mod filesystem_conformance;
 pub(crate) mod filesystems;
 pub(crate) mod folder_roots;
 pub mod grants;

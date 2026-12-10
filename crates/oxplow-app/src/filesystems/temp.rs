@@ -372,7 +372,7 @@ fn touch_if_old(file: &std::path::Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::filesystem_conformance as conformance;
+    use crate::conformance::filesystem as conformance;
 
     fn fs(limits: Limits) -> (tempfile::TempDir, TempFs) {
         let dir = tempfile::tempdir().unwrap();

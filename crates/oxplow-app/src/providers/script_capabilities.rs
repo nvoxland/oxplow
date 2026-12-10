@@ -215,7 +215,7 @@ def list(x):
 /// conformance checks (read-only, so the write check wants a refusal).
 #[tokio::test(flavor = "multi_thread")]
 async fn a_script_filesystem_passes_the_filesystem_checks() {
-    use crate::filesystem_conformance as c;
+    use crate::conformance::filesystem as c;
     let fx = activated(
         "script-fs",
         FILESYSTEM_MANIFEST,
@@ -338,7 +338,7 @@ def write(x):
 /// ones among them.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_script_filesystem_keeps_its_writes_in_private_state_and_conforms() {
-    use crate::filesystem_conformance as c;
+    use crate::conformance::filesystem as c;
     let fx = activated(
         "script-fs-w",
         WRITABLE_FILESYSTEM_MANIFEST,

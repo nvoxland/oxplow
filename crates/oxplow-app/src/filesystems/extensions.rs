@@ -372,8 +372,8 @@ fn parent_prefix(target: &Target) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::filesystem_conformance as conformance;
-    use crate::filesystem_conformance::ROOT;
+    use crate::conformance::filesystem as conformance;
+    use crate::conformance::filesystem::ROOT;
 
     const HASH: &str = "abc123";
 

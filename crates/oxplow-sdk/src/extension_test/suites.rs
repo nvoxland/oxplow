@@ -779,7 +779,7 @@ async fn capability_suite(
             let cx = oxplow_domain::filesystem::FsCx {
                 stream: svc.snapshot_captures.primary().map(|c| *c.stream_id()),
             };
-            oxplow_app::filesystem_conformance::suite(fs.as_ref(), &cx).await
+            oxplow_app::conformance::filesystem::suite(fs.as_ref(), &cx).await
         }
         other => return Err(format!("no conformance suite for `{other}`")),
     })

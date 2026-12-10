@@ -2,6 +2,8 @@
 //! [`Finding`]; a run is its findings and what it left behind
 //! ([`SuiteRun`]). An empty list passes.
 
+pub mod filesystem;
+
 /// A failed check.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Finding {

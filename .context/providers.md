@@ -364,9 +364,9 @@ Turning the instance off, or an update that drops the capability,
 unregisters its filesystem: readers and `v_file` then refuse the id with
 the registry's "no filesystem `acme:s3`" message. The fake serves it as
 described in "The fake provider"; the conformance checks of
-`filesystem_conformance` run through the host against it
+`conformance::filesystem` run through the host against it
 (`providers/tests.rs`). `oxplow extension test` runs
-`filesystem_conformance::suite` over the files the provider already holds,
+`conformance::filesystem::suite` over the files the provider already holds,
 taken from its own listing, so a read-only one needs nothing put in it; a
 provider whose configuration lists no readable file fails the run, and a
 `writable` one is left with `oxplow-conformance.txt`, which the report names.
