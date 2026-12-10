@@ -37,6 +37,10 @@ struct ContextState {
     /// Sessions compacted since they were last sent their context: their
     /// next tool call carries it, as the turn may go on for long.
     compacted: HashSet<String>,
+    /// Per session, the extensions' contexts that had something new and no
+    /// room for it (by `<namespace>/<id>`), the longest waiting first: they
+    /// go first when it is next sent some.
+    waiting: HashMap<String, Vec<String>>,
 }
 
 /// How long a tool call's hook waits for the reactors that write nudges.
@@ -60,6 +64,7 @@ impl AgentContext {
         state.last_context_by_session_id.remove(session_id);
         state.last_extension_context.remove(session_id);
         state.compacted.remove(session_id);
+        state.waiting.remove(session_id);
     }
 
     /// The session's context was compacted: what it was told is gone, as at
@@ -86,7 +91,9 @@ impl AgentContext {
         harness: Option<&str>,
     ) -> Option<String> {
         let key = session_id?;
-        if !self.state.lock().compacted.contains(key) || !carries(svc, harness, TOOL_CONTEXT) {
+        // Taken before anything is read: of tool calls made at once, one
+        // carries it.
+        if !carries(svc, harness, TOOL_CONTEXT) || !self.state.lock().compacted.remove(key) {
             return None;
         }
         let session = self
@@ -107,7 +114,6 @@ impl AgentContext {
                 .into_iter()
                 .map(|(from, block)| (key.to_string(), from, block)),
         );
-        self.state.lock().compacted.remove(key);
         (!text.is_empty()).then_some(text)
     }
 
@@ -404,9 +410,9 @@ impl AgentContext {
     /// now, each as its block, by who says it: one cut to
     /// [`CONTEXT_BUDGET`], all of them kept to [`CONTEXTS_BUDGET`]. One that
     /// doesn't fit whole waits for a later prompt (a fragment would read as
-    /// a change, and be sent again, on every prompt); the ones the session
-    /// was never sent go first, so ones that change on every prompt can't
-    /// keep it waiting.
+    /// a change, and be sent again, on every prompt); the one that waited
+    /// longest goes first, so ones that change on every prompt can't keep it
+    /// waiting.
     async fn changed_extension_contexts(
         &self,
         svc: &Services,
@@ -462,21 +468,32 @@ impl AgentContext {
                 )
             })
             .collect();
-        if let Some(sent) =
-            session_id.and_then(|s| self.state.lock().last_extension_context.get(s).cloned())
-        {
-            changed.sort_by_key(|(from, ..)| sent.contains_key(from));
+        if let Some(waiting) = session_id.and_then(|s| self.state.lock().waiting.get(s).cloned()) {
+            changed.sort_by_key(|(from, ..)| {
+                waiting
+                    .iter()
+                    .position(|w| w == from)
+                    .unwrap_or(waiting.len())
+            });
         }
         let mut left = CONTEXTS_BUDGET;
         let mut out = cleared;
+        let mut waiting = Vec::new();
         for (from, text, cut) in changed {
             let chars = text.chars().count();
             if chars > left {
+                waiting.push(from);
                 continue;
             }
             left -= chars;
             let block = context_block(&from, &text, cut);
             out.push((from, block));
+        }
+        if let Some(session) = session_id {
+            self.state
+                .lock()
+                .waiting
+                .insert(session.to_string(), waiting);
         }
         out
     }
@@ -1563,6 +1580,27 @@ mod tests {
         assert_eq!(prompt(&ctx, &fx).await.len(), 1);
     }
 
+    /// An agent may make several tool calls at once after a compaction:
+    /// one of them carries what it was told, not each.
+    #[tokio::test]
+    async fn tool_calls_at_once_after_a_compaction_carry_the_context_once() {
+        let fx = crate::test_fixtures::services_with_thread().await;
+        with_context(
+            &fx.svc,
+            "state",
+            "  - id: now\n    doc: A fact.\n    query: SELECT 'a fact' AS text\n",
+        )
+        .await;
+        let ctx = AgentContext::default();
+        prompt(&ctx, &fx).await;
+        ctx.session_compacted(Some("s1"));
+        let call = || ctx.after_compaction(&fx.svc, &fx.thread, Some("s1"), Some(fx.session), None);
+        let (a, b, c) = tokio::join!(call(), call(), call());
+        let carried: Vec<String> = [a, b, c].into_iter().flatten().collect();
+        assert_eq!(carried.len(), 1, "{carried:?}");
+        assert_eq!(contexts(&carried[0]).len(), 1);
+    }
+
     /// A context that stops saying anything tells the session once that
     /// what it said no longer holds (an agent told of a task in progress
     /// learns it closed); a session never told of it hears nothing. When it
@@ -1808,6 +1846,45 @@ mod tests {
         assert_eq!(c.len(), 1, "{c:?}");
         assert!(!c[0].contains(CONTEXT_CUT), "{}", c[0]);
         assert_eq!(c[0].lines().nth(1).unwrap().len(), 1_400);
+    }
+
+    /// The same holds for one the session has: its change goes before the
+    /// ones that change on every prompt, however many wait.
+    #[tokio::test]
+    async fn a_change_over_the_shared_budget_is_sent_before_the_ones_sent_last_prompt() {
+        let fx = crate::test_fixtures::services_with_thread().await;
+        let said = |n: usize| {
+            format!("SELECT title || replace(printf('%{n}s', ''), ' ', 'x') AS text FROM v_thread WHERE id = :thread_id")
+        };
+        let of = |id: &str, query: String| {
+            format!("  - id: {id}\n    doc: One.\n    query: \"{query}\"\n")
+        };
+        let settled = "SELECT CASE WHEN title = 'T1' THEN 'old' ELSE 'new' END || replace(printf('%1397s', ''), ' ', 'x') AS text FROM v_thread WHERE id = :thread_id";
+        with_context(
+            &fx.svc,
+            "big",
+            &[
+                of("a", said(1_390)),
+                of("b", said(1_390)),
+                of("c", said(1_390)),
+                of("d", settled.to_string()),
+            ]
+            .concat(),
+        )
+        .await;
+        let ctx = AgentContext::default();
+        let mut d = Vec::new();
+        for title in ["T1", "T1", "T2", "T3", "T4", "T5"] {
+            retitle(&fx.svc, fx.thread, title).await;
+            let blocks = prompt(&ctx, &fx).await;
+            d.extend(
+                blocks
+                    .iter()
+                    .filter(|b| b.contains("big/d"))
+                    .map(|b| b.lines().nth(1).unwrap()[..3].to_string()),
+            );
+        }
+        assert_eq!(d, ["old", "new"]);
     }
 
     /// What reaches the agent's context needs `agent.write`: without it
