@@ -15,7 +15,13 @@ mock.module("../editor/openFiles.js", () => ({
       missing.has(path) ? { state: "missing" } : { state: "ready" },
   },
 }));
-mock.module("../workspaceFiles.js", () => ({ isWorkspaceDir: async () => false }));
+mock.module("../workspaceFiles.js", () => ({
+  // As the daemon answers: a path outside the workspace is refused.
+  isWorkspaceDir: async (_stream: string, path: string) => {
+    if (path.startsWith("/")) throw new Error(`\`${path}\` isn't a folder inside the workspace`);
+    return false;
+  },
+}));
 const realApiForTabs = { ...(await import("../api.js")) }; // a copy: `mock.module` patches a loaded module in place
 mock.module("../api.js", () => ({
   ...realApiForTabs,
@@ -87,6 +93,16 @@ test("a working-tree file opens once its buffer reads; a missing one opens nothi
   expect(errors).toContain("File not found: gone.txt");
   await act(() => hook.result.current.openers.handleOpenFile("here.txt"));
   expect(hook.result.current.tabs.threadPageTabs.thr1.map((t) => t.id)).toEqual(["oxplow:oxplow/file?path=here.txt"]);
+});
+
+test("a path outside the workspace, a folder or a file, says it can't open", async () => {
+  const { hook, errors } = setup();
+  for (const path of ["/private/tmp/scratch/", "/private/tmp/scratch"]) {
+    missing.add(path);
+    await act(() => hook.result.current.openers.handleOpenFile(path));
+    expect(errors.at(-1)).toBe(`File not found: ${path}`);
+  }
+  expect(hook.result.current.tabs.threadPageTabs.thr1 ?? []).toEqual([]);
 });
 
 test("a page opened in a tab is a step Back returns from", () => {

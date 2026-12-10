@@ -63,16 +63,19 @@ export function useWindowOpeners({ stream, selectedThread, selectedThreadSession
    *  folder's page. With `ref` null only the buffer is read. */
   async function openFileNow(path: string, ref: TabRef | null = fileRef(path)) {
     if (!stream) return;
+    // The read refuses a path outside the workspace: no folder of it, so
+    // what opening it as a file says is shown.
+    const isDir = () => isWorkspaceDir(stream.id, path).catch(() => false);
     // A trailing-slash link (terminal or agent output) is a folder: no
     // read is tried for it.
-    if (path.endsWith("/") && (await isWorkspaceDir(stream.id, path))) {
+    if (path.endsWith("/") && (await isDir())) {
       setError(null);
       handleOpenPageRef.current?.(directoryRef(path));
       return;
     }
     const buffer = await buffers.open(stream, path);
     if (buffer.state !== "ready") {
-      if (await isWorkspaceDir(stream.id, path)) {
+      if (await isDir()) {
         setError(null);
         handleOpenPageRef.current?.(directoryRef(path));
         return;
