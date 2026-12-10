@@ -22,11 +22,7 @@ pub(super) async fn run_example(
     report: &mut TestReport,
 ) {
     let shown = ex.shown;
-    // A provider's command runs in its session (`test_provider`).
-    let command = ex.when.get("command").and_then(Value::as_str);
-    if command.is_some_and(|name| !ext.commands.iter().any(|c| c.name == name))
-        && !ext.providers.is_empty()
-    {
+    if is_provided(ext, &ex.when) {
         return;
     }
     let mark = report.mark();
@@ -67,6 +63,14 @@ pub(super) async fn run_example(
         None => {}
     }
     report.finish_case(format!("example {}", ex.name), mark);
+}
+
+/// Whether `when` runs a command of `ext`'s provider, which runs in the
+/// provider's session (`test_provider`), never here.
+pub(super) fn is_provided(ext: &Extension, when: &Value) -> bool {
+    let command = when.get("command").and_then(Value::as_str);
+    command.is_some_and(|name| !ext.commands.iter().any(|c| c.name == name))
+        && !ext.providers.is_empty()
 }
 
 /// A fixture that isn't a page's, run as [`run_example`] says.
@@ -324,8 +328,9 @@ pub(super) struct Kind {
 }
 
 /// Every kind of fixture the runner runs, in the order `dispatch` tries
-/// them. The one statement of the grammar: the runner's hints and the
-/// skill's table (`testing.md`, held to it by a test) are made from it.
+/// them. The one statement of the grammar: the runner's hints, the keys it
+/// takes (`keys::unknown_keys`) and the skill's table (`testing.md`, held
+/// to it by a test) are made from it.
 pub(super) const KINDS: &[Kind] = &[
     Kind {
         key: "page",
@@ -426,7 +431,7 @@ pub(super) const KINDS: &[Kind] = &[
     },
     Kind {
         key: "command",
-        when: "{ command, input?, as?, confirmed? } (with answers: the extension's own, a dry run)",
+        when: "{ command, input?, as?, confirmed? } | { command, input?, answers } (with `answers`, what its services say: the extension's own command, a dry run)",
         expect: "{ ok, result?, inverse?, commands? } | { ok: false, refused }",
     },
     Kind {

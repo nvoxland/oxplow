@@ -19,7 +19,7 @@ given:
         branches:
           - { name: main, head: $more.rev, stream: 1, default: true }
           - { name: feat, head: $feature.rev, stream: 2 }
-when: { page: oxplow/git-dashboard, params: { stream_id: 2 }, view: { stream: $feat.id } }
+when: { page: oxplow/git-dashboard, params: { stream_id: 2 } }
 expect:
   loaders:
     upstream/branch:
@@ -34,11 +34,11 @@ expect:
           target_stream: 1
 steps:
   # The Branch part Git Status shows: its buttons.
-  - when: { part: oxplow/git-branch, params: { stream_id: 2 }, view: { stream: $feat.id } }
+  - when: { part: oxplow/git-branch, params: { stream_id: 2 } }
     expect:
       nodes:
         - { id: branch, actions: [merge-out, merge-base, rebase-base, publish, push, pull, fetch] }
-  - when: { page: oxplow/streams, params: { stream_id: 2 }, view: { stream: $feat.id } }
+  - when: { page: oxplow/streams, params: { stream_id: 2 } }
     expect:
       loaders:
         streams:
@@ -51,7 +51,6 @@ steps:
   - when:
       part: oxplow/git-dashboard-between
       params: { base: feat, head: main, stream_id: 2, target_stream: 1 }
-      view: { stream: $feat.id }
     expect:
       loaders:
         apart: { rows: [{ ahead_says: 1 commit main lacks, behind_says: 1 commit from main, is_ahead: 1, is_behind: 1 }] }
@@ -60,7 +59,7 @@ steps:
         - { id: apart, actions: [merge-out, merge-in, rebase] }
   - press: { action: merge-out, node: upstream/branch }
     expect: { ok: true }
-  - when: { page: oxplow/git-dashboard, params: { stream_id: 2 }, view: { stream: $feat.id } }
+  - when: { page: oxplow/git-dashboard, params: { stream_id: 2 } }
     expect:
       loaders:
         upstream/branch: { rows: [{ is_ahead: 0, is_behind: 1, can_merge_out: 0, ahead_says: null, behind_says: 2 commits from main }] }

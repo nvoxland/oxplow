@@ -8,22 +8,6 @@ use std::collections::BTreeMap;
 
 use super::*;
 
-/// The keys a `panel` fixture's `when` takes.
-const WHEN_KEYS: &[&str] = &["panel", "thread", "stream", "device", "choices"];
-
-/// The keys its `expect` takes: a part's run (checked as a page's is), or
-/// what the panel says as a whole.
-const EXPECT_KEYS: &[&str] = &[
-    "body",
-    "collapsed",
-    "count_page",
-    "badge",
-    "count",
-    "alert",
-    "choices",
-    "text",
-];
-
 pub(super) async fn panel_example(
     host: &Host,
     ext: &Extension,
@@ -38,41 +22,6 @@ pub(super) async fn panel_example(
         // A panel's id is its extension's namespace's, as a page's is.
         format!("{}/{panel}", ext.namespace)
     };
-    if let Some(key) = ex
-        .when
-        .as_object()
-        .and_then(|o| o.keys().find(|k| !WHEN_KEYS.contains(&k.as_str())))
-    {
-        let fix = if key == "params" {
-            "a panel's params are its scope's and its toggles': `thread: thr1`, `stream: str1`, `choices: { mode: top }`".to_string()
-        } else {
-            format!("a panel's `when` is {}", keys(WHEN_KEYS))
-        };
-        return report.errors.push(
-            error(
-                shown,
-                ex.line("when"),
-                "fixture.unknown_key",
-                format!("`{key}` isn't a key of a panel's `when`"),
-            )
-            .fix(fix),
-        );
-    }
-    if let Some(key) = ex
-        .expect
-        .as_object()
-        .and_then(|o| o.keys().find(|k| !EXPECT_KEYS.contains(&k.as_str())))
-    {
-        return report.errors.push(
-            error(
-                shown,
-                ex.line("expect"),
-                "fixture.unknown_key",
-                format!("`{key}` isn't a key of a panel's `expect`"),
-            )
-            .fix(format!("a panel's `expect` is {}", keys(EXPECT_KEYS))),
-        );
-    }
     let (Some(stream), Some(thread)) = (
         scope_id(ex.when.get("stream"), oxplow_domain::StreamId::try_from_str),
         scope_id(ex.when.get("thread"), oxplow_domain::ThreadId::try_from_str),
@@ -267,11 +216,4 @@ fn scope_id<T>(v: Option<&Value>, parse: fn(&str) -> Option<T>) -> Option<Option
         Some(Value::String(s)) => parse(s).map(Some),
         Some(_) => None,
     }
-}
-
-fn keys(list: &[&str]) -> String {
-    list.iter()
-        .map(|k| format!("`{k}`"))
-        .collect::<Vec<_>>()
-        .join(", ")
 }

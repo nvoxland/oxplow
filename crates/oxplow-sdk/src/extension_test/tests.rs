@@ -1924,8 +1924,8 @@ async fn a_page_fixture_checks_a_nodes_viz_and_refuses_keys_it_does_not_know() {
         .error_lines()
         .join("\n");
     assert!(
-        errors.contains("`title` isn't a key of `expect.nodes`")
-            && errors.contains("`id`, `kind`, `viz`, `actions`"),
+        errors.contains("`title` isn't a key of `expect.nodes[0]`")
+            && errors.contains("{ id, kind?, viz?, actions? }"),
         "{errors}"
     );
 }
@@ -4113,8 +4113,7 @@ async fn a_panel_fixture_names_its_scope_not_params_and_checks_the_count() {
     assert!(!report.ok);
     let errors = format!("{:?}", report.errors);
     assert!(
-        errors.contains("`params` isn't a key of a panel's `when`")
-            && errors.contains("thread: thr1"),
+        errors.contains("`params` isn't a key of `when`") && errors.contains("thread: thr1"),
         "{errors}"
     );
     assert!(

@@ -468,7 +468,10 @@ the project's database. It runs `check` there
 job and component forms are in "The SDK"). A fixture's keys are `given`
 (steps run first), `when` (what it does: one key names the kind, the rest
 are that kind's), `expect`, `steps`, `view` and `model` (`{ replies }`, the
-fixture model's answers); any other key is an error (`FIXTURE_KEYS`).
+fixture model's answers); any other key is an error (`FIXTURE_KEYS`), and
+so is one nothing reads below them, in a `when`, an `expect`, a step, `view`
+or `model` (`extension_test/keys.rs`, before the fixture runs): a misspelled
+`params` or `loaders` would otherwise pass and check nothing.
 **The kinds are one list** (`extension_test/runner.rs` `KINDS`: each kind's key, its
 `when` and its `expect`): the runner's "fix:" hints and the skill's table
 (`references/testing.md`, between `<!-- fixture-kinds -->` markers) are

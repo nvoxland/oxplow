@@ -52,6 +52,7 @@ use crate::SdkError;
 mod collectors;
 mod examples;
 mod fixture;
+mod keys;
 mod observe;
 mod observers;
 mod page;
@@ -330,6 +331,22 @@ async fn examples(
             .and_then(|o| o.keys().find(|k| !FIXTURE_KEYS.contains(&k.as_str())))
         {
             report.errors.push(error(&shown, None, "fixture.unknown_key", format!("`{key}` isn't a fixture key")).fix("a fixture is `given` (the steps first), `when` (what it does), `expect`, `steps` (a scenario), `view`, `model`, `temp` (files on `oxplow:temp`) and `requires` (more extensions to turn on)"));
+            continue;
+        }
+        let unknown = keys::unknown_keys(&doc, &|when| runner::is_provided(ext, when));
+        if !unknown.is_empty() {
+            for keys::UnknownKey { at, key, fix } in unknown {
+                let line = oxplow_app::extension::extensions::manifest_v2::key_line(&text, &key);
+                report.errors.push(
+                    error(
+                        &shown,
+                        line,
+                        "fixture.unknown_key",
+                        format!("`{key}` isn't a key of `{at}`"),
+                    )
+                    .fix(fix),
+                );
+            }
             continue;
         }
         let fixture = Fixture::of(example.name.clone(), shown, text, &doc);

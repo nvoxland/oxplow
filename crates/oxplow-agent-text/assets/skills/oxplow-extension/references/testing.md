@@ -83,7 +83,8 @@ dataset the SQL reads and the command it runs. Prefer `answers:` on pages.
    a model, and `requires: [<extension>…]` for more extensions that fixture
    needs on (what only yours declares is on otherwise, plus oxplow's own knowledge; a fixture that needs what `oxplow-bundled`
    adds, such as its review pages, says `requires: [oxplow-bundled]`; a name
-   that isn't an extension here is an error). Any other key is an error:
+   that isn't an extension here is an error). Any other key, here or in a
+   `when`, an `expect`, a step or `view`, is an error (`fixture.unknown_key`):
    The kinds of fixture (generated from the runner's own list):
 
 <!-- fixture-kinds -->
@@ -108,7 +109,7 @@ dataset the SQL reads and the command it runs. Prefer `answers:` on pages.
 | sql | `{ sql, params? }` | `{ rows, columns? }` |
 | wikilink | `{ wikilink }` | `{ uri }` |
 | collector | `{ collector: <id>, rows?, event? } \| { collector: <id>, files } \| { collector: <id>, trigger: start \| sqlite \| { files: [{ path, op }] } } (run for real, as that trigger fires; `given: - { store_sql: { extension, sql, params? } }` writes an extension's own SQLite file first)` | `{ entities?, events? } \| { facts } \| { ok?, result?, problems? } (`problems` also checks the rows an ok run quarantined; `[]` says none)` |
-| command | `{ command, input?, as?, confirmed? } (with answers: the extension's own, a dry run)` | `{ ok, result?, inverse?, commands? } \| { ok: false, refused }` |
+| command | `{ command, input?, as?, confirmed? } \| { command, input?, answers } (with `answers`, what its services say: the extension's own command, a dry run)` | `{ ok, result?, inverse?, commands? } \| { ok: false, refused }` |
 | undo | `{ undo: <command>, as?, confirmed? } (runs the undo of that command's newest run not yet undone)` | `{ ok: true } \| { ok: false, refused }` |
 <!-- /fixture-kinds -->
 
@@ -118,8 +119,7 @@ dataset the SQL reads and the command it runs. Prefer `answers:` on pages.
      `expect: { loaders: { <name>: { rows: n | $any | [ { col: val } ] |
      { contains: [ { col: val } ] }, columns?, truncated? } }, nodes: [{ id, kind?,
      viz?, actions? }], text: { contains: [..] } | "<exact>", alert?, badge?,
-     inactive?, actions? }` (an `expect.nodes` key besides those four is
-     refused, never ignored; a loader of an embedded or slot-mounted page
+     inactive?, actions? }` (a loader of an embedded or slot-mounted page
      is `<node id>/<loader>` — a mount's node id is its page's with `/` as
      `.`, so test a mount from the host page: `when: { page: host/items }`,
      `loaders: { beta.extra/words: { rows: 1 } }`; `text` is the page's text, as `oxplow_run_page`

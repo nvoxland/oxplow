@@ -25,7 +25,6 @@ given:
   - { command: oxtask.task.move, input: { id: tsk7, stage: done }, as: agent }
 when: { page: task-list, params: { state: todo, priority: any, stream_id: 1 } }
 expect:
-  params: { state: todo, priority: any }
   loaders:
     new_item: { rows: [{ stage: ready }] }
     marks: { rows: [{ value: backlog, label: Backlog }, { value: ready, label: Ready }, { value: in_progress }, { value: blocked }, { value: done }, { value: canceled }] }

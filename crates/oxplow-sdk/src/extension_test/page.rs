@@ -531,9 +531,6 @@ pub(super) fn component_at(
 }
 
 /// A page run's node ids (`<embed>/<id>` inside an embed) with their kinds.
-/// What an `expect.nodes` entry may say about a node.
-pub(super) const NODE_KEYS: [&str; 4] = ["id", "kind", "viz", "actions"];
-
 pub(super) fn run_nodes(run: &oxplow_app::pages::runner::PageRun) -> Vec<(String, Value)> {
     fn walk(
         run: &oxplow_app::pages::runner::PageRun,
@@ -1149,24 +1146,6 @@ impl PageAt<'_> {
                     ));
                     continue;
                 };
-                if let Some(key) = want
-                    .as_object()
-                    .and_then(|o| o.keys().find(|k| !NODE_KEYS.contains(&k.as_str())))
-                {
-                    report.errors.push(
-                        error(
-                            shown,
-                            None,
-                            "fixture.unknown_key",
-                            format!("{label}`{key}` isn't a key of `expect.nodes`"),
-                        )
-                        .fix(format!(
-                            "a node is {}",
-                            NODE_KEYS.map(|k| format!("`{k}`")).join(", ")
-                        )),
-                    );
-                    continue;
-                }
                 let Some((_, declared)) = present.iter().find(|(have, _)| have == id) else {
                     report.errors.push(
                         error(
