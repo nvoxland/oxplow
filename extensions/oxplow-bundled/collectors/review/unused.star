@@ -23,6 +23,26 @@ def call_names(text):
         names.append(m[1])
     return names
 
+def note_removed_calls(f, removed):
+    """Add the names `f`'s change no longer calls to `removed`, each once,
+    with where its call was removed."""
+    # Words that look like calls and aren't are the file's language's (its
+    # pack's `keywords:`), not a list of every language's.
+    keywords = {}
+    for w in language_keywords(language_of(f["path"]) or ""):
+        keywords[w] = True
+    added = {}
+    for h in f["hunks"]:
+        for l in h["added"]:
+            for n in call_names(l["text"]):
+                added[n] = True
+    for h in f["hunks"]:
+        for l in h["removed"]:
+            for n in call_names(l["text"]):
+                if n in keywords or n in added or n in removed:
+                    continue
+                removed[n] = "%s:%d" % (f["path"], l["line"])
+
 def transform(input):
     change_id = input["event"]["payload"]["change_id"]
     earlier = scope("sql.read", {
@@ -36,7 +56,8 @@ def transform(input):
     # rest, so it is asked again for those (each call reads at least one
     # file or sets one aside as too large, so it ends). A file whose own
     # changed lines are past the call's limit is never read: the check says
-    # so in one row for the change, never skips it in silence.
+    # so in one row for the change, never skips it in silence. Only the names
+    # of each batch are kept, so a large change doesn't fill the worker.
     paths = [
         r["path"]
         for r in scope("sql.read", {
@@ -47,36 +68,17 @@ def transform(input):
         # the one rule the set carries (`excluded_path`).
         if language_of(r["path"]) != None and not excluded_path(r["path"])
     ]
-    diffs = []
+    removed = {}
     too_large = []
     todo = paths
     for _ in range(len(paths)):
         if not todo:
             break
         got = change_diff(change_id, paths = todo)
-        diffs.extend(got["files"])
+        for f in got["files"]:
+            note_removed_calls(f, removed)
         too_large.extend(got["too_large"])
         todo = got["rest"]
-
-    # Each name once, with where its call was removed.
-    removed = {}
-    for f in diffs:
-        # Words that look like calls and aren't are the file's language's
-        # (its pack's `keywords:`), not a list of every language's.
-        keywords = {}
-        for w in language_keywords(language_of(f["path"]) or ""):
-            keywords[w] = True
-        added = {}
-        for h in f["hunks"]:
-            for l in h["added"]:
-                for n in call_names(l["text"]):
-                    added[n] = True
-        for h in f["hunks"]:
-            for l in h["removed"]:
-                for n in call_names(l["text"]):
-                    if n in keywords or n in added or n in removed:
-                        continue
-                    removed[n] = "%s:%d" % (f["path"], l["line"])
 
     rows = []
     all_names = sorted(removed.keys())
