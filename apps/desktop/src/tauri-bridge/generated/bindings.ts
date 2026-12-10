@@ -1066,7 +1066,12 @@ export type BacklinkEdge = {
  *  its first), or its row count when the column isn't a number.
  */
 export type Badge = {
+	/**  The loader it counts. */
 	loader: string,
+	/**
+	 *  A column of its first row that is the count; left out, its first. One
+	 *  that is no number counts the rows.
+	 */
 	column?: string | null,
 };
 
@@ -1146,10 +1151,12 @@ export type Choice = {
 
 /**  One value a choice param takes, and what the viewer sees for it. */
 export type ChoiceOption = {
+	/**  The value the param takes. */
 	value: string,
+	/**  What the person sees for it. */
 	label: string,
 	/**
-	 *  An icon oxplow draws (`ICONS`): where the choice is a panel header's
+	 *  An icon oxplow draws, by lucide name: where the choice is a panel header's
 	 *  toggle, the option is that icon alone, its label the hover.
 	 */
 	icon?: string | null,
@@ -1167,8 +1174,14 @@ export type ChoiceOption = {
 export type ChoiceSource = string | ChoiceSpec;
 
 export type ChoiceSpec = {
+	/**
+	 *  The loader (`<extension>/<page>#<loader>`) or viz whose rows are the
+	 *  choices: `value`, `label` and an optional `group`.
+	 */
 	from: string,
+	/**  Its params, bound as the form's input is. */
 	params?: { [key in string]: unknown },
+	/**  The choices are suggestions: the person may type another value. */
 	open?: boolean,
 };
 
@@ -1363,6 +1376,7 @@ export type ColumnFormat =
 
 /**  Makes a column's cells link to a page. */
 export type ColumnLink = {
+	/**  What the value names. */
 	kind: LinkKind,
 	/**  Result column holding the target id. Defaults to the column itself. */
 	from?: string | null,
@@ -2652,6 +2666,7 @@ export type FormAgain = {
 export type FormField = string | FormFieldSpec;
 
 export type FormFieldSpec = {
+	/**  The field of the command's input. */
 	name: string,
 	/**
 	 *  What the person reads over the field; absent, the schema's `title`,
@@ -2695,6 +2710,7 @@ export type FormMode =
 
 /**  `form` viz: the command it submits and the values it starts from. */
 export type FormSpec = {
+	/**  The command it submits. */
 	command: string | null,
 	/**  Input values the form starts with (`{{param.x}}` placeholders bound). */
 	defaults?: unknown | null,
@@ -4259,11 +4275,14 @@ export type PageAlert = {
 /**
  *  A question a page answers, with the params that answer it: what an
  *  agent finds the page by, what the person is offered (on the pages of
- *  `about`'s resource), and a test (`oxplow extension test` runs it).
+ *  `about`'s resource), and a test of the page.
  */
 export type PageAnswer = {
+	/**  The question, as a person asks it. */
 	question: string,
+	/**  The resource type whose pages offer it (`oxplow/file`). */
 	about?: string | null,
+	/**  The page's params that answer it. */
 	params?: { [key in string]: unknown },
 	/**
 	 *  The shipped skill whose text must name what the page reads (oxplow's
@@ -4278,6 +4297,7 @@ export type PageColumn = {
 	key: string,
 	/**  Header text; defaults to `key`. */
 	label?: string | null,
+	/**  The page its cells open. */
 	link?: ColumnLink | null,
 	/**
 	 *  A column of the same row holding this one's unit (`ms`, `%`,
@@ -4286,8 +4306,8 @@ export type PageColumn = {
 	unit?: string | null,
 	/**
 	 *  A column of the same row naming an icon drawn before the cell
-	 *  (`done`, `in_progress`, `epic`, `knowledge`, …; the UI's fixed
-	 *  vocabulary, `viz/vizIcons.tsx` — an unknown name draws none).
+	 *  (`done`, `in_progress`, `epic`, `knowledge`, …; a fixed
+	 *  vocabulary, an unknown name draws none).
 	 */
 	icon?: string | null,
 	/**
@@ -4378,7 +4398,9 @@ export type PageKind =
  *  bound into the query as `:name`.
  */
 export type PageParam = {
+	/**  Its name: `:name` in SQL, `{{param.name}}` elsewhere. */
 	name: string,
+	/**  What the person reads beside it; left out, its name. */
 	label?: string | null,
 	/**  Used when the caller doesn't supply the param. */
 	default?: SqlCell | null,
@@ -5854,8 +5876,11 @@ export type Viz =
 
 /**  Which result columns a chart viz draws from. */
 export type VizChart = {
+	/**  The column along the bottom: a label, or a time for `line`. */
 	x?: string | null,
+	/**  The column of the value drawn. */
 	y?: string | null,
+	/**  `line` only: a column whose values each get a chart of their own. */
 	series?: string | null,
 	/**
 	 *  `line` only: a column whose values each draw a horizontal target
@@ -5876,6 +5901,7 @@ export type VizChart = {
  *  lines it marks and reveals; whether the editors scroll together.
  */
 export type VizCode = {
+	/**  A column holding the file's path. */
 	path: string | null,
 	/**  A column holding the filesystem's id; none or empty, the local one. */
 	filesystem?: string | null,
@@ -6011,8 +6037,11 @@ export type VizCustom = {
 
 /**  `diff` viz: the first row's file, between two revisions, at full size. */
 export type VizDiff = {
+	/**  A column holding the file's path. */
 	path: string | null,
+	/**  A column holding the older revision. */
 	from: string | null,
+	/**  A column holding the newer revision. */
 	to: string | null,
 	/**
 	 *  A column holding a line (or `12-40`: its start) to reveal on the
@@ -6031,6 +6060,7 @@ export type VizDiff = {
  *  lines it reveals.
  */
 export type VizEditor = {
+	/**  A column holding the file's path. */
 	path: string | null,
 	/**
 	 *  A column holding the filesystem's id; the editor edits only the
@@ -6063,6 +6093,7 @@ export type VizGraph = {
 	certainty?: string | null,
 	/**  The cluster the source and the target are drawn in. */
 	source_group?: string | null,
+	/**  The same for the target. */
 	target_group?: string | null,
 	/**  A param of the viz a node click sets to the node's id. */
 	select?: string | null,
@@ -6131,8 +6162,11 @@ export type VizHierarchy = {
 
 /**  `hunks` viz: the file and the two revisions each row diffs. */
 export type VizHunks = {
+	/**  A column holding the file's path. */
 	path: string | null,
+	/**  A column holding the older revision. */
 	from: string | null,
+	/**  A column holding the newer revision. */
 	to: string | null,
 };
 
@@ -6144,7 +6178,12 @@ export type VizHunks = {
  *  and images against that file's folder, on its filesystem and revision.
  */
 export type VizMarkdown = {
+	/**  The column of the first row that is the text; left out, the first. */
 	text?: string | null,
+	/**
+	 *  A column holding the URI the text came from: its relative links and
+	 *  images are read from that file's folder.
+	 */
 	base?: string | null,
 };
 
@@ -6173,6 +6212,7 @@ export type VizMatrix = {
  *  on a filesystem at a revision.
  */
 export type VizMedia = {
+	/**  A column holding the file's path. */
 	path: string | null,
 	/**  A column holding the filesystem's id; none or empty, the local one. */
 	filesystem?: string | null,
@@ -6210,8 +6250,8 @@ export type VizSections = {
 	/**  The column holding the heading's text. */
 	title: string | null,
 	/**
-	 *  A column holding a stable key for the row (names its subsection's
-	 *  `data-node`): `id` when the result has one, else the title.
+	 *  A column holding a stable key for the row, which names its
+	 *  subsection: `id` when the result has one, else the title.
 	 */
 	id?: string | null,
 	/**  A column holding a URI the heading's arrow opens. */
@@ -6238,6 +6278,10 @@ export type VizSections = {
  *  choice; without, a person chooses per setting.
  */
 export type VizSettings = {
+	/**
+	 *  Every change it saves goes to this level, and it offers no choice of
+	 *  one.
+	 */
 	level?: Level | null,
 };
 
@@ -6278,7 +6322,9 @@ export type VizSpans = {
 
 /**  `steps` viz: each step's text and status. */
 export type VizSteps = {
+	/**  The column of the step's text. */
 	label: string | null,
+	/**  The column of its status. */
 	status: string | null,
 };
 
@@ -6286,6 +6332,7 @@ export type VizSteps = {
 export type VizTerminal = {
 	/**  Its URI: an `oxplow/terminal` or `oxplow/agent_session`. */
 	of: string | null,
+	/**  A column holding the text over it. */
 	title?: string | null,
 	/**  What the agent is bound to; a change opens it again. */
 	conversation?: string | null,
@@ -6295,7 +6342,9 @@ export type VizTerminal = {
 
 /**  `timeline` viz: when each row happened and what it says. */
 export type VizTimeline = {
+	/**  The column of when it happened. */
 	at: string | null,
+	/**  The column of what it says. */
 	label: string | null,
 	/**  A column holding the URI each entry links to. */
 	uri: string | null,
@@ -6303,14 +6352,17 @@ export type VizTimeline = {
 
 /**  `tree` viz: which columns nest the rows. */
 export type VizTree = {
+	/**  The column of the row's id, which a child's `parent` names. */
 	id: string | null,
+	/**  The column of its parent's id; none: at the top. */
 	parent: string | null,
+	/**  The column of its text. */
 	label: string | null,
 	/**
 	 *  A tree over paths, in place of `id`/`parent`/`label`: each row a
 	 *  file (or a folder), its folders made from its path, a folder that
 	 *  holds one folder and nothing else joined with it (`a/b`). A lazy
-	 *  one reads id, parent and label from it alone (`pages/path_tree.rs`).
+	 *  one reads id, parent and label from it alone.
 	 */
 	path?: string | null,
 	/**

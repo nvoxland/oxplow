@@ -39,10 +39,11 @@ shows a draft over real data: a look, not a test.
 
 - `references/cheat-sheet.md`: the common syntax on one page. Start here.
 - `references/page-format.md`: manifest, metadata, params, answers.
+- `references/page-keys.md`: every key.
 - `references/loaders.md`: `loaders:`: sql, command, page, rows.
 - `references/view-nodes.md`: `view:`: layout, viz, columns, actions, embed.
-- `references/explainers.md`: pages that explain code from data.
-- `references/recipes.md`: page, form, dashboard, slot mount, review, language.
+- `references/explainers.md`: pages that explain code.
+- `references/recipes.md`: page, form, dashboard, review, language.
 - `references/dashboards.md`: pages of embeds; Pin.
 - `references/markdown-blocks.md`: `oxplow-page` blocks, `show_page`.
 - `references/testing.md`: fixtures, check, answers.

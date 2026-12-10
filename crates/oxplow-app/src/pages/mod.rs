@@ -34,6 +34,8 @@ mod open_runs_tests;
 #[cfg(test)]
 mod options_tests;
 #[cfg(test)]
+mod page_keys_tests;
+#[cfg(test)]
 mod panels_tests;
 #[cfg(test)]
 mod renderers_tests;

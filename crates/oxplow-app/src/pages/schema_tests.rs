@@ -50,7 +50,10 @@ fn a_section_may_carry_a_description() {
     let why = refused(&format!(
         "{head}view:\n  stack:\n    - {{ id: facts, title: Facts, description: [a], viz: table, from: q }}\n"
     ));
-    assert!(why.contains("`description` is text"), "{why}");
+    assert!(
+        why.contains("`description`") && why.contains("expected a string"),
+        "{why}"
+    );
 }
 
 /// A section — a child of a `stack`, `grid` or `switch`, in the view or the
@@ -1588,7 +1591,10 @@ fn a_section_says_callout_collapsible_and_link() {
         "{head}view:\n  stack:\n    - {{ id: a, title: A, callout: yes please, viz: detail, from: q }}\n"
     ))
     .unwrap_err();
-    assert!(why.contains("`callout` is true or false"), "{why}");
+    assert!(
+        why.contains("`callout`") && why.contains("expected a boolean"),
+        "{why}"
+    );
 }
 
 /// A callout may name an icon oxplow draws; other sections don't take one.

@@ -93,6 +93,7 @@ const OXPLOW_SKILLS: &[SkillFiles] = &[
             "scaffolding",
             "semantic-layer",
             "page-format",
+            "page-keys",
             "loaders",
             "view-nodes",
             "explainers",

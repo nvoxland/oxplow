@@ -302,13 +302,16 @@ impl Page {
 
 /// A question a page answers, with the params that answer it: what an
 /// agent finds the page by, what the person is offered (on the pages of
-/// `about`'s resource), and a test (`oxplow extension test` runs it).
+/// `about`'s resource), and a test of the page.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct PageAnswer {
+    /// The question, as a person asks it.
     pub question: String,
+    /// The resource type whose pages offer it (`oxplow/file`).
     #[serde(default)]
     pub about: Option<String>,
+    /// The page's params that answer it.
     #[serde(default)]
     #[specta(type = BTreeMap<String, oxplow_domain::Json>)]
     pub params: BTreeMap<String, serde_json::Value>,
@@ -335,13 +338,17 @@ pub enum SeeAlsoDecl {
 }
 
 /// A `see_also:` entry as the page file holds it.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
-struct SeeAlsoFile {
+pub(super) struct SeeAlsoFile {
+    /// A page to link to.
     #[serde(default)]
     page: Option<String>,
+    /// With `page`: its params.
     #[serde(default)]
     params: BTreeMap<String, ArgSource>,
+    /// Instead of `page`: a loader with a link per row (`title`, `uri`,
+    /// `description`?).
     #[serde(default)]
     from: Option<String>,
 }
@@ -368,7 +375,10 @@ impl SeeAlsoFile {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Badge {
+    /// The loader it counts.
     pub loader: String,
+    /// A column of its first row that is the count; left out, its first. One
+    /// that is no number counts the rows.
     #[serde(default)]
     pub column: Option<String>,
 }
@@ -387,7 +397,7 @@ pub enum ArgSource {
 }
 
 /// A viz node's `lead`: its column, or its column and how it reads.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, schemars::JsonSchema)]
 #[serde(untagged)]
 enum LeadDecl {
     Column(String),
@@ -786,126 +796,242 @@ pub enum NodeKind {
     },
 }
 
-/// A page file as written on disk.
-#[derive(Debug, Clone, Deserialize)]
+/// A page file as written on disk. Its fields' docs, and those of every
+/// type it holds, are what an author reads: the `oxplow-extension` skill's
+/// `references/page-keys.md` is made from them (`page_keys_tests.rs`).
+#[derive(Debug, Clone, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
-struct PageFile {
+pub(super) struct PageFile {
+    /// Its name.
     title: String,
+    /// What it is for, in a sentence.
     #[serde(default)]
     description: String,
+    /// What its tab says, when not its title: `{{param.<name>}}` and
+    /// `{{row.<column>}}` (its first loader's first row), with `|short`,
+    /// `|basename` or `|url`.
     #[serde(default)]
     label: Option<String>,
+    /// Its icon, by lucide name.
     #[serde(default)]
     icon: Option<String>,
+    /// The launcher section that lists it; none: opened only from
+    /// elsewhere.
     #[serde(default)]
     category: Option<LauncherCategory>,
+    /// More words that find it in search.
     #[serde(default)]
     keywords: Option<String>,
+    /// What it takes: filters, and the values its URI holds.
     #[serde(default)]
     params: Vec<PageParam>,
+    /// The resource types it draws, which makes it a resource page: it gets
+    /// the URI as `uri`, and what the system knows of it as the loader
+    /// `content`.
     #[serde(default, rename = "for")]
     renders: Option<Renders>,
-    /// Param rules by name, and `content: <loader>` (not a param).
+    /// Which of those resources it takes: per URI param `present`, `absent`
+    /// or an id pattern its value matches; and `content: <loader>`, a loader
+    /// that must give a row.
     #[serde(default)]
     accepts: BTreeMap<String, String>,
+    /// It is the page those resources open with: only for a resource type
+    /// this extension declares.
     #[serde(default)]
     default: bool,
+    /// Its tabs are pinned: they lead the strip.
     #[serde(default)]
     pinned: bool,
+    /// Its ☰ has Refresh, for a page that reads outside oxplow.
     #[serde(default)]
     refresh: bool,
     /// `full` or `reading`: overrides the width its views give it.
     #[serde(default)]
     width: Option<Width>,
+    /// The capabilities it can't run without: it says which is missing
+    /// instead of failing.
     #[serde(default)]
     needs: Vec<String>,
+    /// Commands on the whole page: its ☰ menu, or buttons.
     #[serde(default)]
+    #[schemars(with = "Vec<super::spec::ActionFile>")]
     actions: Vec<serde_yaml::Value>,
+    /// When its rows say something needs attention.
     #[serde(default)]
     alert: Option<AlertFile>,
+    /// The name of an agent tool that runs it.
     #[serde(default)]
     tool: Option<String>,
+    /// The questions it answers, which is how an agent finds it.
     #[serde(default)]
     answers: Vec<PageAnswer>,
+    /// The count beside its name in the launcher.
     #[serde(default)]
     badge: Option<Badge>,
     /// How the `content` loader of a resource page reads.
     #[serde(default)]
     content: Option<ContentFile>,
-    /// Its loaders, in order (a mapping keeps it).
+    /// Where its rows come from, by name, in order: a later one may read an
+    /// earlier one.
     #[serde(default)]
+    #[schemars(with = "BTreeMap<String, LoaderFile>")]
     loaders: Option<serde_yaml::Mapping>,
-    /// What it shows; a query has none.
+    /// What it shows: a node. A query has none.
     #[serde(default)]
+    #[schemars(with = "Option<NodeKeys>")]
     view: Option<serde_yaml::Value>,
+    /// A node drawn in the Details rail.
     #[serde(default)]
+    #[schemars(with = "Option<NodeKeys>")]
     rail: Option<serde_yaml::Value>,
     /// Related pages: "See also" in the Details rail.
     #[serde(default)]
     see_also: Vec<SeeAlsoFile>,
 }
 
-/// A resource page's `content:` key.
-#[derive(Debug, Clone, Deserialize)]
+/// The keys every node takes, beside the one that says what it is
+/// ([`NODE_KINDS`]) and that one's own.
+#[derive(Debug, Clone, Default, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
-struct ContentFile {
+pub(super) struct NodeKeys {
+    /// Its name in the page: unique, and what a link to the section names.
+    /// Left out, it is the node's loader, page or kind.
+    #[serde(default)]
+    id: Option<String>,
+    /// Its heading.
+    #[serde(default)]
+    title: Option<String>,
+    /// What the section holds, in a sentence: the ⓘ beside its heading.
+    #[serde(default)]
+    description: Option<String>,
+    /// Draw no heading; the title still names it for Contents and agents.
+    #[serde(default)]
+    hide_title: bool,
+    /// Draw it as a panel that stands apart: the state of what the page is
+    /// about, and what to do about it.
+    #[serde(default)]
+    callout: bool,
+    /// The column of its first row that is its heading.
+    #[serde(default)]
+    title_from: Option<String>,
+    /// The icon beside a callout's heading, by lucide name.
+    #[serde(default)]
+    icon: Option<String>,
+    /// Its heading folds it.
+    #[serde(default)]
+    collapsible: bool,
+    /// It starts folded (and is collapsible).
+    #[serde(default)]
+    collapsed: bool,
+    /// The page the arrow beside its heading opens (`<extension>/<slug>`; a
+    /// bare slug is this extension's).
+    #[serde(default)]
+    link: Option<String>,
+    /// A contract under which another extension may draw in its place.
+    #[serde(default)]
+    replaceable: Option<String>,
+    /// Its size in a grid.
+    #[serde(default)]
+    size: Option<TileSize>,
+    /// It shows only while the page's params say: `{ empty: [params] }`
+    /// (every one is empty) or `{ not_empty: [params] }` (one is set).
+    #[serde(default)]
+    #[schemars(with = "Option<BTreeMap<String, Vec<String>>>")]
+    when: Option<serde_yaml::Value>,
+}
+
+/// A resource page's `content:` key.
+#[derive(Debug, Clone, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(super) struct ContentFile {
     /// Read a file's text too.
     #[serde(default)]
     text: bool,
+    /// The most bytes of the text read.
     #[serde(default)]
     max_bytes: Option<u32>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
-struct LoaderFile {
+pub(super) struct LoaderFile {
+    /// A read-only query over the published datasets: the page's params as
+    /// `:name`, an earlier loader as a table of its name.
     #[serde(default)]
     sql: Option<String>,
+    /// A read-only command whose result is the rows.
     #[serde(default)]
     command: Option<String>,
+    /// With `command`: its input.
     #[serde(default)]
     args: BTreeMap<String, ArgSource>,
+    /// With `command`: the field of its result whose list is the rows; none:
+    /// the result itself.
     #[serde(default)]
     items: Option<String>,
+    /// Another page, whose loader `loader` gives the rows.
     #[serde(default)]
     page: Option<String>,
+    /// With `page`: which of its loaders.
     #[serde(default)]
     loader: Option<String>,
+    /// With `page`, that page's params; with `sql`, more values to bind.
     #[serde(default)]
     params: BTreeMap<String, ArgSource>,
+    /// The rows, written here.
     #[serde(default)]
+    #[schemars(with = "Option<Vec<BTreeMap<String, serde_json::Value>>>")]
     rows: Option<Vec<serde_yaml::Mapping>>,
+    /// Read one text as rows: `csv`, `tsv`, `json` or `yaml`.
     #[serde(default)]
     parse: Option<String>,
+    /// With `parse`: where the text comes from.
     #[serde(default)]
     text: Option<ArgSource>,
+    /// With `parse`: a file of the project to read, in place of `text`.
     #[serde(default)]
     file: Option<String>,
+    /// The lines of the project's files that match a pattern.
     #[serde(default)]
     grep: Option<GrepFile>,
+    /// How its columns are shown, for every node that reads it.
     #[serde(default)]
     columns: Vec<PageColumn>,
+    /// With `command`: the datasets it reads, so it runs again when they
+    /// change.
     #[serde(default)]
     reads: Vec<String>,
+    /// When a loader that reads outside the datasets runs again: `manual`, or
+    /// every so often (`30s`).
     #[serde(default)]
     refresh: Option<LoaderRefresh>,
+    /// What a node says when it has no rows.
     #[serde(default)]
     empty: Option<String>,
+    /// A column of URIs: a row whose URI names something that is gone is left
+    /// out.
     #[serde(default)]
     live: Option<String>,
+    /// A column of anchors (a symbol or a file's lines) resolved in the
+    /// reader's stream: each row gains `anchor_path`, `anchor_from`,
+    /// `anchor_to` and `anchor_state`.
     #[serde(default)]
     anchors: Option<String>,
 }
 
 /// A `grep` loader's keys.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
-struct GrepFile {
+pub(super) struct GrepFile {
+    /// The files it searches: a glob from the project root.
     files: String,
+    /// A regular expression; each named group is a column.
     #[serde(rename = "match")]
     pattern: String,
+    /// The most rows it returns.
     #[serde(default)]
     max: Option<u32>,
+    /// The pattern sees the whole file, so a match may span lines.
     #[serde(default)]
     multiline: bool,
 }
@@ -968,12 +1094,15 @@ pub(crate) fn grep_matcher(glob: &str) -> Result<globset::GlobMatcher, String> {
 
 /// A viz node's own keys, beside `id`, `title`, `replaceable`, `size`
 /// and `from`.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
-struct VizFile {
+pub(super) struct VizFile {
+    /// How the rows are drawn (`references/view-nodes.md`).
     viz: Viz,
+    /// How each column of the rows is shown; left out, every column as it is.
     #[serde(default)]
     columns: Vec<PageColumn>,
+    /// What it says when there are no rows.
     #[serde(default)]
     empty: Option<String>,
     /// A table leaves out its header row.
@@ -986,85 +1115,127 @@ struct VizFile {
     /// `lead: <column>`, or `lead: { column, format: markdown | text }`.
     #[serde(default)]
     lead: Option<LeadDecl>,
+    /// For `bar` and `line`: the columns it draws.
     #[serde(default)]
     chart: Option<VizChart>,
+    /// For `tree`: the columns that nest the rows.
     #[serde(default)]
     tree: Option<VizTree>,
+    /// For `timeline`: when each row happened and what it says.
     #[serde(default)]
     timeline: Option<VizTimeline>,
+    /// For `spans`: the columns that place each row in time.
     #[serde(default)]
     spans: Option<VizSpans>,
+    /// For `treemap` and `flame`: how the rows nest and what sizes them.
     #[serde(default)]
     hierarchy: Option<VizHierarchy>,
+    /// For `walkthrough`: what each step says.
     #[serde(default)]
     walkthrough: Option<VizWalkthrough>,
+    /// For `pager`: the param it sets and the total it counts to.
     #[serde(default)]
     pager: Option<VizPager>,
+    /// For `graph`: the columns that make each row an edge.
     #[serde(default)]
     graph: Option<VizGraph>,
+    /// For `matrix`: the columns that place and colour each cell.
     #[serde(default)]
     matrix: Option<VizMatrix>,
+    /// For `steps`: each step's text and status.
     #[serde(default)]
     steps: Option<VizSteps>,
+    /// For `sections`: the columns of each row's subsection.
     #[serde(default)]
     sections: Option<VizSections>,
+    /// For `hunks`: the file and the two revisions each row compares.
     #[serde(default)]
     hunks: Option<VizHunks>,
+    /// For `code`: the file each row shows.
     #[serde(default)]
     code: Option<VizCode>,
+    /// For `media`: the image or PDF each row shows.
     #[serde(default)]
     media: Option<VizMedia>,
+    /// For `diff`: the first row's file and its two revisions.
     #[serde(default)]
     diff: Option<VizDiff>,
+    /// For `editor`: the working tree's file the first row names.
     #[serde(default)]
     editor: Option<VizEditor>,
+    /// For `terminal`: the columns of each row's terminal.
     #[serde(default)]
     terminal: Option<VizTerminal>,
+    /// For `markdown`: the column that is the text.
     #[serde(default)]
     markdown: Option<VizMarkdown>,
+    /// For `settings`: where its changes are saved.
     #[serde(default)]
     settings: Option<crate::pages::spec::VizSettings>,
+    /// For `form`: the command it submits and the values it starts from.
     #[serde(default)]
     form: Option<FormSpec>,
+    /// For `custom`: the component and its props.
     #[serde(default)]
     custom: Option<VizCustom>,
+    /// For `list` and `table`: the rows under a heading per value.
     #[serde(default)]
     group: Option<VizGroup>,
+    /// For `list`, `table` and `tree`: a column whose truthy value highlights
+    /// the row.
     #[serde(default)]
     emphasis: Option<String>,
+    /// For `list`, `table` and `tree`: a column whose truthy value marks the
+    /// row and brings it into view.
     #[serde(default)]
     reveal: Option<String>,
+    /// For `table`: each row on one line, a long cell cut with "…".
     #[serde(default)]
     single_line: bool,
+    /// For `table`: its rows are data a chart can draw, so the page offers
+    /// Show as.
     #[serde(default)]
     chartable: bool,
+    /// For `list` and `table`: a column whose integer value indents the row.
     #[serde(default)]
     depth: Option<String>,
+    /// For `list` and `table`: a column whose value is a tone (`danger`,
+    /// `warning`, …) drawn as a bar down the row's left edge.
     #[serde(default)]
     edge: Option<String>,
+    /// Commands it offers: on a row (`row: true`), or as buttons.
     #[serde(default)]
+    #[schemars(with = "Vec<super::spec::ActionFile>")]
     actions: Vec<serde_yaml::Value>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
-struct EmbedFile {
+pub(super) struct EmbedFile {
+    /// The page drawn here (`<extension>/<slug>`; a bare slug is this
+    /// extension's).
     page: String,
+    /// Its params.
     #[serde(default)]
     params: BTreeMap<String, ArgSource>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
-struct SwitchFile {
+pub(super) struct SwitchFile {
+    /// The choice param whose value is the id of the child shown.
     param: String,
+    /// The nodes it chooses from.
+    #[schemars(with = "Vec<NodeKeys>")]
     children: Vec<serde_yaml::Value>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
-struct ComponentFile {
+pub(super) struct ComponentFile {
+    /// One of the extension's `custom_components`.
     id: String,
+    /// Handed to the component as is.
     #[serde(default)]
     props: Option<serde_json::Value>,
 }
@@ -1285,11 +1456,11 @@ pub fn parse_page(
 
 /// One key of a page file: its name, whether a file carries it, and
 /// whether a page, a part and a query take it (`PageKind::ALL`'s order).
-type KindKey = (&'static str, fn(&PageFile) -> bool, [bool; 3]);
+pub(super) type KindKey = (&'static str, fn(&PageFile) -> bool, [bool; 3]);
 
 /// Each key a page file may carry, and whether a page, a part and a query
 /// take it. One row per key: a key missing here is every kind's.
-const KIND_KEYS: &[KindKey] = &[
+pub(super) const KIND_KEYS: &[KindKey] = &[
     ("category", |f| f.category.is_some(), [true, false, false]),
     ("keywords", |f| f.keywords.is_some(), [true, false, false]),
     ("label", |f| f.label.is_some(), [true, false, false]),
@@ -1967,7 +2138,43 @@ struct NodeCtx<'a> {
     ids: &'a mut Ids,
 }
 
-const NODE_KINDS: &str =
+impl NodeKeys {
+    /// `own`, read; a value of the wrong type is refused naming its key
+    /// (YAML's own error doesn't).
+    fn read(own: serde_yaml::Mapping) -> Result<Self, String> {
+        let parse = |m: serde_yaml::Mapping| {
+            serde_yaml::from_value::<Self>(serde_yaml::Value::Mapping(m)).map_err(|e| e.to_string())
+        };
+        parse(own.clone()).map_err(|why| {
+            own.into_iter()
+                .find_map(|(key, value)| {
+                    let name = key.as_str().unwrap_or_default().to_string();
+                    let one = serde_yaml::Mapping::from_iter([(key, value)]);
+                    Some(format!("`{name}`: {}", parse(one).err()?))
+                })
+                .unwrap_or(why)
+        })
+    }
+}
+
+/// [`NodeKeys`]' names.
+pub(super) const NODE_KEYS: [&str; 13] = [
+    "id",
+    "title",
+    "description",
+    "hide_title",
+    "callout",
+    "title_from",
+    "icon",
+    "collapsible",
+    "collapsed",
+    "link",
+    "replaceable",
+    "size",
+    "when",
+];
+
+pub(super) const NODE_KINDS: &str =
     "`stack`, `grid`, `switch`, `viz`, `embed`, `slot`, `markdown`, `component` or `action_point`";
 
 fn parse_node(value: &serde_yaml::Value, ctx: &mut NodeCtx<'_>) -> Result<Node, String> {
@@ -1982,22 +2189,27 @@ fn parse_node(value: &serde_yaml::Value, ctx: &mut NodeCtx<'_>) -> Result<Node, 
             Some(other) => Err(format!("`{key}` is text, not {other:?}")),
         }
     };
-    let id = take_str(&mut map, "id")?;
-    let title = take_str(&mut map, "title")?;
-    let description = take_str(&mut map, "description")?;
-    let hide_title = match map.remove("hide_title") {
-        None => false,
-        Some(serde_yaml::Value::Bool(b)) => b,
-        Some(other) => return Err(format!("`hide_title` is true or false, not {other:?}")),
-    };
-    let flag = |map: &mut serde_yaml::Mapping, key: &str| match map.remove(key) {
-        None => Ok(false),
-        Some(serde_yaml::Value::Bool(b)) => Ok(b),
-        Some(other) => Err(format!("`{key}` is true or false, not {other:?}")),
-    };
-    let callout = flag(&mut map, "callout")?;
-    let title_from = take_str(&mut map, "title_from")?;
-    let icon = take_str(&mut map, "icon")?;
+    // What every node takes, read as one strict struct; what is left says
+    // which node it is.
+    let own: serde_yaml::Mapping = NODE_KEYS
+        .iter()
+        .filter_map(|key| map.remove(key).map(|v| ((*key).into(), v)))
+        .collect();
+    let NodeKeys {
+        id,
+        title,
+        description,
+        hide_title,
+        callout,
+        title_from,
+        icon,
+        collapsible,
+        collapsed,
+        link,
+        replaceable,
+        size,
+        when,
+    } = NodeKeys::read(own)?;
     if let Some(icon) = &icon {
         if !callout {
             return Err("`icon` is for a section with `callout: true`".to_string());
@@ -2006,12 +2218,8 @@ fn parse_node(value: &serde_yaml::Value, ctx: &mut NodeCtx<'_>) -> Result<Node, 
             return Err(why);
         }
     }
-    let collapsed = flag(&mut map, "collapsed")?;
-    let collapsible = flag(&mut map, "collapsible")? || collapsed;
-    let link = take_str(&mut map, "link")?;
-    let replaceable = take_str(&mut map, "replaceable")?;
-    let when = map
-        .remove("when")
+    let collapsible = collapsible || collapsed;
+    let when = when
         .map(|v| {
             parse_when(v, ctx.params).map_err(|why| match &id {
                 Some(id) => format!("node `{id}`: {why}"),
@@ -2019,11 +2227,6 @@ fn parse_node(value: &serde_yaml::Value, ctx: &mut NodeCtx<'_>) -> Result<Node, 
             })
         })
         .transpose()?;
-    let size = map
-        .remove("size")
-        .map(serde_yaml::from_value::<TileSize>)
-        .transpose()
-        .map_err(|e| format!("`size`: {e}"))?;
     let only = |map: &serde_yaml::Mapping, kind: &str| -> Result<(), String> {
         let extra: Vec<String> = map
             .keys()

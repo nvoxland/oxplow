@@ -58,7 +58,10 @@ neither (`page.slug_in_two_folders`, both dropped).
 
 The reader's guide is `docs/guide/pages.md`; the agent's is the shipped
 `oxplow-extension` skill (`references/page-format.md`, `loaders.md`,
-`view-nodes.md`). `.context/pages-and-tabs.md` "Page files" covers how the
+`view-nodes.md`, and every key in `page-keys.md`, which is made from the
+parser's structs and their doc comments: `pages/page_keys_tests.rs` fails on a
+key with no doc or a file out of date, and `OXPLOW_UPDATE_PAGE_KEYS=1` writes
+it). `.context/pages-and-tabs.md` "Page files" covers how the
 desktop draws one. This section is the contract: what a page file takes,
 and what loads, runs and checks it.
 

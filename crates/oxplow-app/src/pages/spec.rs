@@ -225,10 +225,15 @@ pub struct PageAlert {
 #[derive(Debug, Clone, Default, PartialEq, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct AlertFile {
+    /// It fires at this many rows or more. This or `column`.
     min_rows: Option<i64>,
+    /// The column of the first row watched, with `above` or `below`.
     column: Option<String>,
+    /// It fires when the column is more than this.
     above: Option<f64>,
+    /// It fires when the column is less than this.
     below: Option<f64>,
+    /// What the badge says; left out, the row count or the column's name.
     label: Option<String>,
 }
 
@@ -329,10 +334,13 @@ pub(crate) fn evaluate_alert(alert: &PageAlert, result: &SqlQueryResult) -> Aler
 )]
 #[serde(deny_unknown_fields)]
 pub struct VizChart {
+    /// The column along the bottom: a label, or a time for `line`.
     #[serde(default)]
     pub x: Option<String>,
+    /// The column of the value drawn.
     #[serde(default)]
     pub y: Option<String>,
+    /// `line` only: a column whose values each get a chart of their own.
     #[serde(default)]
     pub series: Option<String>,
     /// `line` only: a column whose values each draw a horizontal target
@@ -353,13 +361,16 @@ pub struct VizChart {
 )]
 #[serde(deny_unknown_fields)]
 pub struct VizTree {
+    /// The column of the row's id, which a child's `parent` names.
     pub id: Option<String>,
+    /// The column of its parent's id; none: at the top.
     pub parent: Option<String>,
+    /// The column of its text.
     pub label: Option<String>,
     /// A tree over paths, in place of `id`/`parent`/`label`: each row a
     /// file (or a folder), its folders made from its path, a folder that
     /// holds one folder and nothing else joined with it (`a/b`). A lazy
-    /// one reads id, parent and label from it alone (`pages/path_tree.rs`).
+    /// one reads id, parent and label from it alone.
     #[serde(default)]
     pub path: Option<String>,
     /// A column of core's change statuses (`added`, `modified`, `deleted`,
@@ -393,7 +404,9 @@ pub struct VizTree {
 )]
 #[serde(deny_unknown_fields)]
 pub struct VizTimeline {
+    /// The column of when it happened.
     pub at: Option<String>,
+    /// The column of what it says.
     pub label: Option<String>,
     /// A column holding the URI each entry links to.
     #[serde(rename = "uri")]
@@ -489,6 +502,7 @@ pub struct VizGraph {
     /// The cluster the source and the target are drawn in.
     #[serde(default)]
     pub source_group: Option<String>,
+    /// The same for the target.
     #[serde(default)]
     pub target_group: Option<String>,
     /// A param of the viz a node click sets to the node's id.
@@ -554,7 +568,9 @@ pub struct VizPager {
 )]
 #[serde(deny_unknown_fields)]
 pub struct VizSteps {
+    /// The column of the step's text.
     pub label: Option<String>,
+    /// The column of its status.
     pub status: Option<String>,
 }
 
@@ -567,8 +583,8 @@ pub struct VizSteps {
 pub struct VizSections {
     /// The column holding the heading's text.
     pub title: Option<String>,
-    /// A column holding a stable key for the row (names its subsection's
-    /// `data-node`): `id` when the result has one, else the title.
+    /// A column holding a stable key for the row, which names its
+    /// subsection: `id` when the result has one, else the title.
     #[serde(default)]
     pub id: Option<String>,
     /// A column holding a URI the heading's arrow opens.
@@ -624,6 +640,7 @@ pub enum ActionThen {
 )]
 #[serde(deny_unknown_fields)]
 pub struct FormSpec {
+    /// The command it submits.
     pub command: Option<String>,
     /// Input values the form starts with (`{{param.x}}` placeholders bound).
     #[serde(default, serialize_with = "plain_json")]
@@ -707,6 +724,7 @@ pub enum FormField {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct FormFieldSpec {
+    /// The field of the command's input.
     pub name: String,
     /// What the person reads over the field; absent, the schema's `title`,
     /// else the name humanized (`native_rename` → "Native rename").
@@ -750,10 +768,14 @@ pub enum ChoiceSource {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ChoiceSpec {
+    /// The loader (`<extension>/<page>#<loader>`) or viz whose rows are the
+    /// choices: `value`, `label` and an optional `group`.
     pub from: String,
+    /// Its params, bound as the form's input is.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     #[specta(type = BTreeMap<String, oxplow_domain::Json>)]
     pub params: BTreeMap<String, serde_json::Value>,
+    /// The choices are suggestions: the person may type another value.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub open: bool,
 }
@@ -877,6 +899,7 @@ pub(crate) fn plain_json<S: serde::Serializer>(
 )]
 #[serde(deny_unknown_fields)]
 pub struct VizCode {
+    /// A column holding the file's path.
     pub path: Option<String>,
     /// A column holding the filesystem's id; none or empty, the local one.
     #[serde(default)]
@@ -899,6 +922,7 @@ pub struct VizCode {
 )]
 #[serde(deny_unknown_fields)]
 pub struct VizMedia {
+    /// A column holding the file's path.
     pub path: Option<String>,
     /// A column holding the filesystem's id; none or empty, the local one.
     #[serde(default)]
@@ -917,6 +941,7 @@ pub struct VizMedia {
 pub struct VizTerminal {
     /// Its URI: an `oxplow/terminal` or `oxplow/agent_session`.
     pub of: Option<String>,
+    /// A column holding the text over it.
     #[serde(default)]
     pub title: Option<String>,
     /// What the agent is bound to; a change opens it again.
@@ -934,6 +959,7 @@ pub struct VizTerminal {
 )]
 #[serde(deny_unknown_fields)]
 pub struct VizEditor {
+    /// A column holding the file's path.
     pub path: Option<String>,
     /// A column holding the filesystem's id; the editor edits only the
     /// local working tree, so any other is shown as a refusal.
@@ -954,8 +980,11 @@ pub struct VizEditor {
 )]
 #[serde(deny_unknown_fields)]
 pub struct VizDiff {
+    /// A column holding the file's path.
     pub path: Option<String>,
+    /// A column holding the older revision.
     pub from: Option<String>,
+    /// A column holding the newer revision.
     pub to: Option<String>,
     /// A column holding a line (or `12-40`: its start) to reveal on the
     /// newer side.
@@ -977,8 +1006,11 @@ pub struct VizDiff {
 )]
 #[serde(deny_unknown_fields)]
 pub struct VizMarkdown {
+    /// The column of the first row that is the text; left out, the first.
     #[serde(default)]
     pub text: Option<String>,
+    /// A column holding the URI the text came from: its relative links and
+    /// images are read from that file's folder.
     #[serde(default)]
     pub base: Option<String>,
 }
@@ -991,6 +1023,8 @@ pub struct VizMarkdown {
 )]
 #[serde(deny_unknown_fields)]
 pub struct VizSettings {
+    /// Every change it saves goes to this level, and it offers no choice of
+    /// one.
     #[serde(default)]
     pub level: Option<oxplow_domain::settings::Level>,
 }
@@ -1001,8 +1035,11 @@ pub struct VizSettings {
 )]
 #[serde(deny_unknown_fields)]
 pub struct VizHunks {
+    /// A column holding the file's path.
     pub path: Option<String>,
+    /// A column holding the older revision.
     pub from: Option<String>,
+    /// A column holding the newer revision.
     pub to: Option<String>,
 }
 
@@ -1069,6 +1106,7 @@ pub enum LinkKind {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ColumnLink {
+    /// What the value names.
     pub kind: LinkKind,
     /// Result column holding the target id. Defaults to the column itself.
     #[serde(default)]
@@ -1093,6 +1131,7 @@ pub struct PageColumn {
     /// Header text; defaults to `key`.
     #[serde(default)]
     pub label: Option<String>,
+    /// The page its cells open.
     #[serde(default)]
     pub link: Option<ColumnLink>,
     /// A column of the same row holding this one's unit (`ms`, `%`,
@@ -1100,8 +1139,8 @@ pub struct PageColumn {
     #[serde(default)]
     pub unit: Option<String>,
     /// A column of the same row naming an icon drawn before the cell
-    /// (`done`, `in_progress`, `epic`, `knowledge`, …; the UI's fixed
-    /// vocabulary, `viz/vizIcons.tsx` — an unknown name draws none).
+    /// (`done`, `in_progress`, `epic`, `knowledge`, …; a fixed
+    /// vocabulary, an unknown name draws none).
     #[serde(default)]
     pub icon: Option<String>,
     /// A column of the same row naming the cell's tone: `accent`,
@@ -1267,7 +1306,9 @@ pub struct VizGroup {
 )]
 #[serde(deny_unknown_fields)]
 pub struct PageParam {
+    /// Its name: `:name` in SQL, `{{param.name}}` elsewhere.
     pub name: String,
+    /// What the person reads beside it; left out, its name.
     #[serde(default)]
     pub label: Option<String>,
     /// Used when the caller doesn't supply the param.
@@ -1386,9 +1427,11 @@ pub(crate) const RANGE_PRESETS: &[(&str, Option<i64>)] = &[
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ChoiceOption {
+    /// The value the param takes.
     pub value: String,
+    /// What the person sees for it.
     pub label: String,
-    /// An icon oxplow draws (`ICONS`): where the choice is a panel header's
+    /// An icon oxplow draws, by lucide name: where the choice is a panel header's
     /// toggle, the option is that icon alone, its label the hover.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub icon: Option<String>,
@@ -1803,6 +1846,7 @@ pub fn action_templates(input: &serde_json::Value) -> Vec<(String, String)> {
 pub(crate) struct ActionFile {
     /// Unique within the viz.
     id: String,
+    /// What it says.
     label: String,
     /// The command it runs (`oxplow.thread.mark`). One of
     /// `command` or `open`.
@@ -1853,8 +1897,11 @@ pub(crate) struct ActionFile {
     /// A row action's column: offered only on rows where it is truthy.
     #[serde(default)]
     when: Option<String>,
+    /// A button over one row, pressable only while this column is truthy
+    /// (`when` hides it, this disables it).
     #[serde(default)]
     enabled: Option<String>,
+    /// The column of a `detail` whose line it is drawn on.
     #[serde(default)]
     fact: Option<String>,
     /// The row action a click on the row runs.
