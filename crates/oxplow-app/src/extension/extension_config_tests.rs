@@ -234,7 +234,8 @@ async fn extension_reads_use_the_services_global_directory_and_fake_secrets() {
     let token = run(&fx, "alpha.config.get", json!({"key":"alpha.token"}))
         .await
         .unwrap();
-    assert_eq!(token["result"]["value"], json!("fake-backend-secret"));
+    assert_eq!(token["result"]["value"], json!(null));
+    assert_eq!(token["result"]["isSet"], json!(true));
     let catalog = fx
         .svc
         .extension_catalog

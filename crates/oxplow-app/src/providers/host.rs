@@ -559,9 +559,6 @@ impl HostCalls {
                 }));
                 calls = calls.with_settings_reader(Box::new(move |input| {
                     let result = settings_source.get(&settings_run, input);
-                    if let Some(secret) = result.as_ref().ok().filter(|value| value.secret) {
-                        parent.read_secret(secret.value.as_ref());
-                    }
                     if result.is_ok() {
                         parent.trace().count("config.read");
                         parent.used_scope("config.read");

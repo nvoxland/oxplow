@@ -64,8 +64,7 @@ impl CommandBus {
         outcome: Outcome,
         error: Option<String>,
     ) {
-        let private_input = run.used_private_config()
-            || spec.atomicity == oxplow_domain::Atomicity::Dispatch
+        let private_input = spec.atomicity == oxplow_domain::Atomicity::Dispatch
             || spec
                 .unrecorded
                 .iter()
@@ -302,13 +301,10 @@ pub(super) fn record_tx(
         scopes,
     } = executed;
     let actor = run.actor();
-    let sensitive =
-        scopes.contains_key("config.secret") || run.trace().summary().contains_key("config.secret");
-    let failed = if sensitive
-        || spec
-            .unrecorded
-            .iter()
-            .any(|field| field == "*" || input.get(field).is_some())
+    let failed = if spec
+        .unrecorded
+        .iter()
+        .any(|field| field == "*" || input.get(field).is_some())
     {
         failed.map(|_| "command with private input failed".into())
     } else {
@@ -321,7 +317,7 @@ pub(super) fn record_tx(
     } else {
         Outcome::Ok
     };
-    let inverse = if spec.undoable && !sensitive {
+    let inverse = if spec.undoable {
         out.inverse.clone()
     } else {
         None
@@ -331,21 +327,10 @@ pub(super) fn record_tx(
         &run,
         &NewCommandRun {
             command: spec.id.clone(),
-            input: Some(if sensitive {
-                super::steps::private_composite_spec(spec).recorded_input(input)
-            } else {
-                spec.recorded_input(input)
-            }),
+            input: Some(spec.recorded_input(input)),
             outcome,
             error: failed.clone(),
-            // A secret configuration read returns sensitive data. A composite may
-            // transform it into an arbitrary shape, so redact the entire
-            // result of any run that consumed secret configuration values.
-            result: Some(if sensitive {
-                serde_json::json!({ "redacted": true })
-            } else {
-                out.result.clone()
-            }),
+            result: Some(out.result.clone()),
             inverse: inverse.clone(),
             scopes,
         },
@@ -380,31 +365,12 @@ pub(super) fn record_tx(
     // it anchored them itself.
     let fallback = actor.anchors();
     for event in &out.events {
-        // A secret the run read stays out of the log, and what waits for the
-        // event still runs.
-        let redacted = run.secrets_read().redacted(event);
-        let was_redacted = redacted.is_some();
-        let mut event = redacted
-            .unwrap_or_else(|| event.clone())
-            .with_cause(executed.id.clone());
+        let mut event = event.clone().with_cause(executed.id.clone());
         event.anchors.thread_id = event.anchors.thread_id.or(fallback.thread_id);
         event.anchors.stream_id = event.anchors.stream_id.or(fallback.stream_id);
         // One already logged under its dedupe key is that same fact (a
         // re-sent step's answer): logged once.
-        match oxplow_db::event_log_store::append_unique_tx(tx, vocabulary, &event) {
-            // Its type takes no such text there (an id, one of a few words):
-            // the run stands without that event.
-            Err(oxplow_domain::DomainError::Invalid(_)) if was_redacted => {
-                tracing::warn!(
-                    command = %spec.id,
-                    event_type = %event.event_type,
-                    "an event held a secret where its type allows no redacted text; it is not logged"
-                );
-            }
-            appended => {
-                appended?;
-            }
-        }
+        oxplow_db::event_log_store::append_unique_tx(tx, vocabulary, &event)?;
     }
     set_event_id_tx(tx, command_run_id, &executed.id)?;
     Ok(Recorded {

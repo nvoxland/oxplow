@@ -69,6 +69,9 @@ impl ConfigurationHost {
         self.secrets = secrets;
         self
     }
+    /// The setting, a secret's value left out (its presence and origin): no
+    /// script or program reads one this way. A program that needs a secret
+    /// names it in its `credentials`.
     pub fn get(
         &self,
         run: &RunContext,
@@ -100,16 +103,13 @@ impl ConfigurationHost {
         }
         let setting = store
             .snapshot()
-            .and_then(|snapshot| snapshot.get(&input.key, input.level))
+            .and_then(|snapshot| snapshot.inspect(&input.key, input.level))
             .map_err(|_| ConfigurationError::Invalid)?;
         self.owner
             .with_owner(run, "config.read", |_| ())
             .map_err(|_| ConfigurationError::Denied)?;
         run.used_scope("config.read");
         run.trace().count("config.read");
-        if setting.secret {
-            run.read_secret(setting.value.as_ref());
-        }
         Ok(setting)
     }
 }

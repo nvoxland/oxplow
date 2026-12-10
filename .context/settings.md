@@ -103,15 +103,16 @@ does not track (`refresh_file_kinds`; there is no separate ignored-paths setting
 files once into `Documents` (cheap to clone; `snapshot_of(documents)` reuses a
 capture, such as the app's metadata-checked cache in `settings::documents`).
 `SettingsSnapshot` answers every read from that capture: `get(key, level)`
-(effective with the default, or one level only; secrets included), `inspect`
+(effective with the default, or one level only; a secret's value included, for
+the host code that hands it to what uses it), `inspect`
 (the same, secret value left out), `row(key)` and `inventory()` (the Settings
 row: redacted effective value, per-level overrides and statuses, a failure kept
 in its row) and `documents()` (raw levels, unknown keys included). Reading
 several keys takes one snapshot, so they agree with each other. The store
 keeps only the definition, validation and write methods.
 
-`oxplow.config.get {key, level?}` returns value, presence, secret metadata and
-origin. Without a level it resolves inheritance; with a level it reads only that
+`oxplow.config.get {key, level?}` returns value (never a secret's),
+presence, secret metadata and origin. Without a level it resolves inheritance; with a level it reads only that
 override. `oxplow.config.set {key, value, level}` and `.unset {key, level}` require
 an explicit `local`, `project` or `global`. `list_keys` returns definitions from
 the registry. Values are validated by registered offline schemas before storage
@@ -185,20 +186,18 @@ secret is machine-held and is not distributed through Git. Secret defaults and
 plaintext YAML secret overrides are refused. Secure storage failures return safe
 errors and never fall back to files or an inherited value.
 
-Authorized reads return the actual value; inventories expose only presence and
-origin. An agent never holds a secret: its own `oxplow.config.get` of one returns
+**Nobody reads a secret's value back.** `oxplow.config.get` of one returns
 `value: null`, presence, origin and `masked` (`SecretMask::apply`: the declared
 ends around `••••`, shown only when they are at most a third of a string, dots
 otherwise; AI provider keys show 7 and 4, `sk-ant-••••WXYZ`), a separate field
-so a mask can't be saved back as the value. An extension command reading its own
-secret (composed, owner-checked) still gets the value when an agent runs it. A failed individual resolution retains its definition with
-`unavailable: true` and unknown value/origin, allowing Settings to load and
-repair credentials. Direct reads still fail closed. Settings values are omitted from write audit inputs. Secret-derived
-command reads propagate the internal `config.secret` trace marker through
-composition, failures and rehearsal; recording redacts derived inputs, results
-and errors, withholds undo payloads, redacts the value in events, and refuses to persist a
-secret-bearing approval proposal. Caller results remain available. Consumer
-errors crossing the command boundary are sanitized before Alerts can retain them.
+so a mask can't be saved back as the value. An extension's script, and a
+provider's `config.read` host call, get presence and origin only (`inspect`, which
+reads nothing from the store). The value goes to what uses it: a program that
+names it in `credentials:`, an AI connection, a sign-in. Only host code calls
+`SettingsSnapshot::get` on a secret. A failed individual resolution retains its
+definition with `unavailable: true` and unknown value/origin, allowing Settings to
+load and repair credentials. Settings values are omitted from write audit inputs.
+Since no run holds a secret, what a run records needs no redaction.
 
 AI provider API keys are registered secret strings; endpoint binding is host
 metadata inside secure storage, not part of the caller's value. A destination

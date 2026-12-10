@@ -727,11 +727,7 @@ pub(crate) async fn run_reaction(
         // been passing (`Unavailable`), that is safe, and it has
         // retries left.
         Err(e) => {
-            let reason = if run.used_private_config() {
-                "command using private configuration failed".to_string()
-            } else {
-                e.to_string()
-            };
+            let reason = e.to_string();
             let outcome = match &e {
                 _ if run.cancel().is_cancelled() => Outcome::Cancelled,
                 CommandError::Denied { .. } => Outcome::Denied,

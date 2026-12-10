@@ -935,8 +935,7 @@ legacy settings-file fallback or automatic migration.
 
 Secret definitions route through the same service to secure storage. Local and
 project keychain accounts include the project identity; global accounts do not.
-No secret bytes enter YAML, command inputs/results in command runs, events (the
-value a run read is redacted in its events) or undo
+No secret bytes enter YAML, command inputs/results in command runs, events or undo
 payloads. Secret defaults are prohibited. Secret writes have no plaintext undo
 payload; ordinary writes restore or unset the chosen override through canonical
 `config.*` calls. Secure-store errors never fall back to files.

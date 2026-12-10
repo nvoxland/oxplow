@@ -87,8 +87,7 @@ impl Composed {
     }
 
     fn has_private_input(&self) -> bool {
-        self.scopes.contains_key("config.secret")
-            || self.calls.iter().any(ComposedCall::has_private_input)
+        self.calls.iter().any(ComposedCall::has_private_input)
     }
 
     /// Its calls as a confirmation shows them.
@@ -133,13 +132,11 @@ impl ComposedCall {
     }
 
     fn has_private_input(&self) -> bool {
-        self.run.trace().summary().contains_key("config.secret")
-            || self
-                .command
-                .spec
-                .unrecorded
-                .iter()
-                .any(|field| field == "*" || self.call.input.get(field).is_some())
+        self.command
+            .spec
+            .unrecorded
+            .iter()
+            .any(|field| field == "*" || self.call.input.get(field).is_some())
             || self
                 .nested
                 .as_ref()
@@ -147,11 +144,10 @@ impl ComposedCall {
     }
 
     fn recorded_input(&self) -> Value {
-        if self.run.trace().summary().contains_key("config.secret")
-            || self
-                .nested
-                .as_ref()
-                .is_some_and(|nested| nested.has_private_input())
+        if self
+            .nested
+            .as_ref()
+            .is_some_and(|nested| nested.has_private_input())
         {
             // Arbitrary composers can derive a private child from any part of
             // their input. There is no safe field-level reverse mapping.
@@ -385,9 +381,6 @@ impl Router<'_> {
             let run = command.run_under(parent, mode);
             if own_settings && run.composed_by().is_none() {
                 decide()?;
-            }
-            if parent.trace().summary().contains_key("config.secret") {
-                run.trace().count("config.secret");
             }
             run.check_authority()
                 .map_err(|reason| CommandError::Denied { reason })?;
@@ -664,11 +657,6 @@ fn run_tree(
         };
         c.run.trace().add(&trace.summary());
         ctx.trace.add(&c.run.trace().summary());
-        if ctx.trace.summary().contains_key("config.secret")
-            && !ctx.run.trace().summary().contains_key("config.secret")
-        {
-            ctx.run.trace().count("config.secret");
-        }
         use oxplow_domain::run::Outcome as RunOutcome;
         let checked = out.and_then(|out| honest(out, &c.call.name));
         let outcome = match &checked {
@@ -678,20 +666,9 @@ fn run_tree(
             Err(CommandError::Invalid { .. }) => RunOutcome::Invalid,
             Err(_) => RunOutcome::Failed,
         };
-        let error = checked.as_ref().err().map(|error| {
-            if ctx.run.used_private_config() || c.run.used_private_config() {
-                "command using private configuration failed".to_owned()
-            } else {
-                error.to_string()
-            }
-        });
+        let error = checked.as_ref().err().map(ToString::to_string);
         c.run.observe_rollback_outcome(outcome, error);
         let mut out = checked?;
-        if ctx.trace.summary().contains_key("config.secret")
-            && !c.run.trace().summary().contains_key("config.secret")
-        {
-            c.run.trace().count("config.secret");
-        }
         super::insert_tx(
             ctx.conn,
             &c.run,
@@ -1216,17 +1193,9 @@ impl CommandBus {
                 finish_stopped(&spec.id, &landed, err)
             })
         });
-        let sensitive = scopes.contains_key("config.secret")
-            || run.trace().summary().contains_key("config.secret");
-        let failed = stop.as_ref().map(|err| {
-            if sensitive {
-                "command using private configuration failed".to_owned()
-            } else {
-                err.to_string()
-            }
-        });
+        let failed = stop.as_ref().map(ToString::to_string);
         // The script's inverse is the undo of a run that all landed.
-        let inverse = plan_inverse.filter(|_| stop.is_none() && !sensitive);
+        let inverse = plan_inverse.filter(|_| stop.is_none());
         let out = HandlerOutput {
             caller_result: None,
             result: result.clone(),

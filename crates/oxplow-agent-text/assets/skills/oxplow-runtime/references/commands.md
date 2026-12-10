@@ -8,6 +8,7 @@
   keys in `.oxplow/project.yaml` (for example, `oxplow.agents`). Keys that run
   a program or pick the model need the person's confirmation. Extension scripts
   declare `needs: [config.read]` and read with
-  `scope("config.read", {"key": "oxplow.agents"})`.
+  `scope("config.read", {"key": "oxplow.agents"})`. A secret reads as set or not
+  set, never its value.
 - Tasks `task.*` (when a list is active); test
   evidence `oxplow.test.record_run`, `oxplow.collector.sync`, ….

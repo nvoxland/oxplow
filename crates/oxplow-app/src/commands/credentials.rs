@@ -417,7 +417,8 @@ mod tests {
         let read = run(&fx, &Actor::Human, "oxplow.config.get", json!({"key":key}))
             .await
             .unwrap();
-        assert_eq!(read.result["value"], json!("global-private"));
+        assert_eq!(read.result["value"], json!(null));
+        assert_eq!(read.result["origin"], json!("global"));
         let listed = fx
             .svc
             .sql

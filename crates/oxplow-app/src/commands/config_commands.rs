@@ -643,7 +643,8 @@ mod tests {
             .run(&Actor::Human, GET, json!({"key":key}), false)
             .await
             .unwrap();
-        assert_eq!(read.result["value"], marker);
+        assert_eq!(read.result["value"], json!(null));
+        assert_eq!(read.result["isSet"], true);
         assert_eq!(read.result["origin"], "local");
         let secret = target
             .settings()
@@ -687,7 +688,7 @@ mod tests {
             .run(&Actor::Human, GET, json!({"key":key}), false)
             .await
             .unwrap();
-        assert_eq!(rotated.result["value"], "rotated-fixture-token");
+        assert_eq!(rotated.result["isSet"], true);
     }
 
     #[tokio::test(flavor = "multi_thread")]

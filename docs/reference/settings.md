@@ -36,7 +36,8 @@ Use `oxplow.config.get { key }` for the effective value, or add
 validate the setting's schema. `oxplow.config.list_keys` lists definitions.
 For several ordinary settings at one level, `oxplow.config.update { level, set,
 unset }` validates the whole batch and replaces the YAML file once. Secret
-settings are changed individually.
+settings are changed individually, and nothing reads one back: `get` says whether
+it is set and shows its last characters.
 
 Capability choices use scalar keys such as `oxplow.activeProviders.snapshots`.
 Clearing a local choice restores the project or global choice for that capability.

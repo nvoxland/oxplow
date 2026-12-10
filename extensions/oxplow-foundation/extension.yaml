@@ -1199,7 +1199,7 @@ commands:
     example: {"collector": "work/hot"}
   # config.read
   - name: config.get
-    summary: "Read a registered setting by fully qualified key; omit level for the effective inherited value, or choose local, project or global. An agent reading a secret gets `value: null`, whether it is set, and `masked` (its last four characters), never the value."
+    summary: "Read a registered setting by fully qualified key; omit level for the effective inherited value, or choose local, project or global. A secret is never read back: it gives `value: null`, whether it is set, and `masked` (its last four characters)."
     scope: config.read
     op: get
     example: {"key": "oxplow.metrics.retentionDays"}

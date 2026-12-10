@@ -36,7 +36,6 @@ pub mod replaceable;
 pub mod row_ids;
 pub mod run;
 pub mod scope;
-pub mod secrets_read;
 pub mod service;
 pub mod settings;
 pub mod snapshot;

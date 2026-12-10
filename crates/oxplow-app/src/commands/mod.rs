@@ -1280,20 +1280,8 @@ impl CommandBus {
                     .await
                     .map_err(CommandError::from)??
             };
-        let result = self
-            .run_prepared(run, command, input, confirmed, origin)
-            .await;
-        if result.is_err() && run.used_private_config() {
-            if matches!(&result, Err(CommandError::Denied { .. })) {
-                return Err(CommandError::Denied {
-                    reason: "private configuration access was denied".into(),
-                });
-            }
-            return Err(CommandError::Failed {
-                message: "secret configuration consumer failed".into(),
-            });
-        }
-        result
+        self.run_prepared(run, command, input, confirmed, origin)
+            .await
     }
 
     /// The pipeline (`.context/commands.md` "Running a command") for a
@@ -1826,11 +1814,7 @@ impl CommandBus {
                     CommandError::Denied { .. } => Outcome::Denied,
                     _ => Outcome::Error,
                 },
-                Some(if run.used_private_config() {
-                    "secret configuration consumer failed".into()
-                } else {
-                    e.to_string()
-                }),
+                Some(e.to_string()),
             ),
         };
         let run = run.clone();

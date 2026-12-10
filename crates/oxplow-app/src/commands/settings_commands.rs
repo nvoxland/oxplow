@@ -134,25 +134,26 @@ pub(super) fn ops(target: ConfigTarget) -> Vec<Op> {
             let settings = read_target.settings()?;
             let definition = settings.definition(&input.key).map_err(error)?;
             authorize_composer(&read_target, ctx.run, &definition, false)?;
-            let value = settings
+            // Nobody reads a secret's value back. A script learns only that
+            // it is set, which needs no decryption; a person or an agent
+            // asking directly also sees its mask, to tell one from another.
+            let presence_only = definition.secret && ctx.run.composed_by().is_some();
+            let mut value = settings
                 .snapshot()
-                .and_then(|snapshot| snapshot.get(&input.key, input.level))
+                .and_then(|snapshot| {
+                    if presence_only {
+                        snapshot.inspect(&input.key, input.level)
+                    } else {
+                        snapshot.get(&input.key, input.level)
+                    }
+                })
                 .map_err(error)?;
             ctx.run.used_scope("config.read");
             ctx.trace.count("config.read");
-            if value.secret {
-                ctx.trace.count("config.secret");
-                ctx.run.read_secret(value.value.as_ref());
-            }
+            let secret = definition.secret.then(|| value.value.take()).flatten();
             let mut result = serde_json::to_value(&value).expect("setting serializes");
-            // An agent never holds a secret: it reads its presence and a
-            // mask. An extension's command reading its own (composed, owner
-            // checked above) gets the value it needs, whoever ran it.
-            if value.secret && ctx.run.actor().is_agent_driven() && ctx.run.composed_by().is_none()
-            {
-                result["value"] = Value::Null;
-                result["masked"] = value
-                    .value
+            if definition.secret && !presence_only {
+                result["masked"] = secret
                     .as_ref()
                     .map_or(Value::Null, |v| json!(definition.mask.apply(v)));
             }
@@ -654,68 +655,11 @@ mod ownership_tests {
         assert!(result.is_err());
     }
 
-    /// What waits for an event runs though the script read its token: the
-    /// events are logged, without the token where a script let it in.
+    /// Nobody reads a secret's value back: an agent and a person get its
+    /// presence and a mask, an extension's script its presence alone. An
+    /// ordinary setting reads the same for all.
     #[tokio::test(flavor = "multi_thread")]
-    async fn a_script_that_read_a_secret_logs_its_events_without_it() {
-        use crate::extension::extension_private_state_tests::write;
-        const TOKEN: &str = "ghp-token-0123456789";
-        let fx = services_with_thread().await;
-        let root = fx._dir.path();
-        write(
-            root,
-            ".oxplow/extensions/issues/extension.yaml",
-            &format!(
-                "manifest: 2\nname: issues\nintent:\n  purpose: p\n{CONFIGURATION}commands:
-  - name: issue.pull
-    summary: Make a file for an issue.
-    input_schema: {{ type: object }}
-    entry: handlers/pull.star
-    needs: [config.read]
-permissions: [\"commands:oxplow.file.create\"]
-"
-            ),
-        );
-        write(
-            root,
-            ".oxplow/extensions/issues/handlers/pull.star",
-            r#"def transform(x):
-    token = scope("config.read", {"key": "issues.token"})["value"]
-    def file(path):
-        return {"name": "oxplow.file.create", "input": {"stream": x["input"]["stream"], "path": path}}
-    return {"commands": [file("issue.md"), file("slip-" + token + ".md")], "result": {}}
-"#,
-        );
-        reconcile(&fx).await;
-        let stream = fx.svc.streams.list_streams().await.unwrap()[0].id;
-        for (command, input) in [
-            (
-                "oxplow.config.set",
-                json!({"key": "issues.token", "value": TOKEN, "level": "project"}),
-            ),
-            ("issues.issue.pull", json!({"stream": stream.to_string()})),
-        ] {
-            fx.svc
-                .commands
-                .run(&Actor::Human, command, input, true)
-                .await
-                .unwrap_or_else(|error| panic!("{command}: {error:?}"));
-        }
-        let events = fx.svc.event_log_store.read_after(0, 1000).await.unwrap();
-        let paths: Vec<_> = events
-            .iter()
-            .filter(|event| event.envelope.event_type == "file.created")
-            .map(|event| event.envelope.payload["path"].clone())
-            .collect();
-        assert_eq!(paths, ["issue.md", "slip-REDACTED.md"]);
-        assert!(!format!("{events:?}").contains(TOKEN));
-    }
-
-    /// An agent reading a secret gets its presence and a mask, never the
-    /// value; a person, and an extension reading its own, get the value.
-    /// An ordinary setting reads the same for both.
-    #[tokio::test(flavor = "multi_thread")]
-    async fn an_agent_reads_a_secret_masked() {
+    async fn a_secrets_value_is_read_back_by_nobody() {
         let fx = services_with_thread().await;
         declare(fx._dir.path(), "alpha", CONFIGURATION);
         reconcile(&fx).await;
@@ -737,29 +681,20 @@ permissions: [\"commands:oxplow.file.create\"]
                 Mode::External,
             )
         };
-        let read = native_get(&fx, agent(), "alpha.token").await.unwrap();
-        assert_eq!(read["value"], Value::Null);
-        assert_eq!(read["masked"], "••••WXYZ");
-        assert_eq!(read["isSet"], true);
-        assert_eq!(read["secret"], true);
-        assert_eq!(read["origin"], "project");
-        assert!(!read.to_string().contains("abcd"));
-        assert_eq!(
-            native_get(
-                &fx,
-                RunContext::core(Actor::Human, Mode::External),
-                "alpha.token"
-            )
-            .await
-            .unwrap()["value"],
-            "sk-ant-api03-abcdWXYZ"
-        );
-        assert_eq!(
-            native_get(&fx, composed_run(&fx), "alpha.token")
-                .await
-                .unwrap()["value"],
-            "sk-ant-api03-abcdWXYZ"
-        );
+        let person = RunContext::core(Actor::Human, Mode::External);
+        for (who, run, masked) in [
+            ("an agent", agent(), Some("••••WXYZ")),
+            ("a person", person, Some("••••WXYZ")),
+            ("a script", composed_run(&fx), None),
+        ] {
+            let read = native_get(&fx, run, "alpha.token").await.unwrap();
+            assert_eq!(read["value"], Value::Null, "{who}");
+            assert_eq!(read.get("masked").and_then(Value::as_str), masked, "{who}");
+            assert_eq!(read["isSet"], true, "{who}");
+            assert_eq!(read["secret"], true, "{who}");
+            assert_eq!(read["origin"], "project", "{who}");
+            assert!(!read.to_string().contains("abcd"), "{who}");
+        }
         let plain = native_get(&fx, agent(), "alpha.limit").await.unwrap();
         assert_eq!(plain["value"], 1);
         assert!(plain.get("masked").is_none());
@@ -781,8 +716,8 @@ permissions: [\"commands:oxplow.file.create\"]
         assert_eq!(
             native_get(&fx, composed_run(&fx), "alpha.token")
                 .await
-                .unwrap()["value"],
-            "alpha-secret"
+                .unwrap()["isSet"],
+            true
         );
         assert!(native_get(&fx, composed_run(&fx), "beta.token")
             .await
@@ -801,8 +736,8 @@ permissions: [\"commands:oxplow.file.create\"]
                 "beta.token"
             )
             .await
-            .unwrap()["value"],
-            "beta-secret"
+            .unwrap()["isSet"],
+            true
         );
         for (key, value) in [
             ("oxplow.snapshots.retentionDays", json!(7)),
