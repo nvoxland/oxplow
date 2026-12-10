@@ -1500,14 +1500,13 @@ fn read_ahead_conn(
             return Ok(None);
         }
     }
-    // The id its snapshot will have, or one before it: past every entry there is.
-    let next: i64 = conn.query_row("SELECT coalesce(max(id), 0) + 1 FROM snapshot", [], |r| {
-        r.get(0)
-    })?;
     Ok(Some(ReadAhead {
         parent,
         head: head_mark_conn(conn, stream)?,
-        tree: tree_of(stream_files_at_conn(conn, stream.value(), next)?),
+        // Past every entry there is, as its snapshot's own id will be. The
+        // newest snapshot's id says less: entries carry the ids of ones that
+        // are gone, which are never used again.
+        tree: tree_of(stream_files_at_conn(conn, stream.value(), i64::MAX)?),
     }))
 }
 
@@ -4318,6 +4317,43 @@ mod tests {
     /// A take after HEAD moved reads the whole tree before the write lock
     /// too, with rows or without, and lays its rows over that; one that HEAD
     /// moved under again reads it anew.
+    /// Ids are never used again, so the newest snapshot's row gone (a take
+    /// that failed) leaves marks at an id above the newest.
+    #[tokio::test]
+    async fn a_tree_read_ahead_has_head_as_it_moved_after_a_snapshot_that_is_gone() {
+        let db = Database::in_memory();
+        seed_stream(&db, 1);
+        let store = SqliteSnapshotStore::new(db.clone());
+        let head = |commit: &str, oid: &str| {
+            let change = ("h.txt".to_string(), Some((oid.to_string(), None)));
+            store.set_head_tree(StreamId::new(1), commit.into(), vec![change], vec![])
+        };
+        head("c1", "o1").await.unwrap();
+        let one = take(1, vec![("a.txt", "a1")], SnapshotTrigger::Startup);
+        store.record_take(one).await.unwrap().unwrap();
+        let failed = take(1, vec![("b.txt", "b1")], SnapshotTrigger::Manual);
+        let gone = store
+            .record_take(failed)
+            .await
+            .unwrap()
+            .unwrap()
+            .snapshot_id;
+        head("c2", "o2").await.unwrap();
+        db.conn()
+            .unwrap()
+            .execute("DELETE FROM snapshot WHERE id = ?1", [gone])
+            .unwrap();
+        let next = take(1, vec![("a.txt", "a2")], SnapshotTrigger::Manual);
+        let id = store.record_take(next).await.unwrap().unwrap().snapshot_id;
+        let conn = db.conn().unwrap();
+        let stored: String = conn
+            .query_row("SELECT tree_hash FROM snapshot WHERE id = ?1", [id], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(stored, manifest_hash(&tree_at_conn(&conn, id).unwrap()));
+    }
+
     #[tokio::test]
     async fn a_take_after_head_moved_uses_the_tree_read_before_the_lock() {
         let db = Database::in_memory();
