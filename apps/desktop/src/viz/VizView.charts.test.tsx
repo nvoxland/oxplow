@@ -428,6 +428,28 @@ test("in a matrix the arrow keys move over the grid: left and right along a row,
   expect(press(cell("b", "y"), "End")).toBe(cell("c", "z"));
 });
 
+test("in a matrix where only some cells are controls the arrow keys go to the nearest control", () => {
+  const when = { ...(rowAction as object), when: "ok", input: { name: "{{row.c}}" } } as never;
+  const r = run(
+    { viz: "matrix", matrix: { row: "r", column: "c", value: "n", label: null }, actions: [when] },
+    ["r", "c", "n", "ok"],
+    [
+      ["a", "w", 1, 0],
+      ["a", "x", 2, 1],
+      ["a", "y", 3, 0],
+      ["a", "z", 4, 1],
+    ],
+  );
+  const { container } = render(<VizView run={r} onOpenPage={() => {}} />);
+  const cell = (col: string) => container.querySelector<SVGElement>(`[data-testid="viz-matrix-cell"][data-col="${col}"]`)!;
+  expect(["w", "x", "y", "z"].map((c) => cell(c).getAttribute("role"))).toEqual([null, "option", null, "option"]);
+  cell("x").focus();
+  fireEvent.keyDown(cell("x"), { key: "ArrowRight" });
+  expect(document.activeElement).toBe(cell("z"));
+  fireEvent.keyDown(cell("z"), { key: "ArrowLeft" });
+  expect(document.activeElement).toBe(cell("x"));
+});
+
 test("a matrix with nothing to pick or open is not a control, and says what it left out", () => {
   const rows = Array.from({ length: 41 }, (_, i) => [`r${i + 1}`, "c", i + 1]);
   const { container } = render(

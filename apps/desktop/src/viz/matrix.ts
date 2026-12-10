@@ -149,9 +149,9 @@ export function matrixLeftOut(left: MatrixModel["left"], square = false): string
 
 /** The cell the arrow key `key` moves to from cell `from` (an index of
  *  `model.cells`): left and right along its row, up and down along its
- *  column, to the nearest drawn cell (empty places are skipped); null when
- *  there is none that way or `key` isn't an arrow. */
-export function matrixStep(model: MatrixModel, from: number, key: string): number | null {
+ *  column, to the nearest drawn cell that `takes` focus (empty places are
+ *  skipped); null when there is none that way or `key` isn't an arrow. */
+export function matrixStep(model: MatrixModel, from: number, key: string, takes: (cell: number) => boolean = () => true): number | null {
   const at = (c: MatrixCell) => ({ r: model.rows.indexOf(c.row), c: model.cols.indexOf(c.col) });
   const here = at(model.cells[from]!);
   const [along, delta] = (
@@ -163,7 +163,7 @@ export function matrixStep(model: MatrixModel, from: number, key: string): numbe
   model.cells.forEach((cell, i) => {
     const p = at(cell);
     const [same, gap] = along === "row" ? [p.r === here.r, (p.c - here.c) * delta] : [p.c === here.c, (p.r - here.r) * delta];
-    if (same && gap > 0 && gap < bestGap) [best, bestGap] = [i, gap];
+    if (same && gap > 0 && gap < bestGap && takes(i)) [best, bestGap] = [i, gap];
   });
   return best;
 }

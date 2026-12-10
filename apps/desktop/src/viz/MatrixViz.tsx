@@ -7,7 +7,7 @@
  */
 import { type KeyboardEvent, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 
-import { type ChartMarks, allMarks, markCursor, markProps, marksListProps, tabStop } from "../components/charts/chartMarks.js";
+import { type ChartMarks, allMarks, isControl, markCursor, markProps, marksListProps, tabStop } from "../components/charts/chartMarks.js";
 import type { VizRun } from "../tauri-bridge/generated/bindings.js";
 import type { LeafAct } from "./HierarchyViz.js";
 import { ScaleLegend } from "./ScaleLegend.js";
@@ -151,10 +151,10 @@ export function MatrixViz({ run, leaf }: { run: VizRun; leaf: LeafAct }) {
               // The grid's arrows: along the row, along the column; Home, End,
               // Enter and Space are a mark's own.
               const onKeyDown = (e: KeyboardEvent<Element>) => {
-                const next = e.key.startsWith("Arrow") ? matrixStep(model, i, e.key) : undefined;
+                const next = e.key.startsWith("Arrow") ? matrixStep(model, i, e.key, (to) => isControl(marks, to)) : undefined;
                 if (next === undefined) return base.onKeyDown?.(e);
                 e.preventDefault();
-                if (next !== null) e.currentTarget.closest('[role="listbox"]')?.querySelectorAll<SVGElement>('[role="option"]')[next]?.focus();
+                if (next !== null) e.currentTarget.closest('[role="listbox"]')?.querySelectorAll<SVGElement>('[data-testid="viz-matrix-cell"]')[next]?.focus();
               };
               const control = { ...base, ...(base.onKeyDown ? { onKeyDown } : {}), style: { cursor: markCursor(marks, i) } };
               return (
