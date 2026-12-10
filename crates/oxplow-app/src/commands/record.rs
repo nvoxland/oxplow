@@ -379,13 +379,32 @@ pub(super) fn record_tx(
     // A handler's own events carry the actor's thread and stream unless
     // it anchored them itself.
     let fallback = actor.anchors();
-    for event in out.events.iter().filter(|_| !sensitive) {
-        let mut event = event.clone().with_cause(executed.id.clone());
+    for event in &out.events {
+        // A secret the run read stays out of the log, and what waits for the
+        // event still runs.
+        let redacted = run.secrets_read().redacted(event);
+        let was_redacted = redacted.is_some();
+        let mut event = redacted
+            .unwrap_or_else(|| event.clone())
+            .with_cause(executed.id.clone());
         event.anchors.thread_id = event.anchors.thread_id.or(fallback.thread_id);
         event.anchors.stream_id = event.anchors.stream_id.or(fallback.stream_id);
         // One already logged under its dedupe key is that same fact (a
         // re-sent step's answer): logged once.
-        oxplow_db::event_log_store::append_unique_tx(tx, vocabulary, &event)?;
+        match oxplow_db::event_log_store::append_unique_tx(tx, vocabulary, &event) {
+            // Its type takes no such text there (an id, one of a few words):
+            // the run stands without that event.
+            Err(oxplow_domain::DomainError::Invalid(_)) if was_redacted => {
+                tracing::warn!(
+                    command = %spec.id,
+                    event_type = %event.event_type,
+                    "an event held a secret where its type allows no redacted text; it is not logged"
+                );
+            }
+            appended => {
+                appended?;
+            }
+        }
     }
     set_event_id_tx(tx, command_run_id, &executed.id)?;
     Ok(Recorded {

@@ -196,7 +196,7 @@ secret (composed, owner-checked) still gets the value when an agent runs it. A f
 repair credentials. Direct reads still fail closed. Settings values are omitted from write audit inputs. Secret-derived
 command reads propagate the internal `config.secret` trace marker through
 composition, failures and rehearsal; recording redacts derived inputs, results
-and errors, withholds undo payloads and payload events, and refuses to persist a
+and errors, withholds undo payloads, redacts the value in events, and refuses to persist a
 secret-bearing approval proposal. Caller results remain available. Consumer
 errors crossing the command boundary are sanitized before Alerts can retain them.
 

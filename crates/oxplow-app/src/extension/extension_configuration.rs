@@ -108,7 +108,7 @@ impl ConfigurationHost {
         run.used_scope("config.read");
         run.trace().count("config.read");
         if setting.secret {
-            run.trace().count("config.secret");
+            run.read_secret(setting.value.as_ref());
         }
         Ok(setting)
     }

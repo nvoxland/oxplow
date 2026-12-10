@@ -258,6 +258,12 @@ and use a non-secure reader because they omit secrets before resolution. `config
 then exposes core definitions plus its extension's definitions. A secret owned
 by another registry owner is refused. An authorized direct read can return the
 owning extension's secret; the host marks the read so audit results are redacted.
+The run's events are logged all the same, so what waits for them runs, with the
+value read replaced by `REDACTED` wherever it stands in one
+(`oxplow_domain::secrets_read`, shared by the runs of one tree). It finds the
+value as it is, 8 characters or longer, not one a script transformed: it catches
+a slip, not a script that means to leak. An event whose type takes no such text
+there is left out, with a warning in the log.
 There are no layer snapshots, revisions, inspect or CAS operations.
 Scripts write by composing the generic config set/unset/update commands with
 explicit levels; there is no writable settings service. A script's compose of

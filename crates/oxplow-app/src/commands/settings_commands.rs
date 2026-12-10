@@ -142,7 +142,7 @@ pub(super) fn ops(target: ConfigTarget) -> Vec<Op> {
             ctx.trace.count("config.read");
             if value.secret {
                 ctx.trace.count("config.secret");
-                ctx.run.trace().count("config.secret");
+                ctx.run.read_secret(value.value.as_ref());
             }
             let mut result = serde_json::to_value(&value).expect("setting serializes");
             // An agent never holds a secret: it reads its presence and a
@@ -652,6 +652,63 @@ mod ownership_tests {
             Level::Project,
         );
         assert!(result.is_err());
+    }
+
+    /// What waits for an event runs though the script read its token: the
+    /// events are logged, without the token where a script let it in.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_script_that_read_a_secret_logs_its_events_without_it() {
+        use crate::extension::extension_private_state_tests::write;
+        const TOKEN: &str = "ghp-token-0123456789";
+        let fx = services_with_thread().await;
+        let root = fx._dir.path();
+        write(
+            root,
+            ".oxplow/extensions/issues/extension.yaml",
+            &format!(
+                "manifest: 2\nname: issues\nintent:\n  purpose: p\n{CONFIGURATION}commands:
+  - name: issue.pull
+    summary: Make a file for an issue.
+    input_schema: {{ type: object }}
+    entry: handlers/pull.star
+    needs: [config.read]
+permissions: [\"commands:oxplow.file.create\"]
+"
+            ),
+        );
+        write(
+            root,
+            ".oxplow/extensions/issues/handlers/pull.star",
+            r#"def transform(x):
+    token = scope("config.read", {"key": "issues.token"})["value"]
+    def file(path):
+        return {"name": "oxplow.file.create", "input": {"stream": x["input"]["stream"], "path": path}}
+    return {"commands": [file("issue.md"), file("slip-" + token + ".md")], "result": {}}
+"#,
+        );
+        reconcile(&fx).await;
+        let stream = fx.svc.streams.list_streams().await.unwrap()[0].id;
+        for (command, input) in [
+            (
+                "oxplow.config.set",
+                json!({"key": "issues.token", "value": TOKEN, "level": "project"}),
+            ),
+            ("issues.issue.pull", json!({"stream": stream.to_string()})),
+        ] {
+            fx.svc
+                .commands
+                .run(&Actor::Human, command, input, true)
+                .await
+                .unwrap_or_else(|error| panic!("{command}: {error:?}"));
+        }
+        let events = fx.svc.event_log_store.read_after(0, 1000).await.unwrap();
+        let paths: Vec<_> = events
+            .iter()
+            .filter(|event| event.envelope.event_type == "file.created")
+            .map(|event| event.envelope.payload["path"].clone())
+            .collect();
+        assert_eq!(paths, ["issue.md", "slip-REDACTED.md"]);
+        assert!(!format!("{events:?}").contains(TOKEN));
     }
 
     /// An agent reading a secret gets its presence and a mask, never the

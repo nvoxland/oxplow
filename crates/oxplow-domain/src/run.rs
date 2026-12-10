@@ -301,6 +301,8 @@ pub struct RunContext {
     /// page load (`crate::client`). Its children inherit it; the command run
     /// record keeps the device.
     caller: Option<crate::client::Caller>,
+    /// The secrets any run of its tree read.
+    secrets: crate::secrets_read::SecretsRead,
 }
 
 impl RunContext {
@@ -328,6 +330,7 @@ impl RunContext {
             host_generation: None,
             decided: Arc::default(),
             caller: None,
+            secrets: Default::default(),
         }
     }
 
@@ -601,6 +604,7 @@ impl RunContext {
             decided,
             replaying: self.replaying,
             caller: self.caller.clone(),
+            secrets: self.secrets.clone(),
         }
     }
 
@@ -630,6 +634,20 @@ impl RunContext {
             .iter()
             .map(|child| child.run.clone())
             .collect()
+    }
+
+    /// It read a secret setting, which is `value` now (`None`: not set).
+    /// What it records leaves the value out.
+    pub fn read_secret(&self, value: Option<&serde_json::Value>) {
+        self.trace.count("config.secret");
+        if let Some(value) = value {
+            self.secrets.add(value);
+        }
+    }
+
+    /// The secrets this run, the runs under it and those above it read.
+    pub fn secrets_read(&self) -> &crate::secrets_read::SecretsRead {
+        &self.secrets
     }
 
     pub fn used_private_config(&self) -> bool {

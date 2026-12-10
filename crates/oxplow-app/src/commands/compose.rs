@@ -405,14 +405,11 @@ mod secret_recording_tests {
         );
         let events = svc.event_log_store.read_after(0, 1000).await.unwrap();
         assert!(!format!("{events:?}").contains(MARKER));
-        assert!(!events
-            .iter()
-            .any(|event| event.envelope.event_type == "config.changed"
-                && event.envelope.payload["key"] == "test.secret-derived"));
     }
 
-    /// The authorized read stays useful, while arbitrary transformations of
-    /// its value cannot enter child run inputs, results, events or undo.
+    /// The authorized read stays useful, while what a script makes of its
+    /// value enters no child run's input or result and no undo, and its
+    /// events are logged with the value redacted: what waits for them runs.
     #[tokio::test(flavor = "multi_thread")]
     async fn a_secret_read_derived_composite_keeps_values_out_of_history() {
         for external in [false, true] {
@@ -469,7 +466,7 @@ mod secret_recording_tests {
                         .and_then(|snapshot| snapshot.get(&key, None))
                         .unwrap();
                     assert!(setting.secret);
-                    run.trace().count("config.secret");
+                    run.read_secret(setting.value.as_ref());
                     let derived = json!({"arbitrary":{"nested":[format!("prefix:{}", setting.value.unwrap().as_str().unwrap())]}});
                     Ok(Composition {
                         calls: vec![CommandCall {
@@ -505,7 +502,55 @@ mod secret_recording_tests {
             );
             assert!(result.inverse.is_none());
             assert_no_secret_history(&fx.svc).await;
+            let events = fx.svc.event_log_store.read_after(0, 1000).await.unwrap();
+            let after: Vec<_> = events
+                .iter()
+                .map(|event| &event.envelope.payload)
+                .filter(|payload| payload["key"] == "test.secret-derived")
+                .map(|payload| &payload["after"])
+                .collect();
+            assert_eq!(
+                after,
+                [&json!({"arbitrary":{"nested":["prefix:REDACTED"]}})],
+                "external: {external}"
+            );
         }
+    }
+
+    /// The run stands without an event that can't be logged redacted.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_event_with_a_secret_where_its_type_takes_none_is_left_out() {
+        let fx = crate::test_fixtures::services_with_thread().await;
+        let handler = Handler::Tx(Arc::new(|ctx: &TxCtx<'_>, _| {
+            ctx.run.read_secret(Some(&json!("project-level")));
+            let changed = |layer: &str| {
+                Envelope::new(
+                    "config.changed",
+                    3,
+                    "test",
+                    json!({"key": "test.layer", "before": null, "after": 1, "layer": layer}),
+                )
+                .unwrap()
+            };
+            Ok(HandlerOutput {
+                events: vec![changed("project-level"), changed("project")],
+                ..Default::default()
+            })
+        }));
+        let command = Command::new(spec("oxplow.secret_test.layer", Atomicity::Tx), handler);
+        fx.svc.commands.register(command.unwrap()).unwrap();
+        fx.svc
+            .commands
+            .run(&Actor::Human, "oxplow.secret_test.layer", json!({}), true)
+            .await
+            .unwrap();
+        let events = fx.svc.event_log_store.read_after(0, 1000).await.unwrap();
+        let layers: Vec<_> = events
+            .iter()
+            .filter(|event| event.envelope.payload["key"] == "test.layer")
+            .map(|event| &event.envelope.payload["layer"])
+            .collect();
+        assert_eq!(layers, ["project"]);
     }
 
     #[tokio::test(flavor = "multi_thread")]
