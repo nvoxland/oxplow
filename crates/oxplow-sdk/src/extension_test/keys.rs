@@ -7,19 +7,48 @@ use serde_json::Value;
 
 /// The given steps, each by the key that names it, in the order
 /// `run_steps` tries them.
-const GIVEN_STEPS: &[(&str, &str)] = &[
-    ("rows", "{ rows }"),
-    ("project", "{ project }"),
-    ("store_sql", "{ store_sql }"),
-    ("files", "{ files, root? }"),
-    ("remove_files", "{ remove_files, root? }"),
-    ("rename_files", "{ rename_files, root? }"),
-    ("observe", "{ observe }"),
+pub(super) const GIVEN_STEPS: &[(&str, &str)] = &[
+    ("rows", "{ rows: { <entity>: [..] } }"),
+    ("project", "{ project: { <setting key>: <value> } }"),
+    ("store_sql", "{ store_sql: { extension, sql, params? } }"),
+    (
+        "files",
+        "{ files: { <path>: <text> | { repeat, times } }, root? }",
+    ),
+    ("remove_files", "{ remove_files: [<path>], root? }"),
+    ("rename_files", "{ rename_files: [{ from, to }], root? }"),
+    ("observe", "{ observe: { <kind>: {..} } }"),
     ("command", "{ command, input?, as?, confirmed?, bind? }"),
 ];
 
+/// What `observe:` takes, by kind, in the order the skill lists them: the
+/// one statement of it, as `KINDS` is of a `when`.
+pub(super) const OBSERVED: &[(&str, &str)] = &[
+    ("turn", "{ prompt?, during?: [{ command, input?, as?, confirmed? }], runs?: [{ at?, producer?, branch?, cases?: [{ name, status, suite?, classname? }], asserted_failed? }], tools?: [{ name, kind?, paths?, root?, pre?, command?, detail?, call_id?, duration_ms?, sent?: { to, text, notify_when_idle? }, started_job?, ok?, exit_code?, question?, input?, output?, subagent?: { id, kind? } }], write?: [{ path, body }], answer?, compactions?, context?: { tokens?, window? }, thread?, session?, subagent?: { id, kind? }, peer?, conversation?, job?, open? }"),
+    ("event", "{ type, v?, payload?, subject?, anchors?, id?, seq?, at?, source?, cause? }"),
+    ("commit", "{ sha, at?, author?, email?, subject?, body?, parents?, files?: [{ path, status?, additions?, deletions?, blob? }] }"),
+    ("change", "{ kind?, target, files?: [{ path, status?, additions?, deletions?, is_test?, staged?, untracked? }], functions?: [{ path, symbol, name?, status?, container?, signature_changed?, body_changed?, start_line?, visibility?, is_test?, length?, params_before?, params_after?, complexity?, complexity_delta? }], analyzed_files? }"),
+    ("test_run", "{ turn, at?, producer?, branch?, cases?: [{ name, status, suite?, classname? }], asserted_failed? }"),
+    ("analysis", "{ turn, findings?: [{ path, line?, column?, severity?, rule?, message }] }"),
+    ("snapshot", "{ trigger?, elapsed_ms?, budget_ms?, revision?, branch?, files?: [{ path, hash?, blob?, body? }] }"),
+    ("diagnostics", "{ path, language?, items?: [{ severity, message, source?, code?, line?, col?, end_line?, end_col? }] }"),
+    ("symbols", "{ path, language?, items?: [{ name, kind?, id?, container?, signature?, line?, col? }] }"),
+    ("facts", "{ measure, producer?, snapshot?, items?: [{ value?, path?, line?, rule?, severity?, detail?, subject?, dims? }] }"),
+    ("refs", "{ branches?: [{ name, kind?, remote?, head?, stream?, default?, upstream?, ahead?, behind?, subject?, committed_at? }], tags?: [{ name, sha }], heads?: [{ stream, sha }] }"),
+    ("analyze", "{ kind, streamId?, sha?, turnId?, requestId?, base?, head? }"),
+    ("run", "{ extension, contribution, kind?, version?, outcome?, error?, input?, days_ago?, wall_ms?, cpu_ms?, peak_bytes?, ai_calls?, scopes?, decisions?, live?, caused_by? }"),
+    ("health", "{ namespace, contribution, kind?, disable }"),
+    ("token_usage", "{ thread?, session?, agent?, model?, prompt?, input_tokens?, output_tokens?, cache_creation_input_tokens?, cache_read_input_tokens?, message_count?, turn? }"),
+    ("hint", "{ hint, evaluated?, thread? }"),
+    ("nudge", "{ kind, message?, thread?, audience?, delivered? }"),
+    ("conversation", "{ harness, id?, title?, first_prompt?, started_at?, updated_at?, size_bytes?, parent?, unavailable? }"),
+    ("visit", "{ page, kind?, label?, thread?, device?, duration_ms? }"),
+    ("retention", "{ days }"),
+    ("detail_compaction", "{ keep }"),
+];
+
 /// A page scenario's steps, as `page_example` tries them.
-const PAGE_STEPS: &[(&str, &str)] = &[
+pub(super) const PAGE_STEPS: &[(&str, &str)] = &[
     ("ui", "{ given?, ui, node?, params? }"),
     ("when", "{ given?, when, expect? }"),
     ("press", "{ given?, press, params?, expect?, bind? }"),
@@ -29,7 +58,8 @@ const PAGE_STEPS: &[(&str, &str)] = &[
 ];
 
 /// Every other kind's steps (`scenario`).
-const STEPS: &[(&str, &str)] = &[("given", "{ given }"), ("expect", "{ when?, expect }")];
+pub(super) const STEPS: &[(&str, &str)] =
+    &[("given", "{ given }"), ("expect", "{ when?, expect }")];
 
 /// What a component's `ui:` takes, one a step.
 const UI_STEPS: &str =
@@ -51,33 +81,36 @@ pub(super) struct UnknownKey {
 }
 
 /// The keys of the objects a grammar line (`{ page: <slug>, params? } |
-/// { .. }`, as [`KINDS`] writes them) names, each once: an object's own,
-/// never what a key holds or what is said in parentheses.
-fn keys_of(grammar: &str) -> Vec<&str> {
-    let mut keys = Vec::new();
+/// { .. }`, as [`KINDS`] writes them) names, each once with what it says
+/// the key holds (empty when it says nothing): an object's own, never what
+/// is said in parentheses. A list is read as what it lists.
+fn keys_of(grammar: &str) -> Vec<(&str, &str)> {
+    let mut keys: Vec<(&str, &str)> = Vec::new();
     let mut open = Vec::new();
-    let mut at_key = false;
+    // Where the entry being read starts, inside an outermost object.
+    let mut entry = None;
     for (i, c) in grammar.char_indices() {
-        match c {
-            '{' | '(' | '[' => {
-                open.push(c);
-                at_key = open == ['{'];
+        let ends = open == ['{'] && matches!(c, ',' | '}');
+        if let Some(start) = entry.take_if(|_| ends) {
+            let text = grammar[start..i].trim();
+            let end = text
+                .find(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+                .unwrap_or(text.len());
+            let (key, rest) = text.split_at(end);
+            if !key.is_empty() && !keys.iter().any(|(k, _)| *k == key) {
+                let holds = rest.trim_start_matches('?').strip_prefix(':');
+                keys.push((key, holds.unwrap_or_default().trim()));
             }
-            '}' | ')' | ']' => {
+        }
+        match c {
+            '{' | '(' => open.push(c),
+            '}' | ')' => {
                 open.pop();
             }
-            ',' => at_key = open == ['{'],
-            c if at_key && !c.is_whitespace() => {
-                at_key = false;
-                let rest = &grammar[i..];
-                let end = rest
-                    .find(|c: char| !c.is_ascii_alphanumeric() && c != '_')
-                    .unwrap_or(rest.len());
-                if end > 0 && !keys.contains(&&rest[..end]) {
-                    keys.push(&rest[..end]);
-                }
-            }
             _ => {}
+        }
+        if open == ['{'] && matches!(c, '{' | ',') {
+            entry = Some(i + 1);
         }
     }
     keys
@@ -135,9 +168,9 @@ struct Unknown<'a> {
 impl Unknown<'_> {
     /// `value`'s keys that no object of `grammars` has.
     fn object(&mut self, at: &str, value: &Value, grammars: &[&str]) {
-        let takes: Vec<&str> = grammars.iter().flat_map(|g| keys_of(g)).collect();
+        let takes: Vec<(&str, &str)> = grammars.iter().flat_map(|g| keys_of(g)).collect();
         for key in value.as_object().into_iter().flat_map(|o| o.keys()) {
-            if !takes.contains(&key.as_str()) {
+            if !takes.iter().any(|(k, _)| k == key) {
                 self.keys.push(UnknownKey {
                     at: at.to_string(),
                     key: key.clone(),
@@ -154,6 +187,28 @@ impl Unknown<'_> {
                 .find(|(name, _)| step.get(name).is_some())
             {
                 self.object(&format!("{at}[{index}]"), step, &[shape]);
+            }
+            for (kind, body) in step["observe"].as_object().into_iter().flatten() {
+                if let Some((_, grammar)) = OBSERVED.iter().find(|(name, _)| name == kind) {
+                    self.whole(&format!("{at}[{index}].observe.{kind}"), body, grammar);
+                }
+            }
+        }
+    }
+
+    /// As [`Self::object`], and what its keys hold, as deep as `grammar`
+    /// says; a list is each of its items.
+    fn whole(&mut self, at: &str, value: &Value, grammar: &str) {
+        if value.is_array() {
+            for (index, item) in items(value) {
+                self.whole(&format!("{at}[{index}]"), item, grammar);
+            }
+            return;
+        }
+        self.object(at, value, &[grammar]);
+        for (key, holds) in keys_of(grammar) {
+            if holds.contains('{') {
+                self.whole(&format!("{at}.{key}"), &value[key], holds);
             }
         }
     }
@@ -238,13 +293,17 @@ mod tests {
 
     #[test]
     fn a_grammar_lines_keys_are_its_objects_own() {
+        let names = |g| keys_of(g).into_iter().map(|(k, _)| k).collect::<Vec<_>>();
         assert_eq!(
-            keys_of("{ event: { type, v?, payload }, rows? } (a dry run, with `{ answers }`) | { event, files: [{ path, op }] }"),
+            names("{ event: { type, v?, payload }, rows? } (a dry run, with `{ answers }`) | { event, files: [{ path, op }] }"),
             ["event", "rows", "files"]
         );
-        assert_eq!(keys_of("{ text: <string> | null }"), ["text"]);
+        assert_eq!(
+            keys_of("{ a?: [{ b, c? }], text: <string> | null }"),
+            [("a", "[{ b, c? }]"), ("text", "<string> | null")]
+        );
         for kind in KINDS {
-            assert!(keys_of(kind.when).contains(&kind.key), "{}", kind.when);
+            assert!(names(kind.when).contains(&kind.key), "{}", kind.when);
             assert!(!keys_of(kind.expect).is_empty(), "{}", kind.expect);
         }
     }
@@ -258,6 +317,7 @@ mod tests {
                 "given": [
                     { "command": "a.b", "inptu": {} },
                     { "files": { "a": "b" }, "command": "a.b" },
+                    { "observe": { "turn": { "promt": "x", "tools": [{ "name": "Bash", "pths": [] }] } } },
                 ],
                 "when": { "page": "p", "parms": {} },
                 "expect": { "loader": {}, "loaders": { "a": { "row": 1 } } },
@@ -275,6 +335,8 @@ mod tests {
                 "model: reply",
                 "given[0]: inptu",
                 "given[1]: command",
+                "given[2].observe.turn: promt",
+                "given[2].observe.turn.tools[0]: pths",
                 "when: parms",
                 "expect: loader",
                 "expect.loaders.a: row",

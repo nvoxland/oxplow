@@ -1060,7 +1060,7 @@ async fn a_given_observes_a_turn_on_a_thread_and_session_with_handbacks() {
             "given:
   - { command: oxplow.thread.create, input: { stream: str1, title: Beta }, bind: beta }
   - { command: oxplow.agent_session.open, input: { thread: $beta.id, harness: codex }, bind: ses }
-  - observe: { turn: { thread: $beta.id, session: $ses.id, prompt: first ask, answer: one, tools: [{ name: ExitPlanMode, kind: plan, plan: { text: \"1. First\" }, pre: true }] } }
+  - observe: { turn: { thread: $beta.id, session: $ses.id, prompt: first ask, answer: one, tools: [{ name: ExitPlanMode, kind: plan, pre: true }] } }
   - observe: { turn: { thread: $beta.id, session: $ses.id, prompt: null, subagent: { id: a1, kind: Explore }, answer: report } }
 when:
   sql: SELECT t.prompt, t.answer, th.title FROM v_agent_turn t JOIN v_thread th ON th.id = t.thread_id WHERE th.title = 'Beta' ORDER BY t.id
@@ -1201,29 +1201,33 @@ effects:
 /// Event-type and ref-kind fixtures: a payload checked against the
 /// declared schema (and its upcast), a wikilink against the declared
 /// kind; a wrong expectation is a finding at its fixture.
-/// The skill's table of fixture kinds is the runner's own (`KINDS`):
-/// what the runner accepts is what the skill teaches. `OXPLOW_BLESS=1`
-/// writes it.
+/// What the skill lists of a fixture — its kinds, its steps and what
+/// `observe` takes — is the runner's own (`KINDS`, `keys.rs`): what the
+/// runner accepts is what the skill teaches. `OXPLOW_BLESS=1` writes it.
 #[test]
-fn the_skill_lists_every_fixture_kind_the_runner_runs() {
+fn the_skill_lists_every_fixture_kind_and_step_the_runner_runs() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../oxplow-agent-text/assets/skills/oxplow-extension/references/testing.md");
-    let text = std::fs::read_to_string(&path).unwrap();
-    let (start, end) = ("<!-- fixture-kinds -->\n", "<!-- /fixture-kinds -->");
-    let (Some(a), Some(b)) = (text.find(start), text.find(end)) else {
-        panic!("testing.md has no `{start}` … `{end}` block");
-    };
-    let table = kinds_table();
-    if std::env::var_os("OXPLOW_BLESS").is_some() {
-        let blessed = format!("{}{start}{table}{}", &text[..a], &text[b..]);
-        std::fs::write(&path, blessed).unwrap();
-        return;
+    let mut text = std::fs::read_to_string(&path).unwrap();
+    for (block, made) in [
+        ("fixture-kinds", kinds_table()),
+        ("fixture-steps", steps_list()),
+    ] {
+        let (start, end) = (format!("<!-- {block} -->\n"), format!("<!-- /{block} -->"));
+        let (Some(a), Some(b)) = (text.find(&start), text.find(&end)) else {
+            panic!("testing.md has no `{start}` … `{end}` block");
+        };
+        if std::env::var_os("OXPLOW_BLESS").is_some() {
+            text.replace_range(a + start.len()..b, &made);
+            std::fs::write(&path, &text).unwrap();
+            continue;
+        }
+        assert_eq!(
+            text[a + start.len()..b],
+            made,
+            "testing.md's {block} are stale: regenerate them with OXPLOW_BLESS=1"
+        );
     }
-    assert_eq!(
-        text[a + start.len()..b],
-        table,
-        "testing.md's fixture kinds are stale: regenerate them with OXPLOW_BLESS=1"
-    );
 }
 
 /// A bad `expect` form is named, with the valid ones.

@@ -113,6 +113,57 @@ dataset the SQL reads and the command it runs. Prefer `answers:` on pages.
 | undo | `{ undo: <command>, as?, confirmed? } (runs the undo of that command's newest run not yet undone)` | `{ ok: true } \| { ok: false, refused }` |
 <!-- /fixture-kinds -->
 
+<!-- fixture-steps -->
+A `given` step is one of:
+
+- `{ rows: { <entity>: [..] } }`
+- `{ project: { <setting key>: <value> } }`
+- `{ store_sql: { extension, sql, params? } }`
+- `{ files: { <path>: <text> | { repeat, times } }, root? }`
+- `{ remove_files: [<path>], root? }`
+- `{ rename_files: [{ from, to }], root? }`
+- `{ observe: { <kind>: {..} } }`
+- `{ command, input?, as?, confirmed?, bind? }`
+
+A step of a page's, a part's or a query's `steps` (`press` is `{ action, node?, row?, input?, option?, confirmed? }`, `submit` `{ node, input?, confirmed? }`):
+
+- `{ given?, ui, node?, params? }`
+- `{ given?, when, expect? }`
+- `{ given?, press, params?, expect?, bind? }`
+- `{ given?, submit, params?, expect?, bind? }`
+- `{ given?, expect, params?, bind? }`
+- `{ given }`
+
+A step of any other kind's:
+
+- `{ given }`
+- `{ when?, expect }`
+
+`observe` names one of:
+
+- `turn: { prompt?, during?: [{ command, input?, as?, confirmed? }], runs?: [{ at?, producer?, branch?, cases?: [{ name, status, suite?, classname? }], asserted_failed? }], tools?: [{ name, kind?, paths?, root?, pre?, command?, detail?, call_id?, duration_ms?, sent?: { to, text, notify_when_idle? }, started_job?, ok?, exit_code?, question?, input?, output?, subagent?: { id, kind? } }], write?: [{ path, body }], answer?, compactions?, context?: { tokens?, window? }, thread?, session?, subagent?: { id, kind? }, peer?, conversation?, job?, open? }`
+- `event: { type, v?, payload?, subject?, anchors?, id?, seq?, at?, source?, cause? }`
+- `commit: { sha, at?, author?, email?, subject?, body?, parents?, files?: [{ path, status?, additions?, deletions?, blob? }] }`
+- `change: { kind?, target, files?: [{ path, status?, additions?, deletions?, is_test?, staged?, untracked? }], functions?: [{ path, symbol, name?, status?, container?, signature_changed?, body_changed?, start_line?, visibility?, is_test?, length?, params_before?, params_after?, complexity?, complexity_delta? }], analyzed_files? }`
+- `test_run: { turn, at?, producer?, branch?, cases?: [{ name, status, suite?, classname? }], asserted_failed? }`
+- `analysis: { turn, findings?: [{ path, line?, column?, severity?, rule?, message }] }`
+- `snapshot: { trigger?, elapsed_ms?, budget_ms?, revision?, branch?, files?: [{ path, hash?, blob?, body? }] }`
+- `diagnostics: { path, language?, items?: [{ severity, message, source?, code?, line?, col?, end_line?, end_col? }] }`
+- `symbols: { path, language?, items?: [{ name, kind?, id?, container?, signature?, line?, col? }] }`
+- `facts: { measure, producer?, snapshot?, items?: [{ value?, path?, line?, rule?, severity?, detail?, subject?, dims? }] }`
+- `refs: { branches?: [{ name, kind?, remote?, head?, stream?, default?, upstream?, ahead?, behind?, subject?, committed_at? }], tags?: [{ name, sha }], heads?: [{ stream, sha }] }`
+- `analyze: { kind, streamId?, sha?, turnId?, requestId?, base?, head? }`
+- `run: { extension, contribution, kind?, version?, outcome?, error?, input?, days_ago?, wall_ms?, cpu_ms?, peak_bytes?, ai_calls?, scopes?, decisions?, live?, caused_by? }`
+- `health: { namespace, contribution, kind?, disable }`
+- `token_usage: { thread?, session?, agent?, model?, prompt?, input_tokens?, output_tokens?, cache_creation_input_tokens?, cache_read_input_tokens?, message_count?, turn? }`
+- `hint: { hint, evaluated?, thread? }`
+- `nudge: { kind, message?, thread?, audience?, delivered? }`
+- `conversation: { harness, id?, title?, first_prompt?, started_at?, updated_at?, size_bytes?, parent?, unavailable? }`
+- `visit: { page, kind?, label?, thread?, device?, duration_ms? }`
+- `retention: { days }`
+- `detail_compaction: { keep }`
+<!-- /fixture-steps -->
+
    - a page: `when: { page: <slug | ext/slug>, params? }`, with `given:` —
      steps run first, in order: `{ command, input?, as?,
      confirmed?, bind? }` or `{ rows: { <entity>: [..] } }`.

@@ -84,9 +84,14 @@ pub(super) async fn observe(host: &Host, ext: &Extension, observed: &Value) -> R
         "nudge" => observe_nudge(host, body).await,
         "conversation" => observe_conversation(host, body).await,
         other => {
+            let kinds: Vec<String> = super::keys::OBSERVED
+                .iter()
+                .map(|(kind, _)| format!("`{kind}`"))
+                .collect();
             return Err(format!(
-                "`{other}` isn't a kind — fix: `turn`, `event`, `commit`, `change`, `test_run`, `analysis`, `snapshot`, `diagnostics`, `symbols`, `retention`, `detail_compaction`, `facts`, `visit`, `refs`, `analyze`, `run`, `health`, `token_usage`, `hint`, `nudge` or `conversation`"
-            ))
+                "`{other}` isn't a kind — fix: one of {}",
+                kinds.join(", ")
+            ));
         }
     }?;
     // What the log now holds reaches the datasets, as a command's events do;
@@ -1073,25 +1078,6 @@ pub(super) async fn observe_refs(host: &Host, body: &Value) -> Result<(), String
 /// one that can't list. A test's oxplow lists only these
 /// (`SavedConversations::stand_in`).
 pub(super) async fn observe_conversation(host: &Host, body: &Value) -> Result<(), String> {
-    const KEYS: [&str; 9] = [
-        "harness",
-        "id",
-        "title",
-        "first_prompt",
-        "started_at",
-        "updated_at",
-        "size_bytes",
-        "parent",
-        "unavailable",
-    ];
-    for key in body.as_object().into_iter().flat_map(|m| m.keys()) {
-        if !KEYS.contains(&key.as_str()) {
-            return Err(format!(
-                "`conversation.{key}` — fix: one of {}",
-                KEYS.map(|k| format!("`{k}`")).join(", ")
-            ));
-        }
-    }
     let text = |key: &str| body.get(key).and_then(Value::as_str).map(str::to_string);
     let harness = text("harness").ok_or("`conversation.harness` is the harness that saved it")?;
     host.svc
@@ -1443,31 +1429,6 @@ pub(super) async fn observe_commit(host: &Host, body: &Value) -> Result<(), Stri
 pub(super) async fn observe_turn(host: &Host, body: &Value) -> Result<(), String> {
     use oxplow_app::hook_ingest::HookEnvelope;
     use oxplow_domain::hook::HookKind;
-    for key in body.as_object().into_iter().flat_map(|m| m.keys()) {
-        if ![
-            "prompt",
-            "during",
-            "runs",
-            "tools",
-            "write",
-            "answer",
-            "compactions",
-            "context",
-            "thread",
-            "session",
-            "subagent",
-            "peer",
-            "conversation",
-            "job",
-            "open",
-        ]
-        .contains(&key.as_str())
-        {
-            return Err(format!(
-                "`turn.{key}` — fix: `prompt`, `during`, `runs`, `tools`, `write`, `answer`, `compactions`, `context`, `thread`, `session`, `subagent`, `peer`, `conversation`, `job` or `open`"
-            ));
-        }
-    }
     let svc = &host.svc;
     let thread = oxplow_domain::ThreadId::try_from_str(&thread_text(body))
         .ok_or("`turn.thread` is a thread, like `thr2`")?;

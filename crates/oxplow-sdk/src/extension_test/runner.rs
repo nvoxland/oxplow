@@ -450,6 +450,35 @@ pub(super) fn kinds_hint() -> String {
         .join("; ")
 }
 
+/// What the skill lists of the steps and of `observe:` (`testing.md`).
+#[cfg(test)]
+pub(super) fn steps_list() -> String {
+    use super::keys::{GIVEN_STEPS, OBSERVED, PAGE_STEPS, STEPS};
+    let lines = |title: &str, shapes: &[(&str, &str)]| {
+        let shapes: String = shapes
+            .iter()
+            .map(|(_, shape)| format!("- `{shape}`\n"))
+            .collect();
+        format!("{title}\n\n{shapes}\n")
+    };
+    let observed: String = OBSERVED
+        .iter()
+        .map(|(kind, body)| format!("- `{kind}: {body}`\n"))
+        .collect();
+    [
+        lines("A `given` step is one of:", GIVEN_STEPS),
+        lines(
+            "A step of a page's, a part's or a query's `steps` (`press` is \
+             `{ action, node?, row?, input?, option?, confirmed? }`, `submit` \
+             `{ node, input?, confirmed? }`):",
+            PAGE_STEPS,
+        ),
+        lines("A step of any other kind's:", STEPS),
+        format!("`observe` names one of:\n\n{observed}"),
+    ]
+    .concat()
+}
+
 /// The skill's table of fixture kinds (`testing.md`).
 #[cfg(test)]
 pub(super) fn kinds_table() -> String {

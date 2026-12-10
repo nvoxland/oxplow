@@ -475,9 +475,11 @@ or `model` (`extension_test/keys.rs`, before the fixture runs): a misspelled
 **The kinds are one list** (`extension_test/runner.rs` `KINDS`: each kind's key, its
 `when` and its `expect`): the runner's "fix:" hints and the skill's table
 (`references/testing.md`, between `<!-- fixture-kinds -->` markers) are
-made from it, and `the_skill_lists_every_fixture_kind_the_runner_runs`
+made from it, and `the_skill_lists_every_fixture_kind_and_step_the_runner_runs`
 fails when the table is stale (`OXPLOW_BLESS=1` writes it). A new kind is
-a `KINDS` entry and a `dispatch` arm. The forms:
+a `KINDS` entry and a `dispatch` arm. The steps and what `observe:` takes
+are lists too (`extension_test/keys.rs`), for the key check and the
+skill's `<!-- fixture-steps -->` block. The forms:
 
 - `when: { page: <slug | ext/slug>, params? }` with optional `given: [..]`,
   `view: { stream?, thread?, device? }` and `steps: [..]` beside `when`, and
