@@ -39,6 +39,9 @@ export function useContextMenu(): {
    *  right-click already cancelled the native menu. */
   openAt(pos: { x: number; y: number }, items: MenuItems, header?: string): void;
   openForKey(event: KeyboardEvent, items: MenuItems, header?: string): void;
+  /** The handlers that open `items`' menu on a right-click and from the
+   *  keyboard, for an element to spread; built when asked for. */
+  handlers(items: () => MenuItems, header?: string): { onContextMenu(event: MouseEvent): void; onKeyDown(event: KeyboardEvent): void };
   menu: ReactNode;
 } {
   const [state, setState] = useState<{ pos: { x: number; y: number }; items: MenuItem[]; header?: string } | null>(null);
@@ -86,7 +89,18 @@ export function useContextMenu(): {
     <ContextMenu items={state.items} header={state.header} position={state.pos} onClose={() => setState(null)} />
   ) : null;
 
-  return { open, openAt, openForKey, menu };
+  const handlers = useCallback(
+    (items: () => MenuItems, header?: string) => ({
+      onContextMenu: (event: MouseEvent) => open(event, items(), header),
+      onKeyDown: (event: KeyboardEvent) => {
+        // Items are built for the key that opens the menu, not for every key.
+        if (event.key === "ContextMenu" || event.key === "F10") openForKey(event, items(), header);
+      },
+    }),
+    [open, openForKey],
+  );
+
+  return { open, openAt, openForKey, handlers, menu };
 }
 
 /**

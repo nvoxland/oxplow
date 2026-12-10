@@ -1,12 +1,13 @@
 /**
  * `matrix` viz: rows by columns as a grid, each filled cell coloured by its
  * value (the shared scale, with its legend). A cell click picks its row, or
- * follows the viz's link (the same `LeafAct` a treemap leaf has). The cells
+ * follows the viz's link (the same `LeafAct` a treemap leaf has, its row's
+ * menu too). The cells
  * are one listbox and tab stop; nothing animates.
  */
 import { type KeyboardEvent, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 
-import { type ChartMarks, markProps, marksListProps, tabStop } from "../components/charts/chartMarks.js";
+import { type ChartMarks, allMarks, markCursor, markProps, marksListProps, tabStop } from "../components/charts/chartMarks.js";
 import type { VizRun } from "../tauri-bridge/generated/bindings.js";
 import type { LeafAct } from "./HierarchyViz.js";
 import { ScaleLegend } from "./ScaleLegend.js";
@@ -32,7 +33,9 @@ export function MatrixViz({ run, leaf }: { run: VizRun; leaf: LeafAct }) {
   const hatch = `matrix-hatch-${useId().replace(/:/g, "")}`;
   const marks: ChartMarks = {
     pick: (i) => leaf.act(cells[i]!.source),
-    selected: (i) => leaf.selected(cells[i]!.source),
+    selected: (i) => leaf.live && leaf.selected(cells[i]!.source),
+    live: () => leaf.live,
+    menu: (i) => leaf.menu(cells[i]!.source),
   };
   // The sticky labels sit on whatever surface the page draws the matrix
   // on (the page, a card, a tile): the first opaque background above it.
@@ -56,7 +59,8 @@ export function MatrixViz({ run, leaf }: { run: VizRun; leaf: LeafAct }) {
     ro.observe(el);
     return () => ro.disconnect();
   }, []);
-  const stop = leaf.live ? tabStop(marks, cells.map((_, i) => i)) : -1;
+  const drawn = allMarks(cells.length);
+  const stop = tabStop(marks, drawn);
   if (cells.length === 0) return <div data-testid="viz-matrix" />;
 
   // Cells are as wide as the widest text drawn in one (a sensible minimum
@@ -115,7 +119,7 @@ export function MatrixViz({ run, leaf }: { run: VizRun; leaf: LeafAct }) {
               </text>
             ))}
           </svg>
-          <svg width={cellsW} height={height} viewBox={`0 0 ${cellsW} ${height}`} style={{ display: "block" }} {...(leaf.live ? marksListProps("Cells") : { role: "img", "aria-label": "Matrix" })}>
+          <svg width={cellsW} height={height} viewBox={`0 0 ${cellsW} ${height}`} style={{ display: "block" }} {...marksListProps(marks, drawn, "Cells", "Matrix")}>
             <defs>
               <pattern id={hatch} width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
                 <line x1="0" y1="0" x2="0" y2="6" stroke="var(--text-muted)" strokeWidth="1" opacity="0.5" />
@@ -138,7 +142,7 @@ export function MatrixViz({ run, leaf }: { run: VizRun; leaf: LeafAct }) {
               ),
             )}
             {cells.map((c, i) => {
-              const selected = leaf.live && marks.selected(i);
+              const selected = marks.selected(i);
               const [r, k] = [rowAt.get(c.row)!, colAt.get(c.col)!];
               const cx = x(k);
               const cy = y(r);
@@ -148,11 +152,11 @@ export function MatrixViz({ run, leaf }: { run: VizRun; leaf: LeafAct }) {
               // Enter and Space are a mark's own.
               const onKeyDown = (e: KeyboardEvent<Element>) => {
                 const next = e.key.startsWith("Arrow") ? matrixStep(model, i, e.key) : undefined;
-                if (next === undefined) return base.onKeyDown(e);
+                if (next === undefined) return base.onKeyDown?.(e);
                 e.preventDefault();
                 if (next !== null) e.currentTarget.closest('[role="listbox"]')?.querySelectorAll<SVGElement>('[role="option"]')[next]?.focus();
               };
-              const control = leaf.live ? { ...base, onKeyDown, style: { cursor: "pointer" } } : {};
+              const control = { ...base, ...(base.onKeyDown ? { onKeyDown } : {}), style: { cursor: markCursor(marks, i) } };
               return (
                 <g key={`${c.row}\u0000${c.col}`} data-testid="viz-matrix-cell" data-row={c.row} data-col={c.col} data-diagonal={onDiagonal ? "true" : undefined} {...control}>
                   <title>{`${c.row} × ${c.col}: ${c.text}`}</title>

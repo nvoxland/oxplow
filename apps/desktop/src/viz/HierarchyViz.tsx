@@ -1,13 +1,13 @@
 /**
  * `treemap` and `flame` vizes over the `hierarchy` block. A node with
  * children drills in (the breadcrumbs, and Escape, go back out); a leaf
- * picks its row when a column selects, else follows the viz's link. The
- * marks are one listbox and tab stop. A flame graph has a search that
+ * picks its row when a column selects, else follows the viz's link. A node
+ * that is a row has that row's menu. The marks are one listbox and tab stop. A flame graph has a search that
  * dims what doesn't match.
  */
 import { useEffect, useRef, useState } from "react";
 
-import { type ChartMarks, markProps, marksListProps, tabStop } from "../components/charts/chartMarks.js";
+import { type ChartMarks, type MarkMenu, markCursor, markProps, marksListProps, tabStop } from "../components/charts/chartMarks.js";
 import { squarify } from "../components/charts/squarify.js";
 import { formatMetricValue } from "../components/format.js";
 import type { SqlCell, VizRun } from "../tauri-bridge/generated/bindings.js";
@@ -28,6 +28,8 @@ export interface LeafAct {
   selected(row: SqlCell[]): boolean;
   /** A leaf does something (picks or opens): it's a control. */
   live: boolean;
+  /** The row's menu. */
+  menu(row: SqlCell[]): MarkMenu;
 }
 
 export function HierarchyViz({ run, leaf, kind }: { run: VizRun; leaf: LeafAct; kind: "treemap" | "flame" }) {
@@ -139,21 +141,26 @@ interface ViewProps {
 
 /** The marks drawn (node indexes, in drawing order) as one list. */
 function marksOf(drawn: number[], { tree, act, leaf, live }: ViewProps) {
+  const all = drawn.map((_, i) => i);
   const marks: ChartMarks = {
     pick: (i) => act(drawn[i]!),
     selected: (i) => {
       const row = tree.nodes[drawn[i]!]!.row;
       return row !== null && tree.nodes[drawn[i]!]!.children.length === 0 && leaf.selected(row);
     },
+    live: (i) => live(drawn[i]!),
+    menu: (i) => {
+      const row = tree.nodes[drawn[i]!]!.row;
+      return row === null ? null : leaf.menu(row);
+    },
   };
-  // The tab stop is a mark that does something.
-  return { marks, stop: tabStop(marks, drawn.flatMap((n, i) => (live(n) ? [i] : []))) };
+  return { marks, all, stop: tabStop(marks, all) };
 }
 
 /** Squarified tiles: the level in view, each with children drawn inside
  *  it one level down when there is room. */
 function Treemap(props: ViewProps) {
-  const { tree, at, color, label, hint, live } = props;
+  const { tree, at, color, label, hint } = props;
   const level = at === null ? tree.roots : tree.nodes[at]!.children;
   const outer = squarify(
     level.filter((n) => tree.nodes[n]!.size > 0).map((n) => ({ value: tree.nodes[n]!.size, payload: n })),
@@ -174,12 +181,12 @@ function Treemap(props: ViewProps) {
     } else tiles.push({ n: o.payload, x: o.x, y: o.y, w: o.w, h: o.h, header: false });
   }
   const drawn = tiles.map((t) => t.n);
-  const { marks, stop } = marksOf(drawn, props);
+  const { marks, all, stop } = marksOf(drawn, props);
   return (
-    <svg viewBox={`0 0 ${W} ${TREEMAP_H}`} style={{ display: "block", width: "100%", maxWidth: W }} {...marksListProps("Tiles")}>
+    <svg viewBox={`0 0 ${W} ${TREEMAP_H}`} style={{ display: "block", width: "100%", maxWidth: W }} {...marksListProps(marks, all, "Tiles")}>
       {tiles.map((t, i) => {
         const selected = marks.selected(i);
-        const control = live(t.n) ? { ...markProps(marks, i, stop), style: { cursor: "pointer" } } : {};
+        const control = { ...markProps(marks, i, stop), style: { cursor: markCursor(marks, i) } };
         return (
           <g key={`${t.n}-${i}`} data-testid="viz-treemap-tile" data-drills={tree.nodes[t.n]!.children.length > 0 || undefined} {...control}>
             <title>{hint(t.n)}</title>
@@ -208,7 +215,7 @@ function Treemap(props: ViewProps) {
 /** An icicle: the level in view across the full width, each node's
  *  children under it as wide as their share. */
 function Flame(props: ViewProps & { query: string }) {
-  const { tree, at, color, label, hint, live, query } = props;
+  const { tree, at, color, label, hint, query } = props;
   const base = at === null ? tree.total : tree.nodes[at]!.size;
   type Bar = { n: number; x: number; y: number; w: number };
   const bars: Bar[] = [];
@@ -227,13 +234,13 @@ function Flame(props: ViewProps & { query: string }) {
   lay(at === null ? tree.roots : [at], 0, 0);
   const h = (Math.max(0, ...bars.map((b) => b.y)) + ROW_H) || ROW_H;
   const drawn = bars.map((b) => b.n);
-  const { marks, stop } = marksOf(drawn, props);
+  const { marks, all, stop } = marksOf(drawn, props);
   const matches = (n: number) => query === "" || tree.nodes[n]!.label.toLowerCase().includes(query);
   return (
-    <svg viewBox={`0 0 ${W} ${h}`} style={{ display: "block", width: "100%", maxWidth: W }} {...marksListProps("Levels")}>
+    <svg viewBox={`0 0 ${W} ${h}`} style={{ display: "block", width: "100%", maxWidth: W }} {...marksListProps(marks, all, "Levels")}>
       {bars.map((b, i) => {
         const selected = marks.selected(i);
-        const control = live(b.n) ? { ...markProps(marks, i, stop), style: { cursor: "pointer" } } : {};
+        const control = { ...markProps(marks, i, stop), style: { cursor: markCursor(marks, i) } };
         return (
           <g key={`${b.n}-${i}`} data-testid="viz-flame-bar" data-match={query !== "" && matches(b.n) ? "true" : undefined} {...control}>
             <title>{hint(b.n)}</title>

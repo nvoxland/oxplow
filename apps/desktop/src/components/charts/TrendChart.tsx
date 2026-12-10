@@ -4,7 +4,7 @@
  */
 import { useRef, useState } from "react";
 
-import { type ChartMarks, allMarks, markProps, tabStop } from "./chartMarks.js";
+import { type ChartMarks, allMarks, isControl, markCursor, markProps, marksListProps, tabStop } from "./chartMarks.js";
 
 import { formatMetricValue } from "../format.js";
 import { type ChartPoint, type ChartScale, yDomain } from "../../pages/metricDetailData.js";
@@ -102,6 +102,7 @@ export function TrendChart({
   // `fmtTick` and shadowed the module-level *time* formatter of that name, so
   // the x axis and the hover tooltip rendered raw epoch ms.
   const fmtYTick = (v: number) => (tickDecimals === 0 ? String(Math.round(v)) : v.toFixed(tickDecimals));
+  const stop = marks ? tabStop(marks, allMarks(pts.length)) : -1;
   const x = (t: number) => padL + ((t - tMin) / tRange) * (w - padL - padR);
   const y = (v: number) => h - padB - ((v - vMin) / vRange) * (h - padT - padB);
   // Inverse of `x`: SVG-x pixel → time, clamped to the plot area.
@@ -163,10 +164,12 @@ export function TrendChart({
         userSelect: "none",
       }}
       // With pickable points it is a list of them, else one picture.
-      {...(marks ? { role: "listbox", "aria-label": "Points" } : { role: "img", "aria-label": "metric trend" })}
+      {...(marks ? marksListProps(marks, allMarks(pts.length), "Points", "metric trend") : { role: "img", "aria-label": "metric trend" })}
       onPointerDown={
         onSelectRange
           ? (e) => {
+              // The right button opens a point's menu; it drags nothing.
+              if (e.button !== 0) return;
               (e.target as Element).setPointerCapture?.(e.pointerId);
               const sx = toSvgX(e.clientX);
               // A press starts afresh: only a drag from this press is one.
@@ -255,17 +258,18 @@ export function TrendChart({
               // A wider ring than the dot, so the point is easy to hit.
               <circle
                 data-testid="trend-point"
-                className="ox-clickable"
+                className={isControl(marks, i) ? "ox-clickable" : undefined}
+                style={{ cursor: markCursor(marks, i) }}
                 cx={x(p.t)}
                 cy={y(p.v)}
                 r={7}
                 fill="transparent"
                 aria-label={`${fmtTick(p.t)}: ${fmt(p.v, unit)}`}
-                {...markProps(marks, i, tabStop(marks, allMarks(pts.length)))}
+                {...markProps(marks, i, stop)}
                 onClick={() => {
                   // A drag across the chart that ended here picked a span.
                   if (dragged.current) dragged.current = false;
-                  else marks.pick(i);
+                  else if (marks.live?.(i) ?? true) marks.pick(i);
                 }}
               />
             ) : null}

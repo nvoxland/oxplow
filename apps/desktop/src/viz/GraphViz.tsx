@@ -67,7 +67,7 @@ export function GraphViz({ run, onSetParam }: { run: VizRun; onSetParam?(name: s
         height={layout.height}
         viewBox={`0 0 ${layout.width} ${layout.height}`}
         style={{ display: "block" }}
-        {...marksListProps("Nodes")}
+        {...marksListProps(marks, order, "Nodes")}
       >
         <defs>
           <marker id="viz-graph-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">

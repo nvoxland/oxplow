@@ -874,7 +874,14 @@ is text on a coarse pointer (`useCoarsePointer`):
 > every line is noise, and the right-click (a long press on touch) still
 > has Add to Context. The other rows draw none: a ☰ on every line of a
 > tree or a dense list (the Git panel's files) was more chrome than
-> content. A primary form action has no
+> content. **A chart mark that draws a row (a bar, a line's point, a
+> treemap or flame node, a matrix cell, a span) has the row's menu too**,
+> on a right-click and, when focused, on Menu / Shift+F10
+> (`components/charts/chartMarks.ts`, `rowMenu.mark`). A mark takes focus
+> when a click on it does something or its menu holds more than Add to
+> Context (`isControl`, the ☰'s rule); any other has the right-click alone.
+> A folder a treemap's paths imply and a graph's node are no row (a
+> graph's rows are its edges), so they have none. A primary form action has no
 > icon of its own: the row's click opens it and the ☰ holds it. Surfaces that are not page
 > rows (the Navigator, tab strips, the terminal, dashboard tiles,
 > selected text) keep their right-click menus below; a page's body has

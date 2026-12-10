@@ -5,7 +5,7 @@
  * Analytics (visits/day) and Token Analytics (tokens/day) share it.
  * With `marks`, each bar is a control that picks its row.
  */
-import { type ChartMarks, allMarks, markProps, marksListProps, tabStop } from "../charts/chartMarks.js";
+import { type ChartMarks, allMarks, isControl, markCursor, markProps, marksListProps, tabStop } from "../charts/chartMarks.js";
 
 /** Category labels shown at most; past that every k-th shows (the bar's
  *  tooltip names the rest). Clipped labels beat rotated ones: they stay
@@ -60,7 +60,8 @@ export function DailyBarChart({
     );
   }
   const max = Math.max(1, ...rows.map((r) => r.value));
-  const stop = marks ? tabStop(marks, allMarks(rows.length)) : -1;
+  const drawn = allMarks(rows.length);
+  const stop = marks ? tabStop(marks, drawn) : -1;
   const step = Math.max(1, Math.ceil(rows.length / MAX_LABELS));
   const prefix = sharedPrefix(rows.map((r) => r.label));
   const total = rows.reduce((sum, r) => sum + r.value, 0);
@@ -76,7 +77,7 @@ export function DailyBarChart({
       <div style={{ fontSize: "var(--text-xs)", color: "var(--text-secondary)", marginBottom: 8 }}>
         {summary ?? `${formatValue(total)} total · peak ${formatValue(max)}`}
       </div>
-      <div style={{ display: "flex", alignItems: "flex-end", gap: 2, height: 80 }} {...(marks ? marksListProps("Bars") : {})}>
+      <div style={{ display: "flex", alignItems: "flex-end", gap: 2, height: 80 }} {...(marks ? marksListProps(marks, drawn, "Bars") : {})}>
         {rows.map((r, i) => {
           const selected = marks?.selected(i) ?? false;
           return (
@@ -84,9 +85,10 @@ export function DailyBarChart({
               key={`${r.label}-${i}`}
               data-testid="viz-bar-mark"
               title={`${r.label}: ${formatValue(r.value)}`}
-              className={marks ? ["ox-clickable", selected ? "ox-selected" : ""].filter(Boolean).join(" ") : undefined}
+              className={marks && isControl(marks, i) ? ["ox-clickable", selected ? "ox-selected" : ""].filter(Boolean).join(" ") : undefined}
               {...(marks ? markProps(marks, i, stop) : {})}
               style={{
+                cursor: marks ? markCursor(marks, i) : undefined,
                 flex: 1,
                 minWidth: 4,
                 height: `${Math.max(2, (r.value / max) * 100)}%`,

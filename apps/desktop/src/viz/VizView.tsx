@@ -24,7 +24,7 @@ import { WalkthroughViz } from "./WalkthroughViz.js";
 import { PagerViz } from "./PagerViz.js";
 import { GraphViz } from "./GraphViz.js";
 import { MatrixViz } from "./MatrixViz.js";
-import type { ChartMarks } from "../components/charts/chartMarks.js";
+import type { ChartMarks, MarkMenu } from "../components/charts/chartMarks.js";
 import { rangeValue, resolveRange } from "../kit/rangePresets.js";
 import { Sparkline } from "../components/Sparkline.js";
 import { formatFullDateTime, formatMetricValue, formatMetricValueExact } from "../components/format.js";
@@ -957,6 +957,10 @@ function RowsBody({
     (coarse && touchMoveItems(row).length > 0);
   const rowMenu: RowMenu = Object.assign(rowProps, {
     has: rowMenuHasMore,
+    mark: (row: SqlCell[]): MarkMenu => ({
+      has: rowMenuHasMore(row),
+      ...ctxMenu.handlers(() => rowItems(row)),
+    }),
     button: (row: SqlCell[]) => !rowMenuHasMore(row) ? null : (
       <button
         type="button"
@@ -1332,8 +1336,9 @@ type RowMenuProps = {
  *  spreads them. `button` is the ☰ that opens its menu, which only a table
  *  row draws, at its end. */
 /** A row's menu: its props (right-click, keyboard), whether it holds more
- *  than Add to Context (`has`), and its ☰ (`button`, null when it does not). */
-type RowMenu = ((row: SqlCell[]) => RowMenuProps) & { has(row: SqlCell[]): boolean; button(row: SqlCell[]): ReactNode };
+ *  than Add to Context (`has`), its ☰ (`button`, null when it does not), and
+ *  the menu alone for the chart mark that draws the row (`mark`). */
+type RowMenu = ((row: SqlCell[]) => RowMenuProps) & { has(row: SqlCell[]): boolean; button(row: SqlCell[]): ReactNode; mark(row: SqlCell[]): MarkMenu };
 
 function Viz({
   run,
@@ -1389,15 +1394,15 @@ function Viz({
       const bars = barRows(viz, result);
       return (
         <div data-testid="viz-bar">
-          <DailyBarChart rows={bars} formatValue={(v) => formatMetricValue(v)} marks={chartMarks(run, onSetParam, bars)} />
+          <DailyBarChart rows={bars} formatValue={(v) => formatMetricValue(v)} marks={chartMarks(run, onSetParam, rowMenu, bars)} />
         </div>
       );
     }
     case "line":
-      return <LineViz run={{ ...run, result }} onSetParam={onSetParam} />;
+      return <LineViz run={{ ...run, result }} onSetParam={onSetParam} rowMenu={rowMenu} />;
     case "treemap":
     case "flame":
-      return <HierarchyViz run={{ ...run, result }} kind={viz.viz} leaf={leafAct(run, onSetParam, onOpenPage, nav)} />;
+      return <HierarchyViz run={{ ...run, result }} kind={viz.viz} leaf={leafAct(run, onSetParam, onOpenPage, nav, rowMenu)} />;
     case "number":
       return <NumberViz value={first} compact={compact} />;
     case "markdown":
@@ -1423,8 +1428,7 @@ function Viz({
       return (
         <SpansViz
           run={{ ...run, result }}
-          marks={(spans) => chartMarks(run, onSetParam, spans)}
-          onOpen={(uri) => (nav?.openRef ?? openRefInWindow)(uri, {})}
+          marks={(spans) => chartMarks(run, onSetParam, rowMenu, spans, (uri) => (nav?.openRef ?? openRefInWindow)(uri, {}))}
           onSelectRange={
             viz.spans?.select_range && onSetParam
               ? (from, to) => onSetParam(viz.spans!.select_range!, rangeValue({ from, to }, Date.now()))
@@ -1465,7 +1469,7 @@ function Viz({
     case "hunks":
       return <HunksViz rows={hunkRows(viz, result)} streamId={streamId} rowMenu={rowMenu} />;
     case "matrix":
-      return <MatrixViz run={{ ...run, result }} leaf={leafAct(run, onSetParam, onOpenPage, nav)} />;
+      return <MatrixViz run={{ ...run, result }} leaf={leafAct(run, onSetParam, onOpenPage, nav, rowMenu)} />;
     case "graph":
       return <GraphViz run={{ ...run, result }} onSetParam={onSetParam} />;
     case "pager": {
@@ -2298,16 +2302,32 @@ function HunksViz({ rows, streamId, rowMenu }: { rows: ReturnType<typeof hunkRow
 }
 
 
-/** A chart's marks as row picks: each mark (of `marks`, each holding its
- *  row) picks its row the way a table row does (its column's `select`);
- *  none when nothing on the viz selects. */
-function chartMarks(run: VizRun, onSetParam: VizViewProps["onSetParam"], marks: readonly { row: SqlCell[] }[]): ChartMarks | undefined {
+/** A chart's marks as rows: each mark (of `marks`, each holding its row)
+ *  picks its row the way a table row does (its column's `select`), else
+ *  opens its `uri` where the chart has one (`onOpen`), and has the row's
+ *  menu. */
+function chartMarks(
+  run: VizRun,
+  onSetParam: VizViewProps["onSetParam"],
+  rowMenu: RowMenu,
+  marks: readonly { row: SqlCell[]; uri?: string | null }[],
+  onOpen?: (uri: string) => void,
+): ChartMarks {
   const picks = rowPicks(run, onSetParam);
-  if (!picks) return undefined;
-  return { pick: (i) => picks.pick(marks[i]!.row), selected: (i) => picks.selected(marks[i]!.row) };
+  const opens = (i: number) => (onOpen && marks[i]!.uri) || null;
+  return {
+    pick: (i) => {
+      const uri = opens(i);
+      if (picks) picks.pick(marks[i]!.row);
+      else if (uri) onOpen!(uri);
+    },
+    selected: (i) => picks?.selected(marks[i]!.row) ?? false,
+    live: (i) => picks != null || opens(i) !== null,
+    menu: (i) => rowMenu.mark(marks[i]!.row),
+  };
 }
 
-function LineViz({ run, onSetParam }: { run: VizRun; onSetParam: VizViewProps["onSetParam"] }) {
+function LineViz({ run, onSetParam, rowMenu }: { run: VizRun; onSetParam: VizViewProps["onSetParam"]; rowMenu: RowMenu }) {
   const series = lineSeries(run.config, run.result);
   // A drag across the chart sets its `select_range` param to the span.
   const rangeParam = run.config.chart?.select_range ?? null;
@@ -2327,7 +2347,7 @@ function LineViz({ run, onSetParam }: { run: VizRun; onSetParam: VizViewProps["o
             height={180}
             onSelectRange={onSelectRange}
             shade={shade}
-            marks={chartMarks(run, onSetParam, s.points)}
+            marks={chartMarks(run, onSetParam, rowMenu, s.points)}
           />
         </div>
       ))}
@@ -2342,10 +2362,11 @@ function leafAct(
   onSetParam: VizViewProps["onSetParam"],
   onOpenPage: ((ref: TabRef) => void) | undefined,
   nav: ReturnType<typeof useOptionalPageNavigation>,
+  rowMenu: RowMenu,
 ): LeafAct {
   const picks = rowPicks(run, onSetParam);
   const linkCol = run.config.columns.find((c) => c.link);
-  if (picks) return { act: picks.pick, selected: picks.selected, live: true };
+  if (picks) return { act: picks.pick, selected: picks.selected, live: true, menu: rowMenu.mark };
   return {
     act: (row) => {
       if (!linkCol?.link) return;
@@ -2355,6 +2376,7 @@ function leafAct(
     },
     selected: () => false,
     live: !!linkCol?.link,
+    menu: rowMenu.mark,
   };
 }
 

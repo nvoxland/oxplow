@@ -293,6 +293,51 @@ test("a bar picks its row when a column selects, and the picked bar is drawn sel
   expect(picked).toEqual([["day_pick", "mon"]]);
 });
 
+// A chart mark has its row's menu, as a table row does: on a right-click,
+// and on Shift+F10 where the menu holds more than Add to Context (the rule
+// a table row's ☰ follows), which then makes the mark a control.
+const marksOf: [string, Partial<VizConfig>, string][] = [
+  ["bar", { viz: "bar", chart: { ...chart, x: "name", y: "n" } }, "viz-bar-mark"],
+  ["line", { viz: "line", chart: { ...chart, x: "n", y: "n" } }, "trend-point"],
+  ["treemap", { viz: "treemap", hierarchy: { id: "name", size: "n" } as never }, "viz-treemap-tile"],
+  ["flame", { viz: "flame", hierarchy: { id: "name", size: "n" } as never }, "viz-flame-bar"],
+  ["matrix", { viz: "matrix", matrix: { row: "name", column: "name", value: "n", label: null } as never }, "viz-matrix-cell"],
+  ["spans", { viz: "spans", spans: { start: "n", label: "name" } as never }, "viz-spans-mark"],
+];
+const rowAction = {
+  id: "go",
+  label: "Go There",
+  command: "x.go",
+  row: true,
+  input: { name: "{{row.name}}" },
+} as never;
+
+for (const [name, viz, testid] of marksOf) {
+  test(`a ${name} mark opens its row's menu on a right-click and from the keyboard`, () => {
+    const r = run({ ...viz, actions: [rowAction] }, ["name", "n"], [["mon", 3], ["tue", 5]]);
+    const { container, queryByText, getByText } = render(<VizView run={r} onOpenPage={() => {}} />);
+    const marks = container.querySelectorAll(`[data-testid="${testid}"]`);
+    expect(marks.length).toBe(2);
+    fireEvent.contextMenu(marks[0]!);
+    expect(getByText("Go There")).not.toBeNull();
+    expect(getByText("Add to Context")).not.toBeNull();
+    fireEvent.keyDown(document.body, { key: "Escape" });
+    expect(queryByText("Go There")).toBeNull();
+    expect(marks[1]!.getAttribute("role")).toBe("option");
+    fireEvent.keyDown(marks[1]!, { key: "F10", shiftKey: true });
+    expect(getByText("Go There")).not.toBeNull();
+  });
+
+  test(`a ${name} mark whose menu is only Add to Context has it on a right-click and is no control`, () => {
+    const { container, getByText } = render(<VizView run={run(viz, ["name", "n"], [["mon", 3], ["tue", 5]])} onOpenPage={() => {}} />);
+    const mark = container.querySelector(`[data-testid="${testid}"]`)!;
+    expect(mark.getAttribute("role")).toBeNull();
+    expect(mark.getAttribute("tabindex")).toBeNull();
+    fireEvent.contextMenu(mark);
+    expect(getByText("Add to Context")).not.toBeNull();
+  });
+}
+
 test("a bar with nothing to pick is not a control", () => {
   const { container } = render(
     <VizView run={run({ viz: "bar", chart: { ...chart, x: "day", y: "n" } }, ["day", "n"], [["mon", 3]])} onOpenPage={() => {}} />,

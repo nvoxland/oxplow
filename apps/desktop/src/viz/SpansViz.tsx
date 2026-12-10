@@ -3,11 +3,11 @@
  * child under its parent. A drag across the axis zooms in (Show all
  * zooms out); with `spans.select_range`, a drag across the lanes sets that
  * `date_range` param, its window drawn shaded. A span picks its row when a
- * column selects, else opens its `uri`.
+ * column selects, else opens its `uri`, and has its row's menu.
  */
 import { useEffect, useId, useRef, useState } from "react";
 
-import { type ChartMarks, markProps, marksListProps, tabStop } from "../components/charts/chartMarks.js";
+import { type ChartMarks, markCursor, markProps, marksListProps, tabStop } from "../components/charts/chartMarks.js";
 import { resolveRange } from "../kit/rangePresets.js";
 import type { SqlCell, VizRun } from "../tauri-bridge/generated/bindings.js";
 import { MAX_SPANS, spanLayout, spanLength } from "./spans.js";
@@ -31,14 +31,11 @@ function tickText(t: number, span: number): string {
 export function SpansViz({
   run,
   marks,
-  onOpen,
   onSelectRange,
 }: {
   run: VizRun;
-  /** Each span picks its row (index into the layout's marks). */
-  marks?: (spans: readonly { row: SqlCell[] }[]) => ChartMarks | undefined;
-  /** Open a span's `uri`. */
-  onOpen(uri: string): void;
+  /** What each span does (index into the layout's marks). */
+  marks(spans: readonly { row: SqlCell[]; uri: string | null }[]): ChartMarks;
   /** Set the viz's `select_range` param to `[from, to]`. */
   onSelectRange?: (from: number, to: number) => void;
 }) {
@@ -71,13 +68,7 @@ export function SpansViz({
     return () => window.removeEventListener("keydown", onKey, true);
   }, [drag]);
 
-  // A span picks its row when a column selects; else one with a `uri`
-  // opens it. Either way the spans are a list the keyboard can walk.
-  const picks: ChartMarks | undefined =
-    marks?.(layout.marks) ??
-    (layout.marks.some((m) => m.uri)
-      ? { pick: (i) => (layout.marks[i]?.uri ? onOpen(layout.marks[i]!.uri!) : undefined), selected: () => false }
-      : undefined);
+  const spans = marks(layout.marks);
   const rangeParam = run.config.spans?.select_range ?? null;
   const held = rangeParam ? run.params[rangeParam] : null;
   const shade = typeof held === "string" && held !== "" ? resolveRange(held, Date.now()) : null;
@@ -102,7 +93,7 @@ export function SpansViz({
   }
 
   const startDrag = (on: "axis" | "lanes") => (e: React.PointerEvent) => {
-    if (on === "lanes" && !onSelectRange) return;
+    if (e.button !== 0 || (on === "lanes" && !onSelectRange)) return;
     (e.target as Element).setPointerCapture?.(e.pointerId);
     const sx = toSvgX(e.clientX);
     setDrag({ on, x0: sx, x1: sx });
@@ -123,7 +114,8 @@ export function SpansViz({
   const ticks = Array.from({ length: 5 }, (_, i) => from + (i / 4) * (to - from));
   const shown = layout.marks.map((m, i) => ({ m, i })).filter(({ m }) => (m.end ?? m.start) >= from && m.start <= to);
   // The tab stop is a span that is drawn.
-  const stop = picks ? tabStop(picks, shown.map(({ i }) => i)) : -1;
+  const drawn = shown.map(({ i }) => i);
+  const stop = tabStop(spans, drawn);
   const notes = [
     layout.unplaced === 1 ? "1 row has no start and isn't drawn." : layout.unplaced > 1 ? `${layout.unplaced} rows have no start and aren't drawn.` : null,
     layout.left > 0 ? `${layout.left} spans are left out, the deepest first; drag across the times to zoom in on them.` : null,
@@ -143,7 +135,7 @@ export function SpansViz({
         onPointerMove={moveDrag}
         onPointerUp={endDrag}
         onPointerCancel={() => setDrag(null)}
-        {...(picks ? marksListProps("Spans") : { role: "img", "aria-label": "Spans" })}
+        {...marksListProps(spans, drawn, "Spans")}
       >
         <defs>
           <clipPath id={clip}>
@@ -207,9 +199,9 @@ export function SpansViz({
         <g clipPath={`url(#${clip})`}>
           {shown.map(({ m, i }) => {
             const y = laneTop[m.lane]! + m.track * TRACK_H + 2;
-            const selected = picks?.selected(i) ?? false;
+            const selected = spans.selected(i);
             const hint = `${m.label} · ${new Date(m.start).toLocaleString()}${m.end === null ? "" : ` · ${spanLength(m.end - m.start)}`}`;
-            const control = picks && (m.uri || marks) ? { ...markProps(picks, i, stop), style: { cursor: "pointer" } } : {};
+            const control = { ...markProps(spans, i, stop), style: { cursor: markCursor(spans, i) } };
             const stroke = selected ? "var(--text-primary)" : undefined;
             if (m.end === null) {
               const cx = x(m.start);
