@@ -489,7 +489,8 @@ a `KINDS` entry and a `dispatch` arm. The forms:
   columns by name (or its cells, where the example writes the row as a
   list), `rows: n` a count; `nodes` ids are in the
   run's tree (`<embed>/<id>` inside an embed); `alert`, `badge` and
-  `inactive` are the run's own. `actions`
+  `inactive` are the run's own; a page's `needs:` are held to what the
+  fixture's extensions turn on, as in the app. `actions`
   (the page's, or a node's viz's) list ids, or objects compared on the
   fields they name, spelled as the page YAML spells them (`one_row`, which
   oxplow derives, included) — `actions_like`. A loader that fails

@@ -669,7 +669,12 @@ pub(super) async fn view_context(
             },
             thread_id,
             device_id: device.map(|d| d.as_str().to_string()),
-            active: None,
+            // As the app: a page that needs what isn't on says so.
+            active: Some(
+                host.svc
+                    .capabilities
+                    .snapshot(&oxplow_app::config_service::read_config(&host.svc.config)),
+            ),
         }),
         _ => {
             report.errors.push(

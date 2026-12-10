@@ -1,0 +1,14 @@
+# Mark ▸ is a task's: a knowledge page the thread finished has none.
+requires: [oxtask, oxwiki]
+given:
+  - observe:
+      turn:
+        prompt: Write it down
+        during:
+          - { command: oxwiki.page.write, input: { title: Gears, body: "# Gears\n\nTurn." }, as: agent }
+when: { part: oxplow/work-panel, params: { thread_id: 1 } }
+expect:
+  loaders: { work: { rows: [{ grp: Finished, title: Gears, stage: null }] } }
+steps:
+  - press: { action: mark, node: work-panel, row: { uri: "oxplow:oxplow/knowledge?id=gears&store=oxwiki" }, option: done }
+    expect: { ok: false, refused: "isn't offered on this row" }

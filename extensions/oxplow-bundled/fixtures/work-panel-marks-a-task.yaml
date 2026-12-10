@@ -16,4 +16,7 @@ steps:
   - expect: { loaders: { work: { rows: { contains: [{ grp: In progress, title: Stuck }, { grp: Up next, title: Next up }] } } } }
   - press: { action: mark, node: work-panel, row: { uri: "oxplow:oxplow/task?id=tsk1&provider=oxtask" }, option: done }
     expect: { ok: true }
-  - expect: { loaders: { work: { rows: { contains: [{ grp: In progress, title: Stuck }] } } } }
+  # The person finished it, not the thread, so it isn't in its Finished.
+  - expect: { loaders: { work: { rows: [{ grp: In progress, title: Stuck }] } } }
+  - when: { sql: "SELECT title, stage FROM v_oxplow_task ORDER BY title" }
+    expect: { rows: [{ title: Next up, stage: done }, { title: Stuck, stage: in_progress }] }

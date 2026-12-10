@@ -12,12 +12,13 @@ loaders:
              (SELECT t.stage FROM v_oxplow_task t WHERE t.uri = w.uri) AS stage
       FROM v_oxplow_thread_tasks w
       WHERE w.thread_id = :thread_id
-  # The list's stages: Mark's options.
-  stages:
-    page: oxplow/task-stages
-    loader: task_stages
+  # The list's stages: Mark's options, none with no task store.
   marks:
-    sql: SELECT value, label FROM stages ORDER BY ord
+    sql: |
+      SELECT CAST(id AS TEXT) AS value, CAST(title AS TEXT) AS label
+      FROM v_model_stage
+      WHERE model = 'oxplow/task_record'
+      ORDER BY CAST(position AS INTEGER)
   # What a task in progress on this thread is doing now is the state of
   # the thread's latest request (a follow-up is linked to a task only
   # at its turn's end; the thread's request is live), for this thread
@@ -59,12 +60,14 @@ view:
       from: uri
   empty: No active work
   actions:
-  # Mark ▸ the list's stages, the row's own checked.
+  # Mark ▸ the list's stages, the row's own checked; a knowledge page has
+  # none.
   - id: mark
     label: Mark
     point: oxplow/task.move
     row: true
     bulk: true
+    when: stage
     options_from: marks
     current: stage
     context:

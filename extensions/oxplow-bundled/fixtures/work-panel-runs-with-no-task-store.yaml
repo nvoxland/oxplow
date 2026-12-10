@@ -1,0 +1,12 @@
+# With no task store there are no stages to mark with: the panel runs, and
+# lists what the thread finished.
+requires: [oxwiki]
+given:
+  - observe:
+      turn:
+        prompt: Write it down
+        during:
+          - { command: oxwiki.page.write, input: { title: Gears, body: "# Gears\n\nTurn." }, as: agent }
+when: { part: oxplow/work-panel, params: { thread_id: 1 } }
+expect:
+  loaders: { work: { rows: [{ grp: Finished, title: Gears, stage: null }] }, marks: { rows: [] } }
