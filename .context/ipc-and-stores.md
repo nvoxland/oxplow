@@ -114,14 +114,6 @@ contribution conditions omit secret settings before secure lookup. Historical
 `extension_config` tables may remain in applied schemas; runtime configuration
 has no reader, writer or carry-forward migration through that store.
 
-Opaque provider secret references are operational identities rather than stored
-secret setting values. Their separate commands keep machine keychain bytes out
-of references and records; the shipped remote MCP HTTP transport resolves them
-after the extension's `secrets` declaration and live owner checks. Rotation and
-revocation change a synchronous authority revision and schedule cancellation-safe
-consumer cleanup. References remain scoped to the primary project and owning
-extension, including for globally configured instances.
-
 **Durable extension jobs.** Job store enqueue, transition and append-only
 observation writes (sync and async) are denied to thin callers. The helpers
 require an existing transaction and propagate savepoint rollback failures;

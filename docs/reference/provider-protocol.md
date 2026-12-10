@@ -50,7 +50,7 @@ providers:
     entry: bin/provider            # the program, inside the folder
     declarations: provider.json    # what `initialize` answers, checked in
     env: [HOME]                    # environment variables it may read
-    credentials: [TRACKER_TOKEN]   # set per instance; reach it as env vars
+    credentials: [TRACKER_TOKEN]   # secret settings of the extension, as env vars
     network: [api.tracker.example] # hosts it may reach (enforced where the OS can)
     needs: [sql.read]              # what it may call of oxplow (host/call)
 ```

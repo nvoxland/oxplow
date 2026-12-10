@@ -75,6 +75,11 @@ impl AsyncEventConsumer for KeyReactor {
                 }
                 return Ok(());
             }
+            // Another secret of an extension may be one its providers are
+            // given (a secret's values are in no event).
+            if let Some(svc) = self.svc.upgrade() {
+                svc.providers.secret_setting_changed(&change.key).await;
+            }
         }
         if !self.keys.is_empty()
             && !self.keys.iter().any(|key| {

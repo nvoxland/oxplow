@@ -35527,6 +35527,54 @@
         "instance",
         "name"
       ]
+    },
+    "2": {
+      "columns": [
+        {
+          "name": "instance",
+          "type": "TEXT",
+          "doc": "`<extension>/<instance id>`."
+        },
+        {
+          "name": "name",
+          "type": "TEXT",
+          "doc": "The credential's name."
+        },
+        {
+          "name": "is_set",
+          "type": "INT",
+          "doc": "1 when this machine has a value for it (a signed-in one: a token)."
+        },
+        {
+          "name": "own",
+          "type": "INT",
+          "doc": "1 when that value is the instance's own; 0 when it is the one set for the whole extension, or there is none. (v2)"
+        },
+        {
+          "name": "signs_in",
+          "type": "INT",
+          "doc": "1 when the person signs in for it (`oauth:`); 0 when its value is pasted."
+        },
+        {
+          "name": "sign_in_state",
+          "type": "TEXT",
+          "doc": "For one signed in for: `not_signed_in`, `signed_in` or `sign_in_again`; NULL otherwise."
+        },
+        {
+          "name": "signed_in_until",
+          "type": "TEXT",
+          "doc": "RFC 3339 time a signed-in token lapses, when it can't renew itself."
+        },
+        {
+          "name": "redirect_port",
+          "type": "INT",
+          "doc": "For one signed in for with its redirect port registered: the loopback port to catch the redirect on; NULL for any free port."
+        }
+      ],
+      "key": [
+        "instance",
+        "name"
+      ]
     }
   },
   "provider_collector": {

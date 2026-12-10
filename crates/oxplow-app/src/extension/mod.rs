@@ -31,7 +31,6 @@ mod extension_lifecycle_tests;
 pub(crate) mod extension_private_state_tests;
 pub mod extension_resources;
 pub(crate) mod extension_runtime_adapters;
-pub(crate) mod extension_secrets;
 pub(crate) mod extension_services;
 pub(crate) mod extension_settings;
 pub(crate) mod job_run_ai;

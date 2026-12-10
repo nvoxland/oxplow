@@ -223,11 +223,6 @@ fn cache_key(
     );
     digest.update(format!("{:p}", Arc::as_ptr(secrets)).as_bytes());
     for extension in extensions {
-        let credentials = extension
-            .collectors
-            .iter()
-            .map(|collector| &collector.credentials)
-            .collect::<Vec<_>>();
         digest.update(
             serde_json::to_vec(&(
                 &extension.name,
@@ -238,7 +233,6 @@ fn cache_key(
                 &extension.implementations,
                 &extension.providers,
                 &extension.ai_profiles,
-                credentials,
             ))
             .map_err(|_| SettingsError::InvalidDefinition)?,
         );
@@ -323,21 +317,6 @@ pub(crate) fn store_with_documents(
     )?;
     crate::extension::extension_settings::replace_extensions(&mut registry, extensions)
         .map_err(|_| SettingsError::InvalidDefinition)?;
-    for extension in extensions.iter().filter(|e| e.enabled) {
-        for name in extension
-            .collectors
-            .iter()
-            .flat_map(|collector| &collector.credentials)
-        {
-            let definition = crate::extension::extension_settings::credential_definition(
-                &extension.namespace,
-                name,
-            );
-            if registry.get(&definition.key).is_none() {
-                registry.register(definition)?;
-            }
-        }
-    }
     for extension in extensions.iter().filter(|extension| extension.enabled) {
         for provider in extension
             .implementations
@@ -412,16 +391,23 @@ pub(crate) fn store_with_documents(
                         registry.register(definition)?;
                     }
                 }
-                for credential in &provider.credentials {
-                    if credential.oauth.is_some() || credential.secret_ref.is_some() {
-                        continue;
-                    }
-                    let definition = crate::providers::registry::provider_credential_definition(
+                for name in provider.pasted_credentials() {
+                    let mut registry = store.registry.write().unwrap_or_else(|e| e.into_inner());
+                    let mut definition = crate::providers::registry::provider_credential_definition(
                         &extension.namespace,
                         &id,
-                        &credential.name,
+                        name,
                     );
-                    let mut registry = store.registry.write().unwrap_or_else(|e| e.into_inner());
+                    // Its title and mask are the declared setting's.
+                    if let Some(declared) =
+                        registry.get(&crate::extension::extension_settings::credential_key(
+                            &extension.namespace,
+                            name,
+                        ))
+                    {
+                        definition.title = format!("{id}: {}", declared.title);
+                        definition.mask = declared.mask;
+                    }
                     if registry.get(&definition.key).is_none() {
                         registry.register(definition)?;
                     }

@@ -89,6 +89,7 @@
         .map((c) => ({
           name: c.name,
           set: c.is_set === 1,
+          own: c.own === 1,
           signsIn: c.signs_in === 1,
           signIn: c.sign_in_state,
           until: text(c.signed_in_until),
@@ -252,9 +253,9 @@
         "div",
         { className: "line", testId: "credential-" + id },
         el("code", {}, cred.name),
-        el("span", { className: "muted" }, cred.set ? "Saved in keychain" : "Not set"),
+        el("span", { className: "muted" }, cred.own ? "Saved" : cred.set ? "From the extension's setting" : "Not set"),
         el("span", { className: "grow" }),
-        button("credential-set-" + id, cred.set ? "Replace…" : "Set…", async () => {
+        button("credential-set-" + id, cred.own ? "Replace…" : "Set…", async () => {
           let values;
           try {
             values = await c.openForm({
@@ -266,7 +267,7 @@
           }
           await run(v.instance, "credential", () => c.invoke("oxplow.provider.set_credential", { instance: v.instance, name: cred.name, value: values.value }));
         }),
-        cred.set
+        cred.own
           ? button("credential-forget-" + id, "Forget", () =>
               run(v.instance, "credential", () => c.invoke("oxplow.provider.set_credential", { instance: v.instance, name: cred.name })),
             )

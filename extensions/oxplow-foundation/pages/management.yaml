@@ -38,11 +38,8 @@ loaders:
   extensions_credentials:
     sql: "-- A credential is its namespace's: any of its extensions' collectors\n-- may declare it.\nSELECT substr(uri_param(c.collector,\
       \ 'collector'), 1, instr(uri_param(c.collector, 'collector'), '/') - 1) AS namespace,\n       c.name, min(c.collector)\
-      \ AS collector, max(c.is_set) AS is_set,\n       CASE WHEN max(c.is_set) THEN 'Saved in keychain' ELSE 'Not set' END\
+      \ AS collector, max(c.is_set) AS is_set,\n       CASE WHEN max(c.is_set) THEN 'Saved' ELSE 'Not set' END\
       \ AS status\nFROM v_collector_credential c\nGROUP BY 1, c.name\nORDER BY 1, c.name\n"
-  extensions_secrets:
-    sql: "SELECT s.extension, s.provider, s.name, s.reference, s.is_set,\n       CASE WHEN s.is_set THEN 'Set' ELSE 'Not set'\
-      \ END AS status\nFROM v_extension_secret s\nORDER BY s.extension, s.provider, s.name\n"
   data_entities:
     sql: '-- One line each: the first sentence; the rest is the dataset''s own page.
 
@@ -354,40 +351,3 @@ view:
         viz: custom
         custom:
           component: integrations
-      - id: extensions-secrets
-        title: Provider secrets
-        from: extensions_secrets
-        viz: table
-        group:
-          by: extension
-        columns:
-        - key: name
-          label: Secret
-        - key: provider
-          label: Provider
-          width: 160
-        - key: status
-          label: Value
-          width: 100
-        empty: No provider keeps a secret.
-        actions:
-        - id: set
-          label: Set…
-          command: oxplow.extension.set_secret
-          row: true
-          form: true
-          about: name
-          fixed:
-          - extension
-          - reference
-          input:
-            extension: '{{row.extension}}'
-            reference: '{{row.reference|json}}'
-        - id: revoke
-          label: Revoke
-          command: oxplow.extension.revoke_secret
-          row: true
-          when: is_set
-          input:
-            extension: '{{row.extension}}'
-            reference: '{{row.reference|json}}'

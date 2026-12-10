@@ -494,13 +494,19 @@ stores them as a view like `v_github_pr` that pages can join with tasks and
 requests.
 
 ```yaml
+configuration:
+  version: 1
+  schema:
+    type: object
+    properties:
+      GITHUB_TOKEN: { type: string, x-secret: true, title: GitHub token }
 collectors:
   - id: prs
     runtime: exec
     entry: sync.sh               # inside the extension folder
     on: { every: 15m }      # or: manual
     env: [GITHUB_REPOSITORY]     # passed through from your environment
-    credentials: [GITHUB_TOKEN]  # secrets from your keychain
+    credentials: [GITHUB_TOKEN]  # the secret setting above
     network: [api.github.com]    # the only host it may reach
     entities:
       - name: pr
@@ -532,10 +538,10 @@ Known limits:
   permission, so a collector that adds a host asks again at deploy. On macOS
   this is enforced, and anything else the script tries to reach fails. Other
   systems don't enforce it yet.
-- Secrets go in `credentials:`. Set each one under the collector in Settings →
-  Extensions; the value goes to your OS keychain and the script gets it as
-  that environment variable. Values are per extension, and agents can't
-  read or set them.
+- A secret is a setting of the extension with `x-secret: true`. Name it in
+  `credentials:`, and the script gets its value as the environment variable of
+  that name. Set it in Settings; oxplow keeps it encrypted. Values are per
+  extension, and nothing reads one back: oxplow only says whether it is set.
 - Collectors run from the primary stream's worktree. Their data is shared by
   every stream.
 

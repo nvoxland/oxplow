@@ -40,7 +40,7 @@ Another shows facts of your own beside core's evidence:
 
 None of them needs a machine credential: models are reached through the
 person's own AI provider by role, and the only credential (github's) is
-declared by name and stored in the keychain, never in the folder.
+declared as a secret setting, kept encrypted by oxplow and never in the folder.
 
 ## Limitations and authoring friction
 

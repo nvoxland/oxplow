@@ -26,21 +26,33 @@ pub(crate) enum ExtensionSettingsError {
     Registry,
 }
 
-/// A declared collector credential is a normal secret setting at every level.
-pub(crate) fn credential_definition(namespace: &str, name: &str) -> SettingDefinition {
-    SettingDefinition {
-        key: format!("{namespace}.credentials.{}", hex::encode(name)),
-        title: name.to_owned(),
-        description: "Credential used by the extension's collectors.".to_owned(),
-        category: namespace.to_owned(),
-        schema: serde_json::json!({"type":"string"}),
-        default: None,
-        secret: true,
-        order: 0,
-        ui: Default::default(),
-        mask: Default::default(),
-        owner: format!("{OWNER_PREFIX}{namespace}"),
-    }
+/// The key of the secret setting a credential named `name` is: the
+/// `x-secret` property of that name in the `configuration:` of an extension
+/// in `namespace`.
+pub(crate) fn credential_key(namespace: &str, name: &str) -> String {
+    format!("{namespace}.{}", key_segment(name))
+}
+
+/// Why `name` can't be a credential of `extension`: none when its
+/// `configuration:` declares a secret text setting of that name.
+pub(crate) fn credential_problem(extension: &Extension, name: &str) -> Option<String> {
+    let key = credential_key(&extension.namespace, name);
+    let declared = definitions(extension)
+        .ok()?
+        .into_iter()
+        .find(|definition| definition.key == key);
+    let wrong = match declared {
+        None => "isn't a setting of this extension",
+        Some(d) if !d.secret => "is a setting of this extension, but not a secret",
+        Some(d) if d.schema.get("type").and_then(Value::as_str) != Some("string") => {
+            "is a secret of this extension, but not a text"
+        }
+        Some(_) => return None,
+    };
+    Some(format!(
+        "credential `{name}` {wrong}: declare `{name}: {{ type: string, x-secret: true }}` under \
+         `configuration.schema.properties`"
+    ))
 }
 
 /// The `x-` annotations a settings schema may carry.

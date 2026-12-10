@@ -1905,16 +1905,6 @@ datasets:
     - { name: "enabled", type: "INT", doc: "1 when oxplow.agents.<id>.enabled resolves to true." }
     - { name: "position", type: "INT", doc: "Its alphabetical position by title, from 0." }
     - { name: "settings", type: "TEXT", doc: "Declared preferences registered independently as oxplow.agents.<id>.<key>, as a JSON array of { key, title, hint, placeholder }." }
-- name: extension_secret
-  version: 1
-  key: [extension, reference]
-  description: "The credentials the enabled extensions' providers declare with a host secret reference, and whether a value is kept for each. The value is written with `oxplow.extension.set_secret`, forgotten with `oxplow.extension.revoke_secret`, and never read back: only that one is set. Read live when a query names it."
-  fields:
-    - { name: "extension", type: "TEXT", doc: "The extension whose provider declares the credential." }
-    - { name: "provider", type: "TEXT", doc: "The provider's id in that extension." }
-    - { name: "name", type: "TEXT", doc: "The credential's name, as the provider declares it." }
-    - { name: "reference", type: "TEXT", doc: "The secret's reference, as JSON (`{ schemaVersion, id }`): what the two secret commands take. It carries no value." }
-    - { name: "is_set", type: "INT", doc: "1 when the OS keychain holds a value for it." }
 - name: extension_change
   version: 4
   key: [base, head, name]
@@ -2511,13 +2501,14 @@ datasets:
     - { name: "rate_limited_until", type: "TEXT", doc: "RFC 3339 time its service said to wait until." }
     - { name: "activity", type: "TEXT", doc: "What a read in progress last said; NULL between reads." }
 - name: provider_credential
-  version: 1
+  version: 2
   key: [instance, name]
   description: "The credentials each provider instance declares and where they stand on this machine. Read live; presence only — a value is never read out."
   fields:
     - { name: "instance", type: "TEXT", doc: "`<extension>/<instance id>`." }
     - { name: "name", type: "TEXT", doc: "The credential's name." }
     - { name: "is_set", type: "INT", doc: "1 when this machine has a value for it (a signed-in one: a token)." }
+    - { name: "own", type: "INT", doc: "1 when that value is the instance's own; 0 when it is the one set for the whole extension, or there is none. (v2)" }
     - { name: "signs_in", type: "INT", doc: "1 when the person signs in for it (`oauth:`); 0 when its value is pasted." }
     - { name: "sign_in_state", type: "TEXT", doc: "For one signed in for: `not_signed_in`, `signed_in` or `sign_in_again`; NULL otherwise." }
     - { name: "signed_in_until", type: "TEXT", doc: "RFC 3339 time a signed-in token lapses, when it can't renew itself." }

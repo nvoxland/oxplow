@@ -1720,13 +1720,11 @@ export type ContributionKind = "dataset" | "measure" | "metric" | "dimension" | 
 export type CredentialDecl = {
 	/**
 	 *  Its name: the environment variable the provider reads it from, and
-	 *  what its keychain account is named for.
+	 *  the secret setting it is (a signed-in one is no setting).
 	 */
 	name: string,
 	/**  Obtained by signing in rather than pasted (P9.B3). */
 	oauth: OAuthDecl | null,
-	/**  An inert host-owned secret identity: the value lives in the host's secret store. */
-	secretRef: SecretRef | null,
 };
 
 /**
@@ -4726,9 +4724,11 @@ export type ProviderSpec = {
 	/**  Host environment variables passed through by name. */
 	env?: string[],
 	/**
-	 *  Credentials it gets from the keychain, as environment variables:
-	 *  each a name (a value the person pastes) or `{ name, oauth }` (one
-	 *  they sign in for; the variable holds the access token).
+	 *  Secrets it gets as environment variables: each the name of an
+	 *  `x-secret` property of this extension's `configuration:` (a value the
+	 *  person pastes, for one instance or for all of them) or
+	 *  `{ name, oauth }` (one they sign in for; the variable holds the
+	 *  access token).
 	 */
 	credentials?: CredentialDecl[],
 	/**  Hosts it may reach (enforced where the OS can). */
@@ -5090,15 +5090,6 @@ export type SearchHit = {
 	snippet: string,
 	tier: number,
 	score: number | null,
-};
-
-/**
- *  A versioned reference. Only the host can create a fresh identity; a wire
- *  reference conveys identity alone and must be resolved under host authority.
- */
-export type SecretRef = {
-	schemaVersion: number,
-	id: string,
 };
 
 /**  A related page the run links to. */

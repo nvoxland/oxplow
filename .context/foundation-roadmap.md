@@ -442,12 +442,11 @@ retains revisions and disable/uninstall retain inaccessible rows. Declared
 `migrations:` steps run at activation in the generation's transaction (a failing
 step holds the extension back with its layers untouched), layers report
 `needs_migration`, and a stale layer's read error is distinct from a stamp
-conflict. Host-owned versioned secret references
-now have human keychain ingress and a trusted remote MCP transport consumer;
-references convey identity only and imported configuration cannot grant them.
+conflict. An extension's secrets are
+`x-secret` settings its programs name in `credentials:`.
 Generation reader coordination is integrated. Configuration migration, restart,
 isolation, race and host-denial behaviour is covered by `extension_config_tests.rs`;
-state schema migration and secret-revocation runtime validation remain pending.
+state schema migration remains pending.
 
 Scope: Add host-managed durable workflow state and typed extension configuration with migrations and personal/project scope. Distinguish mutable state, shared domain entities, rebuildable caches and preferences. Provide atomic updates, namespacing, access controls and host-owned secret references.
 

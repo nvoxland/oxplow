@@ -590,20 +590,6 @@ pub(super) async fn suite(
         // On an oxplow of its own: what the suite files, no example sees.
         let fork = host.fork().await?;
         let svc = fork.svc.clone();
-        let project = oxplow_app::collector_runner::project_key(&fork.root);
-        for (name, value) in env_credentials(spec, env) {
-            svc.secrets
-                .set(
-                    &oxplow_app::collector_runner::instance_credential_account(
-                        &project,
-                        &ext.namespace,
-                        &spec.id,
-                        &name,
-                    ),
-                    &value,
-                )
-                .map_err(|e| e.to_string())?;
-        }
         // Instances are settings: the registry reads them from the fork's
         // own local.yaml, never from the in-memory runtime view.
         let local = fork.svc.layout.paths.local_settings();
@@ -634,6 +620,20 @@ pub(super) async fn suite(
         )
         .map_err(|e| e.to_string())?;
         activate_generation(&svc).await?;
+        let instance = format!("{}/{}", ext.namespace, spec.id);
+        let mut given = false;
+        for name in spec.pasted_credentials() {
+            if let Some(value) = env(name) {
+                svc.providers
+                    .set_credential(&instance, name, Some(&value))
+                    .map_err(|e| e.to_string())?;
+                given = true;
+            }
+        }
+        if given {
+            svc.providers.credential_changed(&instance).await;
+            activate_generation(&svc).await?;
+        }
         match svc
             .providers
             .health(&format!("{}/{}", ext.namespace, spec.id))

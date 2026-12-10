@@ -3151,6 +3151,7 @@ fn load_one(files: &dyn ExtensionFiles, name: &str, rel: &str, origin: &str) -> 
         }
     }
     check_permissions(&mut ext, files, man, &manifest);
+    check_credentials_declared(&mut ext, man, &manifest);
     ext.contributions = descriptors::describe(&ext, &manifest);
     descriptors::check_ids(&mut ext);
     public_contracts::prepare(&mut ext);
@@ -3350,6 +3351,42 @@ fn check_permissions(ext: &mut Extension, files: &dyn ExtensionFiles, file: &str
             })
         })
         .collect();
+    ext.errors.extend(errors);
+}
+
+/// Each credential a collector or provider names is a secret setting the
+/// extension declares: the one way to declare a secret.
+fn check_credentials_declared(ext: &mut Extension, file: &str, manifest: &str) {
+    use super::extension_settings::credential_problem;
+    let lines = manifest_v2::ManifestLines::new(manifest);
+    let mut errors = Vec::new();
+    for (i, c) in ext.collectors.iter().enumerate() {
+        for problem in c
+            .credentials
+            .iter()
+            .filter_map(|n| credential_problem(ext, n))
+        {
+            errors.push(at(
+                "manifest.undeclared_credential",
+                file,
+                lines.item("collectors", i),
+                format!("collector `{}`: {problem}", c.id),
+            ));
+        }
+    }
+    for (i, p) in ext.providers.iter().enumerate() {
+        for problem in p
+            .pasted_credentials()
+            .filter_map(|n| credential_problem(ext, n))
+        {
+            errors.push(at(
+                "manifest.undeclared_credential",
+                file,
+                lines.item("providers", i),
+                format!("provider `{}`: {problem}", p.id),
+            ));
+        }
+    }
     ext.errors.extend(errors);
 }
 

@@ -220,7 +220,7 @@ pub(crate) fn credential_value(
     let project = &ctx.catalog.project_of(ctx.root);
     let store = crate::settings::store(project, ctx.global, ctx.secrets.clone(), &extensions)
         .map_err(|_| DomainError::Storage("collector settings unavailable".into()))?;
-    let key = crate::extension::extension_settings::credential_definition(namespace, name).key;
+    let key = crate::extension::extension_settings::credential_key(namespace, name);
     let setting = store
         .snapshot()
         .and_then(|snapshot| snapshot.get(&key, None))
@@ -251,7 +251,7 @@ pub(crate) fn credential_is_set(
         &extensions,
     )
     .map_err(|_| DomainError::Storage("collector settings unavailable".into()))?;
-    let key = crate::extension::extension_settings::credential_definition(namespace, name).key;
+    let key = crate::extension::extension_settings::credential_key(namespace, name);
     store
         .snapshot()
         .and_then(|snapshot| snapshot.inspect(&key, None))
@@ -295,7 +295,7 @@ pub fn set_credential(
     let project = &ctx.catalog.project_of(ctx.root);
     let store = crate::settings::store(project, ctx.global, ctx.secrets.clone(), &extensions)
         .map_err(|_| DomainError::Storage("collector settings unavailable".into()))?;
-    let key = crate::extension::extension_settings::credential_definition(namespace, name).key;
+    let key = crate::extension::extension_settings::credential_key(namespace, name);
     let level = oxplow_config::settings::Level::Local;
     match value.map(str::trim).filter(|value| !value.is_empty()) {
         Some(value) => store.set(&key, serde_json::json!(value), level),
@@ -340,11 +340,10 @@ pub async fn list_with(ctx: &Listing<'_>) -> Result<Vec<CollectorListing>, Domai
                     set: settings.as_ref().is_some_and(|settings| {
                         settings
                             .inspect(
-                                &crate::extension::extension_settings::credential_definition(
+                                &crate::extension::extension_settings::credential_key(
                                     &ext.namespace,
                                     name,
-                                )
-                                .key,
+                                ),
                                 None,
                             )
                             .is_ok_and(|setting| setting.is_set)
@@ -3063,7 +3062,7 @@ pub(crate) mod tests {
             std::fs::create_dir_all(&ext).unwrap();
             std::fs::write(
                 ext.join("extension.yaml"),
-                format!("manifest: 2\nname: {name}\nintent:\n  purpose: test\npermissions: [process.run, secrets:TOKEN]\ncollectors:\n  - id: s\n    runtime: exec\n    entry: sync.sh\n    credentials: [TOKEN]\n    entities:\n      - {{ name: row, key: id, columns: {{ id: int, token: text }} }}\n"),
+                format!("manifest: 2\nname: {name}\nintent:\n  purpose: test\npermissions: [process.run, secrets:TOKEN]\nconfiguration:\n  version: 1\n  schema:\n    type: object\n    properties:\n      TOKEN: {{ type: string, x-secret: true }}\ncollectors:\n  - id: s\n    runtime: exec\n    entry: sync.sh\n    credentials: [TOKEN]\n    entities:\n      - {{ name: row, key: id, columns: {{ id: int, token: text }} }}\n"),
             )
             .unwrap();
             script(

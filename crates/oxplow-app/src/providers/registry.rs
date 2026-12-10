@@ -42,6 +42,7 @@ use super::oauth;
 use super::spec::{self, ProviderSpec};
 use crate::commands::{CommandBus, HandlerOutput};
 use crate::extension::extension_catalog::ExtensionCatalog;
+use crate::extension::extension_settings::credential_key;
 use crate::extension::extensions::Extension;
 
 #[path = "generation.rs"]
@@ -88,7 +89,7 @@ pub(crate) fn provider_credential_definition(
     }
 }
 
-fn credential_settings(
+pub(super) fn credential_settings(
     deps: &HostDeps,
 ) -> Result<oxplow_config::settings::SettingsStore, DomainError> {
     let global = deps
@@ -105,21 +106,26 @@ fn credential_settings(
     .map_err(|_| DomainError::Storage("settings unavailable".into()))
 }
 
-fn pasted_credential(
+/// The value of the credential `name` for `instance`: its own, else the one
+/// set for the whole extension.
+pub(super) fn pasted_credential(
     deps: &HostDeps,
     namespace: &str,
     instance: &str,
     name: &str,
 ) -> Result<Option<String>, DomainError> {
-    let value = credential_settings(deps)?
-        .snapshot()
-        .and_then(|snapshot| {
-            snapshot.get(&provider_credential_key(namespace, instance, name), None)
-        })
-        .map_err(|_| DomainError::Storage("credential storage unavailable".into()))?;
-    Ok(value
-        .value
-        .and_then(|value| value.as_str().map(str::to_owned)))
+    let unavailable = |_| DomainError::Storage("credential storage unavailable".into());
+    let snapshot = credential_settings(deps)?.snapshot().map_err(unavailable)?;
+    for key in [
+        provider_credential_key(namespace, instance, name),
+        credential_key(namespace, name),
+    ] {
+        let value = snapshot.get(&key, None).map_err(unavailable)?.value;
+        if let Some(value) = value.as_ref().and_then(Value::as_str) {
+            return Ok(Some(value.to_owned()));
+        }
+    }
+    Ok(None)
 }
 
 /// The longest a failed instance waits before its next start.
@@ -299,6 +305,9 @@ pub struct InstanceCredential {
     pub name: String,
     /// This machine has a value for it (a signed-in one: a token).
     pub set: bool,
+    /// That value is this instance's own; else it is the one set for the
+    /// whole extension.
+    pub own: bool,
     /// For one the person signs in for, where that stands; none, its
     /// value is pasted.
     pub sign_in: Option<oauth::SignInState>,
@@ -521,47 +530,6 @@ impl Instance {
         let mut problems = Vec::new();
         for c in &self.spec.credentials {
             let name = c.name.as_str();
-            if let Some(reference) = &c.secret_ref {
-                let current = || {
-                    self.host_calls.authority_current()
-                        && self
-                            .deps
-                            .catalog
-                            .live_snapshot(self.deps.project_dir())
-                            .extensions()
-                            .iter()
-                            .any(|ext| {
-                                ext.enabled
-                                    && ext.name == self.ext.name
-                                    && ext.origin == self.ext.origin
-                                    && ext.version == self.ext.version
-                                    && ext.providers.contains(&self.spec)
-                            })
-                };
-                if !current() {
-                    return Err(failed(
-                        name,
-                        "host secret access is no longer authorized".into(),
-                    ));
-                }
-                let value = secrets
-                    .get(&crate::extension::extension_secrets::account(
-                        &self.deps.project,
-                        &self.ext.namespace,
-                        reference,
-                    ))
-                    .map_err(|_| failed(name, "host secret storage is unavailable".into()))?;
-                if !current() {
-                    return Err(failed(
-                        name,
-                        "host secret access is no longer authorized".into(),
-                    ));
-                }
-                if let Some(value) = value {
-                    out.insert(name.to_owned(), value);
-                }
-                continue;
-            }
             let Some(decl) = &c.oauth else {
                 if self.spec.is_client_secret(name) {
                     continue;
@@ -671,43 +639,9 @@ impl Instance {
             self.ext.clone(),
             self.spec.clone(),
         );
-        let secret_revisions: Vec<_> = self
-            .registry
-            .upgrade()
-            .and_then(|registry| registry.extension_secrets.get().cloned())
-            .map(|secrets| {
-                self.spec
-                    .credentials
-                    .iter()
-                    .filter_map(|credential| credential.secret_ref.as_ref())
-                    .map(|reference| {
-                        let revision = secrets.watch(&self.ext.namespace, reference);
-                        let expected = revision.load(std::sync::atomic::Ordering::Acquire);
-                        (revision, expected)
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
-        if self
-            .spec
-            .credentials
-            .iter()
-            .any(|credential| credential.secret_ref.is_some())
-            && secret_revisions.is_empty()
-        {
-            return Err(plain(HostError::Failed {
-                name: self.name.clone(),
-                message: "host secret service is unavailable".into(),
-            }));
-        }
         self.host_calls.set_gate(Arc::new(move || {
             if stopped.load(std::sync::atomic::Ordering::Acquire) {
                 return Err("the provider instance was stopped".into());
-            }
-            if secret_revisions.iter().any(|(revision, expected)| {
-                revision.load(std::sync::atomic::Ordering::Acquire) != *expected
-            }) {
-                return Err("the host secret changed during execution".into());
             }
             if admitted.load(std::sync::atomic::Ordering::Acquire) {
                 let registry = registry
@@ -1513,8 +1447,6 @@ pub struct ProviderRegistry {
     health: parking_lot::Mutex<BTreeMap<String, InstanceHealth>>,
     /// One reconcile at a time.
     reconciling: Arc<tokio::sync::Mutex<()>>,
-    extension_secrets:
-        std::sync::OnceLock<Arc<crate::extension::extension_secrets::ExtensionSecrets>>,
     /// Set once its first reconcile has run: what waits for the
     /// instances the config names to be up.
     reconciled: tokio::sync::watch::Sender<bool>,
@@ -1650,7 +1582,6 @@ impl ProviderRegistry {
             running: Arc::new(tokio::sync::Mutex::new(BTreeMap::new())),
             health: parking_lot::Mutex::new(BTreeMap::new()),
             reconciling: Arc::new(tokio::sync::Mutex::new(())),
-            extension_secrets: std::sync::OnceLock::new(),
             reconciled: tokio::sync::watch::Sender::new(false),
             disables: parking_lot::Mutex::new(BTreeMap::new()),
             global: parking_lot::Mutex::new(global),
@@ -1670,15 +1601,6 @@ impl ProviderRegistry {
 
     pub async fn get(&self, instance: &str) -> Option<Arc<Instance>> {
         self.running.lock().await.get(instance).cloned()
-    }
-
-    pub(crate) fn adopt_extension_secrets(
-        &self,
-        secrets: Arc<crate::extension::extension_secrets::ExtensionSecrets>,
-    ) {
-        self.extension_secrets
-            .set(secrets)
-            .unwrap_or_else(|_| panic!("extension secret service is already installed"));
     }
 
     pub fn health(&self, instance: &str) -> Option<InstanceHealth> {
@@ -1957,6 +1879,7 @@ impl ProviderRegistry {
         (scope, overridden): (Scope, bool),
         credential_presence: &BTreeMap<String, bool>,
     ) -> ProviderInstanceView {
+        let present = |key: String| credential_presence.get(&key).copied().unwrap_or(false);
         let instance = spec::instance_name(&ext.namespace, id);
         let dir = host::ext_dir(self.deps.project_dir(), ext);
         let declared =
@@ -1994,35 +1917,25 @@ impl ProviderRegistry {
                 .credentials
                 .iter()
                 .map(|c| {
-                    let account = match &c.secret_ref {
-                        Some(reference) => crate::extension::extension_secrets::account(
-                            &self.deps.project,
-                            &ext.namespace,
-                            reference,
-                        ),
-                        None => crate::collector_runner::instance_credential_account(
+                    let sign_in = c.oauth.as_ref().map(|_| {
+                        let account = crate::collector_runner::instance_credential_account(
                             credential_scope(&self.deps, scope),
                             &ext.namespace,
                             id,
                             &c.name,
-                        ),
+                        );
+                        oauth::state(self.deps.secrets.as_ref(), &account)
+                    });
+                    let own = match &sign_in {
+                        Some(state) => matches!(state, oauth::SignInState::SignedIn { .. }),
+                        None => present(provider_credential_key(&ext.namespace, id, &c.name)),
                     };
-                    let secrets = self.deps.secrets.as_ref();
-                    let sign_in = c.oauth.as_ref().map(|_| oauth::state(secrets, &account));
                     InstanceCredential {
                         name: c.name.clone(),
-                        set: match &sign_in {
-                            Some(state) => {
-                                matches!(state, oauth::SignInState::SignedIn { .. })
-                            }
-                            None if c.secret_ref.is_some() => {
-                                secrets.get(&account).ok().flatten().is_some()
-                            }
-                            None => credential_presence
-                                .get(&provider_credential_key(&ext.namespace, id, &c.name))
-                                .copied()
-                                .unwrap_or(false),
-                        },
+                        set: own
+                            || (sign_in.is_none()
+                                && present(credential_key(&ext.namespace, &c.name))),
+                        own,
                         sign_in,
                         redirect_port: c.oauth.as_ref().and_then(|o| o.redirect_port),
                     }
@@ -2054,7 +1967,9 @@ impl ProviderRegistry {
                     .read()
                     .unwrap_or_else(|e| e.into_inner())
                     .definitions()
-                    .filter(|definition| definition.key.contains(".providerCredentials."))
+                    .filter(|definition| {
+                        definition.secret && definition.owner.starts_with("extension/")
+                    })
                     .map(|definition| definition.key.clone())
                     .collect::<Vec<_>>();
                 let snapshot = store.snapshot().ok()?;
@@ -2760,9 +2675,6 @@ impl ProviderRegistry {
         // provider (when Remove is offered) has none left to name.
         let names = gone.credentials.clone().unwrap_or_default();
         for credential in &names {
-            if credential.secret_ref.is_some() {
-                continue;
-            }
             let name = &credential.name;
             if credential.oauth.is_some() {
                 let account = crate::collector_runner::instance_credential_account(
@@ -2941,11 +2853,6 @@ impl ProviderRegistry {
         value: Option<&str>,
     ) -> Result<(), DomainError> {
         let (account, decl, resolved) = self.credential(instance, name)?;
-        if decl.secret_ref.is_some() {
-            return Err(DomainError::Invalid(
-                "manage this credential through its host secret reference".into(),
-            ));
-        }
         if decl.oauth.is_some() && value.is_some() {
             return Err(DomainError::Invalid(format!(
                 "`{name}` is a credential you sign in for (Settings → Integrations → Sign \
@@ -2997,30 +2904,34 @@ impl ProviderRegistry {
         self.reconcile().await;
     }
 
-    /// Human secret rotation/revocation stops every admitted consumer of the
-    /// reference before reconciling. Instances never retain old authority.
-    pub async fn extension_secret_changed(
-        &self,
-        extension: &str,
-        reference: &oxplow_domain::extension_secret::SecretRef,
-    ) {
+    /// The setting `key` changed. When it is a secret its extension's
+    /// providers are given, each running instance restarts on the new value,
+    /// and one that only lacked it starts.
+    pub async fn secret_setting_changed(&self, key: &str) {
+        let given = self.extensions().iter().filter(|e| e.enabled).any(|ext| {
+            ext.providers
+                .iter()
+                .flat_map(|provider| provider.pasted_credentials())
+                .any(|name| credential_key(&ext.namespace, name) == key)
+        });
+        if !given {
+            return;
+        }
         let names: Vec<_> = self
             .running
             .lock()
             .await
             .iter()
             .filter(|(_, instance)| {
-                instance.ext.name == extension
-                    && instance
-                        .spec
-                        .credentials
-                        .iter()
-                        .any(|credential| credential.secret_ref.as_ref() == Some(reference))
+                instance
+                    .spec
+                    .pasted_credentials()
+                    .any(|name| credential_key(&instance.ext.namespace, name) == key)
             })
             .map(|(name, _)| name.clone())
             .collect();
         for name in names {
-            self.stop(&name).await;
+            self.credential_changed(&name).await;
         }
         self.reconcile().await;
     }

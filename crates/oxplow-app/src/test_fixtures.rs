@@ -677,11 +677,6 @@ pub async fn run_as_page_in(
             "management",
             "extensions-credentials",
         ),
-        (
-            "oxplow/extensions-secrets",
-            "management",
-            "extensions-secrets",
-        ),
         ("oxplow/settings-data", "management", "data"),
         ("oxplow/data-entities", "management", "data-entities"),
         ("oxplow/data-sources", "management", "data-sources"),

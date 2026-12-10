@@ -25,8 +25,9 @@ An extension with an **external provider** (`providers:` — a program that
    name another extension's event type (`acme_pr.merged`): `check` warns,
    and the extension shows an error while no enabled extension registers
    that type. The payload you get is at the owner's newest version.
-   A provider's `credentials:` entry is a name (the person pastes its
-   value) or `{ name, oauth: { authorize_url, token_url, client_id,
+   A provider's `credentials:` entry is the name of an `x-secret` property of
+   the extension's `configuration:` (the person pastes its value, for the
+   extension or for one connection) or `{ name, oauth: { authorize_url, token_url, client_id,
    scopes } }` (the person signs in on Settings → Integrations; oxplow
    runs the flow and renews the token, and your program reads the access
    token from the env var of that name — answer `Auth` (-32002) when the

@@ -199,17 +199,31 @@ version. That write replaces both layers in one audited transaction, and the
 old stamp from `inspect` must match.
 
 Schema compilation is offline. Diagnostics contain locations and error codes,
-with values omitted. Use non-secret settings only: credentials belong to the
-host's secret service. Settings declarations grant no permissions.
+with values omitted. Settings declarations grant no permissions.
 
-Host secret references are identity-only objects:
-`{schemaVersion: 1, id: "<UUIDv7 returned by the host>"}`. The value is set with
-`oxplow.extension.set_secret` (Settings → Extensions → Provider secrets); reads
-(`v_extension_secret`) return only whether it is set.
-References can be stored as non-secret settings, and copying them to another
-extension or project does not copy access.
+### Secrets
 
-Settings → Extensions lists each declared reference with Set… and Revoke.
+A property with `x-secret: true` is a secret. Oxplow keeps its value encrypted
+and reads it back to nobody: a script sees only whether it is set. The value
+goes to a program that names the property in its `credentials:`, as the
+environment variable of that name. A collector's and a provider's `credentials:`
+take nothing else (a provider can also declare one the person signs in for).
+
+```yaml
+configuration:
+  version: 1
+  schema:
+    type: object
+    properties:
+      TRACKER_TOKEN: { type: string, x-secret: true, title: Tracker token }
+providers:
+  - id: tracker
+    credentials: [TRACKER_TOKEN]
+    # …
+```
+
+A provider's connection can have its own value (Settings → Integrations); without
+one it uses the extension's.
 
 ### What it can declare
 
@@ -904,7 +918,7 @@ implementations:
   `groq`, `deepseek`, `xai`, `ollama`, `llamacpp` and `typesafe`.
 - `baseUrl` is the URL a provider uses when the person names none in
   Settings → AI. It is the only `config` key.
-- The key always comes from the person's keychain.
+- The key always comes from the person's own AI settings.
 - Declaring a provider needs `ai.compute`: it points a person's key
   at its URL. A person approves it when the extension is deployed.
 

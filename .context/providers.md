@@ -12,16 +12,6 @@ tracker contract: tasks are a shared model that stores fill
 
 ## The protocol (`crates/oxplow-provider-protocol`)
 
-**Host secret references.** A provider credential may be declared as
-`{name, secretRef:{schemaVersion:1,id}}`, a reference into the host's secret
-store. The reference is scoped to the primary project and owning extension,
-including for global instances; it is inert unless the extension declares
-`secrets` and the deployment is live. No provider receives a resolved secret today; package programs, OAuth
-declarations and arbitrary environment variable names cannot consume a
-reference. See [extensions-permissions.md](./extensions-permissions.md)
-"Host-owned secret references" for persistence and lifecycle details. Runtime
-validation and the human settings form remain unfinished.
-
 **JSON-RPC 2.0 over NDJSON on stdio**: one message per line
 (`codec::Message` — request, response, error, notification). A small,
 symmetric `Peer` (`peer.rs`) is both sides' connection: `start` /
@@ -205,7 +195,7 @@ providers:
     entry: bin/provider          # a program in the extension folder
     args: [--stdio]
     env: [SERVICE_URL]           # host variables passed through by name
-    credentials: [token]         # keychain values, as env; or
+    credentials: [API_TOKEN]     # secret settings of the extension, as env; or
                                  # `{ name, oauth }` — "Credentials and sign-in"
     network: [api.example.com]   # hosts it may reach
     declarations: provider.json  # its InitializeResult, checked in
@@ -569,8 +559,9 @@ unsetting the map through config reveals the inherited level.
   No provider definition reads or writes `instances.yaml`.
 
 **Credentials and sign-in** (P9.B3; `spec.rs` `CredentialDecl`,
-`oauth.rs`). A credential is a name (a value the person pastes) or one
-they **sign in** for:
+`oauth.rs`). A credential is the name of a secret setting of the extension (a
+value the person pastes; [extensions-permissions.md](./extensions-permissions.md)
+"Secrets of an extension") or one they **sign in** for:
 
 ```yaml
 credentials:

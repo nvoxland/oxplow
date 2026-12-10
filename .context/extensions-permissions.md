@@ -1,6 +1,6 @@
 # Extensions: Permissions, run context, services and grants
 
-Permissions and approval, the run context, services, grants and host-owned secret references. Part of the extensions docs; the terms and the index of docs are in [extensions.md](./extensions.md).
+Permissions and approval, the run context, services, grants and secrets. Part of the extensions docs; the terms and the index of docs are in [extensions.md](./extensions.md).
 
 ## Permissions
 
@@ -274,11 +274,10 @@ that omits secrets before secure lookup.
 
 All settings resolve complete local, project, global, then default values.
 Ordinary overrides live in flat YAML maps; secret values use the secure backend
-through the same get/set/unset APIs. Collector credentials are registered secret
-strings (`<namespace>.credentials.<hex UTF-8 name>`); execution still checks the
-collector's named credential grant before reading a value. Collector inventory
-uses redacted inspection. Opaque provider references and OAuth runtime state are
-separate operational identities, as described below.
+through the same get/set/unset APIs. A collector's credential is one
+("Secrets of an extension" below); execution still checks the collector's named
+credential grant before reading a value. Collector inventory uses redacted
+inspection. OAuth runtime state is a separate operational identity.
 
 - **Who may declare what** (checked at load): a Starlark collector's
   `needs:` any service (`check_declared`; another runtime has no
@@ -515,50 +514,29 @@ extension may reach (its `permissions:`, approved when it was deployed —
     a credential back, and a keychain deletion mid-run isn't watched;
   - network confinement is `sandbox-exec` on macOS only.
 
-## Host-owned secret references
+## Secrets of an extension
 
-`oxplow-domain/src/extension_secret.rs` defines a strict version-1 identity:
-`{schemaVersion:1,id:<canonical UUIDv7>}`. It contains no owner, path, keychain
-account, secret bytes or authority. References may appear in state/config;
-values remain in the machine keychain under the primary project and current
-owning extension. Copying team configuration cannot approve use or read another
-namespace. Disabled/uninstalled owners cannot save or inspect a reference;
-explicit human revocation can delete a retained keychain value after uninstall.
+There is one way to declare a secret: an `x-secret` property of the extension's
+`configuration:` ([settings.md](./settings.md) "Secrets"). `credentials:` of a
+collector or a provider names such a property, and the program gets its value as
+the environment variable of that name, under its `secrets:` permission.
 
-`ExtensionSecrets` keeps the values; whoever sets one does it with a command,
-`oxplow.extension.set_secret { extension, reference?, value }` (a fresh
-reference when none is given) and `oxplow.extension.revoke_secret { extension,
-reference }`, scope `credentials.write`. Where a secret is kept (its namespace) is recorded beside it, so a revoke after the extension is removed still finds it. A secret is a kind of value, not a
-kind of actor (commands.md "Secrets"): `value` is `writeOnly`, so a person, an
-agent and a page for either may set one, and no record, event, result or
-dataset carries it. Presence is the live dataset `v_extension_secret` (`extension`,
-`provider`, `name`, `reference` as JSON, `is_set`), read from the catalog's
-provider credentials and the keychain; it follows `CredentialChanged`. Secret
-bytes and keychain error details are never returned or audited. Values are
-bounded to 16 KiB. Settings → Integrations lists them in the foundation's
-`extensions-secrets` node (Set… / Rotate…, a form over the command whose
-`value` field is masked by the schema, and Revoke). The old
-`save_extension_secret`, `extension_secret_is_set` and
-`revoke_extension_secret` IPCs are gone.
-
-The first trusted consumer is a remote MCP HTTP provider using the shipped
-adapter. Its bearer credential must be named `OXPLOW_MCP_BEARER` and carry
-`secretRef`; references are refused for package executables, stdio servers,
-OAuth credentials and other environment variable names. The fixed name avoids
-process environment control variables. The reference identity, endpoint and
-declaration are part of the deployment. The host checks exact current
-owner and permissions before and after keychain resolution and gives bytes only to the
-shipped HTTP transport; mapping scripts get no secret reader. Redirects are
-disabled in that transport. References remain project-local even for globally
-configured provider instances.
-
-Processes capture a host reference revision at admission. Save/revoke invalidates
-that revision synchronously, refusing further sensitive callbacks and causing
-the existing process revocation watcher to stop old execution. Consumer cleanup
-is detached from the settings RPC's lifetime, then requests coordinated
-reconciliation. Keychain mutation failure also invalidates old consumers; it
-does not claim deletion succeeded. Runtime isolation/revocation checks remain
-pending.
+- The loader refuses a credential that isn't declared so, isn't secret or isn't
+  text (`manifest.undeclared_credential`, `extension_settings::credential_problem`),
+  saying what to write. Siblings in one namespace that use the same secret each
+  declare it, the same way; it is one setting.
+- A provider's instance can have its own value
+  (`<namespace>.providerCredentials.<instance>.<name>`, with the declared title and
+  mask), which goes before the extension's (`registry::pasted_credential`).
+  `v_provider_credential.own` says which it has.
+- A changed value restarts what runs on it: `oxplow.config.set` by the
+  `config.changed` reactor, `oxplow.collector.set_credential` directly
+  (`ProviderRegistry::secret_setting_changed`). That is the project it was
+  changed in: another open project keeps running on an extension's old global
+  value until its provider restarts (an instance of the global level restarts in
+  every project, by its credential generation).
+- Only a provider's `{ name, oauth }` is no setting: nobody types its value
+  ([providers.md](./providers.md) "Credentials and sign-in").
 
 ## Store services
 

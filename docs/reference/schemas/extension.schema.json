@@ -4379,7 +4379,7 @@
           "default": []
         },
         "credentials": {
-          "description": "Credentials it gets from the keychain, as environment variables:\neach a name (a value the person pastes) or `{ name, oauth }` (one\nthey sign in for; the variable holds the access token).",
+          "description": "Secrets it gets as environment variables: each the name of an\n`x-secret` property of this extension's `configuration:` (a value the\nperson pastes, for one instance or for all of them) or\n`{ name, oauth }` (one they sign in for; the variable holds the\naccess token).",
           "type": "array",
           "items": {
             "$ref": "#/definitions/CredentialDecl"
@@ -4415,7 +4415,7 @@
       ]
     },
     "CredentialDecl": {
-      "description": "A credential's name (a value the person pastes), or `{ name, oauth }` (one they sign in for).",
+      "description": "The name of an `x-secret` property of this extension's `configuration:` (a value the person pastes), or `{ name, oauth }` (one they sign in for).",
       "anyOf": [
         {
           "type": "string"
@@ -4438,17 +4438,6 @@
           "anyOf": [
             {
               "$ref": "#/definitions/OAuthDecl"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null
-        },
-        "secretRef": {
-          "anyOf": [
-            {
-              "$ref": "#/definitions/SecretRef"
             },
             {
               "type": "null"
@@ -4526,29 +4515,6 @@
       "enum": [
         "basic",
         "post"
-      ]
-    },
-    "SecretRef": {
-      "description": "A versioned reference. Only the host can create a fresh identity; a wire\nreference conveys identity alone and must be resolved under host authority.",
-      "type": "object",
-      "properties": {
-        "schemaVersion": {
-          "type": "integer",
-          "format": "uint8",
-          "minimum": 1,
-          "maximum": 1
-        },
-        "id": {
-          "type": "string",
-          "minLength": 36,
-          "maxLength": 36,
-          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
-        }
-      },
-      "additionalProperties": false,
-      "required": [
-        "schemaVersion",
-        "id"
       ]
     },
     "EffectFile": {

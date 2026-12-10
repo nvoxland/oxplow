@@ -21,10 +21,10 @@ CI runs), add a **collector** to the extension:
 
 Rules:
 
-- Declare secrets as `credentials: [NAME]`; the script reads them as
-  environment variables. The user sets the values in Settings → Extensions
-  (they go to the keychain). You can't set or read them, and never
-  hard-code them. `v_collector_credential` (`collector`, `name`, `is_set`) shows which
+- Declare a secret as a setting, `NAME: { type: string, x-secret: true }` under
+  `configuration.schema.properties`, and name it in `credentials: [NAME]`; the
+  script reads it as the environment variable `NAME`. The user sets the value in
+  Settings. You can't read it, and never hard-code it. `v_collector_credential` (`collector`, `name`, `is_set`) shows which
   are set, never the value. Use `env: [NAME]`
   only for non-secret settings from the user's environment.
 - Declare every host the script talks to: `network: [api.github.com]`

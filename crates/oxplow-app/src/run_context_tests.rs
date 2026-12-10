@@ -260,6 +260,8 @@ async fn a_run_records_what_its_grant_decided() {
         ".oxplow/extensions/acme/extension.yaml",
         "manifest: 2\nname: acme\nintent: { purpose: Runs., origin: null, examples: [] }\n\
          permissions: [sql.read, process.run, network:api.github.com, secrets:GH_TOKEN, commands:oxplow.thread.rename]\n\
+         configuration:\n\
+         \x20 version: 1\n  schema:\n    type: object\n    properties:\n      GH_TOKEN: { type: string, x-secret: true }\n\
          collectors:\n\
          \x20 - id: gh\n    runtime: exec\n    entry: sync.sh\n    credentials: [GH_TOKEN]\n    network: [api.github.com]\n    entities:\n      - { name: pr, key: n, columns: { n: int } }\n\
          commands:\n\

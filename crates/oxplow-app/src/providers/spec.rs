@@ -8,7 +8,7 @@
 //!     entry: bin/provider          # a program in the extension folder
 //!     args: [--stdio]
 //!     env: [TRACKER_URL]           # host variables passed through
-//!     credentials: [token]         # keychain values, as env
+//!     credentials: [API_TOKEN]     # secret settings of this extension, as env
 //!     network: [api.example.com]   # hosts it may reach
 //!     declarations: provider.json  # the InitializeResult, checked in
 //! ```
@@ -57,9 +57,11 @@ pub struct ProviderSpec {
     /// Host environment variables passed through by name.
     #[serde(default)]
     pub env: Vec<String>,
-    /// Credentials it gets from the keychain, as environment variables:
-    /// each a name (a value the person pastes) or `{ name, oauth }` (one
-    /// they sign in for; the variable holds the access token).
+    /// Secrets it gets as environment variables: each the name of an
+    /// `x-secret` property of this extension's `configuration:` (a value the
+    /// person pastes, for one instance or for all of them) or
+    /// `{ name, oauth }` (one they sign in for; the variable holds the
+    /// access token).
     #[serde(default)]
     pub credentials: Vec<CredentialDecl>,
     /// Hosts it may reach (enforced where the OS can).
@@ -129,13 +131,10 @@ pub enum ClientAuth {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, specta::Type)]
 pub struct CredentialDecl {
     /// Its name: the environment variable the provider reads it from, and
-    /// what its keychain account is named for.
+    /// the secret setting it is (a signed-in one is no setting).
     pub name: String,
     /// Obtained by signing in rather than pasted (P9.B3).
     pub oauth: Option<OAuthDecl>,
-    /// An inert host-owned secret identity: the value lives in the host's secret store.
-    #[serde(rename = "secretRef")]
-    pub secret_ref: Option<oxplow_domain::extension_secret::SecretRef>,
 }
 
 impl CredentialDecl {
@@ -144,9 +143,6 @@ impl CredentialDecl {
     /// come from, as which client and for what — so changing any of them
     /// asks again.
     pub fn grant(&self) -> String {
-        if let Some(reference) = &self.secret_ref {
-            return format!("{} (host secret reference {})", self.name, reference.id());
-        }
         let Some(oauth) = &self.oauth else {
             return self.name.clone();
         };
@@ -180,8 +176,6 @@ struct CredentialFile {
     /// Obtained by signing in rather than pasted.
     #[serde(default)]
     oauth: Option<OAuthDecl>,
-    #[serde(default, rename = "secretRef")]
-    secret_ref: Option<oxplow_domain::extension_secret::SecretRef>,
 }
 
 /// In the manifest a credential is a bare name or `{ name, oauth? }`.
@@ -197,7 +191,6 @@ impl<'de> Deserialize<'de> for CredentialDecl {
                 Ok(CredentialDecl {
                     name: name.to_string(),
                     oauth: None,
-                    secret_ref: None,
                 })
             }
             fn visit_map<A: serde::de::MapAccess<'de>>(
@@ -209,7 +202,6 @@ impl<'de> Deserialize<'de> for CredentialDecl {
                 Ok(CredentialDecl {
                     name: full.name,
                     oauth: full.oauth,
-                    secret_ref: full.secret_ref,
                 })
             }
         }
@@ -225,7 +217,7 @@ impl schemars::JsonSchema for CredentialDecl {
 
     fn json_schema(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
         schemars::json_schema!({
-            "description": "A credential's name (a value the person pastes), or `{ name, oauth }` (one they sign in for).",
+            "description": "The name of an `x-secret` property of this extension's `configuration:` (a value the person pastes), or `{ name, oauth }` (one they sign in for).",
             "anyOf": [
                 { "type": "string" },
                 generator.subschema_for::<CredentialFile>(),
@@ -240,12 +232,6 @@ impl schemars::JsonSchema for CredentialDecl {
 fn credentials_problem(spec: &ProviderSpec) -> Option<String> {
     let id = &spec.id;
     for (i, c) in spec.credentials.iter().enumerate() {
-        if c.secret_ref.is_some() && c.oauth.is_some() {
-            return Some(format!(
-                "provider `{id}`: credential `{}` is a host secret reference or a sign-in, not both",
-                c.name
-            ));
-        }
         if spec.credentials[..i].iter().any(|o| o.name == c.name) {
             return Some(format!(
                 "provider `{id}`: credential `{}` is declared twice",
@@ -302,6 +288,15 @@ impl ProviderSpec {
     /// Its credentials' names.
     pub fn credential_names(&self) -> Vec<String> {
         self.credentials.iter().map(|c| c.name.clone()).collect()
+    }
+
+    /// The credentials whose value is pasted: each a secret setting of the
+    /// extension, by name.
+    pub fn pasted_credentials(&self) -> impl Iterator<Item = &str> {
+        self.credentials
+            .iter()
+            .filter(|c| c.oauth.is_none())
+            .map(|c| c.name.as_str())
     }
 
     /// Its credentials as an approval lists them ([`CredentialDecl::grant`]).

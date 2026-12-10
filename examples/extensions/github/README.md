@@ -16,8 +16,7 @@ request's title, opens its page, and is found by search.
    `extensionSources` at a clone), then deploy it with
    `oxplow.extension.deploy { name: "github" }`.
 2. Make sure `jq` is installed, and either `gh` is logged in or you set
-   `GITHUB_TOKEN` under the `github` extension in Settings → Extensions (it's
-   stored in your keychain).
+   **GitHub token** in the `github` settings (oxplow keeps it encrypted).
    The deploy asks you to approve what `extension.yaml` declares under
    `permissions:`: it runs programs (`jq`, `gh`, `git`), reaches
    `api.github.com` and reads `GITHUB_TOKEN`.

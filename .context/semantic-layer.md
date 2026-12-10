@@ -1148,7 +1148,7 @@ collectors:
     entry: sync.sh             # relative, inside the extension folder
     on: { every: 15m }    # or manual; { on: [<event type>], where?: {field: value} }
     env: [GITHUB_REPOSITORY]   # host env vars passed through; nothing else is
-    credentials: [GITHUB_TOKEN] # keychain secrets, set in Settings → Data
+    credentials: [GITHUB_TOKEN] # secret settings of the extension
     entities:
       - name: pr               # view: v_<namespace>_<entity> = v_github_pr
         doc: One pull request.
@@ -1448,17 +1448,14 @@ component (their `description:`, NULL when absent: none is made up), the same te
     `a_sandboxed_source_reaches_only_its_declared_hosts` pins
     declared → 200, undeclared → 403, and direct → blocked.
   - **Derived collectors** can't declare `network`.
-- **Credentials.** `credentials: [NAME]` declares secrets the entry gets
-  as env vars. Values live in the OS keychain (`Services.secrets`, shared
-  with AI provider keys) under account
-  `source:<project key>:<extension>:<NAME>` (the project key is a
-  hash of the canonical project path, shared by its worktrees). So neither
-  another extension nor a same-named extension in another repo can read
-  one by declaring the same name. Credentials set before (no
-  project in the account) aren't read; set them again.
-  - Anyone sets them, as the command `oxplow.collector.set_credential`
-    (`value` is `writeOnly`: no record, event or result carries it; only
-    names some collector of that extension declares).
+- **Credentials.** `credentials: [NAME]` names secret settings of the extension
+  that the entry gets as env vars
+  ([extensions-permissions.md](./extensions-permissions.md) "Secrets of an
+  extension"). A setting belongs to its namespace and its level, so neither another
+  extension nor, below the global level, another repo can read one by naming it.
+  - Anyone sets them, as `oxplow.config.set` or `oxplow.collector.set_credential`
+    (the local level; only names some collector of that extension declares).
+    `value` is `writeOnly`: no record, event or result carries it.
     Listings carry `credentials: [{name, set}]`, never values.
   - An unset credential is simply not passed; the script decides (the
     GitHub example falls back to `gh`). A keychain error fails the run.

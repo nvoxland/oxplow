@@ -680,7 +680,6 @@ pub struct Services {
     /// `.oxplow/extensions/` or the project config changes.
     pub extension_catalog: Arc<extension::extension_catalog::ExtensionCatalog>,
     pub jobs: Arc<extension::job_runs::JobRuns>,
-    pub extension_secrets: Arc<extension::extension_secrets::ExtensionSecrets>,
     /// Shared activation and reader boundary. Every service that reads a
     /// generation holds it; boot activates the first one (a repairable
     /// baseline), and until then they serve the current load.
@@ -1468,12 +1467,6 @@ impl Services {
             saved_conversations: saved_conversations.clone(),
             services: services_slot.clone(),
         });
-        let extension_secrets = Arc::new(extension::extension_secrets::ExtensionSecrets::new(
-            extension_catalog.clone(),
-            &layout.project_dir,
-            machine.secrets.clone(),
-            sql.clone(),
-        ));
         let jobs = Arc::new(extension::job_runs::JobRuns::new(
             extension::job_runs::JobsDependencies {
                 db: db.clone(),
@@ -1750,7 +1743,6 @@ impl Services {
                 }),
             ],
         );
-        providers.adopt_extension_secrets(extension_secrets.clone());
         // An extension's provider commands run on its instances.
         commands.set_provider_router({
             let router: Arc<dyn commands::ProviderRouter> = providers.clone();
@@ -2026,7 +2018,6 @@ impl Services {
             event_pump,
             vocabulary_service,
             extension_catalog,
-            extension_secrets,
             component_bundles: Arc::new(component_bundles::ComponentBundles::new()),
             extension_commands,
             services_slot,
@@ -2549,9 +2540,7 @@ mod tests {
                 // Page YAML in the extension source; deployment owns what runs.
                 "oxplow.extension.new_dashboard",
                 "oxplow.extension.remove",
-                "oxplow.extension.revoke_secret",
                 "oxplow.extension.rollback",
-                "oxplow.extension.set_secret",
                 "oxplow.extension.share",
                 "oxplow.extension.unshare",
                 "oxplow.extension.validate",

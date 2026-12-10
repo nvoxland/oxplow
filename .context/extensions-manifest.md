@@ -354,22 +354,20 @@ level?})` for scripts and providers, `config('/pointer')` in SQL, and
 `v_config_value` for pages and agents. No layer snapshots, stamps or `inspect`
 operation exist. Provider identity is captured at construction, as for private
 state. Settings convey no authority. Disabled, removed or stale owners cannot
-use the host read service. Direct authorized secret reads are excluded from
-audit results; inventories and SQL use redacted metadata/public projections.
+use the host read service. A secret reads as set or not set, never its value;
+inventories and SQL use redacted metadata/public projections.
 
 The registry-backed `v_config_value` inventory lists core and extension settings
 with title, category, schema, secret status, presence and effective origin.
 Categories do not determine ownership. Secret values are NULL in this inventory;
 metric and dimension declarations are not configuration preferences.
 
-Declared collector credentials also register secret scalar settings as
-`<namespace>.credentials.<hex UTF-8 credential name>`. Generic config operations
-and collector execution read the same values. The existing
-`oxplow.collector.set_credential` UI wrapper writes local; clearing it removes
-only that override. Collector credential listings expose presence via
-`SettingsStore::inspect`, never the value. Host-owned opaque provider secret
-references and operational OAuth state retain their separate identity contract
-(extensions-permissions.md "Host-owned secret references").
+A `credentials:` entry of a collector or provider names an `x-secret` property
+declared here (extensions-permissions.md "Secrets of an extension"). Generic
+config operations and the programs read the same values;
+`oxplow.collector.set_credential` writes the local one. Listings expose presence
+via `SettingsSnapshot::inspect`, never the value. OAuth state keeps its separate
+identity.
 
 ### Configuration in SQL
 
@@ -513,7 +511,7 @@ they are conservative on any catalog change. This does not pin DB/runtime
 registries or keep state access usable under a retained last-good handler after
 a rejected candidate. The coherent activation coordinator must adopt the host
 boundary with its active-generation identity. Working-path tests cover the
-stores, resolution and schema adapters, the secret reference and host, and the
+stores, resolution and schema adapters, the host, and the
 command-bus path end to end (`extension_private_state_tests.rs`: write/read,
 owner isolation, disable keeps rows, precedence, value-free refusals, restart
 over a database file); adversarial and concurrency coverage is still to do.

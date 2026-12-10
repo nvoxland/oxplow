@@ -15,17 +15,22 @@ use crate::test_fixtures::lifecycle::write_extension;
 use crate::test_fixtures::lifecycle::{fake_bin, EXT};
 use crate::test_fixtures::{services_with_thread, ThreadFixture};
 
-/// The manifest `text` with `secrets` declared beside its `process` permission.
+/// The manifest `text` with `secrets` declared as secret settings, and
+/// permitted beside its `process` permission.
 fn permit_secrets(text: &str, secrets: &[&str]) -> String {
+    let permitted: Vec<_> = secrets.iter().map(|s| format!("secrets:{s}")).collect();
+    let declared: String = secrets
+        .iter()
+        .collect::<std::collections::BTreeSet<_>>()
+        .into_iter()
+        .map(|s| format!("      {s}: {{ type: string, x-secret: true }}\n"))
+        .collect();
     text.replacen(
-        "permissions: [process.run]",
+        "permissions: [process.run]\n",
         &format!(
-            "permissions: [process.run, {}]",
-            secrets
-                .iter()
-                .map(|s| format!("secrets:{s}"))
-                .collect::<Vec<_>>()
-                .join(", ")
+            "permissions: [process.run, {}]\nconfiguration:\n  version: 1\n  schema:\n    \
+             type: object\n    properties:\n{declared}",
+            permitted.join(", ")
         ),
         1,
     )
@@ -608,18 +613,16 @@ async fn a_providers_credentials_are_declared_and_checked() {
     let project = fx.svc.layout.project_dir.clone();
     let dir = write_program_extension(&project);
     let signed_in = |authorize: &str, secret: &str| {
-        PROGRAM_MANIFEST.replace(
-            "process.run]",
-            "process.run, secrets:NOTES_TOKEN, secrets:SIGNED_IN]",
-        ) + &format!(
-            "    credentials:\n      - NOTES_TOKEN\n      - name: SIGNED_IN\n        oauth: \
+        permit_secrets(PROGRAM_MANIFEST, &["NOTES_TOKEN", "SIGNED_IN"])
+            + &format!(
+                "    credentials:\n      - NOTES_TOKEN\n      - name: SIGNED_IN\n        oauth: \
                  {{ authorize_url: \"{authorize}\", token_url: \"https://svc.example.com/token\", \
                  client_id: oxplow, client_secret: {secret} }}\n"
-        )
+            )
     };
     for (manifest, says) in [
         (
-            PROGRAM_MANIFEST.replace("process.run]", "process.run, secrets:NOTES_TOKEN]")
+            permit_secrets(PROGRAM_MANIFEST, &["NOTES_TOKEN"])
                 + "    credentials: [NOTES_TOKEN, NOTES_TOKEN]\n",
             "declared twice",
         ),
@@ -2273,6 +2276,122 @@ fn write_oauth_extension(project: &Path, hooks: &str, authorize: &str, token: &s
         ),
     )
     .unwrap();
+}
+
+/// A credential is a secret setting of the extension: one that isn't
+/// declared, isn't secret or isn't text is refused, with what to write.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_credential_names_a_secret_setting_of_its_extension() {
+    let fx = services_with_thread().await;
+    let project = fx.svc.layout.project_dir.clone();
+    write_extension(&project, "");
+    let manifest = project
+        .join(".oxplow/extensions")
+        .join(EXT)
+        .join("extension.yaml");
+    let text = permit_secrets(
+        &std::fs::read_to_string(&manifest).unwrap(),
+        &["FAKE_TOKEN"],
+    ) + "    credentials: [FAKE_TOKEN]\n";
+    let declared = "FAKE_TOKEN: { type: string, x-secret: true }";
+    assert!(text.contains(declared), "{text}");
+    let errors = |schema: &str| {
+        std::fs::write(&manifest, text.replace(declared, schema)).unwrap();
+        let ext = crate::extension::extensions::load_extensions(&project)
+            .into_iter()
+            .find(|e| e.name == EXT)
+            .unwrap();
+        ext.errors
+            .iter()
+            .map(|e| e.message.clone())
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    assert_eq!(errors(declared), "");
+    for (schema, says) in [
+        ("OTHER: { type: string, x-secret: true }", "isn't a setting"),
+        ("FAKE_TOKEN: { type: string }", "but not a secret"),
+        (
+            "FAKE_TOKEN: { type: integer, x-secret: true }",
+            "but not a text",
+        ),
+    ] {
+        let errors = errors(schema);
+        assert!(errors.contains(says), "{schema}: {errors}");
+        assert!(errors.contains(declared), "{schema}: {errors}");
+    }
+}
+
+/// One value serves every connection of a provider: the extension's secret
+/// setting, which a connection's own value goes before. Setting it starts
+/// what lacked it.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn an_instance_without_its_own_credential_uses_the_extensions() {
+    let fx = services_with_thread().await;
+    let project = fx.svc.layout.project_dir.clone();
+    write_extension(&project, "needs:FAKE_TOKEN");
+    let manifest = project
+        .join(".oxplow/extensions")
+        .join(EXT)
+        .join("extension.yaml");
+    let text = permit_secrets(
+        &std::fs::read_to_string(&manifest).unwrap(),
+        &["FAKE_TOKEN"],
+    ) + "    credentials: [FAKE_TOKEN]\n";
+    std::fs::write(&manifest, text).unwrap();
+    let ext = extension(&project);
+    deploy(&fx, &ext).await;
+    let providers = &fx.svc.providers;
+    configure(&fx, true, json!({ "team": "core" }));
+    crate::test_fixtures::activate(&fx.svc).await;
+    let state = || providers.health(INSTANCE).unwrap().state;
+    assert!(
+        matches!(state(), InstanceState::Unconfigured { .. }),
+        "{:?}",
+        state()
+    );
+    let credential = || async {
+        let views = providers.list().await;
+        let view = views.iter().find(|v| v.instance == INSTANCE).unwrap();
+        (view.credentials[0].set, view.credentials[0].own)
+    };
+    assert_eq!(credential().await, (false, false));
+
+    let key = format!("{EXT}.FAKE_TOKEN");
+    super::registry::credential_settings(&providers.deps)
+        .unwrap()
+        .set(
+            &key,
+            json!("for all"),
+            oxplow_config::settings::Level::Global,
+        )
+        .unwrap();
+    providers.secret_setting_changed(&key).await;
+    crate::test_fixtures::activate(&fx.svc).await;
+    assert_eq!(state(), InstanceState::Ready);
+    assert_eq!(credential().await, (true, false));
+    // Another setting leaves it running; a new value of this one doesn't.
+    providers.secret_setting_changed("oxplow.OTHER").await;
+    let before = providers.get(INSTANCE).await.unwrap();
+    providers.secret_setting_changed(&key).await;
+    crate::test_fixtures::activate(&fx.svc).await;
+    let after = providers.get(INSTANCE).await.unwrap();
+    assert!(!std::sync::Arc::ptr_eq(&before, &after), "it restarted");
+    let value =
+        || super::registry::pasted_credential(&providers.deps, EXT, "fake", "FAKE_TOKEN").unwrap();
+    assert_eq!(value().as_deref(), Some("for all"));
+
+    providers
+        .set_credential(INSTANCE, "FAKE_TOKEN", Some("its own"))
+        .unwrap();
+    assert_eq!(credential().await, (true, true));
+    assert_eq!(value().as_deref(), Some("its own"));
+    providers
+        .set_credential(INSTANCE, "FAKE_TOKEN", None)
+        .unwrap();
+    assert_eq!(value().as_deref(), Some("for all"));
 }
 
 /// P9.B3: a credential may be one the person signs in for. It is declared

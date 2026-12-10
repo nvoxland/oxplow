@@ -17,7 +17,7 @@ use crate::test_fixtures::{services_with_thread, ThreadFixture};
 
 const SECRET: &str = "s3cr3t-token-value";
 
-const MANIFEST: &str = "manifest: 2\nname: acme\nversion: 2.1.0\nintent:\n  purpose: p\npermissions: [process.run, secrets:GH_TOKEN]\ncollectors:
+const MANIFEST: &str = "manifest: 2\nname: acme\nversion: 2.1.0\nintent:\n  purpose: p\npermissions: [process.run, secrets:GH_TOKEN]\nconfiguration:\n  version: 1\n  schema:\n    type: object\n    properties:\n      GH_TOKEN: { type: string, x-secret: true }\ncollectors:
   - id: sync
     runtime: exec
     entry: sync.sh
