@@ -32,6 +32,14 @@ describe("nextBannerState", () => {
     expect(nextBannerState("refused", "up")).toBe("refused");
   });
 
+  // The other computer's owner removed this Mac: nothing but connecting
+  // again helps, so it stays, like a refused token.
+  test("a removed device says so, and stays", () => {
+    expect(nextBannerState("down", "removed")).toBe("removed");
+    expect(nextBannerState("removed", "down")).toBe("removed");
+    expect(nextBannerState("removed", "up")).toBe("removed");
+  });
+
   // The app that runs the host quit: its own words, until the host is back.
   test("other devices turned off says so, and their return is a restore", () => {
     expect(nextBannerState("hidden", "closed")).toBe("closed");

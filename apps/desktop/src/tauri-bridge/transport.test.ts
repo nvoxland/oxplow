@@ -8,6 +8,7 @@ import {
   HOST_ENDING_CLOSE_CODE,
   OTHER_DEVICES_OFF_CLOSE_CODE,
   socketCloseMeaning,
+  refusedTokenMeaning,
   invokeRoute,
   ipcRequest,
   listenRoute,
@@ -280,6 +281,19 @@ describe("filesLocalFrom", () => {
     expect(filesLocalFrom({ shell: false, kind: "project", projectDir: "/x" })).toBe(false);
     expect(filesLocalFrom({ shell: true, kind: "launcher", projectDir: null })).toBe(true);
   });
+});
+
+// A refused token in a window the shell opened on another computer's host
+// means this Mac was removed there; its own host's means open it again. A
+// page a host served forgets its token and pairs.
+test("what a refused token means depends on where the window's daemon is", () => {
+  const window = { kind: "project", token: "t", host: null, shell: true };
+  expect(refusedTokenMeaning({ ...window, projectDir: null })).toBe("removed");
+  expect(refusedTokenMeaning({ ...window, projectDir: "/Users/me/src/a" })).toBe("refused");
+  expect(refusedTokenMeaning({ ...window, projectDir: null, shell: false })).toBe("refused");
+  const served = { kind: "project", token: null, host: "https://h", shell: false, projectDir: null };
+  expect(refusedTokenMeaning(served)).toBe("pair");
+  expect(refusedTokenMeaning({ ...served, token: "owner" })).toBe("refused");
 });
 
 describe("resolveEndpoint", () => {

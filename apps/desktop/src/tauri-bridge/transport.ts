@@ -344,12 +344,13 @@ let reconnectDelayMs = 500;
 /// Remote connection lifecycle, for the reconnect banner. "up" fires
 /// on every successful (re)connect; "down" on every drop; "refused" once,
 /// when the daemon refuses this window's token — after which the
-/// socket isn't opened or retried, since no retry fixes a wrong token;
+/// socket isn't opened or retried, since no retry fixes a wrong token
+/// ("removed" in its place when another computer removed this Mac);
 /// "replaced" once, when another page load of this device took over (the
 /// daemon keeps one per device, `client_reports::devices`) — after which
 /// the socket isn't opened or retried either.
 /// Local mode never fires any.
-export type RemoteConnectionState = "up" | "down" | "refused" | "replaced" | "ended" | "closed";
+export type RemoteConnectionState = "up" | "down" | "refused" | "removed" | "replaced" | "ended" | "closed";
 
 /// The close code the daemon gives a replaced page load's socket
 /// (`client_reports::devices::REPLACED_CLOSE_CODE`).
@@ -404,24 +405,51 @@ export const TOKEN_REFUSED = "this window's token was refused; open it again";
 
 let tokenRefused = false;
 
-/// Whether the daemon refused this window's token: every call fails the
-/// same way until the window reconnects with the right one.
-export function isTokenRefused(): boolean {
-  return tokenRefused;
+/// What a refused token means for this window. `pair`: a host served the
+/// page and the token is this device's own, so forget it and pair again.
+/// `removed`: the shell opened it on another computer's host (no folder
+/// here), whose owner removed this Mac: the Mac must connect again.
+/// `refused`: its own host's; open the project again. Pure; exported for
+/// tests.
+export function refusedTokenMeaning(window: {
+  kind: string | null;
+  token: string | null;
+  host: string | null;
+  projectDir: string | null;
+  shell: boolean;
+}): "pair" | "removed" | "refused" {
+  if (window.host !== null && !window.token) return "pair";
+  return window.shell && window.kind === "project" && window.projectDir === null ? "removed" : "refused";
+}
+
+/// What the banner says about this window's refused token, once one was.
+export function refusedToken(): "removed" | "refused" | null {
+  const meaning = tokenMeaning();
+  return tokenRefused && meaning !== "pair" ? meaning : null;
+}
+
+function tokenMeaning(): "pair" | "removed" | "refused" {
+  const ctx = readWindowContext();
+  return refusedTokenMeaning({
+    kind: ctx?.kind ?? null,
+    token: ctx?.token ?? null,
+    host: hostOrigin(),
+    projectDir: ctx?.projectDir ?? null,
+    shell: shellAvailable(),
+  });
 }
 
 function markTokenRefused(): void {
-  // On a page a host served, a refused token is this device's, and it no
-  // longer works (its owner removed it): pair again. A page with no token
-  // yet (the pair screen is up) has nothing to forget.
-  if (hostOrigin() !== null && !readWindowContext()?.token && remoteToken !== null) {
+  const meaning = tokenMeaning();
+  // A page with no token yet (the pair screen is up) has nothing to forget.
+  if (meaning === "pair" && remoteToken !== null) {
     forgetHostToken();
     return;
   }
   if (tokenRefused) return;
   tokenRefused = true;
   socket?.close();
-  notifyConnectionState("refused");
+  notifyConnectionState(meaning === "removed" ? "removed" : "refused");
 }
 const connectionStateHandlers = new Set<(s: RemoteConnectionState) => void>();
 
@@ -529,7 +557,7 @@ function ensureSocket(): void {
     }
     if (meaning === "refused" || replaced) return;
     if (meaning === "removed") {
-      forgetHostToken();
+      markTokenRefused();
       return;
     }
     // The app that runs the host quit, or other devices were turned off

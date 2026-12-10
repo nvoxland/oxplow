@@ -347,7 +347,11 @@ the device (`oxplow.device`) and loads again. `/` is **HostHome**: pair, then
 the host's projects; Open holds one for the device and goes to it, Close lets
 go. A refused token (a 401 on a call, a 401 from `GET /host/me` after a drop
 — a browser cannot see a socket upgrade's 401 — or a 4003) forgets the token
-and pairs again. A 4002 shows "Oxplow was quit on the computer that runs it"
+and pairs again. A window of the Mac app on another computer's host has no
+pair screen: the same refusal says this Mac was removed there and stays
+(`refusedTokenMeaning`), and the next open or launcher read of that host drops
+its token from the keychain and says to connect again (`remote::failure`; the
+host's entry stays). A 4002 shows "Oxplow was quit on the computer that runs it"
 and retries slowly. A project page holds its project for the device at load
 and before each reconnect (`checkHost`): the app's host starts again with no
 holds, and holding twice is one hold. After each reconnect the page compares `/host/me`'s

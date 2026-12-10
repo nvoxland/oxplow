@@ -127,10 +127,11 @@ pub async fn remote_hosts() -> Result<Vec<RemoteHostView>, IpcError> {
 /// One paired host, with its projects, or why it did not answer.
 async fn view_of(host: oxplow_host::remote::RemoteHost) -> RemoteHostView {
     let answer = async {
-        let client =
-            oxplow_host::remote::client(&oxplow_ai::secrets::KeychainSecrets, &host.origin)?;
-        let version = client.version().await.map_err(|e| e.to_string())?;
-        let projects = client.projects().await.map_err(|e| e.to_string())?;
+        let secrets = &oxplow_ai::secrets::KeychainSecrets;
+        let client = oxplow_host::remote::client(secrets, &host.origin)?;
+        let failure = |e| oxplow_host::remote::failure(secrets, &host.origin, e);
+        let version = client.version().await.map_err(failure)?;
+        let projects = client.projects().await.map_err(failure)?;
         Ok::<_, String>((version, projects))
     }
     .await;

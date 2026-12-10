@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use oxplow_ai::secrets::SecretStore;
 use serde::{Deserialize, Serialize};
 
-use crate::client::{ClientError, HostClient};
+use crate::client::{ClientError, HostClient, OpenedProject};
 
 /// A host this app paired with.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
@@ -36,7 +36,7 @@ fn path(config_dir: &Path) -> PathBuf {
 }
 
 /// The keychain account of a host's device token.
-fn account(origin: &str) -> String {
+pub fn account(origin: &str) -> String {
     format!("oxplow-host:{origin}")
 }
 
@@ -129,6 +129,33 @@ pub fn client(secrets: &dyn SecretStore, origin: &str) -> Result<HostClient, Str
             "this Mac is not paired with {origin} any more; connect again"
         )),
         Err(e) => Err(format!("could not read the token for {origin}: {e}")),
+    }
+}
+
+/// What a paired host's answer failed with, in words for the person. A
+/// host that refused the token removed this Mac: no call works again until
+/// it connects again, so the token goes; the host's entry stays, so the
+/// launcher still names it.
+pub fn failure(secrets: &dyn SecretStore, origin: &str, e: ClientError) -> String {
+    if !matches!(e, ClientError::Unauthorized) {
+        return e.to_string();
+    }
+    if let Err(e) = secrets.delete(&account(origin)) {
+        tracing::warn!(origin, error = %e, "could not drop the token of a host that removed this Mac");
+    }
+    format!("this Mac was removed on {origin}; connect to it again")
+}
+
+/// Open (hold, and wait for) `project` of the paired host at `origin`.
+pub async fn open(
+    secrets: &dyn SecretStore,
+    origin: &str,
+    project: &str,
+) -> Result<(HostClient, OpenedProject), String> {
+    let host = client(secrets, origin)?;
+    match host.open_held(project, "").await {
+        Ok(opened) => Ok((host, opened)),
+        Err(e) => Err(failure(secrets, origin, e)),
     }
 }
 
@@ -234,5 +261,39 @@ mod tests {
         assert!(list(home.path()).is_empty());
         assert!(fx.host.holds().is_empty(), "its hold went with the device");
         assert!(client(&secrets, &url).is_err());
+    }
+
+    /// The host's owner removed this Mac there: an open says so and that it
+    /// must connect again, and the token, which nothing accepts any more, is
+    /// dropped. Another refusal keeps it.
+    #[tokio::test]
+    async fn a_mac_removed_there_drops_its_token_and_says_to_connect_again() {
+        let fx = Fixture::new(RUNS);
+        let url = crate::client::tests::run_host(&fx, "owner").await;
+        let owner = HostClient::new(&url, "owner");
+        let home = tempfile::tempdir().unwrap();
+        let secrets = MemorySecrets::default();
+        let (_, asked) = ask(&url, "Studio").await.unwrap();
+        owner.approve_pairing(&asked.code).await.unwrap();
+        let host = collect(home.path(), &secrets, &url, &asked.request)
+            .await
+            .unwrap()
+            .unwrap();
+
+        let missing = open(&secrets, &url, "prj-none").await.err().unwrap();
+        assert!(
+            !missing.contains('{'),
+            "the host's words, not JSON: {missing}"
+        );
+        assert!(client(&secrets, &url).is_ok(), "{missing}: still paired");
+
+        owner.remove_device(&host.device_id).await.unwrap();
+        let refused = open(&secrets, &url, "prj-none").await.err().unwrap();
+        assert!(
+            refused.contains("removed") && refused.contains("connect to it again"),
+            "{refused}"
+        );
+        assert_eq!(secrets.get(&account(&url)).unwrap(), None);
+        assert_eq!(list(home.path()), vec![host], "its entry stays to connect");
     }
 }

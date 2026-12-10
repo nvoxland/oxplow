@@ -2,8 +2,8 @@ import { useEffect, useState } from "react";
 
 import {
   isRemote,
-  isTokenRefused,
   onRemoteConnectionState,
+  refusedToken,
   remoteBaseUrl,
   type RemoteConnectionState,
 } from "../tauri-bridge/transport.js";
@@ -17,11 +17,13 @@ import {
 /// daemon-side work (agents, watchers) ran through the gap either
 /// way. `refused` when the daemon refused this window's token:
 /// not a drop, so sticky — only reconnecting with the right token helps.
+/// `removed` when the window is on another computer's host and its owner
+/// removed this Mac there: sticky too, until this Mac connects again.
 /// `ended` when the host said it is ending (the app that runs it quit): the
 /// page keeps trying, slowly, until it starts again.
 /// `closed` when other devices were turned off on the computer that runs it
 /// (or their address changed): the page keeps trying, slowly.
-export type BannerState = "hidden" | "down" | "restored" | "refused" | "ended" | "closed";
+export type BannerState = "hidden" | "down" | "restored" | "refused" | "removed" | "ended" | "closed";
 
 /// How long the "reconnected" confirmation lingers before it
 /// auto-dismisses (ms). Non-blocking — purely informational.
@@ -31,7 +33,8 @@ export const RESTORED_AUTO_DISMISS_MS = 4000;
 /// (sticky until dismissed); an "up" with no preceding drop (the
 /// initial connect) stays hidden.
 export function nextBannerState(prev: BannerState, event: RemoteConnectionState): BannerState {
-  if (prev === "refused" || event === "refused") return "refused";
+  if (prev === "refused" || prev === "removed") return prev;
+  if (event === "refused" || event === "removed") return event;
   if (event === "ended" || event === "closed") return event;
   if (event === "down") return prev === "ended" || prev === "closed" ? prev : "down";
   return prev === "down" || prev === "ended" || prev === "closed" ? "restored" : prev;
@@ -48,7 +51,8 @@ export function RemoteConnectionBanner() {
     });
     // A token refused before this mounted (the first calls) fired its
     // one event already: start from it.
-    if (isTokenRefused()) setState("refused");
+    const refused = refusedToken();
+    if (refused !== null) setState(refused);
     return unsubscribe;
   }, []);
 
@@ -68,6 +72,17 @@ export function RemoteConnectionBanner() {
         <span>
           This window's token was refused at {remoteBaseUrl()}. Close it and open the project
           again.
+        </span>
+      </div>
+    );
+  }
+
+  if (state === "removed") {
+    return (
+      <div data-testid="remote-banner-removed" style={{ ...stripStyle, ...downStyle }}>
+        <span>
+          This Mac was removed on the computer that runs this project ({remoteBaseUrl()}). Connect to
+          that computer again from the launcher, then open the project.
         </span>
       </div>
     );

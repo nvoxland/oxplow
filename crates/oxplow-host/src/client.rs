@@ -30,6 +30,9 @@ const STDERR_KEPT: usize = 5;
 pub enum ClientError {
     #[error("the host did not start: {0}")]
     NoHost(String),
+    /// The host does not know this token: the device was removed there.
+    #[error("the host refused this device's token")]
+    Unauthorized,
     #[error("{0}")]
     Refused(String),
     #[error("the backend for {name} did not start{}", .reason.as_deref().map(|r| format!(": {r}")).unwrap_or_default())]
@@ -447,10 +450,17 @@ impl HostClient {
                 return Err(ClientError::Ask(Box::new(asked.question)));
             }
         }
-        Err(ClientError::Refused(if text.is_empty() {
-            status.to_string()
-        } else {
-            text
+        if status == reqwest::StatusCode::UNAUTHORIZED {
+            return Err(ClientError::Unauthorized);
+        }
+        // The host says why in `error`; anything else as it came.
+        let said = serde_json::from_str::<serde_json::Value>(&text)
+            .ok()
+            .and_then(|body| body["error"].as_str().map(str::to_owned));
+        Err(ClientError::Refused(match said {
+            Some(why) => why,
+            None if text.is_empty() => status.to_string(),
+            None => text,
         }))
     }
 }

@@ -459,6 +459,8 @@ pub struct ShellWindows {
     asking_quit: std::sync::atomic::AtomicBool,
     /// Restore entries of windows on another machine that did not open.
     unrestored: Mutex<Vec<String>>,
+    /// Where the tokens of hosts on other machines are (the keychain).
+    secrets: std::sync::Arc<dyn oxplow_ai::secrets::SecretStore>,
 }
 
 /// The name a person gave this Mac (System Settings › General › About),
@@ -482,13 +484,28 @@ fn computer_name() -> String {
 
 impl Default for ShellWindows {
     fn default() -> Self {
+        Self::new(
+            oxplow_config::global_config_dir(),
+            std::sync::Arc::new(oxplow_ai::secrets::KeychainSecrets),
+        )
+    }
+}
+
+impl ShellWindows {
+    /// A shell that keeps its session and device in `config_dir` (neither
+    /// when there is none) and other hosts' tokens in `secrets`.
+    pub fn new(
+        config_dir: Option<PathBuf>,
+        secrets: std::sync::Arc<dyn oxplow_ai::secrets::SecretStore>,
+    ) -> Self {
         Self {
             registry: WindowRegistry::default(),
             opening: OpeningWindows::default(),
             host: Mutex::new(None),
-            session: oxplow_config::global_config_dir()
+            session: config_dir
+                .as_ref()
                 .map(|d| oxplow_config::SessionProjects::new(d.join(oxplow_config::session::FILE))),
-            device: oxplow_config::global_config_dir().and_then(|d| {
+            device: config_dir.and_then(|d| {
                 oxplow_config::this_device(&d.join("device.json"), computer_name)
                     .map_err(|e| tracing::warn!(error = %e, "could not keep this install's device"))
                     .ok()
@@ -497,11 +514,10 @@ impl Default for ShellWindows {
             quit_confirmed: std::sync::atomic::AtomicBool::new(false),
             asking_quit: std::sync::atomic::AtomicBool::new(false),
             unrestored: Mutex::new(Vec::new()),
+            secrets,
         }
     }
-}
 
-impl ShellWindows {
     /// Open `project_dir` in a window, or focus the window that already
     /// has it (or its opening window). Returns the label of the window
     /// that shows it now.
@@ -776,9 +792,11 @@ impl ShellWindows {
             .into_iter()
             .find(|h| h.origin == origin)
             .ok_or_else(|| format!("this Mac is not paired with {origin}; connect to it first"))?;
-        let host = oxplow_host::remote::client(&oxplow_ai::secrets::KeychainSecrets, origin)?;
-        let opened = tauri::async_runtime::block_on(host.open_held(project, ""))
-            .map_err(|e| e.to_string())?;
+        let (host, opened) = tauri::async_runtime::block_on(oxplow_host::remote::open(
+            self.secrets.as_ref(),
+            origin,
+            project,
+        ))?;
         let label = next_project_label();
         let device = oxplow_config::ThisDevice {
             id: oxplow_domain::DeviceId::parse(&paired.device_id)
@@ -811,8 +829,7 @@ impl ShellWindows {
 
     /// Let go of `project` on the host at `origin`, in the background.
     fn release_remote(&self, origin: String, project: String) {
-        let Ok(host) = oxplow_host::remote::client(&oxplow_ai::secrets::KeychainSecrets, &origin)
-        else {
+        let Ok(host) = oxplow_host::remote::client(self.secrets.as_ref(), &origin) else {
             return;
         };
         tauri::async_runtime::spawn(async move {
