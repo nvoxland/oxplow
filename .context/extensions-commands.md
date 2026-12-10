@@ -483,6 +483,8 @@ skills:
   names no key of `configuration.schema`), `when.not_scalar` (an object or
   array key), `when.empty` (no values), `when.wrong_type` (a value not of
   the key's `type`), `when.not_in_enum` (a value outside the key's `enum`).
+  A key with no `default` loads with a warning, `when.no_default`: nothing
+  it offers is there until someone sets it.
   Settings that can't be read (a layer at an old schema version) fail
   closed: the skills they offer aren't. The condition is one shared type,
   `config_schema::ConfigCondition`, for any contribution kind a setting

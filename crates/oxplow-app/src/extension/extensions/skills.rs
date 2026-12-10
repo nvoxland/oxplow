@@ -426,4 +426,59 @@ mod tests {
             free.1
         );
     }
+
+    /// A `when:` on a setting with no default is never met until someone
+    /// sets it: the extension loads with a warning that says so, for every
+    /// kind of contribution a setting offers.
+    #[test]
+    fn a_when_on_a_setting_with_no_default_is_warned_about() {
+        let dir = tempfile::tempdir().unwrap();
+        let x = dir.path().join(".oxplow/extensions/x");
+        std::fs::create_dir_all(&x).unwrap();
+        std::fs::write(x.join("s.md"), SKILL).unwrap();
+        std::fs::write(
+            x.join("extension.yaml"),
+            "manifest: 2
+name: x
+intent:
+  purpose: p
+  examples: [{ name: a }]
+permissions: [agent.write]
+configuration:
+  version: 1
+  schema:
+    type: object
+    properties:
+      unset: { type: string, enum: [a, b] }
+      given: { type: string, enum: [a, b], default: a }
+skills:
+  - { name: tasks, file: s.md, when: { config: /unset, in: [a] } }
+context:
+  - { id: quiet, doc: D., query: SELECT 1 AS text, when: { config: /unset, in: [a] } }
+  - { id: told, doc: D., query: SELECT 1 AS text, when: { config: /given, in: [a] } }
+",
+        )
+        .unwrap();
+        let ext = crate::extension::extensions::load_extensions(dir.path())
+            .into_iter()
+            .find(|e| e.name == "x")
+            .unwrap();
+        assert!(ext.errors.is_empty(), "{:?}", ext.errors);
+        assert_eq!((ext.skills.len(), ext.contexts.len()), (1, 2));
+        let said: Vec<_> = ext
+            .warnings
+            .iter()
+            .filter(|w| w.code == "when.no_default")
+            .map(|w| (w.line, w.message.as_str()))
+            .collect();
+        assert_eq!(said.len(), 2, "{said:?}");
+        assert!(
+            said[0].0 == Some(15) && said[0].1.contains("skill `tasks`: `when` reads `/unset`"),
+            "{said:?}"
+        );
+        assert!(
+            said[1].0 == Some(17) && said[1].1.contains("context `quiet`"),
+            "{said:?}"
+        );
+    }
 }

@@ -798,6 +798,53 @@ fn shipped(project: &Layout, b: &crate::bundled_extensions::BundledExtension) ->
     }
 }
 
+/// A warning for each contribution whose `when:` reads a setting with no
+/// default: it isn't offered anywhere until a project or person sets it,
+/// and nothing else says so.
+fn whens_without_default(ext: &Extension, man: &str, manifest: &str) -> Vec<Diagnostic> {
+    let defaults = ext.configuration.as_ref().map(|c| c.defaults());
+    let skills = ext.skills.iter().map(|s| ("skills", &s.name, &s.when));
+    let contexts = ext.contexts.iter().map(|c| ("context", &c.id, &c.when));
+    let implementations = ext
+        .implementations
+        .iter()
+        .map(|i| ("implementations", &i.id, &i.when));
+    let advisories = ext
+        .advisories
+        .iter()
+        .map(|a| ("advisories", &a.id, &a.when));
+    skills
+        .chain(contexts)
+        .chain(implementations)
+        .chain(advisories)
+        .filter_map(|(block, id, when)| {
+            let key = &when.as_ref()?.config;
+            if defaults.as_ref().is_some_and(|d| d.pointer(key).is_some()) {
+                return None;
+            }
+            let what = match block {
+                "skills" => "skill",
+                "implementations" => "implementation",
+                "advisories" => "advisory",
+                _ => "context",
+            };
+            Some(
+                Diagnostic::warning(
+                    "when.no_default",
+                    format!(
+                        "{what} `{id}`: `when` reads `{key}`, which has no default, so it is \
+                         left out until a project or person sets it"
+                    ),
+                )
+                .at(man, manifest_v2::line_under(manifest, block, id))
+                .fix(format!(
+                    "give `{key}` a `default` in `configuration.schema`"
+                )),
+            )
+        })
+        .collect()
+}
+
 /// The warning on a shipped extension whose name a project folder also has.
 fn ignored_folder(folder: &str, name: &str) -> Diagnostic {
     Diagnostic::warning(
@@ -2715,6 +2762,8 @@ fn load_one(files: &dyn ExtensionFiles, name: &str, rel: &str, origin: &str) -> 
                 )),
             }
         }
+        let unset = whens_without_default(&ext, man, &manifest);
+        ext.warnings.extend(unset);
         let err_at = |code: &str, key: &str, e: String| at(code, man, key_line(&manifest, key), e);
         match parse_block(m.measures.clone()).and_then(|v| {
             oxplow_config::validate_measures(
