@@ -65,13 +65,13 @@ Logs, tab reports, the client host and the socket use the same `uiClientId.ts` i
   plain browser (Playwright, a served `dist/`): a page can't obtain the
   token and no cookies are involved, so it exposes nothing.
 - **`crates/oxplow-daemon-sim`** — the browser suite's daemon (P11,): the same `oxplow_daemon::run_main` (arguments, boot, server),
-  with its secrets in memory (`MemorySecrets`) instead of the keychain,
+  with its secrets in memory (`MemorySecrets`) instead of the home's encrypted ones,
   so a headless CI runner needs none and a local run writes no test key
   into the person's. They go with the process. Dev-only: nothing that ships
   depends on it (`no_test_double_is_a_production_dependency`), and the
-  shipped `oxplow-daemon` always passes `KeychainSecrets` —
-  `Services::boot(layout, secrets)` takes the store, no flag skips it.
-  Isolate its global config (`global.yaml` and secure-setting identities) with `OXPLOW_HOME`.
+  shipped `oxplow-daemon` always passes `SealedSecrets` —
+  `run_main` and `Services::boot(layout, secrets)` take the store, no flag skips it.
+  Isolate its global config (`global.yaml` and `secrets.sqlite`) with `OXPLOW_HOME`.
 - **Facade guard** — `@tauri-apps/*` may only be imported under
   `apps/desktop/src/tauri-bridge/`; everywhere else funnels native
   access through a bridge module (e.g. `nativeDialog.ts` wraps the OS

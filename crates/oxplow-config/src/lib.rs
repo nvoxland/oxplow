@@ -1286,7 +1286,7 @@ impl Default for ExtensionInstanceConfig {
     }
 }
 
-/// Global credential generation counts; values stay in the keychain.
+/// Global credential generation counts; values are secrets.
 pub const CREDENTIAL_GENERATIONS_FILE: &str = "instance-credentials.yaml";
 
 /// The [`CREDENTIAL_GENERATIONS_FILE`]: `generations: { "<ext>/<id>": n }`.

@@ -53,10 +53,12 @@ impl ConfigurationSource {
 impl ConfigurationHost {
     pub fn new(catalog: Arc<ExtensionCatalog>, project: &Layout) -> Self {
         let project = catalog.project_layout(project);
+        let global =
+            oxplow_config::global_config_dir().unwrap_or_else(|| project.global_fallback());
         Self {
             owner: StateHost::new(catalog, project.checkout().to_path_buf()),
-            global: oxplow_config::global_config_dir().unwrap_or_else(|| project.global_fallback()),
-            secrets: Arc::new(oxplow_ai::secrets::KeychainSecrets),
+            secrets: oxplow_ai::secrets::SealedSecrets::for_home(&global),
+            global,
             project,
         }
     }

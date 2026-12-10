@@ -3,7 +3,7 @@
 //! and fixtures for what looks like one: a token with a well-known prefix, a
 //! private-key header, or a long high-entropy literal. A finding names the
 //! file and line and a masked form; the value is never printed. It is a
-//! warning — a hash in a fixture is not a credential — and a keychain
+//! warning — a hash in a fixture is not a credential — and a
 //! `credentials:` entry on a collector or provider is the way to hold a real
 //! one.
 
@@ -156,8 +156,8 @@ pub fn warnings(path: &str, text: &str) -> Vec<String> {
         .map(|s| {
             format!(
                 "{path}:{}: looks like {} in a shared extension, which travels with the repository — \
-                 fix: keep it out of the files (a collector's `credentials:` holds one in the \
-                 keychain) and rotate it if it was ever real",
+                 fix: keep it out of the files (a collector's `credentials:` names a secret setting) \
+                 and rotate it if it was ever real",
                 s.line, s.what
             )
         })

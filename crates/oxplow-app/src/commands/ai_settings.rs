@@ -1,12 +1,12 @@
 //! Settings → AI as commands: `oxplow.ai.set_provider` adds or replaces a
-//! provider (and stores its key in the keychain), `remove_provider` takes
+//! provider (and keeps its key encrypted), `remove_provider` takes
 //! one away, `set_role` binds a role to a provider and model (or unbinds
 //! it) and `test_provider` makes one small call to check a provider.
 //! Anyone runs them: a person, their agent, Settings → AI as a form page.
 //! `set_provider`'s `key` is a secret (`writeOnly`): never in a record,
 //! only that one was given is.
 //! Each is a settings write through the one write path (`oxplow.ai.<provider>.*`,
-//! `oxplow.ai.roles.<role>`; undoable) and the keychain, outside oxplow's
+//! `oxplow.ai.roles.<role>`; undoable) and the secrets, outside oxplow's
 //! database. Reading them is `v_ai_provider` / `v_ai_role`.
 
 use std::sync::Arc;
@@ -31,7 +31,7 @@ pub const TEST_PROVIDER: &str = "oxplow.ai.test_provider";
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SetProviderInput {
-    /// Its id, which is its kind (`anthropic`); also its keychain entry.
+    /// Its id, which is its kind (`anthropic`); also what its key is kept under.
     /// Left out, the kind.
     #[serde(default)]
     pub id: Option<String>,
@@ -41,7 +41,7 @@ pub struct SetProviderInput {
     /// Its API base: required for a kind with no default, an override for the others.
     #[serde(default)]
     pub base_url: Option<String>,
-    /// Its API key, stored in the OS keychain and never read back. Left
+    /// Its API key, kept encrypted and never read back. Left
     /// out (or empty), the stored one stays. A secret (`writeOnly`).
     #[serde(default)]
     #[schemars(extend("writeOnly" = true))]
@@ -117,7 +117,7 @@ pub fn ops(services: ServicesSlot) -> Vec<Op> {
                     };
                     // A provider is its settings (`oxplow.ai.<id>.*`), written by
                     // the one settings write path: checked, logged, undoable; its
-                    // key is the keychain's and is not undone.
+                    // key is a secret and is not undone.
                     let changes = svc
                         .ai
                         .provider_changes(&provider)
@@ -256,7 +256,7 @@ mod tests {
         fx.svc.commands.run(actor, name, input, true).await
     }
 
-    /// A person sets a provider (its key goes to the keychain and is never
+    /// A person sets a provider (its key is kept encrypted and is never
     /// read back, nor recorded), binds a role to it, can't remove it while
     /// a role uses it, unbinds the role and then removes it.
     #[tokio::test(flavor = "multi_thread")]
@@ -398,7 +398,7 @@ mod tests {
 
     /// A provider and a role binding are settings written by the one write
     /// path: each logs `config.changed`, and the command undoes (the key,
-    /// which is the keychain's, stays).
+    /// which is a secret, stays).
     #[tokio::test(flavor = "multi_thread")]
     async fn provider_and_role_writes_are_logged_and_undoable() {
         let fx = crate::test_fixtures::services_with_thread().await;

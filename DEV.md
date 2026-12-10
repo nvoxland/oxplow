@@ -62,8 +62,8 @@ while it was relinked, and every collector failed until it was back.
 
 ### Sign dev builds (macOS)
 
-The daemon reads AI keys from the macOS keychain, and the shell the device
-tokens for hosts on other machines. An unsigned build is a new
+The daemon and the shell read the key of oxplow's secrets from the macOS
+keychain. An unsigned build is a new
 app to the keychain after every rebuild, so macOS asks again (twice: once for
 the item's trusted apps, once for its partition list), even after Always
 Allow. A build signed with one stable identity is the same app every time.
@@ -74,8 +74,8 @@ sh scripts/dev-signing-identity.sh    # makes "oxplow dev" in the login keychain
 ```
 
 From then on `bun run build:dev` (so `run:dev`) signs `target/debug/oxplow-daemon`
-(identifier `net.voxland.oxplow.daemon`; the AI keys) and `target/debug/oxplow`
-(`net.voxland.oxplow`; the device tokens for hosts on other machines) with it
+(identifier `net.voxland.oxplow.daemon`) and `target/debug/oxplow`
+(`net.voxland.oxplow`) with it
 (`scripts/sign-dev.sh`), and only when one isn't signed by it already. At the next keychain prompt choose **Always Allow**;
 later rebuilds don't ask. The first signing may also ask to let `codesign` use
 the key: Always Allow that too. `OXPLOW_DEV_SIGNING_IDENTITY` names another
@@ -330,7 +330,7 @@ build, and it runs on whatever project and home you start it with.
 
 1. **Once per Mac: make the signing identity.** A release bundle is
    ad-hoc signed (`"signingIdentity": "-"`). Thus each rebuild is a new
-   app to the keychain, and macOS asks again for the AI keys. Sign with
+   app to the keychain, and macOS asks again for the key of oxplow's secrets. Sign with
    the stable identity from "Sign dev builds" to stop this. Either way
    the bundle is signed with the hardened runtime and
    `apps/desktop/src-tauri/Entitlements.plist`: tree-sitter runs the

@@ -4,7 +4,7 @@
 //! 8252 §7.3), run by oxplow for a credential a provider declares with
 //! `oauth:`. The core starts a sign-in and finishes it; the redirect is
 //! caught by the desktop shell (`oxplow-oauth-redirect`) and handed over,
-//! so the core never listens. The token — access, refresh, expiry — is one keychain
+//! so the core never listens. The token — access, refresh, expiry — is one
 //! secret; the provider is handed the access token alone, by the
 //! credential's name.
 
@@ -18,7 +18,7 @@ use oxplow_ai::secrets::SecretStore;
 
 use super::spec::{ClientAuth, OAuthDecl};
 
-/// What a sign-in yields, as kept in the keychain (JSON).
+/// What a sign-in yields, as kept (JSON).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OAuthToken {
     pub access_token: String,
@@ -87,7 +87,7 @@ pub enum CredentialProblem {
     NotSignedIn,
     /// The person signs in again; why.
     SignInAgain(String),
-    /// Reading the keychain or reaching the token endpoint failed: worth
+    /// Reading what is kept or reaching the token endpoint failed: worth
     /// trying again as it is.
     Failed(String),
 }
@@ -102,7 +102,7 @@ pub fn stored(secrets: &dyn SecretStore, account: &str) -> Result<Option<OAuthTo
     };
     serde_json::from_str(&text)
         .map(Some)
-        .map_err(|e| format!("what the keychain holds isn't a sign-in's token: {e}"))
+        .map_err(|e| format!("what is kept isn't a sign-in's token: {e}"))
 }
 
 /// Keep `token` under `account`.
@@ -147,7 +147,7 @@ fn renewal_lock(account: &str) -> std::sync::Arc<tokio::sync::Mutex<()>> {
 /// is stored: a renewal never writes over a sign-out, and a
 /// refusal for a token another process already replaced uses the
 /// replacement rather than marking the account lapsed. Across processes
-/// the keychain offers no compare-and-swap, so that check narrows the
+/// the store offers no compare-and-swap, so that check narrows the
 /// window rather than closing it.
 pub async fn access_token(
     secrets: &dyn SecretStore,

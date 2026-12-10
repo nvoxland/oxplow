@@ -21,7 +21,7 @@ row) edits its URL or key, or removes it. Each provider has one connection:
 | Any OpenAI-compatible API | a base URL, e.g. LM Studio's or vLLM's |
 | TypeSafe (Jev) | an API key |
 
-Keys go to your OS keychain, never to a file. Oxplow only shows whether a
+Oxplow keeps keys [encrypted](../reference/settings.md#secrets). Oxplow only shows whether a
 key is saved. Provider preferences and role bindings use the shared settings levels: local,
 project and global. Global preferences live in `global.yaml` in oxplow's
 configuration directory; on macOS this is

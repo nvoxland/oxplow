@@ -1,6 +1,6 @@
 //! Live datasets (`.context/semantic-layer.md` "Live datasets"): published
 //! datasets whose rows are read from live state when a query names them,
-//! because that state has no change hook to restate it from — the keychain
+//! because that state has no change hook to restate it from — the secrets
 //! (is a key set), `ai.yaml` and `project.yaml` (edited by hand), the
 //! language-server process table and the binaries on disk, the
 //! worktree's files, the harnesses' saved conversations. A
@@ -460,7 +460,6 @@ pub struct LiveSources {
     pub ai: Arc<AiService>,
     pub lsp: LspSessionManager,
     pub worktrees: Arc<crate::worktrees::WorktreeRouter>,
-    pub project: String,
     pub collector_store: Arc<oxplow_db::SqliteCollectorStore>,
     pub db: oxplow_db::Database,
     pub vocabulary: oxplow_domain::vocabulary::VocabularyHandle,
@@ -803,7 +802,6 @@ impl LiveSources {
         let root = crate::collector_runner::primary_root(&self.worktrees).await;
         crate::collector_runner::list_with(&crate::collector_runner::Listing {
             root: &root,
-            project: &self.project,
             store: &self.collector_store,
             db: self.db.clone(),
             vocabulary: self.vocabulary.clone(),

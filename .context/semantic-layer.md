@@ -653,7 +653,7 @@ so the query quotes it.)
 ## Live datasets
 
 A few published datasets hold state that has **no change hook** to restate it
-from: whether a key is in the keychain (`v_ai_provider.key_set`,
+from: whether a key is set (`v_ai_provider.key_set`,
 `v_ai_role.key_set`), `global.yaml` and `project.yaml` (a person edits them by
 hand), which language servers run and whose binary is on disk
 (`v_lsp_server`), and a machine's collector standing and credentials
@@ -749,7 +749,7 @@ rows are read when a query names the dataset.
   failure to make it is logged; the query reads what is stored. A gateway
   with nothing bound (a check) makes nothing.
 - **Cheap, and current:** a read walks in-memory registries, a config file,
-  the keychain, the stream store, a worktree's files (`v_file`, unless the query names a folder, walks
+  the secrets, the stream store, a worktree's files (`v_file`, unless the query names a folder, walks
   them on every query) or each harness's conversation index;
   it holds no lock while the query runs. Nothing is cached, so a result is
   as current as the query. A live read has no watermark, so a result's
@@ -767,11 +767,11 @@ rows are read when a query names the dataset.
   covered and no backend code listens to the bus) and tells the open page
   runs the same datasets (`EventBus::reach_open_runs`, set once as the
   services are built — the change loop sees only tables, so without it a
-  keychain write never re-ran the page showing it). The change loop adds
+  secret's write never re-ran the page showing it). The change loop adds
   the live datasets that read through the datasets a commit changed
   (`live_datasets_reading`). A page over a live dataset then re-runs like one
   over a table: its `reads.datasets` names it.
-- **Never a secret:** the keychain is asked whether an entry exists
+- **Never a secret:** the store is asked whether a secret exists
   (`key_set`, `is_set`), never for its value; a test stores a key and a
   credential and proves neither reaches any column.
 - **Adding one:** a stub `datasets/<name>.sql` and its `datasets.yaml` entry (with
@@ -1458,7 +1458,7 @@ component (their `description:`, NULL when absent: none is made up), the same te
     `value` is `writeOnly`: no record, event or result carries it.
     Listings carry `credentials: [{name, set}]`, never values.
   - An unset credential is simply not passed; the script decides (the
-    GitHub example falls back to `gh`). A keychain error fails the run.
+    GitHub example falls back to `gh`). A secret that can't be read fails the run.
   - A name can't be in both `env` and `credentials`, or be `PATH`, `HOME`
     or `OXPLOW_*`.
   - A secret reaches the script only if its extension declares the name

@@ -375,7 +375,7 @@ export function createPageRuns(transport: PageRunsTransport) {
     open,
     /** Run open run `runId` again as it is, for every host holding it:
      *  after the person's press on it, whose command may have changed
-     *  what no dataset change announces (a keychain entry). Unknown: nothing. */
+     *  what no dataset change announces (a secret). Unknown: nothing. */
     refresh: async (runId: string): Promise<void> => {
       const entry = byRunId.get(runId);
       if (entry) await rerunWith(entry, (id) => transport.rerun(id));

@@ -80,7 +80,7 @@ no one wakes). What's left there is a signal no dataset carries —
 the config swap, agent status, an orphaned stream
 (`StreamOrphaned`), background tasks, the LSP server list, a snapshot take, VCS refs, the
 workspace, a provider sign-in finishing (`CredentialChanged`: the token
-is in the keychain, which no dataset reads); every other view re-reads a dataset on `DatasetsChanged`
+is a secret, which no dataset reads); every other view re-reads a dataset on `DatasetsChanged`
 (P8.A2–A10).
 
 **Private extension state.** `extension_state_store` is a host persistence
@@ -104,7 +104,7 @@ without layer merging. Secret definitions use the same APIs but route values to
 secure storage, with project identity at local/project levels. Inventories omit
 secret bytes, and audit/event/undo payloads never retain them. AI/provider
 settings and collector credentials use this backend too; specialized UI commands
-are adapters over it, not independent files or keychain account formats.
+are adapters over it, not independent files or formats.
 
 `ConfigurationHost` derives the current owning contribution and checks its
 declared/live authority around extension script reads. `config.read` takes

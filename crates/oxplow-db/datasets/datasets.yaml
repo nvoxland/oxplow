@@ -2304,9 +2304,9 @@ datasets:
     - { not_null: capture_id }
     - { not_null: path }
 - name: ai_role
-  version: 2
+  version: 3
   key: [role]
-  description: "oxplow's AI roles — the built-ins (`main`, `summarize`, `decide`), then each active extension's AI profiles (`<namespace>/<name>`) — with the provider and model each is bound to and would use now, what a person forbids it (`restrict`), and whether that provider has a key. Read live when a query names it (ai.yaml, project.yaml and the keychain change with no hook): the key itself is never in any model. The person manages roles in Settings → AI."
+  description: "oxplow's AI roles — the built-ins (`main`, `summarize`, `decide`), then each active extension's AI profiles (`<namespace>/<name>`) — with the provider and model each is bound to and would use now, what a person forbids it (`restrict`), and whether that provider has a key. Read live when a query names it (settings and secrets change with no hook): the key itself is never in any model. The person manages roles in Settings → AI."
   fields:
     - { name: "role", type: "TEXT", doc: "`main`, `summarize`, `decide`, or `<namespace>/<profile>`." }
     - { name: "description", type: "TEXT", doc: "What the role is for: oxplow's text for a built-in, the declaring extension's for a profile." }
@@ -2317,18 +2317,18 @@ datasets:
     - { name: "restrict", type: "TEXT", doc: "What a person forbids this binding, a JSON array of `tools`, `sql`, `streaming`, `images`; NULL when it has no binding." }
     - { name: "effective_provider", type: "TEXT", doc: "The provider a call would use now: its binding's, else its fallback's; NULL when a call would be refused." }
     - { name: "effective_model", type: "TEXT", doc: "The model a call would use now." }
-    - { name: "key_set", type: "INT", doc: "1 when the effective provider has a key in the keychain (never the key)." }
+    - { name: "key_set", type: "INT", doc: "1 when the effective provider has a key (never the key)." }
     - { name: "overridden", type: "INT", doc: "1 when the binding comes from the project's `project.yaml`, not the global `ai.yaml`." }
     - { name: "problem", type: "TEXT", doc: "Why a call on it would be refused, when it would be: a model lacking a feature the profile needs." }
 - name: ai_provider
-  version: 1
+  version: 2
   key: [id]
   description: "The configured model providers and whether each has a key (never the key). Read live when a query names it."
   fields:
-    - { name: "id", type: "TEXT", doc: "Your name for it (`anthropic`, `local-ollama`); also its keychain entry." }
+    - { name: "id", type: "TEXT", doc: "Your name for it (`anthropic`, `local-ollama`); also what its key is kept under." }
     - { name: "kind", type: "TEXT", doc: "What it is: `anthropic`, `openai`, `openai_compatible`, `openrouter`, `typesafe`, …" }
     - { name: "base_url", type: "TEXT", doc: "Its API base when overridden or required; NULL for the default." }
-    - { name: "key_set", type: "INT", doc: "1 when the keychain holds a key for it." }
+    - { name: "key_set", type: "INT", doc: "1 when oxplow holds a key for it." }
 - name: ai_model
   version: 2
   key: [provider, model]
@@ -2374,13 +2374,13 @@ datasets:
     - { name: "path", type: "TEXT", doc: "Its source folder, relative to the project when inside it." }
     - { name: "hash", type: "TEXT", doc: "The hash of the source as it is now (`v_extension_deployment.hash` of a deploy of it)." }
 - name: collector_credential
-  version: 2
+  version: 3
   key: [collector, name]
-  description: "Each credential a collector declares and whether a value is set for it in this machine's keychain (never the value). Read live when a query names it. A person sets one in Settings → Data."
+  description: "Each credential a collector declares and whether a value is set for it on this machine (never the value). Read live when a query names it. A person sets one in Settings → Data."
   fields:
     - { name: "collector", type: "TEXT", doc: "The collector's URI (`v_collector_state.uri`)." }
     - { name: "name", type: "TEXT", doc: "The credential's name, as the collector reads it (`env: [NAME]`)." }
-    - { name: "is_set", type: "INT", doc: "1 when the keychain holds a value for it." }
+    - { name: "is_set", type: "INT", doc: "1 when oxplow holds a value for it." }
 - name: metric_point
   version: 1
   key: [metric, capture_id, group_value]

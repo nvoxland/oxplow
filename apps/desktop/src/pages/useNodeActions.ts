@@ -31,8 +31,8 @@ const daemonRunPageAction: RunPageAction = async (runId, node, action, row, inpu
 export const PageActionContext = createContext<RunPageAction>(daemonRunPageAction);
 
 /** After a press on run `runId` ran: run it again, so what the command
- *  changed shows even when no dataset change announces it (a keychain
- *  entry). */
+ *  changed shows even when no dataset change announces it (a
+ *  secret). */
 export type AfterPress = (runId: string) => void;
 
 /** The runner for node `node` (an embed's `<embed>/<id>`; null: the

@@ -2590,7 +2590,7 @@ Core and extension configuration use the shared registry and `SettingsStore`.
 Ordinary values are flat fully qualified keys in `<state>/local.yaml`,
 `.oxplow/project.yaml` and `global.yaml`; each registered value resolves local,
 project, global, then default. Objects and arrays are atomic. Secret values use
-the same levels and APIs, with the host routing storage to the OS keychain.
+the same levels and APIs, with the host routing storage to the encrypted store.
 Registry definitions supply title, description, category, schema, default, UI
 metadata, restart requirement and secret status. Public inventory datasets expose
 redacted values and provenance rather than a separate configuration model.

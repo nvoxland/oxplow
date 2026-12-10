@@ -460,7 +460,7 @@ pub struct CollectorSpec {
     pub env: Vec<String>,
     /// Hosts an exec collector may reach; part of what a person approves.
     pub network: Vec<String>,
-    /// Keychain secrets an exec collector gets as environment variables.
+    /// Secret settings of the extension that an exec collector gets as environment variables.
     pub credentials: Vec<String>,
     /// The services a Starlark collector's script uses beyond what its kind
     /// implies (`tree.read`, `sql.read`, `ai.compute`; `oxplow_domain::service`).

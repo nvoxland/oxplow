@@ -1,6 +1,6 @@
 //! Shared AI settings: the providers you've connected and which model each role
 //! uses. User-global (in oxplow's global config dir); a project can
-//! override role bindings. Keys are NOT here; they live in the keychain
+//! override role bindings. Keys are NOT here; they are secrets
 //! under the provider id.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -210,7 +210,7 @@ impl AiProfile {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ProviderConfig {
     /// Your name for it, e.g. `anthropic` or `local-ollama`. Also the
-    /// keychain entry name for its key.
+    /// what its key is kept under.
     pub id: String,
     /// What it is: a declared `ai_provider` id (foundation declares one
     /// per Rust kind: `anthropic`, `openai`, `openai_compatible`,

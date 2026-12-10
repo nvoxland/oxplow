@@ -567,7 +567,7 @@ def transform(input):
 ```
 
 Pure scripts cannot directly reach the network, files, environment, or
-keychain, so they need no permission. A collector that calls
+secrets, so they need no permission. A collector that calls
 `ai.complete` or `ai.decide` also needs `permissions: [ai.compute]`, an
 AI provider, and a configured role. Those model calls can send data
 outside the project and use your provider account.

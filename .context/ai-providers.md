@@ -4,7 +4,7 @@ This doc covers oxplow's own access to models over their APIs: the
 AI providers you configure, the roles that decide which model does what, the
 `ai_*` functions sources and pages call, and how calls are recorded.
 
-> **Status:** built: providers, keychain keys, roles, the
+> **Status:** built: providers, encrypted keys, roles, the
 > client, call records (`oxplow-ai`, `oxplow-app/src/ai_service.rs`,
 > `v_ai_call`), Settings → AI, and the `v_ai_role` / `v_ai_provider` live models, project role overrides,
 > recorded computations (`AiCompute`, `v_ai_result`, P5.E1) and the
@@ -229,7 +229,7 @@ left out; `summarize` or `decide` otherwise) and optional
   call `ai_capabilities(role = "default")` for the selected model or
   `ai_models(role = "default")` for its provider's declared catalog. This service
   needs no paid call and is usable in pure previews. Both resolve
-  the role through `AiService` without reading the keychain; providers receive
+  the role through `AiService` without reading a key; providers receive
   an instance with no key. They record no `ai_call` or AI usage. The host
   checks versions and model identities and rechecks run authority while
   waiting and before returning. Other hosts must supply an AI source through
@@ -306,16 +306,8 @@ left out; `summarize` or `decide` otherwise) and optional
     and `llamacpp` (local servers), each Rig's dialect of that name;
     `typesafe` is Rust of our own (`oxplow_ai_rig::jev`), since Rig doesn't
     speak Jev.
-  - **Keys and URLs.** The key is always the instance's (the keychain),
-    never Rig's environment lookup. Reading a key from the macOS keychain
-    asks the person (a password prompt per read unless they Always Allow;
-    a dev build is a new app to macOS after each rebuild), so every
-    `KeychainSecrets` goes through one process-wide `CachedSecrets`
-    (`oxplow_ai::secrets`): each key is read at most once per 15 minutes
-    (`CACHE_TTL`, so a key another process changed is seen; a save or removal
-    takes the read's lock, so a slow read never undoes it), a save
-    or removal updates it, and `exists` answers presence by an
-    attribute-only search that decrypts nothing (the Settings statuses).
+  - **Keys and URLs.** The key is always the instance's (a secret,
+    [settings.md](./settings.md) "Secrets"), never Rig's environment lookup.
     A provider's "key saved" (`ProviderStatus::key_set`) still reads it,
     cached, because the key's endpoint binding is inside the value; the base URL is the instance's, else
     the declaration's. With no key, an OpenAI-shaped request carries no
@@ -382,7 +374,7 @@ left out; `summarize` or `decide` otherwise) and optional
   `Answer` derive: a dependency turns on serde_json's `arbitrary_precision`,
   which breaks numbers inside internally tagged enums.
 - `AiService` (in `oxplow-app`, on `Services.ai`) is what callers use:
-  role → provider + model + keychain key → call → record.
+  role → provider + model + its key → call → record.
 - **No money budgets or cost tracking**, by the owner's decision
   (2026-09-26): a provider doesn't tell oxplow what a call cost. Don't add
   them back without asking. Tokens are recorded. A per-run limit on the
@@ -422,7 +414,7 @@ left out; `summarize` or `decide` otherwise) and optional
   working-in-this-repo.md "Builds and `target/`"), a local axum server
   standing in for a provider. `Services::in_memory` gets
   `MemorySecrets` and a config dir under the test project's `.oxplow/`, so
-  rpc/mcp tests never touch the real keychain or `global.yaml`.
+  rpc/mcp tests never touch the real secrets or `global.yaml`.
 - `oxplow_app::ai_service` re-exports the `oxplow-ai` types the adapters
   need (`Role`, `ProviderConfig`, `Question`, …), so `oxplow-rpc`,
   `oxplow-tauri-ipc` and `oxplow-mcp` depend only on `oxplow-app`.
@@ -551,7 +543,7 @@ a person's, their agent's, or a page's: `oxplow.ai.set_provider { id?, kind,
 base_url?, key? }` (`id` is the kind, which it defaults to) (scope
 `ai.settings`; `key` is a secret (`writeOnly`, commands.md "Secrets"), so a
 refusal that could quote it is recorded without its words, and it goes only
-to the keychain; it, `remove_provider` and `set_role` announce
+to the secrets; it, `remove_provider` and `set_role` announce
 `ConfigChanged`, which re-reads the models), `oxplow.ai.remove_provider { id }`
 (asks first, `confirm: always`), `oxplow.ai.set_role { role, provider?,
 model?, restrict? }` (neither provider nor model unbinds) and

@@ -1,6 +1,6 @@
 //! Cores for the `ai` command module: Settings → AI's reads. Providers and
-//! role assignments live in the user-global `ai.yaml`; keys go to the
-//! keychain and are never returned, only whether each is set. Changing them
+//! role assignments are settings; keys are secrets
+//! and are never returned, only whether each is set. Changing them
 //! is the `oxplow.ai.*` commands (`oxplow-app`'s `commands/ai_settings.rs`),
 //! a person's alone. See `.context/ai-providers.md`.
 

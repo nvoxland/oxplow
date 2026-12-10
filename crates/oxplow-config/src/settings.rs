@@ -313,8 +313,8 @@ pub struct SettingRow {
     pub statuses: [&'static str; 3],
 }
 
-/// Backed by the machine keychain in production and memory in tests. Errors
-/// are deliberately discarded at this boundary; backends may name secrets.
+/// Backed by oxplow's encrypted store in production and memory in tests. An
+/// error is words for the person, naming no secret and no value.
 pub trait SecretStore: Send + Sync {
     fn get(&self, name: &str) -> Result<Option<String>, String>;
     /// Endpoint-bound backends can use the same ordinary snapshot as the read.
@@ -328,8 +328,8 @@ pub trait SecretStore: Send + Sync {
     fn set(&self, name: &str, value: &str) -> Result<(), String>;
     fn delete(&self, name: &str) -> Result<(), String>;
     /// Whether a secret is stored under `name`, without reading it where the
-    /// backend can tell: reading one from the machine keychain may ask the
-    /// person, and a read that only shows presence (a Settings status, a
+    /// backend can tell: opening one needs the store's key, for which the
+    /// system keychain may ask the person, and a read that only shows presence (a Settings status, a
     /// redacted value) needn't.
     fn exists_with_documents(&self, name: &str, documents: &Documents) -> Result<bool, String> {
         Ok(self.get_with_documents(name, documents)?.is_some())
@@ -355,8 +355,9 @@ pub enum SettingsError {
     InvalidDocument,
     #[error("secret settings cannot be stored in YAML")]
     PlaintextSecret,
-    #[error("secure settings storage is unavailable")]
-    SecureStorage,
+    /// Why, from the store.
+    #[error("{0}")]
+    SecureStorage(String),
     #[error("settings storage is unavailable")]
     Storage,
     #[error("settings YAML cannot be edited without changing unrelated values")]
@@ -754,6 +755,16 @@ fn validate_value(validator: &jsonschema::Validator, value: &Value) -> Result<()
     Err(SettingsError::ValueRefused(problems))
 }
 
+const SECRET_PREFIX: &str = "setting:";
+
+/// The setting a secret's name ([`SecretStore`]) is of; none for a secret
+/// that is no setting.
+pub fn secret_setting(name: &str) -> Option<String> {
+    let identity = name.strip_prefix(SECRET_PREFIX)?;
+    let (_, _, key): (Level, Option<String>, String) = serde_json::from_str(identity).ok()?;
+    Some(key)
+}
+
 /// The one storage interface. Files are read afresh for every operation, so a
 /// global write is visible to another project without a process-local cache.
 #[derive(Clone)]
@@ -864,7 +875,7 @@ impl SettingsStore {
             let value = serde_json::to_string(&value).map_err(|_| SettingsError::InvalidValue)?;
             self.secrets
                 .set(&self.secret_identity(key, level), &value)
-                .map_err(|_| SettingsError::SecureStorage)
+                .map_err(SettingsError::SecureStorage)
         } else {
             write_layer_key(&self.path(level), key, Some(&value))
         }
@@ -880,7 +891,7 @@ impl SettingsStore {
             }
             self.secrets
                 .delete(&self.secret_identity(key, level))
-                .map_err(|_| SettingsError::SecureStorage)
+                .map_err(SettingsError::SecureStorage)
         } else {
             write_layer_key(&self.path(level), key, None)
         }
@@ -891,21 +902,12 @@ impl SettingsStore {
     }
 
     fn secret_identity(&self, key: &str, level: Level) -> String {
-        // JSON tuple encoding avoids ambiguous path/key separators. Global
-        // values share an identity across projects; other levels never do.
-        let project = if level == Level::Global {
-            None
-        } else {
-            Some(
-                identity_path(self.layout.checkout())
-                    .to_string_lossy()
-                    .into_owned(),
-            )
-        };
+        // Global values share an identity across projects; other levels never
+        // do. JSON keeps the parts apart.
+        let project = (level != Level::Global).then(|| self.layout.state_id());
         format!(
-            "settings:v1:{}",
-            serde_json::to_string(&(identity_path(&self.global_dir), level, project, key,))
-                .expect("identity serializes")
+            "{SECRET_PREFIX}{}",
+            serde_json::to_string(&(level, project, key)).expect("identity serializes")
         )
     }
 }
@@ -996,7 +998,7 @@ impl SettingsSnapshot {
                     .store
                     .secrets
                     .exists_with_documents(&identity, &self.documents)
-                    .map_err(|_| SettingsError::SecureStorage)?
+                    .map_err(SettingsError::SecureStorage)?
                 {
                     return Ok(SettingValue {
                         key: key.clone(),
@@ -1012,9 +1014,13 @@ impl SettingsSnapshot {
                 self.store
                     .secrets
                     .get_with_documents(&self.store.secret_identity(key, *level), &self.documents)
-                    .map_err(|_| SettingsError::SecureStorage)?
+                    .map_err(SettingsError::SecureStorage)?
                     .map(|secret| {
-                        serde_json::from_str(&secret).map_err(|_| SettingsError::SecureStorage)
+                        serde_json::from_str(&secret).map_err(|_| {
+                            SettingsError::SecureStorage(
+                                "the stored value was damaged: set it again".into(),
+                            )
+                        })
                     })
                     .transpose()?
             } else {
@@ -1106,7 +1112,7 @@ impl SettingsSnapshot {
 /// Canonicalize the nearest existing ancestor before appending missing path
 /// components. Creating a configuration directory later must not rename its
 /// existing secure entries (notably /var vs /private/var on macOS).
-fn identity_path(path: &Path) -> PathBuf {
+pub(crate) fn identity_path(path: &Path) -> PathBuf {
     let absolute = if path.is_absolute() {
         path.to_path_buf()
     } else {
@@ -1305,14 +1311,14 @@ mod tests {
     impl SecretStore for MemorySecrets {
         fn get(&self, name: &str) -> Result<Option<String>, String> {
             if self.fail {
-                return Err("backend failure containing token-sensitive-value".into());
+                return Err("the store is locked".into());
             }
             Ok(self.values.lock().unwrap().get(name).cloned())
         }
 
         fn set(&self, name: &str, value: &str) -> Result<(), String> {
             if self.fail {
-                return Err(format!("backend rejected {value}"));
+                return Err("the store is locked".into());
             }
             self.values
                 .lock()
@@ -1323,7 +1329,7 @@ mod tests {
 
         fn delete(&self, name: &str) -> Result<(), String> {
             if self.fail {
-                return Err("backend failure".into());
+                return Err("the store is locked".into());
             }
             self.values.lock().unwrap().remove(name);
             Ok(())
@@ -1685,7 +1691,7 @@ mod tests {
             .contains("token-sensitive-value"));
         assert!(matches!(
             settings.snapshot().unwrap().get("example.token", None),
-            Err(SettingsError::SecureStorage)
+            Err(SettingsError::SecureStorage(_))
         ));
     }
 
@@ -1972,10 +1978,10 @@ mod tests {
     }
 
     #[test]
-    fn settings_secrets_are_isolated_by_project_level_and_global_home() {
+    fn settings_secrets_are_isolated_by_project_and_level() {
         let mut secret = definition("example.token", json!({"type":"string"}), None);
         secret.secret = true;
-        let (project, global, first) = store(vec![secret]);
+        let (_project, global, first) = store(vec![secret]);
         let second_project = tempfile::tempdir().unwrap();
         let second = SettingsStore::new(
             crate::layout::Layout::in_checkout(second_project.path()),
@@ -2006,21 +2012,6 @@ mod tests {
                 .unwrap()
                 .is_set
         );
-        let alternate_home = tempfile::tempdir().unwrap();
-        let isolated = SettingsStore::new(
-            crate::layout::Layout::in_checkout(project.path()),
-            alternate_home.path().into(),
-            first.registry.clone(),
-            first.secrets.clone(),
-        );
-        assert!(
-            !isolated
-                .snapshot()
-                .unwrap()
-                .get("example.token", None)
-                .unwrap()
-                .is_set
-        );
         first.unset("example.token", Level::Local).unwrap();
         assert_eq!(
             first
@@ -2033,52 +2024,45 @@ mod tests {
         );
     }
 
+    /// A project's secrets are its local state's: they go along when its
+    /// checkout moves, and another project at the old path has none of them.
     #[test]
-    #[cfg(unix)]
-    fn settings_secret_identity_survives_creation_of_a_missing_global_directory() {
-        let project = tempfile::tempdir().unwrap();
-        let directory = tempfile::tempdir().unwrap();
-        let alias = directory.path().join("alias");
-        std::os::unix::fs::symlink(directory.path(), &alias).unwrap();
+    fn a_projects_secrets_follow_its_local_state() {
         let mut secret = definition("example.token", json!({"type":"string"}), None);
         secret.secret = true;
-        let mut registry = SettingsRegistry::default();
-        registry
-            .register_many([secret, number_definition()])
-            .unwrap();
-        let store = SettingsStore::new(
-            crate::layout::Layout::in_checkout(project.path()),
-            alias.join("not-yet-created"),
-            Arc::new(RwLock::new(registry)),
-            Arc::new(MemorySecrets::default()),
-        );
-        store
-            .set("example.token", json!("fixture-token"), Level::Project)
-            .unwrap();
-        assert!(!store.global_dir().exists());
-        store.set("example.limit", json!(8), Level::Global).unwrap();
-        assert_eq!(
+        let (_project, global, base) = store(vec![secret]);
+        let at = |checkout: &str, id: &str| {
+            let mut store = base.clone();
+            let state = global.path().join("projects").join(id);
+            store.layout = Layout::new(global.path().join(checkout), state);
             store
-                .snapshot()
-                .unwrap()
-                .get("example.token", None)
-                .unwrap()
-                .value,
-            Some(json!("fixture-token"))
-        );
-        store.unset("example.token", Level::Project).unwrap();
-        assert!(
-            !store
-                .snapshot()
-                .unwrap()
-                .get("example.token", None)
-                .unwrap()
-                .is_set
-        );
+        };
+        for level in [Level::Local, Level::Project] {
+            let here = at("app", "prj-1");
+            here.set("example.token", json!("mine"), level).unwrap();
+            let value = |store: SettingsStore| {
+                let snapshot = store.snapshot().unwrap();
+                snapshot.get("example.token", None).unwrap().value
+            };
+            assert_eq!(value(at("moved", "prj-1")), Some(json!("mine")));
+            assert_eq!(value(at("app", "prj-2")), None);
+            here.unset("example.token", level).unwrap();
+            assert_eq!(value(here), None);
+        }
     }
 
     #[test]
-    fn settings_secret_backend_failures_never_fall_back_or_echo_values() {
+    fn a_secrets_name_says_which_setting_it_is() {
+        let (_project, _global, store) = store(vec![]);
+        for level in Level::PRECEDENCE {
+            let name = store.secret_identity("example.token", level);
+            assert_eq!(secret_setting(&name).as_deref(), Some("example.token"));
+        }
+        assert_eq!(secret_setting("instance:prj-1:a/b:TOKEN"), None);
+    }
+
+    #[test]
+    fn settings_secret_backend_failures_say_why_and_never_fall_back() {
         let mut secret = definition("example.token", json!({"type":"string"}), None);
         secret.secret = true;
         let (_project, _global, mut store) = store(vec![secret]);
@@ -2100,8 +2084,8 @@ mod tests {
                 .map(|_| ()),
         ] {
             let error = result.unwrap_err();
-            assert!(matches!(error, SettingsError::SecureStorage));
-            assert!(!error.to_string().contains("token-sensitive-value"));
+            assert!(matches!(error, SettingsError::SecureStorage(_)));
+            assert_eq!(error.to_string(), "the store is locked");
         }
         assert!(!store.path(Level::Global).exists());
     }

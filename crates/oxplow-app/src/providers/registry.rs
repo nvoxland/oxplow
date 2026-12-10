@@ -114,7 +114,8 @@ pub(super) fn pasted_credential(
     instance: &str,
     name: &str,
 ) -> Result<Option<String>, DomainError> {
-    let unavailable = |_| DomainError::Storage("credential storage unavailable".into());
+    let unavailable =
+        |e: oxplow_config::settings::SettingsError| DomainError::Storage(e.to_string());
     let snapshot = credential_settings(deps)?.snapshot().map_err(unavailable)?;
     for key in [
         provider_credential_key(namespace, instance, name),
@@ -207,7 +208,7 @@ pub enum Scope {
     Global,
 }
 
-/// The keychain scope of a global instance's credentials (a project's is
+/// The scope of a global instance's credentials (a project's is
 /// the project's key).
 const GLOBAL_CREDENTIALS: &str = "global";
 
@@ -337,7 +338,7 @@ struct SignInUnderWay {
     /// Which start it was ([`ProviderRegistry`]'s `sign_in_seq`): the
     /// `sign_in` its news names, and what cancels it.
     seq: SignInId,
-    /// The keychain account its token goes to.
+    /// The secret its token is kept as.
     account: String,
     pending: oauth::PendingSignIn,
     /// Ends it unfinished after [`oauth::SIGN_IN_WAIT`].
@@ -494,7 +495,7 @@ impl Instance {
             .any(|c| c.features.get("idempotent_writes").and_then(Value::as_bool) == Some(true))
     }
 
-    /// The keychain account of its credential `name`.
+    /// The secret that is its credential `name`.
     fn account(&self, name: &str) -> String {
         crate::collector_runner::instance_credential_account(
             credential_scope(&self.deps, self.scope),
@@ -536,7 +537,7 @@ impl Instance {
                 }
                 if let Some(value) =
                     pasted_credential(&self.deps, &self.ext.namespace, &self.id, name)
-                        .map_err(|_| failed(name, "credential storage unavailable".into()))?
+                        .map_err(|e| failed(name, e.to_string()))?
                 {
                     out.insert(name.to_string(), value);
                 }
@@ -546,7 +547,7 @@ impl Instance {
                 None => None,
                 Some(secret) => {
                     match pasted_credential(&self.deps, &self.ext.namespace, &self.id, secret)
-                        .map_err(|_| failed(secret, "credential storage unavailable".into()))?
+                        .map_err(|e| failed(secret, e.to_string()))?
                     {
                         Some(value) => Some(value),
                         None => {
@@ -1841,8 +1842,8 @@ impl ProviderRegistry {
     /// timer; `true` when it did.
     pub async fn reconcile_if_global_changed(&self) -> bool {
         // A global instance whose credentials another oxplow changed
-        // restarts on them: their values are in the keychain,
-        // which nothing here can watch, so the other bumped a count.
+        // restarts on them: their values are secrets,
+        // which nothing here watches, so the other bumped a count.
         let changed: Vec<String> = match self.deps.global_dir.as_ref() {
             None => Vec::new(),
             Some(dir) => {
@@ -2807,7 +2808,7 @@ impl ProviderRegistry {
         Ok(())
     }
 
-    /// `instance`'s declared credential `name`: its keychain account on
+    /// `instance`'s declared credential `name`: its secret on
     /// this machine, how it is declared, and the instance it is of. The
     /// instance must exist: a credential is an instance's own.
     fn credential(
@@ -2843,8 +2844,8 @@ impl ProviderRegistry {
         Ok((account, decl, resolved))
     }
 
-    /// Set (or, with `None`, forget) `instance`'s credential `name` in
-    /// this machine's keychain. One the person signs in for is never
+    /// Set (or, with `None`, forget) `instance`'s credential `name` on
+    /// this machine. One the person signs in for is never
     /// given a value — forgetting it signs them out.
     pub fn set_credential(
         &self,
@@ -2864,7 +2865,7 @@ impl ProviderRegistry {
                 .deps
                 .secrets
                 .delete(&account)
-                .map_err(|_| DomainError::Storage("credential storage unavailable".into()));
+                .map_err(|e| DomainError::Storage(e.to_string()));
         }
         let level = match resolved.scope {
             Scope::Project => self.project_level(),
@@ -2878,7 +2879,7 @@ impl ProviderRegistry {
             Some(value) => store.set(&key, json!(value), level),
             None => store.unset(&key, level),
         }
-        .map_err(|_| DomainError::Storage("credential storage unavailable".into()))
+        .map_err(|e| DomainError::Storage(e.to_string()))
     }
 
     /// `instance`'s credential changed: it restarts on the new value (a

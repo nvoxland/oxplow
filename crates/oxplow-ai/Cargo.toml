@@ -18,7 +18,10 @@ tokio = { workspace = true }
 reqwest = { workspace = true, features = ["json"] }
 oxplow-domain = { workspace = true }
 keyring = "4.2"
-keyring-core = "1.1"
+chacha20poly1305 = "0.10"
+rusqlite = { workspace = true }
+sha2 = { workspace = true }
+hex = { workspace = true }
 oxplow-unified-deps = { version = "0.1", path = "../oxplow-unified-deps" }
 
 [dev-dependencies]

@@ -1272,7 +1272,7 @@ export type CollectorSpec = {
 	env: string[],
 	/**  Hosts an exec collector may reach; part of what a person approves. */
 	network: string[],
-	/**  Keychain secrets an exec collector gets as environment variables. */
+	/**  Secret settings of the extension that an exec collector gets as environment variables. */
 	credentials: string[],
 	/**
 	 *  The services a Starlark collector's script uses beyond what its kind
@@ -3948,9 +3948,9 @@ actor: string; scope: string; op: string; input: unknown }) & { agentSessionId?:
 ({ kind: "streamOrphaned"; streamId: StreamId; title: string }) & { actor?: never; agentSessionId?: never; client?: never; datasets?: never; detail?: never; error?: never; fileCount?: never; id?: never; input?: never; instance?: never; measures?: never; name?: never; op?: never; overflow?: never; paths?: never; scope?: never; signIn?: never; snapshotId?: never; state?: never; threadId?: never; trigger?: never; turnId?: never; vcsEnabled?: never } |
 /**
  *  A sign-in for provider instance `instance`'s credential `name`
- *  finished (P9.B3): its token is in the keychain and the instance
+ *  finished (P9.B3): its token is kept and the instance
  *  restarted on it — or, with `error`, it came to nothing and why.
- *  The keychain is no dataset, so there is nothing to re-read but the
+ *  A secret is in no dataset, so there is nothing to re-read but the
  *  instances themselves (`v_provider_instance`).
  */
 ({ kind: "credentialChanged"; instance: string; name: string;

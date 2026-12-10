@@ -1590,7 +1590,7 @@ async fn a_named_instance_says_which_provider_it_is() {
 }
 
 /// Another project on the same machine as `fx`: its own repo and
-/// database, the same global config dir and keychain. The tracker
+/// database, the same global config dir and secrets. The tracker
 /// extension (running the fake with `hooks`) is installed and approved
 /// there unless `with_tracker` is false.
 #[cfg(unix)]
@@ -2610,13 +2610,13 @@ fn unconfigured_at(fx: &ThreadFixture) -> (String, String) {
 }
 
 /// P9.B3: a credential the person signs in for. Until they have, the
-/// instance is unconfigured naming it; signing in keeps the token in the
-/// keychain and starts the instance on the access token alone.
+/// instance is unconfigured naming it; signing in keeps the token as a
+/// secret and starts the instance on the access token alone.
 #[cfg(unix)]
 #[tokio::test]
 async fn signing_in_starts_the_instance_on_the_access_token_alone() {
     // The fake's service takes the first access token the stand-in issues
-    // and nothing else — not the keychain's record of it.
+    // and nothing else — not what is kept of it.
     let (fx, sim) = signing_in("accepts:FAKE_TOKEN=at-2", "      - PLAIN\n").await;
     let providers = &fx.svc.providers;
     configure(&fx, true, json!({ "team": "core" }));
@@ -3077,7 +3077,7 @@ async fn a_token_refused_again_after_renewal_is_a_failure() {
 
 /// P9.B3: a sign-in the service revoked can't be renewed: the instance
 /// stops, unconfigured, saying to sign in again — never a silent failure,
-/// and the keychain's record stays so the row can say so.
+/// and what is kept stays so the row can say so.
 #[cfg(unix)]
 #[tokio::test]
 async fn a_revoked_sign_in_stops_the_instance_and_says_sign_in_again() {

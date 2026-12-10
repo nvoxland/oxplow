@@ -6,7 +6,7 @@
 //! vendor of our own. `typesafe` (Jev's typed decisions) is
 //! [`jev::TypeSafe`], since Rig doesn't speak it.
 //!
-//! Keys always come from the call's [`ProviderInstance`] (the keychain),
+//! Keys always come from the call's [`ProviderInstance`] (the person's secrets),
 //! never from Rig's environment lookup; the base URL is the instance's,
 //! else the declaration's.
 

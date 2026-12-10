@@ -1,7 +1,7 @@
 //! Where the harnesses' saved conversations are read (`v_agent_conversation`):
 //! the machine's, each harness asked, or a stand-in holding only what it was
 //! given. A throwaway oxplow (`oxplow extension test`) uses the stand-in, as
-//! it uses a memory keychain: the machine's conversations, and its `codex` and
+//! it uses a memory for secrets: the machine's conversations, and its `codex` and
 //! `opencode`, are not the test's data.
 //!
 //! The machine's lists are kept a while: listing can start a program

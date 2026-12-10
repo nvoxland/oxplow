@@ -78,8 +78,8 @@ resources — are named by the manifest's `namespace:` (default: the name,
 (`namespace` column), `collector_run.owner` (a collector's owner is its
 namespace), `effect_state`/`effect_run`, jobs, `panel_layout`, settings
 (namespaced registry keys), private state (`extension_state.namespace`),
-collector and instance credentials and extension secrets (keychain
-accounts). Everything oxplow ships is in `oxplow`, so a user sees
+collector and instance credentials (secret
+names). Everything oxplow ships is in `oxplow`, so a user sees
 `v_oxplow_struggle` and `oxplow/collectors`
 whichever shipped extension declares them, and a piece moves between
 foundation and bundled without a stored or shown name

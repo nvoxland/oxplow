@@ -149,7 +149,7 @@ mod tests {
     }
 
     /// A collector's credential is set and cleared as commands: the value
-    /// goes to the keychain, `v_collector_credential` says whether one is
+    /// is kept as a secret, `v_collector_credential` says whether one is
     /// set (never the value), the run's record and result leave the value
     /// out, and an agent may run it too — a secret is a value, not an
     /// actor's privilege.

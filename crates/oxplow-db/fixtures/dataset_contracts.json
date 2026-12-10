@@ -29972,6 +29972,73 @@
       "key": [
         "role"
       ]
+    },
+    "3": {
+      "columns": [
+        {
+          "name": "role",
+          "type": "TEXT",
+          "doc": "`main`, `summarize`, `decide`, or `<namespace>/<profile>`."
+        },
+        {
+          "name": "description",
+          "type": "TEXT",
+          "doc": "What the role is for: oxplow's text for a built-in, the declaring extension's for a profile."
+        },
+        {
+          "name": "namespace",
+          "type": "TEXT",
+          "doc": "The namespace a profile is named in (its extension's); NULL for a built-in."
+        },
+        {
+          "name": "fallback",
+          "type": "TEXT",
+          "doc": "The built-in role an unbound profile uses; NULL for a built-in."
+        },
+        {
+          "name": "provider",
+          "type": "TEXT",
+          "doc": "The provider (`v_ai_provider.id`) of the role's own binding; NULL when it has none."
+        },
+        {
+          "name": "model",
+          "type": "TEXT",
+          "doc": "The model of the role's own binding; NULL when it has none."
+        },
+        {
+          "name": "restrict",
+          "type": "TEXT",
+          "doc": "What a person forbids this binding, a JSON array of `tools`, `sql`, `streaming`, `images`; NULL when it has no binding."
+        },
+        {
+          "name": "effective_provider",
+          "type": "TEXT",
+          "doc": "The provider a call would use now: its binding's, else its fallback's; NULL when a call would be refused."
+        },
+        {
+          "name": "effective_model",
+          "type": "TEXT",
+          "doc": "The model a call would use now."
+        },
+        {
+          "name": "key_set",
+          "type": "INT",
+          "doc": "1 when the effective provider has a key (never the key)."
+        },
+        {
+          "name": "overridden",
+          "type": "INT",
+          "doc": "1 when the binding comes from the project's `project.yaml`, not the global `ai.yaml`."
+        },
+        {
+          "name": "problem",
+          "type": "TEXT",
+          "doc": "Why a call on it would be refused, when it would be: a model lacking a feature the profile needs."
+        }
+      ],
+      "key": [
+        "role"
+      ]
     }
   },
   "ai_provider": {
@@ -29996,6 +30063,33 @@
           "name": "key_set",
           "type": "INT",
           "doc": "1 when the keychain holds a key for it."
+        }
+      ],
+      "key": [
+        "id"
+      ]
+    },
+    "2": {
+      "columns": [
+        {
+          "name": "id",
+          "type": "TEXT",
+          "doc": "Your name for it (`anthropic`, `local-ollama`); also what its key is kept under."
+        },
+        {
+          "name": "kind",
+          "type": "TEXT",
+          "doc": "What it is: `anthropic`, `openai`, `openai_compatible`, `openrouter`, `typesafe`, …"
+        },
+        {
+          "name": "base_url",
+          "type": "TEXT",
+          "doc": "Its API base when overridden or required; NULL for the default."
+        },
+        {
+          "name": "key_set",
+          "type": "INT",
+          "doc": "1 when oxplow holds a key for it."
         }
       ],
       "key": [
@@ -30247,6 +30341,29 @@
           "name": "is_set",
           "type": "INT",
           "doc": "1 when the keychain holds a value for it."
+        }
+      ],
+      "key": [
+        "collector",
+        "name"
+      ]
+    },
+    "3": {
+      "columns": [
+        {
+          "name": "collector",
+          "type": "TEXT",
+          "doc": "The collector's URI (`v_collector_state.uri`)."
+        },
+        {
+          "name": "name",
+          "type": "TEXT",
+          "doc": "The credential's name, as the collector reads it (`env: [NAME]`)."
+        },
+        {
+          "name": "is_set",
+          "type": "INT",
+          "doc": "1 when oxplow holds a value for it."
         }
       ],
       "key": [

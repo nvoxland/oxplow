@@ -559,7 +559,7 @@ Support evolving AI functionality through discoverable typed services and durabl
 
 Status: in progress. Versioned neutral capability/part envelopes and conservative
 legacy adapters are implemented. Collectors can discover declared metadata
-without keychain access and use recorded typed completion through configured
+without access to secrets and use recorded typed completion through configured
 roles; scripted providers can opt into typed transport. Authorized image
 asset resolution and runtime validation remain. Shipped Anthropic and
 OpenAI-compatible mappings now support typed history/tools, finish categories

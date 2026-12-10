@@ -82,10 +82,13 @@ fn parse_args(name: &str) -> Args {
 }
 
 /// A daemon binary's whole run: parse the arguments, boot the project
-/// with `secrets`, serve until killed. `name` is the binary's, for its
-/// messages. The shipped `oxplow-daemon` passes the OS keychain, always;
+/// with the home's `secrets`, serve until killed. `name` is the binary's, for
+/// its messages. The shipped `oxplow-daemon` passes the encrypted ones, always;
 /// `oxplow-daemon-sim` (the browser suite's, dev-only) passes memory.
-pub async fn run_main(name: &str, secrets: Arc<dyn oxplow_ai::secrets::SecretStore>) {
+pub async fn run_main(
+    name: &str,
+    secrets: impl FnOnce(&std::path::Path) -> Arc<dyn oxplow_ai::secrets::SecretStore>,
+) {
     let args = parse_args(name);
     // The UI token: from the supervising shell over stdin (never an env
     // var or a file an agent could read), or fresh for a hand-started
@@ -126,11 +129,14 @@ pub async fn run_main(name: &str, secrets: Arc<dyn oxplow_ai::secrets::SecretSto
             std::process::exit(1);
         }
     }
-    let layout = oxplow_config::global_config_dir()
+    let (layout, secrets) = oxplow_config::global_config_dir()
         .ok_or_else(|| {
             std::io::Error::other("this machine has no config folder to keep oxplow's state in")
         })
-        .and_then(|home| oxplow_app::boot::local_state::open_in(&project_dir, &home))
+        .and_then(|home| {
+            let layout = oxplow_app::boot::local_state::open_in(&project_dir, &home)?;
+            Ok((layout, secrets(&home)))
+        })
         .unwrap_or_else(|e| {
             eprintln!(
                 "{name}: could not open the local state of {}: {e}",

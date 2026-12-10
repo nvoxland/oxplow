@@ -27,7 +27,7 @@ pub struct GrantRequest {
     pub program: Option<String>,
     /// The hosts it may reach (`api.github.com`, `*.example.com`).
     pub hosts: BTreeSet<String>,
-    /// The keychain credentials it gets, by name.
+    /// The credentials it gets, by name.
     pub credentials: BTreeSet<String>,
     /// The host environment variables it gets, by name.
     pub env: BTreeSet<String>,

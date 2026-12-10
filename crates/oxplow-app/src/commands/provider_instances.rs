@@ -2,7 +2,7 @@
 //! on this machine (`oxplow.provider.*`) and signing in for a credential
 //! (`oxplow.provider.begin_sign_in` / `complete_sign_in` /
 //! `cancel_sign_in`). `External`: starting, stopping and checking an
-//! instance runs its program, and its credentials are in the OS keychain,
+//! instance runs its program, and its credentials are secrets,
 //! both outside oxplow's database. What an instance is, with its health, is
 //! read as `v_provider_instance`. The credential a person types
 //! (`oxplow.provider.set_credential`) is a secret like the collector's:
@@ -87,7 +87,7 @@ pub struct SetInstanceCredentialInput {
     pub instance: String,
     /// The credential's name, as the provider declares it.
     pub name: String,
-    /// Its value, kept in the OS keychain and never read back. Left out or
+    /// Its value, kept encrypted and never read back. Left out or
     /// blank, the credential is forgotten. A secret (`writeOnly`).
     #[serde(default)]
     #[schemars(extend("writeOnly" = true))]

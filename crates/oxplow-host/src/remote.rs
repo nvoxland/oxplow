@@ -1,8 +1,8 @@
 //! Hosts on other machines this Mac app has paired with (a headless host on a
 //! server: `oxplow host serve`). The app is a paired device there like a
 //! tablet: it pairs once with a code the host's owner makes (`oxplow host
-//! pair` on the server), keeps the device token in the keychain (never a
-//! file an agent can read) and the host in `remote-hosts.json` in the home.
+//! pair` on the server), keeps the device token as a secret (encrypted in
+//! the home) and the host in `remote-hosts.json` in the home.
 //! A window drives `<origin>/p/<id>` with that token. The app never stops a
 //! remote host, and quitting releases nothing there: the work goes on, and the
 //! windows come back at the next start.
@@ -35,7 +35,7 @@ fn path(config_dir: &Path) -> PathBuf {
     config_dir.join("remote-hosts.json")
 }
 
-/// The keychain account of a host's device token.
+/// The secret that is a host's device token.
 pub fn account(origin: &str) -> String {
     format!("oxplow-host:{origin}")
 }
@@ -214,7 +214,7 @@ mod tests {
     }
 
     /// The app pairs with a host on another machine, keeps the token in
-    /// the keychain (never the file), opens a project there and forgets it.
+    /// the secrets (never the file), opens a project there and forgets it.
     #[tokio::test]
     async fn the_app_pairs_with_a_remote_host_and_forgets_it() {
         let fx = Fixture::new(RUNS);
@@ -243,7 +243,7 @@ mod tests {
         assert_eq!(list(home.path()), vec![host.clone()]);
         let file = std::fs::read_to_string(home.path().join("remote-hosts.json")).unwrap();
         let token = secrets.get(&account(&url)).unwrap().unwrap();
-        assert!(!file.contains(&token), "the token is in the keychain only");
+        assert!(!file.contains(&token), "the token is a secret only");
 
         let dir = fx.dir.path().join("alpha");
         std::fs::create_dir_all(dir.join(".oxplow")).unwrap();

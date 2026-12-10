@@ -391,7 +391,7 @@ async fn a_slow_dataset_refresh_cannot_restore_older_params_after_a_newer_reques
     assert_eq!(refreshed.params["n"], SqlCell::Int(3));
 }
 
-/// A live dataset changes with an event, not a table (a keychain write is
+/// A live dataset changes with an event, not a table (a secret's is
 /// `CredentialChanged`, a config edit `ConfigChanged`): the event re-runs
 /// the open runs that read the dataset, as a table's change does.
 #[tokio::test]

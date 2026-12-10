@@ -1055,7 +1055,7 @@ commands:
     example: {"text": "<a long log>", "focus": "risks"}
   # ai.settings, ai.test — Settings → AI (a key is a secret: never read back or recorded).
   - name: ai.set_provider
-    summary: "Add or replace an AI provider: its kind and API base, and its key (kept in the OS keychain, never read back or recorded). Left out, the stored key stays. Its `id` is its kind; left out, it is the kind."
+    summary: "Add or replace an AI provider: its kind and API base, and its key (kept encrypted, never read back or recorded). Left out, the stored key stays. Its `id` is its kind; left out, it is the kind."
     scope: ai.settings
     op: set_provider
     example: {"id": "anthropic", "kind": "anthropic", "key": "sk-ant-…"}
@@ -1176,7 +1176,7 @@ commands:
     example: {"owner": "work", "id": "hot"}
   # credentials.write
   - name: collector.set_credential
-    summary: "Set (or, with no `value`, clear) a credential a collector declares: the value goes to the OS keychain and is never read back, so `v_collector_credential` only says whether one is set."
+    summary: "Set (or, with no `value`, clear) a credential a collector declares: the value is kept encrypted and is never read back, so `v_collector_credential` only says whether one is set."
     scope: credentials.write
     op: set_credential
     example: {"collector": "oxplow:oxplow/collector?collector=triage/hot", "name": "TOKEN", "value": "ghp_example"}
@@ -1655,7 +1655,7 @@ commands:
     example: {"instance": "issues/work"}
   # credentials.write
   - name: provider.set_credential
-    summary: "Set (or, with no `value`, forget) a credential of a provider instance: the value goes to the OS keychain and is never read back, so `v_provider_instance` only says whether one is set. The instance restarts on it. A credential signed in for takes no value; forgetting it signs out."
+    summary: "Set (or, with no `value`, forget) a credential of a provider instance: the value is kept encrypted and is never read back, so `v_provider_instance` only says whether one is set. The instance restarts on it. A credential signed in for takes no value; forgetting it signs out."
     scope: credentials.write
     op: set_instance_credential
     example: {"instance": "issues/issues", "name": "TOKEN", "value": "ghp_example"}
@@ -1665,7 +1665,7 @@ commands:
     op: begin_sign_in
     example: {"instance": "issues/issues", "name": "TOKEN", "redirect_port": 53682}
   - name: provider.complete_sign_in
-    summary: "Hand a sign-in the redirect the browser was sent to (`redirect`: its path and query). Another sign-in's is refused and the sign-in waits on. Its own: the token goes to the OS keychain and the instance restarts on it. Returns `{ outcome }`: `signed_in`, `failed` or `not_this_sign_in`."
+    summary: "Hand a sign-in the redirect the browser was sent to (`redirect`: its path and query). Another sign-in's is refused and the sign-in waits on. Its own: the token is kept encrypted and the instance restarts on it. Returns `{ outcome }`: `signed_in`, `failed` or `not_this_sign_in`."
     scope: credentials.write
     op: complete_sign_in
     example: {"instance": "issues/issues", "name": "TOKEN", "redirect": "/callback?code=abc&state=xyz"}

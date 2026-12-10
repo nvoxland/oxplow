@@ -654,7 +654,7 @@ switch is `set_page_params`, Refresh `rerun_page`. The change loop
 (`datasets_changed::spawn`) signals `PageRuns` as it tells the assets
 (never a second bus listener): datasets changed, measures landed, or
 everything (it lagged); the bus signals the live datasets an event changed
-(`EventBus::reach_open_runs`: a keychain write, a config edit). A worker started at boot coalesces signals for
+(`EventBus::reach_open_runs`: a secret's write, a config edit). A worker started at boot coalesces signals for
 100 ms and re-runs each open run one of whose loaders (embeds included)
 read a changed dataset or measure — a command loader's are its `reads` —
 then emits `OxplowEvent::PageRunChanged { runId, seq, loaders, tree }`
@@ -838,7 +838,7 @@ text on the clipboard (`page_text(runId)`, through `PageReads.text`);
 Add to Context is the ☰'s own. After a press or a form submit on a run
 ran, the window runs that run again (`PageRuns.refresh(runId)`, from
 `useNodeActions` / `useNodeForms`): a command may change what no dataset
-change announces (a keychain entry: a credential, an AI provider's key).
+change announces (a secret: a credential, an AI provider's key).
 An embedded page's own whole-page actions are buttons above its tree
 (`EmbeddedActions`, `viz-action-<id>`), pressed on the host's run naming
 the embed's node; an `expand`ed row's page keeps its vizzes' buttons

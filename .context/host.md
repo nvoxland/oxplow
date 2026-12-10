@@ -228,9 +228,8 @@ The app's host is a child of the app, as a daemon is a child of the host
   as a `desktop` device, with its address (`https` unless it says `http`):
   the launcher asks there (`ask_host`), shows the code, and waits
   (`collect_host`) while the person there types it with `oxplow host pair
-  <code>` or its Devices page. The device token is in the keychain
-  (account `oxplow-host:<origin>`; the shell's dev build is signed for it,
-  DEV.md "Sign dev builds"), the host in `remote-hosts.json` (origin, the id
+  <code>` or its Devices page. The device token is one of the home's secrets
+  (`oxplow-host:<origin>`), the host in `remote-hosts.json` (origin, the id
   and name the host gave this Mac). The launcher lists each host's projects
   (and says when it runs another version); Open holds one there and opens a
   window on `<origin>/p/<id>` with that token and no `projectDir` (its files
@@ -350,7 +349,7 @@ go. A refused token (a 401 on a call, a 401 from `GET /host/me` after a drop
 and pairs again. A window of the Mac app on another computer's host has no
 pair screen: the same refusal says this Mac was removed there and stays
 (`refusedTokenMeaning`), and the next open or launcher read of that host drops
-its token from the keychain and says to connect again (`remote::failure`; the
+its token and says to connect again (`remote::failure`; the
 host's entry stays). A 4002 shows "Oxplow was quit on the computer that runs it"
 and retries slowly. A project page holds its project for the device at load
 and before each reconnect (`checkHost`): the app's host starts again with no

@@ -464,7 +464,7 @@ mod tests {
 
     impl SecretStore for NoSecrets {
         fn get(&self, _: &str) -> Result<Option<String>, String> {
-            panic!("a public projection must never read the keychain")
+            panic!("a public projection must never read a secret")
         }
 
         fn set(&self, _: &str, _: &str) -> Result<(), String> {

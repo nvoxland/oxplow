@@ -42,7 +42,7 @@ schemars), host → provider:
 | method | params → result | |
 |---|---|---|
 | `initialize` | `InitializeParams { protocol_version, host }` → `InitializeResult { protocol_version, provider, capabilities, commands, event_types, collectors, config_schema }` | what the provider is and declares: `CapabilityDecl { capability, features }`, `CommandDecl { name, summary, input_schema, confirm, access, undoable }`, `EventTypeDecl { type, v, schema }`, `CollectorDecl { name, entity, description }` |
-| `check` | `CheckParams { config, credentials }` → `CheckResult { problems, handle? }` | validate an instance's config (credentials by name — the values stay in the keychain and reach the provider through its environment); `Problem { path, message }`; a clean check returns the opaque `Handle` the other calls carry |
+| `check` | `CheckParams { config, credentials }` → `CheckResult { problems, handle? }` | validate an instance's config (credentials by name — the values are never sent and reach the provider through its environment); `Problem { path, message }`; a clean check returns the opaque `Handle` the other calls carry |
 | `discover` | `{ handle }` → `DiscoverResult { entities }` | the entities the instance can read (`EntityDecl { name, description, schema }`) |
 | `invoke` | `InvokeParams { handle, command, input, idempotency_key?, context? }` → `InvokeResult { result, events, inverse? }` | run a declared command; the host logs its `EventDraft { type, v, payload, subject }`s ("Idempotency" for the key). `context` is the run it's part of — `InvokeContext { run, actor, cause?, anchors }` — for the provider to log or forward; it changes nothing about the call |
 | `read` | `ReadParams { handle, collector, state? }` → `ReadResult { records }` | run a collector, streaming `$/record` and `$/state` first |
@@ -424,7 +424,7 @@ doesn't write its `.profraw` into the deployment (`host::PASSED_ENV`).
 
 **The spawn** (`host.rs`, `connect`) mirrors an `exec` source: a
 scrubbed environment (PATH, HOME, the declared `env` names, the
-credentials from the instance's keychain accounts
+credentials from the instance's secrets
 (`instance:<project>:<namespace>/<instance id>:<name>`),
 `OXPLOW_EXTENSION_DIR`, `OXPLOW_PROVIDER_ID` = the **instance id**), the egress proxy and
 `sandbox-exec` where the OS enforces `network`, stderr to the log, and
@@ -536,7 +536,7 @@ unsetting the map through config reveals the inherited level.
   `instance:global:<namespace>/<id>:<name>` (a project instance's are
   `instance:<project>:…`). Changing one — a pasted value, a sign-in, a
   sign-out — restarts it in **every** project, not only where it was
-  changed: the keychain can't be watched, so
+  changed: a secret's value announces nothing to another process, so
   `credential_changed` bumps the instance's count in
   `instance-credentials.yaml` beside `global.yaml`
   (`oxplow_config::CredentialGenerations`: counts only, never a value,
@@ -612,7 +612,7 @@ form; sign-in is a provider's.
   endpoint only. An answer whose `token_type` isn't `Bearer` is refused
   (a missing one reads as bearer), and `expires_in` is read as a number
   or a numeric string.
-- **The token is one keychain secret** — JSON `{ access_token,
+- **The token is one secret** — JSON `{ access_token,
   refresh_token?, expires_at?, scope? }` under the credential's instance
   account. The provider's process is handed **the access token alone**,
   as the env var of the credential's name. A credential named as a
@@ -693,7 +693,7 @@ form; sign-in is a provider's.
   code is exchanged and the token stored — and then it answers, so the
   browser hears at once; `credential_changed` restarts the instance on it
   afterwards and the renderer hears `CredentialChanged { instance, name,
-  error }` when it has — the keychain is no model, so this is one of the
+  error }` when it has — a secret is in no model, so this is one of the
   bus's UI-only signals. The finish runs on a task of its own: a
   caller that goes away mid-exchange (a dropped connection to a remote
   daemon) never leaves it half done. The row acts on the outcome it holds

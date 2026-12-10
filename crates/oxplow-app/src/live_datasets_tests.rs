@@ -1,6 +1,6 @@
 //! The live datasets: `v_ai_role`, `v_ai_provider`, `v_lsp_server`,
 //! `v_collector_state` and `v_collector_credential` read state that has no
-//! change hook (a keychain, a yaml file, a process table, the worktree's files), so the gateway
+//! change hook (a secret, a yaml file, a process table, the worktree's files), so the gateway
 //! reads it when a query names them (`crate::live_datasets`).
 
 use serde_json::{json, Value};

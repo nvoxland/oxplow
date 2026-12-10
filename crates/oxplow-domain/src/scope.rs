@@ -135,7 +135,7 @@ pub const SCOPES: &[Scope] = &[
         access: Access::Write,
         host: Host::Daemon,
         spends: false,
-        summary: "Set the person's AI providers (their keys go to the keychain), remove one, or bind a role to a provider and model.",
+        summary: "Set the person's AI providers (their keys are kept encrypted), remove one, or bind a role to a provider and model.",
     },
     Scope {
         id: "ai.test",
@@ -198,7 +198,7 @@ pub const SCOPES: &[Scope] = &[
         access: Access::Write,
         host: Host::Daemon,
         spends: false,
-        summary: "Set or clear a credential or secret an extension keeps in the OS keychain: written, never read back, kept out of every record.",
+        summary: "Set or clear a credential or secret an extension keeps: written, stored encrypted, never read back, kept out of every record.",
     },
     Scope {
         id: "deliveries.write",

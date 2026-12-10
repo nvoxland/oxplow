@@ -459,7 +459,7 @@ pub struct ShellWindows {
     asking_quit: std::sync::atomic::AtomicBool,
     /// Restore entries of windows on another machine that did not open.
     unrestored: Mutex<Vec<String>>,
-    /// Where the tokens of hosts on other machines are (the keychain).
+    /// Where the tokens of hosts on other machines are (the home's secrets).
     secrets: std::sync::Arc<dyn oxplow_ai::secrets::SecretStore>,
 }
 
@@ -484,10 +484,12 @@ fn computer_name() -> String {
 
 impl Default for ShellWindows {
     fn default() -> Self {
-        Self::new(
-            oxplow_config::global_config_dir(),
-            std::sync::Arc::new(oxplow_ai::secrets::KeychainSecrets),
-        )
+        let home = oxplow_config::global_config_dir();
+        let secrets: std::sync::Arc<dyn oxplow_ai::secrets::SecretStore> = match &home {
+            Some(home) => oxplow_ai::secrets::SealedSecrets::for_home(home),
+            None => std::sync::Arc::new(oxplow_ai::secrets::MemorySecrets::default()),
+        };
+        Self::new(home, secrets)
     }
 }
 

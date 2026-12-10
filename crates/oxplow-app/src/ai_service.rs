@@ -1,6 +1,6 @@
 //! Oxplow's model calls, by role. Resolves a role to a provider and model
 //! from the user-global `global.yaml` (plus any project overrides), fetches the
-//! provider's key from the keychain, and records every call in `ai_call`
+//! provider's key from the secrets, and records every call in `ai_call`
 //! (`v_ai_call`).
 //! See `.context/ai-providers.md`.
 
@@ -39,7 +39,7 @@ pub enum AiServiceError {
     UndeclaredProfile(String),
     #[error("AI settings: {0}")]
     Config(String),
-    #[error("keychain: {0}")]
+    #[error("{0}")]
     Secret(String),
     #[error(transparent)]
     Call(#[from] AiError),
@@ -224,7 +224,7 @@ impl AiService {
     }
 
     /// Layer `source`'s role assignments (the project's) over `global.yaml`.
-    /// This machine's AI setup: the global `global.yaml` and the OS keychain
+    /// This machine's AI setup: the global `global.yaml` and the home's secrets
     /// (read only here), recording calls into `calls` and calling through
     /// `providers`. What a check run outside the app uses
     /// (`OXPLOW_LIVE_ANSWERABILITY`).
@@ -235,7 +235,7 @@ impl AiService {
     ) -> Result<Self, AiServiceError> {
         let global = oxplow_config::global_config_dir()
             .ok_or_else(|| AiServiceError::Config("settings directory unavailable".into()))?;
-        let secrets: Arc<dyn SecretStore> = Arc::new(oxplow_ai::secrets::KeychainSecrets);
+        let secrets: Arc<dyn SecretStore> = oxplow_ai::secrets::SealedSecrets::for_home(&global);
         let settings = crate::settings::store(project, &global, secrets.clone(), &[])
             .map_err(|error| AiServiceError::Config(error.to_string()))?;
         Ok(Self::new(providers, calls, settings))
@@ -600,8 +600,8 @@ impl AiService {
     }
 
     /// Store `key` (when given and not blank) for `provider`, bound to its
-    /// URL: the part of saving a provider that is the keychain's, not a setting
-    /// the settings write path takes.
+    /// URL: the part of saving a provider that is a secret's, which the settings
+    /// write path doesn't take.
     pub fn store_provider_key(
         &self,
         provider: &ProviderConfig,
@@ -647,7 +647,7 @@ impl AiService {
         )])
     }
 
-    /// Take `id`'s stored key out of the keychain.
+    /// Take `id`'s stored key away.
     pub fn forget_provider_key(&self, id: &str) -> Result<(), AiServiceError> {
         self.write_key(id, None)
     }
@@ -1123,7 +1123,7 @@ impl AiService {
         Ok(metadata)
     }
 
-    /// Enumerated metadata from the role's provider, without keychain access.
+    /// Enumerated metadata from the role's provider, without its key.
     pub async fn models(&self, role: &Role) -> Result<ModelCatalogV1, AiServiceError> {
         self.read_generation(self.models_unpinned(role)).await?
     }
@@ -1552,7 +1552,7 @@ pub fn role_bindings(project: &oxplow_config::layout::Layout) -> AiConfig {
     config
 }
 
-/// A keychain entry: the key and the endpoint it was saved for.
+/// What is kept for a provider: the key and the endpoint it was saved for.
 struct StoredKey {
     key: String,
     /// The provider's `base_url` when saved (normalized); empty = the
@@ -1695,7 +1695,7 @@ pub(crate) fn test_providers() -> ModelProviders {
 #[cfg(test)]
 impl AiService {
     /// A service over settings in `dir`'s `project` and `global` folders and
-    /// an in-memory keychain, for a test.
+    /// secrets in memory, for a test.
     pub(crate) fn for_tests(
         providers: ModelProviders,
         calls: Arc<SqliteAiCallStore>,
@@ -1728,7 +1728,7 @@ mod tests {
     }
 
     /// The settings store a test service reads and writes: the project and
-    /// the global config in `dir`'s two folders, `secrets` its keychain.
+    /// the global config in `dir`'s two folders, `secrets` its secrets.
     pub(crate) fn store_in(
         dir: &std::path::Path,
         secrets: Arc<dyn SecretStore>,
@@ -1882,7 +1882,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_call_uses_the_role_binding_and_keychain_key_and_is_recorded() {
+    async fn a_call_uses_the_role_binding_and_its_key_and_is_recorded() {
         let (base, seen) = mock("/chat/completions", 200, chat_reply()).await;
         let dir = tempfile::tempdir().unwrap();
         let (svc, db) = service(&base, &dir);
@@ -2112,8 +2112,8 @@ mod tests {
         struct Locked;
         impl SecretStore for Locked {
             fn get(&self, _: &str) -> Result<Option<String>, oxplow_ai::secrets::SecretError> {
-                Err(oxplow_ai::secrets::SecretError::Unavailable(
-                    "private backend detail".into(),
+                Err(oxplow_ai::secrets::SecretError::NoKey(
+                    "the keychain is locked".into(),
                 ))
             }
             fn set(&self, _: &str, _: &str) -> Result<(), oxplow_ai::secrets::SecretError> {
@@ -2160,14 +2160,14 @@ mod tests {
             .roles
             .iter()
             .any(|role| role.role == Role::SUMMARIZE && role.binding.is_some()));
-        assert!(!serde_json::to_string(&status)
-            .unwrap()
-            .contains("private backend detail"));
-        assert!(settings
-            .snapshot()
-            .and_then(|snapshot| snapshot.get(&provider_key_setting("openrouter"), None))
-            .is_err());
-        assert!(svc.key(&svc.config().unwrap().providers[0]).is_err());
+        // What uses the key says why it has none.
+        let Err(error) = svc.key(&svc.config().unwrap().providers[0]) else {
+            panic!("the store is locked");
+        };
+        assert!(
+            error.to_string().contains("the keychain is locked"),
+            "{error}"
+        );
     }
 
     #[tokio::test]
@@ -2191,7 +2191,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn providers_and_roles_are_saved_to_global_settings_and_keys_to_the_keychain() {
+    async fn providers_and_roles_are_saved_to_global_settings_and_keys_to_the_secrets() {
         let dir = tempfile::tempdir().unwrap();
         let (svc, _) = service("http://x", &dir);
         svc.save_provider(
@@ -2504,7 +2504,7 @@ mod tests {
             .await
             .unwrap_err();
         assert!(
-            err.to_string().contains("secure settings storage"),
+            err.to_string().contains("base URL changed"),
             "the key is bound to the provider as saved: {err}"
         );
         assert!(
@@ -2528,7 +2528,7 @@ mod tests {
 
 /// The typed surface end to end: discovery from declared metadata, mixed
 /// text/tool parts through a provider, usage provenance, refused
-/// modalities, and the recorded provenance. No real network or keychain.
+/// modalities, and the recorded provenance. No real network or secret.
 #[cfg(test)]
 mod typed_tests {
     use super::*;
@@ -2540,7 +2540,7 @@ mod typed_tests {
     use serde_json::{json, Value};
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    /// Counts keychain reads, so a test can say none happened.
+    /// Counts reads of secrets, so a test can say none happened.
     #[derive(Default)]
     struct WatchedSecrets {
         inner: MemorySecrets,
@@ -2815,7 +2815,7 @@ mod typed_tests {
     }
 
     #[tokio::test]
-    async fn discovery_returns_declared_metadata_without_network_or_keychain() {
+    async fn discovery_returns_declared_metadata_without_network_or_key() {
         let models = json!([
             snapshot("m", "supported", "unknown"),
             snapshot("other", "unsupported", "supported")
@@ -2834,11 +2834,7 @@ mod typed_tests {
         assert!(catalog.catalog_known);
         assert_eq!(catalog.models.len(), 2);
 
-        assert_eq!(
-            fx.secrets.gets.load(Ordering::SeqCst),
-            0,
-            "no keychain read"
-        );
+        assert_eq!(fx.secrets.gets.load(Ordering::SeqCst), 0, "no secret read");
         assert!(fx.seen.lock().unwrap().is_empty(), "no network call");
         assert_eq!(call_rows(&fx.db).await, json!([]), "nothing recorded");
     }

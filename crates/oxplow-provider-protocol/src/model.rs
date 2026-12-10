@@ -140,7 +140,7 @@ pub struct Handle(pub String);
 pub struct CheckParams {
     pub config: Value,
     /// The names of the credentials the host holds for the instance (the
-    /// values stay in the keychain; the provider's environment has them).
+    /// values are never sent; the provider's environment has them).
     pub credentials: Vec<String>,
 }
 

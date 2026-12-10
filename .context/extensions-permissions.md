@@ -454,7 +454,7 @@ extension may reach (its `permissions:`, approved when it was deployed —
   isn't confined — `Unenforced`, said rather than passed off as held.
   Decided: each scope call (`Calls::serve`); a program collector's
   `program`, `files`, each `env` name, each `host` and each `credential` —
-  one not permitted is never read from the keychain; a script's services
+  one not permitted is never read; a script's services
   (`scope` `tree.read` / `ai.compute`, by the router). A denied need stops
   what asked for it. A model-calling Starlark collector or fact collector
   is refused at its `ai.compute` decision when its extension lacks `ai`
@@ -489,7 +489,7 @@ extension may reach (its `permissions:`, approved when it was deployed —
   stops being live; a process can escape its group. Pipe I/O has a
   deadline, so escaped children cannot leave host threads blocked.
   Credentials are handed to a process at spawn and are process-readable;
-  contained script services never receive keychain values. Disk extension
+  contained script services never receive secrets. Disk extension
   reads refuse special files and files larger than 16 MiB; Unix opens
   refuse a final symlink and avoid blocking on replacement FIFOs.
 - **Live checks.** A run that outlives a generation holds a
@@ -511,7 +511,7 @@ extension may reach (its `permissions:`, approved when it was deployed —
 - **Deliberately still open:**
   - a shebang's interpreter resolves from `PATH`;
   - credentials are handed to a process at spawn: stopping it can't take
-    a credential back, and a keychain deletion mid-run isn't watched;
+    a credential back, and a secret's deletion mid-run isn't watched;
   - network confinement is `sandbox-exec` on macOS only.
 
 ## Secrets of an extension

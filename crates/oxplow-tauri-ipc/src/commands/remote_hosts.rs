@@ -60,6 +60,11 @@ fn config_dir() -> Result<std::path::PathBuf, IpcError> {
         .ok_or_else(|| IpcError::internal("no config folder for this user; set OXPLOW_HOME"))
 }
 
+/// Where the tokens of paired hosts are.
+fn secrets() -> Result<std::sync::Arc<oxplow_ai::secrets::SealedSecrets>, IpcError> {
+    Ok(oxplow_ai::secrets::SealedSecrets::for_home(&config_dir()?))
+}
+
 /// Ask a host on another computer (`server.tailnet.ts.net:7400`,
 /// `https://…`) to pair this Mac: the code to type there.
 #[tauri::command]
@@ -97,15 +102,10 @@ pub async fn collect_host(
     request: String,
 ) -> Result<bool, IpcError> {
     super::local_window_only(&window)?;
-    oxplow_host::remote::collect(
-        &config_dir()?,
-        &oxplow_ai::secrets::KeychainSecrets,
-        &origin,
-        &request,
-    )
-    .await
-    .map(|host| host.is_some())
-    .map_err(IpcError::invalid)
+    oxplow_host::remote::collect(&config_dir()?, &*secrets()?, &origin, &request)
+        .await
+        .map(|host| host.is_some())
+        .map_err(IpcError::invalid)
 }
 
 /// Each paired host, with its projects (or why it did not answer).
@@ -127,7 +127,8 @@ pub async fn remote_hosts() -> Result<Vec<RemoteHostView>, IpcError> {
 /// One paired host, with its projects, or why it did not answer.
 async fn view_of(host: oxplow_host::remote::RemoteHost) -> RemoteHostView {
     let answer = async {
-        let secrets = &oxplow_ai::secrets::KeychainSecrets;
+        let secrets = secrets().map_err(|e| e.to_string())?;
+        let secrets = &*secrets;
         let client = oxplow_host::remote::client(secrets, &host.origin)?;
         let failure = |e| oxplow_host::remote::failure(secrets, &host.origin, e);
         let version = client.version().await.map_err(failure)?;
@@ -199,13 +200,9 @@ pub async fn open_remote_project(
 #[specta::specta]
 pub async fn forget_remote_host(window: tauri::Window, origin: String) -> Result<(), IpcError> {
     super::local_window_only(&window)?;
-    oxplow_host::remote::forget(
-        &config_dir()?,
-        &oxplow_ai::secrets::KeychainSecrets,
-        &origin,
-    )
-    .await
-    .map_err(IpcError::invalid)?;
+    oxplow_host::remote::forget(&config_dir()?, &*secrets()?, &origin)
+        .await
+        .map_err(IpcError::invalid)?;
     window
         .app_handle()
         .state::<ShellWindows>()

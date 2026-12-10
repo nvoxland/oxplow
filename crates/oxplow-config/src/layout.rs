@@ -74,6 +74,23 @@ impl Layout {
         &self.state
     }
 
+    /// What names this project on this machine, for what is kept under its
+    /// name outside the folder (its secrets): the local-state folder's, so a
+    /// checkout that moves keeps it and another at its old path never gets
+    /// it. Every worktree of the project shares it.
+    pub fn state_id(&self) -> String {
+        use sha2::{Digest, Sha256};
+        let parent = self.state.parent().and_then(Path::file_name);
+        if parent == Some(std::ffi::OsStr::new(crate::local_state::PROJECTS_DIR)) {
+            if let Some(id) = self.state.file_name() {
+                return id.to_string_lossy().into_owned();
+            }
+        }
+        // A test's, anywhere.
+        let state = crate::settings::identity_path(&self.state);
+        hex::encode(&Sha256::digest(state.to_string_lossy().as_bytes())[..8])
+    }
+
     /// The project's database.
     pub fn db(&self) -> PathBuf {
         self.state.join("local.sqlite")
@@ -149,6 +166,19 @@ impl Layout {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_projects_name_is_its_state_folders() {
+        let id = |checkout: &str, state: &str| Layout::new(checkout, state).state_id();
+        assert_eq!(id("/work/app", "/home/projects/prj-1"), "prj-1");
+        assert_eq!(id("/work/moved", "/home/projects/prj-1"), "prj-1");
+        let (a, b) = (
+            Layout::in_checkout("/work/a"),
+            Layout::in_checkout("/work/b"),
+        );
+        assert_ne!(a.state_id(), b.state_id());
+        assert_eq!(a.with_checkout("/work/tree").state_id(), a.state_id());
+    }
 
     /// Every local path is under the state folder; only shared ones are in
     /// the checkout.

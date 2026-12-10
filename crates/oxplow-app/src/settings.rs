@@ -48,13 +48,8 @@ impl SecureSettings {
     }
 
     fn endpoint_from(&self, name: &str, documents: &Documents) -> Result<Option<String>, String> {
-        let Some(identity) = name.strip_prefix("settings:v1:") else {
+        let Some(key) = oxplow_config::settings::secret_setting(name) else {
             return Ok(None);
-        };
-        let identity: serde_json::Value =
-            serde_json::from_str(identity).map_err(|_| "invalid secure setting")?;
-        let Some(key) = identity.get(3).and_then(serde_json::Value::as_str) else {
-            return Err("invalid secure setting".into());
         };
         let Some(provider) = key
             .strip_prefix("oxplow.ai.")
@@ -75,10 +70,7 @@ impl SecureSettings {
 
 impl SecureSettings {
     fn read(&self, name: &str, documents: Option<&Documents>) -> Result<Option<String>, String> {
-        let raw = self
-            .backend
-            .get(name)
-            .map_err(|_| "secure settings unavailable")?;
+        let raw = self.backend.get(name).map_err(|e| e.to_string())?;
         let Some(raw) = raw else {
             return Ok(None);
         };
@@ -89,15 +81,18 @@ impl SecureSettings {
             return Ok(Some(raw));
         };
         let stored: serde_json::Value =
-            serde_json::from_str(&raw).map_err(|_| "invalid secure setting")?;
+            serde_json::from_str(&raw).map_err(|_| "the stored value was damaged: set it again")?;
         if stored.get("endpoint").and_then(serde_json::Value::as_str) != Some(endpoint.as_str()) {
-            return Err("secure settings endpoint changed".into());
+            return Err(
+                "the provider's base URL changed since its key was saved: save the key again"
+                    .into(),
+            );
         }
         stored
             .get("value")
             .and_then(serde_json::Value::as_str)
             .map(|value| Some(value.to_owned()))
-            .ok_or_else(|| "invalid secure setting".into())
+            .ok_or_else(|| "the stored value was damaged: set it again".into())
     }
 }
 
@@ -117,22 +112,15 @@ impl SecretStore for SecureSettings {
             Some(endpoint) => serde_json::json!({"endpoint":endpoint,"value":value}).to_string(),
             None => value.to_owned(),
         };
-        self.backend
-            .set(name, &stored)
-            .map_err(|_| "secure settings unavailable".into())
+        self.backend.set(name, &stored).map_err(|e| e.to_string())
     }
     fn delete(&self, name: &str) -> Result<(), String> {
-        self.backend
-            .delete(name)
-            .map_err(|_| "secure settings unavailable".into())
+        self.backend.delete(name).map_err(|e| e.to_string())
     }
-    /// Whether it is stored, asked of the backend without reading it (the
-    /// keychain asks the person to read one). Its endpoint binding is inside
+    /// Whether it is stored, asked of the backend without opening it. Its endpoint binding is inside
     /// the value, so it isn't checked here: a read that uses the secret does.
     fn exists_with_documents(&self, name: &str, _: &Documents) -> Result<bool, String> {
-        self.backend
-            .exists(name)
-            .map_err(|_| "secure settings unavailable".into())
+        self.backend.exists(name).map_err(|e| e.to_string())
     }
 }
 

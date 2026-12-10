@@ -4662,8 +4662,8 @@ fn check_credentials(ext: &mut Extension, files: &dyn ExtensionFiles) {
                     )
                     .at(&rel, Some(s.line))
                     .fix(
-                        "keep it out of the files (a collector's `credentials:` holds one in the \
-                         keychain) and rotate it if it was ever real",
+                        "keep it out of the files (a collector's `credentials:` names a secret setting) \
+                 and rotate it if it was ever real",
                     )
                 }));
         }

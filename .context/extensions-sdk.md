@@ -288,7 +288,7 @@ check already reported is not repeated.
   as it runs the checkout's (`ExtensionSettings::from_source`), with no
   "ignored" warning; the copied sources and the throwaway's
   `.oxplow/` are in `.git/info/exclude`, so they are not untracked files
-  of the example's worktree), `Services::in_memory_on_machine` with an in-memory keychain,
+  of the example's worktree), `Services::in_memory_on_machine` with its secrets in memory,
   its own global config and the environment it is given, activated by
   `ExtensionActivation::initialize` as boot does (the declared entities
   are created empty there; see extensions-activation.md "Database generation candidates"). What
@@ -417,7 +417,7 @@ page that hosts it.
   (`ran: answers`).
 - **Live** (`OXPLOW_LIVE_ANSWERABILITY=1`): `answerability::live_pages` asks
   this machine's `decide` dataset (`AiService::for_this_machine`: the global
-  `global.yaml`, keychain read only), given only the skill text and the catalog
+  `global.yaml` and secrets, read only), given only the skill text and the catalog
   (every `v_dataset` view, every command an agent may run and every tool it
   is offered), what it would reach for first; it must pick the page's first
   loader's dataset or command.

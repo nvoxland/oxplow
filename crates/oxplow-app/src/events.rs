@@ -167,9 +167,9 @@ pub enum OxplowEvent {
     /// name.
     StreamOrphaned { stream_id: StreamId, title: String },
     /// A sign-in for provider instance `instance`'s credential `name`
-    /// finished (P9.B3): its token is in the keychain and the instance
+    /// finished (P9.B3): its token is kept and the instance
     /// restarted on it — or, with `error`, it came to nothing and why.
-    /// The keychain is no dataset, so there is nothing to re-read but the
+    /// A secret is in no dataset, so there is nothing to re-read but the
     /// instances themselves (`v_provider_instance`).
     CredentialChanged {
         instance: String,

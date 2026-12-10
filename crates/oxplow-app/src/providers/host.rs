@@ -5,7 +5,7 @@
 //! extension declares) a person approved when they deployed it
 //! (`.context/extensions-permissions.md` "Permissions"). The spawn mirrors an `exec`
 //! source: a scrubbed environment (PATH, HOME, the declared `env` names,
-//! the credentials from the keychain, `OXPLOW_*` context), the egress
+//! its credentials, `OXPLOW_*` context), the egress
 //! proxy and `sandbox-exec` where the OS enforces `network`, and the
 //! process ends with its connection: asked to `shutdown` first, killed
 //! once its grace is up ([`Connection::shutdown`]). After the spawn, the
@@ -89,7 +89,7 @@ pub struct Launch {
     pub spec: ProviderSpec,
     /// The declarations its deployment holds.
     pub declared: InitializeResult,
-    /// Credential name → value (from the keychain).
+    /// Credential name → value.
     pub credentials: BTreeMap<String, String>,
     pub host_env: HostEnv,
     /// What it may call of the host (`host/call`); none (the conformance

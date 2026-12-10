@@ -136,7 +136,7 @@ checks and write, with each `config.changed` it makes appended to the event
 log (no undo: the deploy is the unit). The AI keys
 (`oxplow.ai.<provider>.*`, `oxplow.ai.roles.<role>`) are registered in the one
 registry (`settings::store`), so no caller forks one. A provider's API key is
-the keychain's and is not undone.
+a secret and is not undone.
 It checks each value (a required extension's switch is registered `const: true`
 before the switches the files name, so it can't be turned off), skips a key
 whose stored value is the same (no write, no `config.changed`, no undo; nothing
@@ -178,13 +178,43 @@ choice wins, and its local reset exposes that retained choice.
 
 ## Secrets
 
-A secret uses the same get/set/unset, validation and precedence. The service
-stores its serialized value in the OS keychain. Local/project identities include
-the canonical project root; global identities do not. All include the global
-configuration home, so `OXPLOW_HOME` also isolates secure settings. A project-level
-secret is machine-held and is not distributed through Git. Secret defaults and
-plaintext YAML secret overrides are refused. Secure storage failures return safe
-errors and never fall back to files or an inherited value.
+A secret uses the same get/set/unset, validation and precedence; its serialized
+value goes to the home's secret store (below). Its name there is
+`setting:[level, project, key]`, where the project is the local state's id
+(`Layout::state_id`, none at the global level): a checkout that moves keeps its
+secrets, and another project at its old path has none of them. A project-level
+secret is this machine's and is not distributed through Git. Secret defaults and
+plaintext YAML secret overrides are refused. A store that can't answer is an error
+that says why (`SettingsError::SecureStorage`, the store's own words, which name no
+secret and no value) and never falls back to files or an inherited value.
+
+**Where secrets are kept** (`oxplow_ai::secrets`). `SealedSecrets`, one per home:
+`<home>/secrets.sqlite`, mode `0600`. Setting values, sign-in tokens
+(`instance:<project or global>:<namespace>/<id>:<name>`) and the tokens of paired
+hosts are all in it.
+
+- Each value is sealed with XChaCha20-Poly1305 under a new random nonce for each
+  save, padded to 64-byte steps. The key's id and the secret's full name are
+  authenticated with it, so a value copied to another row, or changed, is refused
+  (`SecretError::Damaged`).
+- Names are readable: whether one is set (`exists`, an inventory's statuses,
+  `inspect`) needs no key, so it never makes the keychain ask.
+- One random 256-bit key per home (`key.rs`): the file `OXPLOW_SECRETS_KEY_FILE`
+  names, `OXPLOW_SECRETS_KEY`, else the OS keychain (item `secrets-key:<key id>`),
+  where the first save puts one it makes. 64 hex characters; no password, so
+  there is nothing to derive or guess. What is given and is no key is an error,
+  never passed over.
+- A home whose secrets are under a key oxplow doesn't have never gets a second one
+  (`OtherKey`): the person gives the key back, or removes the file.
+- The first save of any process makes the key inside the file's write
+  transaction, so two make one. A process remembers the key and no value: every
+  process reads what another saved at once.
+- The shell and the host leave the two variables in place, since the daemons
+  they start need them; the daemon's first act takes them out of its
+  environment (`take_provided_key`), so no agent, terminal or language server
+  inherits them.
+- It guards a file that leaves the machine (a backup, a sync), and mistakes. It
+  does not guard against a program that runs as the person.
 
 **Nobody reads a secret's value back.** `oxplow.config.get` of one returns
 `value: null`, presence, origin and `masked` (`SecretMask::apply`: the declared
@@ -204,7 +234,7 @@ metadata inside secure storage, not part of the caller's value. A destination
 change refuses the old key until it is saved for the new endpoint. Collector
 credentials and named provider instance credentials are also registered secrets.
 Their existing UI commands are adapters over this service. OAuth session/token
-state and opaque host secret-reference identities remain operational state.
+state remains operational state.
 
 ## Compatibility and lifecycle
 
@@ -252,19 +282,13 @@ not acquire the registry's write lock. The Settings inventory derives effective
 values, overrides, and per-level statuses from one snapshot, reading each secure
 identity once per level. Endpoint binding uses those same ordinary documents.
 A redacted read of a secret (the inventory's statuses, `inspect`) is its
-presence: `SecretStore::exists_with_documents`, which the app's secure store
-answers with an attribute-only keychain search that decrypts nothing and so
-never prompts (its endpoint binding, inside the value, is checked only by a
-read that uses the secret). Keychain reads go through one process-wide cache
-(`oxplow_ai::secrets::CachedSecrets`): a secret is decrypted at most once per
-run. Reads that miss the cache take one lock and look again, so readers that
-start while the first waits on the person's keychain answer get that answer,
-not a prompt each. A presence check the keychain can't answer by search falls
-back to that cached read. Each real keychain read logs `reading a secret from
-the keychain` with the item's name (never its value) to the daemon log
-(`<state>/logs/daemon.<date>.log`), so a prompt can be traced to its read. macOS prompts twice for one read
-by an unsigned build, and again after each rebuild; dev builds signed with a
-stable local identity (`DEV.md` "Sign dev builds") are trusted across rebuilds. OS credential access may still fail, in which case only that row/level is
+presence: `SecretStore::exists_with_documents`, which needs no key (its endpoint
+binding, inside the value, is checked only by a read that uses the secret). The
+key is asked of the keychain once per process; that read is logged (`reading the
+key of oxplow's secrets from the keychain`) in the daemon log
+(`<state>/logs/daemon.<date>.log`), so a prompt can be traced. macOS asks again
+after each rebuild of an unsigned build; dev builds signed with a stable local
+identity (`DEV.md` "Sign dev builds") are trusted across rebuilds. When a store fails, only that row/level is
 unavailable. Unknown harness preferences remain stored through bootstrap until
 their schema returns (the runtime keeps them as plain JSON per harness); harness
 switches and role objects are validated before the typed view is built, with
@@ -355,6 +379,5 @@ event bumps, only the newest versions remain registered.
 Standalone AI loading also refuses retired provider/role aggregates explicitly,
 and refuses while the old `ai.yaml` sits in the global directory, naming the file
 (never its values) and what replaced it.
-The clean break does not migrate or delete legacy keychain entries; re-enter keys
-through the current provider settings. Session opens require an explicit harness (a required field of the command's schema);
+Session opens require an explicit harness (a required field of the command's schema);
 `agent_session.open` is the single slot-opening command (no `open_slot` alias).

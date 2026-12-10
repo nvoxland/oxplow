@@ -6,7 +6,7 @@
 //! `check` asks for a command registry when no oxplow is running.
 //!
 //! It never touches the project's own data: its database is in memory, its
-//! keychain is in memory, its global config is under its own folder, its
+//! secrets are in memory, its global config is under its own folder, its
 //! harnesses' saved conversations are only those a fixture gives
 //! (`observe: { conversation }`), and the environment its programs see is
 //! the one it is given. Model calls go

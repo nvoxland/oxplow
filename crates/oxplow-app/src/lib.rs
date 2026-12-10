@@ -612,7 +612,7 @@ mod instance_lock_tests {
 }
 
 /// What differs between the app and [`Services::in_memory`]: this
-/// machine's keychain and global config dir (stand-ins in tests), and how
+/// machine's secrets and global config dir (stand-ins in tests), and how
 /// long a failed provider waits before restarting.
 struct MachineEnv {
     secrets: Arc<dyn oxplow_ai::secrets::SecretStore>,
@@ -810,7 +810,7 @@ pub struct Services {
     /// Runs extension advisories for the hooks (see `advisories`).
     pub advisories: Arc<advisories::AdvisoryRunner>,
     pub request_analysis_store: Arc<oxplow_db::SqliteRequestAnalysisStore>,
-    /// Secrets store (the OS keychain in the app): AI provider keys and
+    /// Secrets (the home's encrypted ones in the app): AI provider keys and
     /// extension-source credentials. Values never go to the UI or agents.
     pub secrets: Arc<dyn oxplow_ai::secrets::SecretStore>,
     /// Collection engine (passive Bash-hook detection + coverage ingest).
@@ -1105,7 +1105,7 @@ impl Services {
     }
 
     /// Bootstrap. Run once at app startup. `secrets` is where keys,
-    /// tokens and the approval key live: the OS keychain for the shipped
+    /// tokens and the approval key live: the home's encrypted ones for the shipped
     /// daemon, always; memory only for the browser suite's
     /// `oxplow-daemon-sim`.
     pub fn boot(
@@ -1453,7 +1453,6 @@ impl Services {
             ai: ai.clone(),
             lsp: lsp.clone(),
             worktrees: worktrees.clone(),
-            project: collector_runner::project_key(&layout.project_dir),
             collector_store: collector_store.clone(),
             db: db.clone(),
             vocabulary: event_log_store.vocabulary().clone(),
@@ -1707,7 +1706,7 @@ impl Services {
         let providers = providers::ProviderRegistry::new(
             providers::HostDeps {
                 layout: layout.paths.clone(),
-                project: collector_runner::project_key(&layout.project_dir),
+                project: layout.paths.state_id(),
                 secrets: machine.secrets.clone(),
                 config: config_arc.clone(),
                 catalog: extension_catalog.clone(),
@@ -2144,7 +2143,7 @@ impl Services {
 
     /// [`Self::in_memory`] for one of several projects on one machine:
     /// `global_dir`, `secrets` and `host_env` stand in for the machine's
-    /// global config dir, keychain and environment, shared by every
+    /// global config dir, secrets and environment, shared by every
     /// project built on them.
     pub async fn in_memory_on_machine(
         project_dir: impl Into<PathBuf>,
@@ -2196,7 +2195,7 @@ impl Services {
         std::fs::create_dir_all(layout.paths.state_dir())?;
         let config =
             oxplow_config::load_project_config_with_global(&layout.paths, Some(&global_dir))?;
-        // Tests never touch the real keychain or the user's ai.yaml.
+        // Tests never touch the person's secrets or `global.yaml`.
         let machine = MachineEnv {
             secrets,
             config_dir: Some(global_dir.clone()),
@@ -2492,7 +2491,7 @@ mod tests {
                 "oxplow.agent.set_prompt_append",
                 "oxplow.agent.set_setting",
                 "oxplow.ai.decide",
-                // Settings → AI: the user-global ai.yaml and the keychain,
+                // Settings → AI: `global.yaml` and the secrets,
                 // a person's alone.
                 "oxplow.ai.remove_provider",
                 "oxplow.ai.set_provider",
@@ -2509,11 +2508,11 @@ mod tests {
                 "oxplow.code.symbols",
                 "oxplow.code.workspace_symbols",
                 "oxplow.collector.preview",
-                // The OS keychain, outside the database.
+                // The secrets, outside the database.
                 "oxplow.collector.set_credential",
                 // The collector's own program or script (P7.B3).
                 "oxplow.collector.sync",
-                // Shared settings use files/keychain outside the DB transaction.
+                // Shared settings use files/secrets outside the DB transaction.
                 "oxplow.config.set",
                 "oxplow.config.unset",
                 "oxplow.config.update",
@@ -2587,7 +2586,7 @@ mod tests {
                 // Keeps a view in memory and opens a tab in the window.
                 "oxplow.page.show",
                 // Settings → Integrations: a provider's process starts, stops
-                // and is checked, and its credentials are in the OS keychain.
+                // and is checked, and its credentials are secrets.
                 "oxplow.provider.add_instance",
                 "oxplow.provider.begin_sign_in",
                 "oxplow.provider.cancel_sign_in",

@@ -51,7 +51,7 @@ test("useNodeActions presses through the page's action context", async () => {
 });
 
 // What a command changed shows even when no dataset change announces it
-// (a keychain entry): the run is run again after the press.
+// (a secret): the run is run again after the press.
 test("a press that ran runs its run again; one that failed doesn't", async () => {
   const { press } = recorder();
   const after: string[] = [];

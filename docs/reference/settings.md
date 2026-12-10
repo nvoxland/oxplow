@@ -44,13 +44,42 @@ Clearing a local choice restores the project or global choice for that capabilit
 Settings shows project overrides even when local values take precedence.
 
 
-Secret settings use these same levels and commands, but values live in the OS
-keychain. Settings lists only whether a secret is set and where it comes from.
-If a secure value cannot be read, Settings marks it unavailable and keeps the
-other settings visible. Direct secret reads and authentication fail until it can
-be read or replaced. A project-level secret is specific to this project on this machine; committing
-`project.yaml` does not share it. Secure-store failures do not write secrets to
-YAML.
+## Secrets
+
+Secret settings (API keys, tokens) use these same levels and commands. Their
+values are never in a settings file. Oxplow keeps them encrypted in
+`secrets.sqlite`, in its configuration directory, and shows only whether one is
+set, where it comes from and its last characters. Committing `project.yaml`
+shares no secret: one set at the project level is for this project on this
+machine.
+
+One key encrypts them all. Oxplow looks for it in this order:
+
+1. `OXPLOW_SECRETS_KEY_FILE`: the path of a file that holds the key.
+2. `OXPLOW_SECRETS_KEY`: the key itself.
+3. The system keychain (macOS Keychain, Windows Credential Manager, Linux Secret
+   Service). Oxplow makes a key and keeps it there when you save your first
+   secret, so on a desktop there is nothing to set up.
+
+On a server without a keychain, make a key file and give its path to the oxplow
+process:
+
+```sh
+(umask 077 && openssl rand -hex 32 > ~/.oxplow-secrets-key)
+export OXPLOW_SECRETS_KEY_FILE=~/.oxplow-secrets-key
+```
+
+The key is 64 hexadecimal characters. A password is refused. The agents and
+programs that oxplow starts do not get these two variables.
+
+Keep the key, or a copy of it, in a safe place. Without it the secrets can't be
+read: oxplow says so and does not start a second key. If the key is gone, remove
+`secrets.sqlite` and set the secrets again. To move them to another computer, copy
+`secrets.sqlite` and give oxplow the same key there.
+
+The encryption protects the file: a backup, a copy or a synced folder shows no
+secret. It does not protect them from a program that runs as you and can read the
+key.
 
 Old nested project configuration, `personal.yaml`, `ai.yaml` and
 `instances.yaml` are not read or migrated. Use the registered keys in the new

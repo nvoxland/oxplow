@@ -6,7 +6,7 @@
 //! "Permissions"), and reaches only the hosts and secrets its
 //! permissions name. The entry runs with a scrubbed
 //! environment (PATH, HOME, the declared `env` names, its declared
-//! `credentials` from the keychain, OXPLOW_* context) and must print `{"entities": {"<name>": [ {col: value, …}, … ]}}`.
+//! its `credentials`, OXPLOW_* context) and must print `{"entities": {"<name>": [ {col: value, …}, … ]}}`.
 //!
 //! A `starlark` / `jaq` collector is *derived*: its script gets the rows of
 //! its read-only SQL `input` as `{"rows": [...]}` and returns the same
@@ -94,13 +94,11 @@ pub struct CredentialStatus {
 pub struct Collectors<'a> {
     /// The worktree whose `.oxplow/extensions/` declares them.
     pub root: &'a Path,
-    /// This project's key ([`project_key`]): credentials are scoped by it.
-    pub project: String,
     pub store: &'a SqliteCollectorStore,
     /// What a run commits its rows, run state and event through.
     pub db: oxplow_db::Database,
     pub vocabulary: VocabularyHandle,
-    /// Where credential values are kept (the OS keychain in the app).
+    /// Where credential values are kept.
     pub secrets: Arc<dyn SecretStore>,
     pub global: &'a Path,
     /// What a derived collector's `input` is read through.
@@ -128,10 +126,9 @@ pub async fn primary_root(worktrees: &crate::worktrees::WorktreeRouter) -> PathB
 }
 
 /// What listing the declared collectors reads: the catalog, the stored
-/// runs and the keychain (whether a credential is set, never its value).
+/// runs and the secrets (whether a credential is set, never its value).
 pub struct Listing<'a> {
     pub root: &'a Path,
-    pub project: &'a str,
     pub store: &'a SqliteCollectorStore,
     pub db: oxplow_db::Database,
     pub vocabulary: VocabularyHandle,
@@ -145,7 +142,6 @@ impl Collectors<'_> {
     pub fn listing(&self) -> Listing<'_> {
         Listing {
             root: self.root,
-            project: &self.project,
             store: self.store,
             db: self.db.clone(),
             vocabulary: self.vocabulary.clone(),
@@ -160,7 +156,6 @@ impl<'a> Collectors<'a> {
     pub fn of(svc: &'a crate::Services, root: &'a Path) -> Self {
         Collectors {
             root,
-            project: project_key(&svc.layout.project_dir),
             store: &svc.collector_store,
             db: svc.db.clone(),
             vocabulary: svc.event_log_store.vocabulary().clone(),
@@ -181,23 +176,9 @@ impl<'a> Collectors<'a> {
     }
 }
 
-/// A short stable key for a project (its canonical path, hashed): what
-/// credentials are scoped by, so a same-named extension in another repo
-/// can't read this one's. Every worktree of the project shares it.
-pub fn project_key(project_dir: &Path) -> String {
-    use sha2::{Digest, Sha256};
-    let canon = project_dir
-        .canonicalize()
-        .unwrap_or_else(|_| project_dir.to_path_buf());
-    hex::encode(Sha256::digest(canon.to_string_lossy().as_bytes()))[..16].to_string()
-}
-
-/// Keychain account for an extension's credential. Scoped by project and
-/// extension, so neither another repo nor another extension can read it by
-/// declaring the same name.
-/// The keychain account of a provider instance's credential `name`: an
-/// instance's own, so two instances of one provider (two workspaces) hold
-/// two keys. `scope` is the project's key for a project's instance, or
+/// The secret that is a provider instance's sign-in `name`: an instance's
+/// own, so two instances of one provider (two workspaces) hold two.
+/// `scope` is the project's (`Layout::state_id`) for a project's instance, or
 /// `global` for the person's (one value for every project).
 pub fn instance_credential_account(
     scope: &str,
@@ -2062,8 +2043,7 @@ async fn produce(
     let mut credentials = BTreeMap::new();
     let mut missing = None;
     for name in &spec.credentials {
-        // A credential its grant doesn't name is never read from the
-        // keychain.
+        // A credential its grant doesn't name is never read.
         if let Decision::Denied(why) = run.decide(Need::Credential(name.clone())) {
             missing = Some(format!("credential `{name}`: {why}"));
             continue;
@@ -2248,7 +2228,6 @@ impl CollectorRunner {
     fn collectors<'a>(&'a self, root: &'a Path) -> Collectors<'a> {
         Collectors {
             root,
-            project: project_key(&self.project_dir),
             store: &self.store,
             db: self.db.clone(),
             vocabulary: self.vocabulary.clone(),
@@ -2919,7 +2898,6 @@ pub(crate) mod tests {
         let secrets = Arc::new(oxplow_ai::secrets::MemorySecrets::default());
         let ctx = Collectors {
             root: root.path(),
-            project: "test-project".into(),
             store: &store,
             secrets: secrets.clone(),
             global: root.path(),
@@ -3075,7 +3053,7 @@ pub(crate) mod tests {
 
     #[cfg(unix)]
     #[tokio::test]
-    async fn credentials_come_from_the_keychain_scoped_per_extension() {
+    async fn credentials_come_from_the_settings_scoped_per_extension() {
         let root = tempfile::tempdir().unwrap();
         two_extensions(root.path());
         let db = oxplow_db::Database::in_memory();
@@ -3083,7 +3061,6 @@ pub(crate) mod tests {
         let secrets = Arc::new(oxplow_ai::secrets::MemorySecrets::default());
         let ctx = Collectors {
             root: root.path(),
-            project: "test-project".into(),
             store: &store,
             secrets: secrets.clone(),
             global: root.path(),
@@ -3121,7 +3098,6 @@ pub(crate) mod tests {
         two_extensions(other_root.path());
         let elsewhere = Collectors {
             root: other_root.path(),
-            project: "another-project".into(),
             store: &store,
             secrets: secrets.clone(),
             global: root.path(),
@@ -3675,7 +3651,6 @@ pub(crate) mod tests {
         let secrets = Arc::new(oxplow_ai::secrets::MemorySecrets::default());
         let ctx = Collectors {
             root: root.path(),
-            project: "test-project".into(),
             store: &store,
             secrets: secrets.clone(),
             global: root.path(),
@@ -3794,7 +3769,6 @@ pub(crate) mod tests {
         let secrets = Arc::new(oxplow_ai::secrets::MemorySecrets::default());
         let ctx = Collectors {
             root: root.path(),
-            project: "test-project".into(),
             store: &store,
             secrets: secrets.clone(),
             global: root.path(),
@@ -3862,7 +3836,6 @@ pub(crate) mod tests {
         let secrets = Arc::new(oxplow_ai::secrets::MemorySecrets::default());
         let ctx = Collectors {
             root: root.path(),
-            project: "test-project".into(),
             store: &store,
             secrets: secrets.clone(),
             global: root.path(),
@@ -3922,7 +3895,6 @@ pub(crate) mod tests {
         let secrets = Arc::new(oxplow_ai::secrets::MemorySecrets::default());
         let ctx = Collectors {
             root: root.path(),
-            project: "test-project".into(),
             store: &store,
             secrets: secrets.clone(),
             global: root.path(),
@@ -4055,7 +4027,6 @@ printf '{{"entities":{{"r":[{{"id":1,"declared":"%s","undeclared":"%s","direct":
         let secrets = Arc::new(oxplow_ai::secrets::MemorySecrets::default());
         let ctx = Collectors {
             root: root.path(),
-            project: "test-project".into(),
             store: &store,
             secrets: secrets.clone(),
             global: root.path(),
