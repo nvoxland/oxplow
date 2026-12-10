@@ -605,6 +605,55 @@ mod tests {
         );
     }
 
+    /// `tree.read:<path>` bounds both what `files()` sees and what
+    /// `change_diff` says: no file outside it, not even by name in what the
+    /// call left out.
+    #[tokio::test]
+    async fn a_bounded_tree_read_bounds_the_tree_and_a_changes_diff() {
+        struct Change;
+        impl oxplow_script::ChangeDiffSource for Change {
+            fn change_diff(
+                &self,
+                _: i64,
+                _: Option<Vec<String>>,
+            ) -> Result<serde_json::Value, String> {
+                Ok(serde_json::json!({
+                    "files": [{ "path": "src/a.rs" }, { "path": "src2/b.rs" }],
+                    "rest": ["src/c.rs", "secret.txt"],
+                    "too_large": ["secret.bin", "src/d.rs"],
+                }))
+            }
+        }
+        let tree: Tree = Arc::new(
+            ["src/a.rs", "src2/b.rs", "secret.txt", "src/x:y.rs"]
+                .map(|p| (p.to_string(), String::new()))
+                .into(),
+        );
+        let given = prepare(
+            &run(Mode::External, &["tree.read:src/"]),
+            "def transform(x):\n    return [files('**'), change_diff(1)]\n",
+            &needs(&["tree.read:src/"]),
+            &Sources::new(Default::default())
+                .with_tree(Trees::Fixed(tree))
+                .with_changes(Arc::new(Change)),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            given.tree.unwrap().keys().collect::<Vec<_>>(),
+            ["src/a.rs"],
+            "the rest is hidden"
+        );
+        assert_eq!(
+            given.changes.unwrap().change_diff(1, None).unwrap(),
+            serde_json::json!({
+                "files": [{ "path": "src/a.rs" }],
+                "rest": ["src/c.rs"],
+                "too_large": ["src/d.rs"],
+            })
+        );
+    }
+
     /// The reference's Services table, from the services' table: the two
     /// can't drift. `OXPLOW_BLESS=1` rewrites it.
     #[test]

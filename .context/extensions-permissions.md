@@ -509,9 +509,6 @@ extension may reach (its `permissions:`, approved when it was deployed —
   checks them).
 - **Not yet:** OS confinement and model call-count/monetary budgets.
 - **Deliberately still open:**
-  - adversarial tests for bounded `sql.read` (CTEs, UNIONs, table-valued
-    and pragma functions, the `metric_grid()` refusal) and bounded
-    `tree.read:` (sibling prefixes, `..`);
   - a shebang's interpreter resolves from `PATH`;
   - credentials are handed to a process at spawn: stopping it can't take
     a credential back, and a keychain deletion mid-run isn't watched;

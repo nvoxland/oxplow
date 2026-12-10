@@ -171,6 +171,102 @@ async fn a_qualified_read_reaches_only_its_dataset_and_what_derives_from_it() {
     );
 }
 
+/// No way of naming a dataset gets round a bounded read: each statement
+/// below reads `v_request`, and a run granted `v_thread` alone is refused,
+/// with the dataset named. The tables behind the datasets, the schema and
+/// the functions that read either are refused too, and so are the metric
+/// functions, which read facts no dataset grant names.
+#[tokio::test(flavor = "multi_thread")]
+async fn no_spelling_of_a_query_gets_round_a_bounded_read() {
+    use oxplow_domain::contribution::{ContributionId, ContributionKind};
+    use oxplow_domain::run::{ContributionRef, Mode, RunContext};
+    let fx = services_with_thread().await;
+    let run = RunContext::contribution(
+        ContributionRef {
+            id: ContributionId::new("acme", ContributionKind::Effect, "e"),
+            extension: "acme".into(),
+            version: None,
+            generation: None,
+            deployment: None,
+        },
+        Actor::System,
+        Mode::External,
+    )
+    .authorized(oxplow_domain::run::Authority {
+        declared: crate::grants::script_request(&["sql.read:v_thread".to_string()]),
+        grant: oxplow_domain::grant::Grant::from_permissions(
+            "acme",
+            &oxplow_domain::permissions::Permissions {
+                sql: Some(oxplow_domain::permissions::SqlAccess::Read),
+                ..Default::default()
+            },
+        ),
+        enforcement: crate::grants::enforcement(),
+    });
+    let ask = |sql: &str| {
+        let mut query = oxplow_db::SqlQuery::new(sql);
+        crate::grants::bound_query(&run, &mut query);
+        fx.svc.sql.run(query)
+    };
+    for sql in [
+        "SELECT id FROM v_thread",
+        "WITH t AS (SELECT id FROM v_thread) SELECT * FROM t",
+        "SELECT value FROM json_each('[1,2]')",
+    ] {
+        assert!(ask(sql).await.is_ok(), "{sql}: {:?}", ask(sql).await.err());
+    }
+    for sql in [
+        "SELECT id FROM v_request",
+        "SELECT id FROM V_REQUEST",
+        "SELECT id FROM \"v_request\"",
+        "SELECT id FROM [v_request]",
+        "SELECT id FROM `v_request`",
+        "SELECT id FROM main.v_request",
+        "SELECT id FROM /* v_thread */ v_request",
+        "SELECT v_thread.id FROM v_request AS v_thread",
+        "SELECT count(*) FROM v_request",
+        "SELECT 1 FROM v_request",
+        "SELECT EXISTS (SELECT 1 FROM v_request)",
+        "SELECT (SELECT max(id) FROM v_request) FROM v_thread",
+        "SELECT id FROM v_thread WHERE id IN (SELECT thread_id FROM v_request)",
+        "SELECT id FROM v_thread UNION SELECT id FROM v_request",
+        "SELECT id FROM v_thread EXCEPT SELECT id FROM v_request",
+        "SELECT id FROM v_thread WHERE 0 UNION ALL SELECT id FROM v_request",
+        "WITH v_thread AS (SELECT id FROM v_request) SELECT id FROM v_thread",
+        "WITH t AS (SELECT id FROM v_request) SELECT * FROM t",
+        "WITH RECURSIVE t(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM t, v_request WHERE n < 2) SELECT * FROM t",
+        "SELECT t.id FROM v_thread t LEFT JOIN v_request r ON r.thread_id = t.id",
+        "SELECT value FROM v_request, json_each('[1]')",
+        "SELECT value FROM json_each((SELECT json_group_array(id) FROM v_request))",
+        "SELECT id FROM v_thread ORDER BY (SELECT count(*) FROM v_request)",
+        "SELECT sum(id) OVER (ORDER BY (SELECT count(*) FROM v_request)) FROM v_thread",
+    ] {
+        let error = ask(sql).await.err().unwrap_or_else(|| panic!("read: {sql}"));
+        assert!(
+            error.to_string().contains("dataset `v_request`"),
+            "{sql}: {error}"
+        );
+    }
+    for sql in [
+        "SELECT title FROM threads",
+        "SELECT name FROM sqlite_master",
+        "SELECT name FROM sqlite_schema",
+        "SELECT name FROM pragma_table_info('threads')",
+        "SELECT * FROM pragma_table_list",
+        "SELECT name FROM pragma_function_list",
+        "SELECT * FROM dbstat",
+        "PRAGMA table_info(threads)",
+        "SELECT id FROM v_thread; SELECT id FROM v_request",
+        "SELECT MEASURE('oxplow.loc') FROM metric_grid('day')",
+        "SELECT path FROM metric_findings('oxplow.loc')",
+        "SELECT load_extension('x')",
+        "SELECT writefile('x', 'y')",
+        "SELECT readfile('/etc/hosts')",
+    ] {
+        assert!(ask(sql).await.is_err(), "read: {sql}");
+    }
+}
+
 async fn errors_of(fx: &ThreadFixture, extension: &str) -> String {
     crate::test_fixtures::load_errors(&fx.svc, extension).await
 }
@@ -469,15 +565,108 @@ mod program_collectors {
             .trim()
             .parse()
             .unwrap();
+        assert!(
+            ends(child).await,
+            "the program's child outlived the timeout"
+        );
+    }
+
+    /// Whether process `pid` is gone within five seconds.
+    async fn ends(pid: i32) -> bool {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
         // SAFETY: signal 0 only probes whether the process exists.
-        while unsafe { libc::kill(child, 0) } == 0 {
-            assert!(
-                std::time::Instant::now() < deadline,
-                "the program's child outlived the timeout"
-            );
+        while unsafe { libc::kill(pid, 0) } == 0 {
+            if std::time::Instant::now() >= deadline {
+                return false;
+            }
             tokio::time::sleep(std::time::Duration::from_millis(25)).await;
         }
+        true
+    }
+
+    /// A child that left the program's group (its own session) and holds its
+    /// output open can't hold the run: it ends at its budget.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_child_in_its_own_session_cannot_hold_the_run_past_its_budget() {
+        let fx = services_with_thread().await;
+        let root = fx.svc.layout.project_dir.clone();
+        write(&root, ".oxplow/extensions/acme/extension.yaml", MANIFEST);
+        let pidfile = root.join("child.pid");
+        script(
+            &root,
+            "sync.sh",
+            &format!(
+                "#!/bin/sh\nperl -MPOSIX -e 'POSIX::setsid(); sleep 300' &\necho $! > {}\nsleep 0.5\necho '{{\"entities\":{{\"seen\":[]}}}}'\n",
+                pidfile.display()
+            ),
+        );
+        let spec = spec_of(&fx).await;
+        let began = std::time::Instant::now();
+        let out = tokio::task::block_in_place(|| exec(spec, std::time::Duration::from_secs(2)));
+        let took = began.elapsed();
+        let child: i32 = std::fs::read_to_string(&pidfile)
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        // SAFETY: the pid is the child this test's program started.
+        unsafe { libc::kill(child, libc::SIGKILL) };
+        assert!(
+            took < std::time::Duration::from_secs(10),
+            "{took:?}: {:?}",
+            out.err()
+        );
+    }
+
+    /// Turning the extension off while its program runs ends the program
+    /// and what it started, and the run lands nothing.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn turning_the_extension_off_ends_the_program_it_is_running() {
+        let fx = services_with_thread().await;
+        let root = fx.svc.layout.project_dir.clone();
+        write(&root, ".oxplow/extensions/acme/extension.yaml", MANIFEST);
+        let pidfile = root.join("child.pid");
+        script(
+            &root,
+            "sync.sh",
+            &format!(
+                "#!/bin/sh\nsleep 300 &\necho $! > {}\nwait\necho '{{\"entities\":{{\"seen\":[{{\"k\":\"a\",\"v\":\"b\"}}]}}}}'\n",
+                pidfile.display()
+            ),
+        );
+        let off = async {
+            let started = std::time::Instant::now();
+            let child: i32 = loop {
+                if let Some(pid) = std::fs::read_to_string(&pidfile)
+                    .ok()
+                    .and_then(|t| t.trim().parse().ok())
+                {
+                    break pid;
+                }
+                assert!(
+                    started.elapsed() < std::time::Duration::from_secs(20),
+                    "the program never started"
+                );
+                tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+            };
+            write(
+                &root,
+                ".oxplow/local.yaml",
+                "oxplow.extensions.acme.enabled: false\n",
+            );
+            crate::test_fixtures::activate(&fx.svc).await;
+            child
+        };
+        let (ran, child) = tokio::time::timeout(std::time::Duration::from_secs(60), async {
+            tokio::join!(go(&fx), off)
+        })
+        .await
+        .expect("the run ends when its extension is turned off");
+        let why = format!("{:?}", ran.expect_err("a revoked run lands nothing"));
+        assert!(why.contains("changed or was revoked"), "{why}");
+        assert!(ends(child).await, "what the program started outlived it");
     }
 }
 

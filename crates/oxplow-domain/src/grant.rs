@@ -374,4 +374,97 @@ mod tests {
             serde_json::json!({ "need": "host", "name": "x.com", "decision": "unenforced", "reason": "why" })
         );
     }
+
+    /// A bounded tree read is the paths it names and those under a folder
+    /// it names: a folder's name is no prefix of its sibling's, nothing
+    /// climbs out, and a bound that isn't a path grants nothing.
+    #[test]
+    fn a_bounded_tree_read_keeps_to_its_paths() {
+        let can = |need: &str, path: &str| {
+            let declared = GrantRequest {
+                scopes: [need.to_string()].into(),
+                ..GrantRequest::default()
+            };
+            decide(
+                &Need::Path(path.into()),
+                &declared,
+                &granted("[files.read]"),
+                MAC,
+            ) == Decision::Allowed
+        };
+        for (need, path) in [
+            ("tree.read", "src/a.rs"),
+            ("tree.read:src/", "src/a.rs"),
+            ("tree.read:src/", "src/deep/a.rs"),
+            ("tree.read:src/a.rs", "src/a.rs"),
+        ] {
+            assert!(can(need, path), "{need} {path}");
+        }
+        for (need, path) in [
+            ("tree.read:src/", "src2/a.rs"),
+            ("tree.read:src/", "src"),
+            ("tree.read:src/", "other/src/a.rs"),
+            ("tree.read:src/", "SRC/a.rs"),
+            ("tree.read:src", "src/a.rs"),
+            ("tree.read:src", "src2/a.rs"),
+            ("tree.read:src/a.rs", "src/a.rs.bak"),
+            ("tree.read:src/", "src/../secret.txt"),
+            ("tree.read:src/", "src/./a.rs"),
+            ("tree.read:src/", "/src/a.rs"),
+            ("tree.read:src/", "src//a.rs"),
+            ("tree.read:src/", "src\\..\\secret.txt"),
+            ("tree.read:src/", "src/a.rs:stream"),
+            ("tree.read:../", "../secret.txt"),
+            ("tree.read:src/../", "secret.txt"),
+            ("tree.read:/", "etc/passwd"),
+            ("tree.read:", "src/a.rs"),
+            ("tree.read:*", "src/a.rs"),
+            ("tree.read:src/*", "src/a.rs"),
+            ("tree.readable", "src/a.rs"),
+            ("files.read", "src/a.rs"),
+        ] {
+            assert!(!can(need, path), "{need} {path}");
+        }
+        // A bare read is the whole tree, and still only paths inside it.
+        for path in ["../secret.txt", "/etc/passwd", "a/../../b", ""] {
+            assert!(!can("tree.read", path), "{path}");
+        }
+    }
+
+    /// Only a scope spelled exactly as the service names it is a use of
+    /// it: a look-alike is neither declared nor permitted as one.
+    #[test]
+    fn a_need_that_only_looks_like_a_scope_declares_nothing() {
+        for need in [
+            "SQL.READ",
+            " sql.read",
+            "sql.read ",
+            "sql.read:",
+            "sql.read:*",
+            "sql.read:threads",
+            "sql.read:v_thread; v_request",
+            "sql.read:v_thread,v_request",
+            "sql.reads",
+            "sql",
+            "*",
+            "",
+        ] {
+            let declared = GrantRequest {
+                scopes: [need.to_string()].into(),
+                ..GrantRequest::default()
+            };
+            let decided = |n: Need| decide(&n, &declared, &granted("[sql.read]"), MAC);
+            assert!(
+                matches!(decided(Need::Scope("sql.read".into())), Decision::Denied(_)),
+                "{need:?}"
+            );
+            assert!(
+                matches!(
+                    decided(Need::Dataset("v_request".into())),
+                    Decision::Denied(_)
+                ),
+                "{need:?}"
+            );
+        }
+    }
 }
