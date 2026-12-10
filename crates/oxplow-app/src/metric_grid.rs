@@ -509,8 +509,21 @@ mod tests {
     /// naming what it read, as a live dataset's read does.
     #[tokio::test]
     async fn a_stuck_metric_read_ends_at_the_deadline() {
-        let (gateway, _, _) = fixture().await;
-        let gateway = gateway.with_read_deadline(std::time::Duration::ZERO);
+        let (gateway, _, facts) = fixture().await;
+        let gateway = gateway.with_read_deadline(std::time::Duration::from_millis(50));
+        // Something else holds the one connection until the test ends.
+        let (held, holding) = tokio::sync::oneshot::channel();
+        let (release, released) = std::sync::mpsc::channel::<()>();
+        let db = facts.database();
+        tokio::spawn(async move {
+            db.read(move |_| {
+                let _ = held.send(());
+                let _ = released.recv();
+                Ok(())
+            })
+            .await
+        });
+        holding.await.unwrap();
         for (sql, says) in [
             (
                 "SELECT MEASURE('acme.size_sum') FROM metric_grid('day')",
@@ -524,6 +537,7 @@ mod tests {
             let err = gateway.query_sql(sql, vec![], None).await.unwrap_err();
             assert!(err.to_string().contains(says), "{sql}: {err}");
         }
+        drop(release);
     }
 
     #[tokio::test]
