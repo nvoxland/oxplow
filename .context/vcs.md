@@ -104,7 +104,10 @@ that runs each call under `spawn_blocking`. `Services.vcs` holds it as
   path-traversal protection (a path with a `..` component is refused even
   when it stays inside the root, since a symlink before it need not, and a
   path whose first component is `.git` — the repository's hooks and config —
-  is refused; a nested `.git` is only a name), annotated with `vcs.status`. Writes
+  is refused; a nested `.git` is only a name). Where a symlink leads is
+  **not** checked, on purpose: people link what they want the project to work
+  with, also from outside it. These checks catch slips, not attacks (an agent
+  has a shell). Listings are annotated with `vcs.status`. Writes
   announce `WorkspaceChanged`. Every change (write, create, rename,
   delete) resolves its stream with `resolve_strict` — no stream, a bad
   id or an unknown stream is refused (`NoStream`, IPC `INVALID`), never

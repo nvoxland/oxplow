@@ -537,6 +537,9 @@ fn clean_relative_path(relative_path: &str) -> String {
     relative_path.trim_start_matches('/').to_string()
 }
 
+/// Where the path leads through a symlink isn't checked: a link in a project
+/// is there for the project to work with what it names.
+///
 /// [`resolve_workspace_path`] for something a change acts on: never the
 /// workspace root itself (an empty, `.`, `/` or `./` path would otherwise
 /// delete, move or overwrite the whole worktree).
@@ -801,6 +804,29 @@ mod tests {
         write_workspace_file(dir.path(), "sub/a.txt", "").unwrap();
         delete_workspace_path(dir.path(), "sub").unwrap();
         assert!(!dir.path().join("sub").exists());
+    }
+
+    /// A link in a project is there to be worked through, also one that
+    /// leads out of it. Deleting the link leaves what it names.
+    #[cfg(unix)]
+    #[test]
+    fn a_linked_folder_is_worked_in_and_deleting_the_link_leaves_it() {
+        let (dir, outside) = (tempdir().unwrap(), tempdir().unwrap());
+        let root = dir.path();
+        std::os::unix::fs::symlink(outside.path(), root.join("notes")).unwrap();
+        write_workspace_file(root, "notes/a.md", "a").unwrap();
+        write_workspace_file(root, "notes/b.md", "b").unwrap();
+        let there = |name: &str| std::fs::read_to_string(outside.path().join(name)).ok();
+        assert_eq!(there("a.md").as_deref(), Some("a"));
+        assert_eq!(
+            read_workspace_file(root, "notes/a.md").unwrap().content,
+            "a"
+        );
+        delete_workspace_path(root, "notes/a.md").unwrap();
+        assert_eq!(there("a.md"), None);
+        delete_workspace_path(root, "notes").unwrap();
+        assert!(root.join("notes").symlink_metadata().is_err());
+        assert_eq!(there("b.md").as_deref(), Some("b"));
     }
 
     #[test]
