@@ -117,6 +117,9 @@ any script, in the top frame only, and CORS is permissive for exactly this
     click opens nothing: a spec that clicked the dock's Alerts as soon as its
     badge showed (the badge comes from the daemon, before the stream) opened
     no page, once in a CI run.
+  - `openHostProject(page, id)` opens a project from a host's home and waits
+    until its window is ready, with time for the host to start the project's
+    daemon. Not the rail: the shell draws it before the daemon answers.
   - `openPanel`, `searchLauncher`, `newSessionPage`, `taskIdOf`.
 - **`specs/<area>/*.spec.ts`** — the specs. Wait with web-first `expect`,
   `waitForModels` or `until`, never a sleep. Global setup refuses a spec that

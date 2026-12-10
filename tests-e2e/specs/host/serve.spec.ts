@@ -5,7 +5,7 @@
 import { expect, test, type Page } from "@playwright/test";
 
 import { startHost, type Host } from "../../support/host.js";
-import { loadScreen, open, shown } from "../../support/ui.js";
+import { loadScreen, open, openHostProject, shown } from "../../support/ui.js";
 
 let host: Host;
 test.beforeAll(async () => {
@@ -42,9 +42,9 @@ test("a device pairs at the host's home, opens a project and its window is ready
   expect(root).not.toContain(id);
   await pair(page, "Tab S9");
   // Open holds it for this device: its daemon starts.
-  await page.getByTestId(`host-project-open-${id}`).click();
-  await page.waitForURL(`${host.base}/p/${id}/`);
-  await expect(page.getByTestId("rail-hud")).toBeVisible({ timeout: 180_000 });
+  await openHostProject(page, id);
+  expect(page.url()).toBe(`${host.base}/p/${id}/`);
+  await expect(page.getByTestId("rail-hud")).toBeVisible();
   await expect(page.getByTestId("title-bar")).toBeVisible();
 
   const context = await page.evaluate(() => (window as unknown as { __OXPLOW__: Record<string, unknown> }).__OXPLOW__);
@@ -66,8 +66,7 @@ test("a device its owner removes is asked to pair again", async ({ page }) => {
   test.setTimeout(240_000);
   const id = host.addProject("gamma");
   await pair(page, "Phone");
-  await page.getByTestId(`host-project-open-${id}`).click();
-  await expect(page.getByTestId("rail-hud")).toBeVisible({ timeout: 180_000 });
+  await openHostProject(page, id);
   const phone = (await host.devices()).find((d) => d.name === "Phone")!;
   await host.removeDevice(phone.id);
   await expect(page.getByTestId("pair-screen")).toBeVisible();
@@ -79,8 +78,7 @@ test("the Devices page shows this device and makes a pairing code", async ({ pag
   test.setTimeout(240_000);
   const id = host.addProject("delta");
   await pair(page, "Kitchen");
-  await page.getByTestId(`host-project-open-${id}`).click();
-  await expect(page.getByTestId("rail-hud")).toBeVisible({ timeout: 180_000 });
+  await openHostProject(page, id);
   await open(page, host.project(id), "oxplow:oxplow/page?page=devices");
   const devices = shown(page, "page=devices");
   await expect(devices.getByText("Kitchen")).toBeVisible();

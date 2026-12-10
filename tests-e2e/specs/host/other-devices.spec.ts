@@ -5,7 +5,7 @@
 import { expect, test, type Page } from "@playwright/test";
 
 import { startHost, type Host } from "../../support/host.js";
-import { loadScreen, open, shown } from "../../support/ui.js";
+import { loadScreen, open, openHostProject, shown } from "../../support/ui.js";
 
 let host: Host;
 test.beforeAll(async () => {
@@ -33,8 +33,7 @@ test("other devices turn on and off from the Devices page, with no restart", asy
   test.setTimeout(240_000);
   const id = host.addProject("epsilon");
   await pair(page, "Desk");
-  await page.getByTestId(`host-project-open-${id}`).click();
-  await expect(page.getByTestId("rail-hud")).toBeVisible({ timeout: 180_000 });
+  await openHostProject(page, id);
   await open(page, host.project(id), "oxplow:oxplow/page?page=devices");
   const devices = shown(page, "page=devices");
   await expect(devices.getByText("Turn on other devices first.")).toBeVisible();

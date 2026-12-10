@@ -27,6 +27,8 @@ async function pin(page: Page, daemon: Daemon, slug: string, title: string, dash
 }
 
 test("pinning, reordering, removing and renaming edit the dashboard page and survive reload", async ({ page, daemon }) => {
+  // Each edit of the dashboard is a deploy: 33 s on a good CI runner.
+  test.setTimeout(120_000);
   const extension = "e2e-dashboard-pages";
   // Its pages' ids are its namespace's.
   const ns = "e2e_dashboard_pages";

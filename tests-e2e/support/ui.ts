@@ -82,9 +82,26 @@ export async function expectNoHorizontalOverflow(page: Page): Promise<string[]> 
  *  and registered (`data-oxplow-ready` on `<html>`, App.tsx). A navigate
  *  before that is refused, or would be pushed aside by those first tabs,
  *  and a click opens nothing, since no thread is shown yet. */
-export async function windowReady(page: Page): Promise<void> {
+export async function windowReady(page: Page, timeout = WINDOW_START): Promise<void> {
   if (page.url() === "about:blank") await page.goto("/");
-  await expect(page.locator("html[data-oxplow-ready]")).toHaveCount(1);
+  await expect(page.locator("html[data-oxplow-ready]")).toHaveCount(1, { timeout });
+}
+
+/** How long a window may take to be ready over a running daemon. What a
+ *  spec starts from, not what it checks, so it is longer than an `expect`:
+ *  a slow CI runner took 14 s and more. */
+const WINDOW_START = 30_000;
+
+/** How long it may take when the host starts the project's daemon for it. */
+const DAEMON_START = 180_000;
+
+/** On a host's home: open project `id`, which holds it for this device, and
+ *  wait until its window is ready. The host starts the project's daemon
+ *  now, and the shell (rail, title bar) draws before that daemon answers
+ *  anything, so only `windowReady` says it runs. */
+export async function openHostProject(page: Page, id: string): Promise<void> {
+  await page.getByTestId(`host-project-open-${id}`).click();
+  await windowReady(page, DAEMON_START);
 }
 
 /** Load the app at `path` and wait until the window is ready. */
