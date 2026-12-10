@@ -237,11 +237,9 @@ test("a new thread opens the picker with the last choice selected", async ({ pag
   await expect(tabsWith(page, "oxplow:oxplow/agent_session?")).toHaveCount(1);
 
   await addThread(page, daemon, "Busy");
-  const [stream] = await ipc<{ id: string }[]>(daemon, "list_streams");
-  const threads = await ipc<{ id: string; title: string }[]>(daemon, "list_threads", { streamId: stream!.id });
-  const busy = threads.find((t) => t.title === "Busy")!;
-  // Adding it leaves the navigator open over the rail: its row selects it.
-  await page.getByTestId(`navigator-thread-row-${busy.id}`).click();
+  // Adding it leaves the navigator open over the rail: its row, there once
+  // the thread is made, selects it.
+  await page.locator('[data-testid^="navigator-thread-row-"]', { hasText: "Busy" }).click();
   await expect(newSessionPage(page)).toBeVisible();
   await expect(newSessionPage(page).locator('[data-node="start"]').getByTestId("viz-form-fields-harness")).toHaveValue("claude");
   // The new thread shows the picker, not a session of the earlier one.

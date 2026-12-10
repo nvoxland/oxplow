@@ -90,3 +90,11 @@ beforeEach(() => {
   clearRefTitles();
   resetAppRememberedStore();
 });
+
+// Monaco adds its screen-reader announcer (two empty `role="alert"`s) to the
+// body with the process's first editor and never takes it away. An editor
+// loads late, so on a slow machine it can land in a test of another file,
+// and every test after it that looks for the one alert would find three.
+beforeEach(() => {
+  for (const announcer of document.querySelectorAll(".monaco-aria-container")) announcer.remove();
+});
