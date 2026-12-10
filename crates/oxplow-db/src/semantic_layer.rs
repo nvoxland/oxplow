@@ -582,21 +582,45 @@ fn column_hint(conn: &rusqlite::Connection, sql: &str, column: &str) -> Option<S
         return None;
     }
     let wanted = column.rsplit('.').next().unwrap_or(column);
-    let most = (wanted.len() / 3).max(2);
-    let nearest = columns
-        .iter()
-        .flat_map(|(_, cols)| cols)
-        .map(|c| (edit_distance(wanted, c), c))
-        .filter(|(d, _)| *d <= most)
-        .min();
+    let nearest = nearest_column(wanted, columns.iter().flat_map(|(_, cols)| cols));
     let lists: Vec<String> = columns
         .iter()
         .map(|(v, cols)| format!("{v} has: {}", cols.join(", ")))
         .collect();
     Some(match nearest {
-        Some((_, c)) => format!("did you mean `{c}`? {}", lists.join("; ")),
+        Some(c) => format!("did you mean `{c}`? {}", lists.join("; ")),
         None => lists.join("; "),
     })
+}
+
+/// The one of `columns` that `wanted` most likely means: a typo of it, else
+/// one that is `wanted` with a word more or less (`id` for `native_id`,
+/// `task_uri` for `uri`), else the nearest by letters.
+fn nearest_column<'a>(wanted: &str, columns: impl Iterator<Item = &'a String>) -> Option<&'a str> {
+    let most = (wanted.len() / 3).max(2);
+    columns
+        .filter_map(|c| {
+            let letters = edit_distance(wanted, c);
+            let kind = if letters <= 1 {
+                0
+            } else if has_word_more(wanted, c) || has_word_more(c, wanted) {
+                1
+            } else if letters <= most && letters < wanted.len() {
+                2
+            } else {
+                return None;
+            };
+            Some((kind, letters, c))
+        })
+        .min()
+        .map(|(_, _, c)| c.as_str())
+}
+
+/// Whether `long` is `short` with words before or after it (`parent_uri` for
+/// `uri` and for `parent`).
+fn has_word_more(long: &str, short: &str) -> bool {
+    long.strip_suffix(short).is_some_and(|l| l.ends_with('_'))
+        || long.strip_prefix(short).is_some_and(|l| l.starts_with('_'))
 }
 
 /// Levenshtein distance between `a` and `b`, by characters.
@@ -1656,6 +1680,27 @@ mod tests {
         let close = err("SELECT e.titel FROM v_thread e").await;
         assert!(close.contains("did you mean `title`?"), "{close}");
         assert!(err("DELETE FROM threads").await.contains("SELECT"));
+    }
+
+    /// The column meant is often the one asked for with a word more or
+    /// less, which no count of changed letters finds.
+    #[test]
+    fn the_nearest_column_is_a_typo_then_one_with_a_word_more_or_less() {
+        let task = ["uri", "native_id", "title", "state", "parent_uri"];
+        let comment = ["id", "uri", "body", "author"];
+        for (wanted, columns, nearest) in [
+            ("id", &task[..], Some("native_id")),
+            ("parent", &task[..], Some("parent_uri")),
+            ("titel", &task[..], Some("title")),
+            ("status", &task[..], Some("state")),
+            ("task_uri", &comment[..], Some("uri")),
+            // Two letters both wrong are no likeness.
+            ("id", &["uri", "kind"][..], None),
+            ("priority", &task[..], None),
+        ] {
+            let columns: Vec<String> = columns.iter().map(|c| c.to_string()).collect();
+            assert_eq!(nearest_column(wanted, columns.iter()), nearest, "{wanted}");
+        }
     }
 
     #[test]

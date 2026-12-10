@@ -59,10 +59,11 @@ requests (`v_oxplow_request_link`, below).
 - `oxplow_read { uri }` — one item: its row, its links and its comments.
 - `oxplow_thread_tasks { thread }` — what is assigned to a thread and what
   it finished, with the requests that worked on each.
-- `oxplow_query_sql` over `v_oxplow_task` (`uri`, `title`, `body`, `state` —
-  the bucket — `stage`, `stage_title`, `native`, `parent_uri`, `assignee` — a
+- `oxplow_query_sql` over `v_oxplow_task` (`uri`, `native_id` — the
+  store's own, `tsk12` —, `title`, `body`, `state` — the bucket — `stage`, `stage_title`, `native`, `parent_uri`, `assignee` — a
   thread's or the person's uri, NULL for nobody — `rank`, `closed_at`),
-  `v_oxplow_task_link` and `v_oxplow_task_comment` for anything else
+  `v_oxplow_task_link` and `v_oxplow_task_comment` (`uri`, the task's;
+  `id`, `body`, `author`, `created_at`) for anything else
   (`assignee` joins `v_thread` on its `uri`): a queue in order is
   `WHERE assignee = … ORDER BY rank IS NULL, rank, created_at`.
 
