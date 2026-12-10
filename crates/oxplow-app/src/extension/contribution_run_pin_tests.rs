@@ -72,17 +72,24 @@ async fn long_collector_at(fx: &ThreadFixture, version: &str) {
 async fn start(
     fx: &ThreadFixture,
 ) -> tokio::task::JoinHandle<Result<oxplow_domain::CommandOutcome, oxplow_domain::CommandError>> {
+    start_command(
+        fx,
+        "oxplow.collector.sync",
+        json!({ "collector": "acme/sync" }),
+    )
+    .await
+}
+
+/// Run `command`, which runs the collector, and wait until the collector's
+/// program is running.
+async fn start_command(
+    fx: &ThreadFixture,
+    command: &'static str,
+    input: serde_json::Value,
+) -> tokio::task::JoinHandle<Result<oxplow_domain::CommandOutcome, oxplow_domain::CommandError>> {
     let svc = fx.svc.clone();
-    let run = tokio::spawn(async move {
-        svc.commands
-            .run(
-                &Actor::Human,
-                "oxplow.collector.sync",
-                json!({ "collector": "acme/sync" }),
-                false,
-            )
-            .await
-    });
+    let run =
+        tokio::spawn(async move { svc.commands.run(&Actor::Human, command, input, false).await });
     let started = fx.svc.layout.project_dir.join("started");
     tokio::time::timeout(Duration::from_secs(10), async {
         while !started.exists() {
@@ -289,4 +296,106 @@ async fn an_effects_run_holds_no_generation_and_ends_with_its_extension() {
         .check_authority()
         .expect_err("its extension is disabled");
     assert!(error.contains("changed or was revoked"), "{error}");
+}
+
+/// Extension `namer`: its command renames a thread, one call inside
+/// oxplow's records, so it can be a step of another run.
+fn write_namer(root: &Path) {
+    write(
+        root,
+        ".oxplow/extensions/namer/extension.yaml",
+        "manifest: 2\nname: namer\nintent:\n  purpose: p\npermissions: [commands:oxplow.thread.*]\ncommands:\n  - name: thread.name\n    summary: Name the thread.\n    input_schema: { type: object, required: [thread], properties: { thread: { type: string } }, additionalProperties: false }\n    entry: name.star\n",
+    );
+    write(
+        root,
+        ".oxplow/extensions/namer/name.star",
+        "def transform(x):\n    return {\"commands\": [{\"name\": \"oxplow.thread.rename\", \"input\": {\"thread\": x[\"input\"][\"thread\"], \"title\": \"named\"}}]}\n",
+    );
+}
+
+/// Start a run of two steps, the collector (a step outside oxplow) then
+/// `namer`'s command, and wait until the collector's program is running.
+async fn start_steps(
+    fx: &ThreadFixture,
+) -> tokio::task::JoinHandle<Result<oxplow_domain::CommandOutcome, oxplow_domain::CommandError>> {
+    write_namer(&fx.svc.layout.project_dir);
+    long_collector(fx).await;
+    start_command(
+        fx,
+        "oxplow.command.sequence",
+        json!({ "calls": [
+            { "name": "oxplow.collector.sync", "input": { "collector": "acme/sync" } },
+            { "name": "namer.thread.name", "input": { "thread": fx.thread.to_string() } },
+        ] }),
+    )
+    .await
+}
+
+async fn title(fx: &ThreadFixture) -> String {
+    use oxplow_domain::stores::ThreadStore as _;
+    let thread = fx.svc.thread_store.get(&fx.thread).await.unwrap();
+    thread.unwrap().title
+}
+
+/// A run of several steps holds no generation while a step outside oxplow
+/// goes on, in none of its steps (a nested composite's calls included): an
+/// activation lands meanwhile, and the steps after it still run.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_activation_does_not_wait_for_a_runs_outside_step() {
+    let fx = services_with_thread().await;
+    let run = start_steps(&fx).await;
+    assert!(
+        fx.svc.extension_activation.readers().is_empty(),
+        "{:?}",
+        fx.svc.extension_activation.readers()
+    );
+    write(
+        &fx.svc.layout.project_dir,
+        ".oxplow/extensions/other/extension.yaml",
+        "manifest: 2\nname: other\nintent:\n  purpose: p\n",
+    );
+    tokio::time::timeout(
+        Duration::from_secs(60),
+        crate::test_fixtures::activate_with_problems(&fx.svc),
+    )
+    .await
+    .expect("the activation doesn't wait for the step");
+
+    release(&fx);
+    let out = run.await.unwrap().expect("both steps land");
+    assert_eq!(out.result["children"].as_array().unwrap().len(), 2);
+    assert_eq!(seen(&fx).await, json!([[1]]));
+    assert_eq!(title(&fx).await, "named");
+}
+
+/// A step whose extension is disabled while an earlier step runs is
+/// refused: the step before it stands, and the run says so.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_step_whose_extension_went_meanwhile_is_refused() {
+    let fx = services_with_thread().await;
+    let run = start_steps(&fx).await;
+    let before = title(&fx).await;
+    write(
+        &fx.svc.layout.project_dir,
+        ".oxplow/local.yaml",
+        "oxplow.extensions.acme.enabled: true\noxplow.extensions.namer.enabled: false\n",
+    );
+    fx.svc.reload_config_from_disk().unwrap();
+    tokio::time::timeout(
+        Duration::from_secs(60),
+        crate::test_fixtures::activate_with_problems(&fx.svc),
+    )
+    .await
+    .expect("the activation doesn't wait for the step");
+
+    release(&fx);
+    let error = run
+        .await
+        .unwrap()
+        .expect_err("the second step is refused")
+        .to_string();
+    assert!(error.contains("they stand"), "{error}");
+    assert!(error.contains("disabled"), "{error}");
+    assert_eq!(seen(&fx).await, json!([[1]]));
+    assert_eq!(title(&fx).await, before);
 }

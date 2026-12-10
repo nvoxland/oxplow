@@ -79,8 +79,8 @@ External handler too: pinned, a `window.show navigate` held the activation,
 the activation held the window's reads, and the window could not answer until
 the call ran out of time
 (`an_activation_does_not_wait_for_a_windows_answer`). Its run carries no pin
-(`RunContext::without_host_generation`). A composite's steps still run pinned,
-an External step included. A standalone
+(`RunContext::without_host_generation`). A composite's **steps** run after
+the release too ("As steps"). A standalone
 bus retains its previous behavior. Production Services adopt the same boundary
 as the SQL gateway and provider registry during boot.
 
@@ -770,7 +770,14 @@ policy and `confirm`, before anything runs — a refusal is the run's, recorded,
 nothing ran; a step that asks, or a composite step whose call asks, makes
 the run ask once (`NeedsConfirmation` with the calls in
 the preview), and an effect's run is a proposal **with no dry run**
-(nothing outside the transaction runs before a person decides). (2)
+(nothing outside the transaction runs before a person decides). The run
+then holds no generation, in none of its routed calls: a step inside oxplow
+and `finish` each pin for themselves, an External step runs unpinned, so an
+activation may land between two steps
+(`an_activation_does_not_wait_for_a_runs_outside_step`). A step whose
+extension was redeployed, disabled or removed meanwhile is refused and the
+steps before it stand
+(`a_step_whose_extension_went_meanwhile_is_refused`). (2)
 **In order**, each landing as it runs: a step inside oxplow in its own
 transaction (its events caused by the run's `command.executed`, whose id
 is fixed first), an external one through its system; the first failure

@@ -40,10 +40,12 @@ use super::{
     TxHandler, MAX_NESTING,
 };
 use crate::agent_policy::AgentPolicy;
+use crate::extension::extension_activation::GenerationPin;
 
 /// A composition as routed: composed once, on the snapshot the run is
 /// checked on, and run as is — its calls, each with the command that runs
 /// it and, for a composite, that composite's own composition.
+#[derive(Clone)]
 pub(super) struct Composed {
     calls: Vec<ComposedCall>,
     result: Option<Value>,
@@ -77,6 +79,13 @@ pub(super) struct ComposedCall {
 }
 
 impl Composed {
+    /// Each call's run as `change` makes it, nested composites' too.
+    fn change_runs(&mut self, change: &dyn Fn(RunContext) -> RunContext) {
+        for call in &mut self.calls {
+            call.change_runs(change);
+        }
+    }
+
     fn has_private_input(&self) -> bool {
         self.scopes.contains_key("config.secret")
             || self.calls.iter().any(ComposedCall::has_private_input)
@@ -93,6 +102,13 @@ impl Composed {
 }
 
 impl ComposedCall {
+    fn change_runs(&mut self, change: &dyn Fn(RunContext) -> RunContext) {
+        self.run = change(self.run.clone());
+        if let Some(nested) = &mut self.nested {
+            Arc::make_mut(nested).change_runs(change);
+        }
+    }
+
     fn command_detail(
         &self,
         out: &HandlerOutput,
@@ -938,7 +954,18 @@ impl CommandBus {
         .map_err(|e| CommandError::Failed {
             message: format!("composing failed: {e}"),
         })??;
-        let (Routed { composed, outside }, prechecks) = routed;
+        let (
+            Routed {
+                mut composed,
+                outside,
+            },
+            prechecks,
+        ) = routed;
+        if outside.is_some() {
+            // Steps run after the generation is released; each that needs
+            // one pins for itself (`run_steps`).
+            composed.change_runs(&RunContext::without_host_generation);
+        }
         let composed = Arc::new(composed);
         let private_input = composed.has_private_input();
         Ok((
@@ -955,7 +982,36 @@ impl CommandBus {
         ))
     }
 
-    /// Run `plan`'s calls as steps, as `actor` (see the module doc).
+    /// `step` with its runs (nested ones too) holding the generation that
+    /// is current now, and the pin to run it under.
+    async fn pin_step(
+        &self,
+        step: &ComposedCall,
+    ) -> Result<(ComposedCall, GenerationPin), CommandError> {
+        let pin = self.pin_for(&step.run).await?;
+        let mut step = step.clone();
+        let held = Arc::new(pin.clone());
+        step.change_runs(&|run| run.with_host_generation(held.clone()));
+        Ok((step, pin))
+    }
+
+    async fn pin_for(&self, run: &RunContext) -> Result<GenerationPin, CommandError> {
+        let run = self
+            .activation
+            .pin_run(run)
+            .await
+            .map_err(CommandError::from)?;
+        Ok(run
+            .host_generation::<GenerationPin>()
+            .expect("pinned command context")
+            .clone())
+    }
+
+    /// Run `plan`'s calls as steps, as `actor` (see the module doc). It
+    /// holds no generation across them: a step inside oxplow, and
+    /// `finish`, pin for themselves, and an External step runs unpinned.
+    /// An activation may land between two steps; one whose extension it
+    /// changed or removed is refused (`check_authority`).
     pub(super) async fn run_steps(
         &self,
         run: &RunContext,
@@ -1007,22 +1063,14 @@ impl CommandBus {
                 failure = Some((step, CommandError::Denied { reason }));
                 break;
             }
-            let tx = match (&step.nested, &step.command.handler) {
-                (Some(nested), _) => Some(composed_handler(
-                    self.policy.clone(),
-                    step.command.spec.clone(),
-                    nested.clone(),
-                )),
-                (None, Handler::Tx(handler)) => Some(handler.clone()),
-                (None, _) => None,
-            };
-            let recorded_in_transaction = tx.is_some();
-            let ran = match (tx, &step.command.handler) {
-                (Some(handler), _) => {
-                    self.run_step_tx(handler, step, &executed_id, confirmed, gates)
+            // Inside oxplow's records: its own transaction records it too.
+            let inside = step.nested.is_some() || matches!(step.command.handler, Handler::Tx(_));
+            let ran = match (inside, &step.command.handler) {
+                (true, _) => {
+                    self.run_step_inside(step, &executed_id, confirmed, gates)
                         .await
                 }
-                (None, Handler::External(handler)) => {
+                (false, Handler::External(handler)) => {
                     let invocation = Invocation {
                         run: step.run.clone(),
                         confirmed,
@@ -1039,7 +1087,7 @@ impl CommandBus {
                         )
                     })
                 }
-                (None, _) => Err(CommandError::Failed {
+                (false, _) => Err(CommandError::Failed {
                     message: format!("`{}` has no handler to run", step.call.name),
                 }),
             };
@@ -1048,7 +1096,7 @@ impl CommandBus {
             let ran = ran.and_then(|(out, used)| Ok((honest(out, &step.call.name)?, used)));
             match ran {
                 Ok((mut out, used)) => {
-                    if !recorded_in_transaction {
+                    if !inside {
                         let row = step.command_detail(&out, used.clone());
                         let child = step.run.clone();
                         if let Err(error) = self
@@ -1110,10 +1158,21 @@ impl CommandBus {
         let mut finish_failure: Option<CommandError> = None;
         if failure.is_none() {
             if let Some(finish) = &plan.finish {
-                match self
-                    .finish_steps(run, spec, &plan, finish, &landed, &mut scopes)
-                    .await
-                {
+                let finished = async {
+                    let pin = self.pin_for(run).await?;
+                    run.check_authority()
+                        .map_err(|reason| CommandError::Denied { reason })?;
+                    let run = run.clone().with_host_generation(Arc::new(pin.clone()));
+                    self.activation
+                        .read_pinned(
+                            &pin,
+                            self.finish_steps(&run, spec, &plan, finish, &landed, &mut scopes),
+                        )
+                        .await
+                        .map_err(CommandError::from)?
+                }
+                .await;
+                match finished {
                     Ok((result, inverse)) => {
                         if result.is_some() {
                             plan_result = result;
@@ -1265,6 +1324,42 @@ impl CommandBus {
                 inverse,
             }),
         }
+    }
+
+    /// One step inside oxplow, under a generation of its own. Its owner is
+    /// checked again once it holds one: an activation that it waited for
+    /// may have taken the extension away.
+    async fn run_step_inside(
+        &self,
+        step: &ComposedCall,
+        cause: &oxplow_domain::EventId,
+        confirmed: bool,
+        gates: Gates,
+    ) -> Result<(HandlerOutput, BTreeMap<String, u32>), CommandError> {
+        let (step, pin) = self.pin_step(step).await?;
+        step.run
+            .check_authority()
+            .map_err(|reason| CommandError::Denied { reason })?;
+        let handler = match (&step.nested, &step.command.handler) {
+            (Some(nested), _) => composed_handler(
+                self.policy.clone(),
+                step.command.spec.clone(),
+                nested.clone(),
+            ),
+            (None, Handler::Tx(handler)) => handler.clone(),
+            (None, _) => {
+                return Err(CommandError::Failed {
+                    message: format!("`{}` has no handler to run", step.call.name),
+                })
+            }
+        };
+        self.activation
+            .read_pinned(
+                &pin,
+                self.run_step_tx(handler, &step, cause, confirmed, gates),
+            )
+            .await
+            .map_err(CommandError::from)?
     }
 
     /// One step inside oxplow: its handler in its own transaction, its

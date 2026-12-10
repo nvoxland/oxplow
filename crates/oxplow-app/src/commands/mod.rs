@@ -263,7 +263,8 @@ pub enum Handler {
 }
 
 /// What the bus has once a run's admission is done: the outcome, or an
-/// External handler still to run, outside the generation.
+/// External handler or a composite's steps still to run, outside the
+/// generation.
 enum Flow {
     Done(CommandOutcome),
     External(Box<ExternalRun>),
@@ -1490,10 +1491,11 @@ impl CommandBus {
                 .unconfirmed(run, origin, prepared, input, preview, gates)
                 .await);
         }
-        // An External handler runs after the generation is released
-        // (`run_external`), a read's or a view's too: a window may need
-        // reads of its own before it answers, and a model call is long.
-        if matches!(resolved, Resolved::External(_)) {
+        // An External handler, and a composite's steps, run after the
+        // generation is released (`run_external`), a read's or a view's
+        // too: a window may need reads of its own before it answers, and a
+        // model call is long.
+        if matches!(resolved, Resolved::External(_) | Resolved::Steps(_)) {
             return Ok(Flow::External(Box::new(ExternalRun {
                 command,
                 resolved,
@@ -1510,36 +1512,6 @@ impl CommandBus {
             self.ran_without_event(run, &spec.id, read.as_ref().err())
                 .await;
             return read.map(Flow::Done);
-        }
-        // 5'. A composite's steps run outside one transaction: each lands
-        // as it runs, the run recorded once at the end (`steps.rs`). A step
-        // that asks is step 4's answer, as below.
-        if let Resolved::Steps(plan) = &resolved {
-            let admitted = steps::Admitted {
-                confirmed,
-                gates,
-                origin: origin.clone(),
-            };
-            return match self
-                .run_steps(run, spec, &input, plan.clone(), admitted)
-                .await
-                .map(Flow::Done)
-            {
-                Err(CommandError::NeedsConfirmation { preview }) => {
-                    let prepared = Prepared {
-                        command: &command,
-                        resolved: &resolved,
-                    };
-                    Err(self
-                        .unconfirmed(run, origin, prepared, input, *preview, gates)
-                        .await)
-                }
-                Ok(done) => {
-                    self.landed().await;
-                    Ok(done)
-                }
-                other => other,
-            };
         }
         // 5. Run, and record the run with its event in one transaction.
         let outcome = match &resolved {
@@ -1661,8 +1633,9 @@ impl CommandBus {
                     Err(TxError::Storage(e)) => Err(CommandError::from(e)),
                 }
             }
-            Resolved::Steps(_) => unreachable!("composite steps ran above"),
-            Resolved::External(_) => unreachable!("an external run was handed back above"),
+            Resolved::External(_) | Resolved::Steps(_) => {
+                unreachable!("a run outside the transaction was handed back above")
+            }
         };
         self.settle(
             outcome,
@@ -1680,7 +1653,8 @@ impl CommandBus {
     }
 
     /// An External handler's run: after the bus released the generation,
-    /// then recorded and settled like any other (a read's: step 5a).
+    /// then recorded and settled like any other (a read's: step 5a; a
+    /// composite's steps: step 5').
     async fn run_external(&self, external: ExternalRun) -> Result<CommandOutcome, CommandError> {
         let ExternalRun {
             command,
@@ -1697,6 +1671,35 @@ impl CommandBus {
             self.ran_without_event(&run, &spec.id, read.as_ref().err())
                 .await;
             return read;
+        }
+        // 5'. A composite's steps run outside one transaction: each lands
+        // as it runs, the run recorded once at the end (`steps.rs`). A step
+        // that asks is step 4's answer.
+        if let Resolved::Steps(plan) = &resolved {
+            let admitted = steps::Admitted {
+                confirmed,
+                gates,
+                origin: origin.clone(),
+            };
+            return match self
+                .run_steps(&run, spec, &input, plan.clone(), admitted)
+                .await
+            {
+                Err(CommandError::NeedsConfirmation { preview }) => {
+                    let prepared = Prepared {
+                        command: &command,
+                        resolved: &resolved,
+                    };
+                    Err(self
+                        .unconfirmed(&run, origin, prepared, input, *preview, gates)
+                        .await)
+                }
+                Ok(done) => {
+                    self.landed().await;
+                    Ok(done)
+                }
+                other => other,
+            };
         }
         let Resolved::External(handler) = &resolved else {
             unreachable!("an external run holds an external handler")
