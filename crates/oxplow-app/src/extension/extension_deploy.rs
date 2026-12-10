@@ -776,6 +776,26 @@ async fn activate_holding(
     }
 }
 
+/// What `changes` did to the extensions it doesn't name, a line each: the
+/// ones held now that weren't with the problems `before` it. Nothing else
+/// tells whoever made the change that it broke another extension.
+fn held_others(svc: &Services, before: &VocabularyErrors, changes: &LiveChanges) -> Vec<String> {
+    svc.extension_activation
+        .problems()
+        .into_iter()
+        .filter(|(name, _)| !changes.contains_key(name) && !before.contains_key(name))
+        .map(|(name, why)| {
+            let why = problems_of(
+                svc,
+                TxError::Aborted(VocabularyErrors::from([(name.clone(), why)])),
+            );
+            format!(
+                "this holds `{name}`, which runs as before or not at all until it is fixed:\n{why}"
+            )
+        })
+        .collect()
+}
+
 /// A refusal as text: `<extension>: <line>` per problem, each shown under
 /// the folder of the extension it belongs to.
 fn problems_of(svc: &Services, error: TxError<VocabularyErrors>) -> DomainError {
@@ -924,6 +944,7 @@ pub async fn deploy_together(
             .iter()
             .map(|(_, d, target, _)| (d.name.clone(), target.clone()))
             .collect();
+        let before = svc.extension_activation.problems();
         let refused = activate_holding(svc, &changes).await;
         // A problem of no extension deployed here (the host's) refuses
         // them all.
@@ -931,7 +952,14 @@ pub async fn deploy_together(
             Ok(problems) => problems.keys().any(|k| !changes.contains_key(k)),
             Err(_) => true,
         };
-        for (at, deployed, _, enabled_now) in ready {
+        // Said once, on the first that went live: which of several holds
+        // another extension isn't known.
+        let mut others = if all_refused {
+            Vec::new()
+        } else {
+            held_others(svc, &before, &changes)
+        };
+        for (at, mut deployed, _, enabled_now) in ready {
             let name = deployed.name.clone();
             let error = match &refused {
                 Err(e) => Some(e.clone()),
@@ -950,10 +978,13 @@ pub async fn deploy_together(
                     undo_turn_on(svc, &name, enabled_now);
                     Err(e.into())
                 }
-                None => prune(svc, &name)
-                    .await
-                    .map(|()| deployed)
-                    .map_err(Into::into),
+                None => {
+                    deployed.warnings.append(&mut others);
+                    prune(svc, &name)
+                        .await
+                        .map(|()| deployed)
+                        .map_err(Into::into)
+                }
             });
         }
     }
@@ -1373,12 +1404,14 @@ pub async fn rollback(
         Some(&target_shares),
         confirmed,
     )?;
-    activate(svc, &LiveChanges::from([(name.to_string(), hash)])).await?;
+    let changes = LiveChanges::from([(name.to_string(), hash)]);
+    let before = svc.extension_activation.problems();
+    activate(svc, &changes).await?;
     Ok(Deployed {
         name: name.to_string(),
         hash: shown,
         already: false,
-        warnings: Vec::new(),
+        warnings: held_others(svc, &before, &changes),
         commit,
         dirty,
     })
@@ -4414,6 +4447,64 @@ mod tests {
             "{:?}",
             deployed.warnings
         );
+    }
+
+    /// A deploy that holds another extension says which and why, so whoever
+    /// deployed it learns it from the deploy: here the other declares the
+    /// same language and loses it by name order. A deploy that changes
+    /// nothing for it doesn't say it again, and a rollback says it too.
+    #[tokio::test]
+    async fn a_deploy_says_which_other_extension_it_holds() {
+        let fx = crate::test_fixtures::services_with_thread().await;
+        let svc = &fx.svc;
+        let language = |name: &str, purpose: &str| {
+            let dir = svc.layout.project_dir.join(".oxplow/extensions").join(name);
+            write(
+                &dir,
+                "extension.yaml",
+                &format!(
+                    "manifest: 2\nname: {name}\nintent: {{ purpose: {purpose}, origin: null, examples: [] }}\nlanguages:\n  - {{ id: zedlang, title: Zed, extensions: [zedlang] }}\n"
+                ),
+            );
+        };
+        let about = |d: &Deployed| -> Vec<String> {
+            d.warnings
+                .iter()
+                .filter(|w| w.contains("zeta-lang"))
+                .cloned()
+                .collect()
+        };
+        language("zeta-lang", "one");
+        deploy(svc, "zeta-lang", true).await.unwrap();
+        assert!(svc.extension_activation.problems().is_empty());
+
+        language("alpha-lang", "one");
+        let deployed = deploy(svc, "alpha-lang", true).await.unwrap();
+        assert!(svc
+            .extension_activation
+            .problems()
+            .contains_key("zeta-lang"));
+        let said = about(&deployed);
+        assert_eq!(said.len(), 1, "{:?}", deployed.warnings);
+        assert!(
+            said[0].contains("holds `zeta-lang`") && said[0].contains("zedlang"),
+            "{said:?}"
+        );
+
+        language("alpha-lang", "two");
+        let again = deploy(svc, "alpha-lang", true).await.unwrap();
+        assert_eq!(about(&again), Vec::<String>::new());
+
+        let without = svc.layout.project_dir.join(".oxplow/extensions/alpha-lang");
+        write(
+            &without,
+            "extension.yaml",
+            "manifest: 2\nname: alpha-lang\nintent: { purpose: three, origin: null, examples: [] }\n",
+        );
+        deploy(svc, "alpha-lang", true).await.unwrap();
+        assert!(svc.extension_activation.problems().is_empty());
+        let back = rollback(svc, "alpha-lang", None, true).await.unwrap();
+        assert_eq!(about(&back).len(), 1, "{:?}", back.warnings);
     }
 
     /// A restart starts from the recorded deployments: the core baseline

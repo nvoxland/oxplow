@@ -190,7 +190,10 @@ fails with its problems; a candidate overtaken by another change is staged
 again. The command returns once the deployment runs; restart starts from
 the recorded live set. Nothing caps an
 extension's size: a deployment over 25 MiB goes live with a warning in the
-result's `warnings` (every deployment copies the whole folder).
+result's `warnings` (every deployment copies the whole folder). A deploy or
+rollback that holds an extension it doesn't name (it takes its language, or
+drops what it needs) goes live and says which and why in `warnings`
+(`held_others`): the other's problem is on its page and the bell either way.
 `oxplow.extension.rollback { name, to? }` makes an earlier deployment
 active (`to` a hash or its start; a bundled one with nothing older returns
 to the shipped deployment; from the oldest deployment there is no step, never a step forward). Rows run in the order they were last deployed (deploying a source again moves its row up), and a rollback with no `to` steps over a row that never ran (`activated`, set when a generation marks it active): a deployment recorded but held is not one to go back to. Two deploys of one source folder build and copy one after the other (a per-folder lock), so the second finds the first's deployment in the store. A deploy of one that is turned off turns it on and activates it, even when its source is unchanged (the already-deployed shortcut is for one that is on). A deploy that fails after it turned the extension on, at any step (build, copy, the record), turns it off again. Enabling one whose deployment is held (it doesn't activate) is an error and leaves the switch as it was, as a deploy's is; enabling one with no deployment leaves the switch as it was when its deploy is refused or asks. A rollback asks what a deploy asks (permissions,
