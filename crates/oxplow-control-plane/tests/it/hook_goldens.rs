@@ -364,3 +364,48 @@ async fn a_post_compact_brings_the_context_back_on_the_next_prompt() {
     let after = post(&cp, &svc, "UserPromptSubmit", tid, prompt()).await;
     golden("prompt_context_first", &after, &root);
 }
+
+/// A compaction in the middle of a turn (Claude Code's auto-compact): the
+/// rest of the turn works without what the session was told, so the agent's
+/// next tool call carries it, once. A subagent's call doesn't take it: its
+/// context is its own.
+#[tokio::test]
+async fn a_compaction_mid_turn_brings_the_context_back_on_the_next_tool_call() {
+    for event in ["PreCompact", "PostCompact"] {
+        let (cp, svc, _root, _dir) = boot().await;
+        let tid = seed_thread(&svc).await;
+        let prompt = || serde_json::json!({ "prompt": "go", "session_id": "s1" });
+        let call = |id: &str| {
+            serde_json::json!({
+                "session_id": "s1", "tool_name": "Bash", "tool_use_id": id,
+                "tool_input": { "command": "ls" }, "tool_response": { "stdout": "" }
+            })
+        };
+        let context = |answer: &serde_json::Value| {
+            answer["hookSpecificOutput"]["additionalContext"]
+                .as_str()
+                .unwrap_or_default()
+                .to_string()
+        };
+        let first = post(&cp, &svc, "UserPromptSubmit", tid, prompt()).await;
+        assert!(context(&first).contains("<session-context>"), "{first}");
+        let quiet = post(&cp, &svc, "PostToolUse", tid, call("t1")).await;
+        assert_eq!(quiet, serde_json::json!({}), "nothing to say again");
+
+        let compact = serde_json::json!({ "session_id": "s1", "trigger": "auto" });
+        post(&cp, &svc, event, tid, compact).await;
+        let mut subagents = call("t2");
+        subagents["agent_id"] = "afd8".into();
+        subagents["agent_type"] = "general-purpose".into();
+        let other = post(&cp, &svc, "PostToolUse", tid, subagents).await;
+        assert_eq!(other, serde_json::json!({}), "a subagent's call");
+        let after = post(&cp, &svc, "PostToolUse", tid, call("t3")).await;
+        assert_eq!(context(&after), context(&first), "{event}");
+        assert_eq!(after["hookSpecificOutput"]["hookEventName"], "PostToolUse");
+
+        let next = post(&cp, &svc, "PostToolUse", tid, call("t4")).await;
+        assert_eq!(next, serde_json::json!({}), "once");
+        let prompted = post(&cp, &svc, "UserPromptSubmit", tid, prompt()).await;
+        assert_eq!(prompted, serde_json::json!({}), "the session has it");
+    }
+}

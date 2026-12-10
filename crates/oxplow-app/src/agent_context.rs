@@ -14,7 +14,7 @@
 //! session's resume id is the hook ingest's (`hook_ingest`). See
 //! `.context/agent-model.md`.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use oxplow_domain::stores::{StreamStore, ThreadStore};
 use oxplow_domain::uri::prompt_refs;
@@ -34,6 +34,9 @@ struct ContextState {
     /// Per session, the last block each extension's agent context sent
     /// (by `<namespace>/<id>`): sent again only when it changes.
     last_extension_context: HashMap<String, HashMap<String, String>>,
+    /// Sessions compacted since they were last sent their context: their
+    /// next tool call carries it, as the turn may go on for long.
+    compacted: HashSet<String>,
 }
 
 /// How long a tool call's hook waits for the reactors that write nudges.
@@ -47,8 +50,8 @@ pub struct AgentContext {
 }
 
 impl AgentContext {
-    /// A fresh agent context (startup / resume / clear / compact): forget
-    /// the session's baselines so the next prompt carries fresh context.
+    /// A fresh agent context (startup / resume / clear): forget the
+    /// session's baselines so the next prompt carries fresh context.
     pub fn reset_session(&self, session_id: Option<&str>) {
         let Some(session_id) = session_id else {
             return;
@@ -56,6 +59,76 @@ impl AgentContext {
         let mut state = self.state.lock();
         state.last_context_by_session_id.remove(session_id);
         state.last_extension_context.remove(session_id);
+        state.compacted.remove(session_id);
+    }
+
+    /// The session's context was compacted: what it was told is gone, as at
+    /// [`Self::reset_session`], and a turn may be running, so its next tool
+    /// call carries it again ([`Self::after_compaction`]) if no prompt does
+    /// first.
+    pub fn session_compacted(&self, session_id: Option<&str>) {
+        self.reset_session(session_id);
+        if let Some(session_id) = session_id {
+            self.state.lock().compacted.insert(session_id.to_string());
+        }
+    }
+
+    /// What the session was told before a compaction, for the agent's own
+    /// next tool call: the session context and the extensions' contexts,
+    /// once. `None` when it wasn't compacted since, or `harness` can't carry
+    /// context on a tool call (its next prompt does).
+    pub async fn after_compaction(
+        &self,
+        svc: &Services,
+        thread_id: &ThreadId,
+        session_id: Option<&str>,
+        agent_session: Option<AgentSessionId>,
+        harness: Option<&str>,
+    ) -> Option<String> {
+        let key = session_id?;
+        if !self.state.lock().compacted.contains(key) || !carries(svc, harness, TOOL_CONTEXT) {
+            return None;
+        }
+        let session = self
+            .refreshed_session_context(svc, thread_id, session_id, agent_session)
+            .await;
+        let contexts = self
+            .changed_extension_contexts(svc, thread_id, session_id)
+            .await;
+        let text = session
+            .iter()
+            .chain(contexts.iter().map(|(_, block)| block))
+            .cloned()
+            .collect::<Vec<_>>()
+            .join("\n\n");
+        self.remember(
+            session.map(|block| (key.to_string(), block)),
+            contexts
+                .into_iter()
+                .map(|(from, block)| (key.to_string(), from, block)),
+        );
+        self.state.lock().compacted.remove(key);
+        (!text.is_empty()).then_some(text)
+    }
+
+    /// Record the blocks a session was sent: its session context, and each
+    /// extension's agent context as (session, from, block).
+    fn remember(
+        &self,
+        sessions: impl IntoIterator<Item = (String, String)>,
+        contexts: impl IntoIterator<Item = (String, String, String)>,
+    ) {
+        let mut state = self.state.lock();
+        for (key, block) in sessions {
+            state.last_context_by_session_id.insert(key, block);
+        }
+        for (session, from, block) in contexts {
+            state
+                .last_extension_context
+                .entry(session)
+                .or_default()
+                .insert(from, block);
+        }
     }
 
     /// Deliver queued agent nudges. Wait only for an eligible advisory's
@@ -172,6 +245,7 @@ impl AgentContext {
             nudges: Vec::new(),
             basket: Vec::new(),
             agent_session,
+            session: session_id.map(str::to_owned),
             thread: Some(*thread_id),
             overhead_harness: timer.enabled().then(|| harness.to_owned()),
         };
@@ -265,19 +339,10 @@ impl AgentContext {
     /// nudges delivered.
     pub async fn commit(&self, svc: &Services, built: PendingContext) {
         let timer = crate::agent_overhead::Timer::start();
-        {
-            let mut state = self.state.lock();
-            for (key, block) in built.baselines {
-                state.last_context_by_session_id.insert(key, block);
-            }
-            for (session, from, block) in built.contexts {
-                state
-                    .last_extension_context
-                    .entry(session)
-                    .or_default()
-                    .insert(from, block);
-            }
+        if let Some(session) = &built.session {
+            self.state.lock().compacted.remove(session);
         }
+        self.remember(built.baselines, built.contexts);
         // The turn this prompt opened (or went into) took the baskets: linked
         // from the turn; the items it carried are deleted and their baskets
         // detached.
@@ -337,9 +402,11 @@ impl AgentContext {
 
     /// The extensions' agent contexts the session wasn't sent as they read
     /// now, each as its block, by who says it: one cut to
-    /// [`CONTEXT_BUDGET`], then all of them to [`CONTEXTS_BUDGET`]. What
-    /// doesn't fit at all waits for a later prompt, when the ones sent
-    /// now don't repeat.
+    /// [`CONTEXT_BUDGET`], all of them kept to [`CONTEXTS_BUDGET`]. One that
+    /// doesn't fit whole waits for a later prompt (a fragment would read as
+    /// a change, and be sent again, on every prompt); the ones the session
+    /// was never sent go first, so ones that change on every prompt can't
+    /// keep it waiting.
     async fn changed_extension_contexts(
         &self,
         svc: &Services,
@@ -378,7 +445,7 @@ impl AgentContext {
             })
             .collect();
         cleared.sort();
-        let changed: Vec<(String, String, bool)> = current
+        let mut changed: Vec<(String, String, bool)> = current
             .into_iter()
             .filter_map(|c| match c.reading {
                 Reading::Says(text) => {
@@ -395,15 +462,20 @@ impl AgentContext {
                 )
             })
             .collect();
+        if let Some(sent) =
+            session_id.and_then(|s| self.state.lock().last_extension_context.get(s).cloned())
+        {
+            changed.sort_by_key(|(from, ..)| sent.contains_key(from));
+        }
         let mut left = CONTEXTS_BUDGET;
         let mut out = cleared;
         for (from, text, cut) in changed {
-            if left == 0 {
-                break;
+            let chars = text.chars().count();
+            if chars > left {
+                continue;
             }
-            let (text, over) = cut_to(&text, left);
-            left -= text.chars().count();
-            let block = context_block(&from, &text, cut || over);
+            left -= chars;
+            let block = context_block(&from, &text, cut);
             out.push((from, block));
         }
         out
@@ -458,6 +530,8 @@ pub struct PendingContext {
     /// basket's, or the named basket's set to go next.
     basket: Vec<i64>,
     agent_session: Option<AgentSessionId>,
+    /// The harness's id of the session it was built for.
+    session: Option<String>,
     /// The thread it was built for (none for a double in tests).
     thread: Option<ThreadId>,
     overhead_harness: Option<String>,
@@ -474,6 +548,7 @@ impl PendingContext {
             nudges: Vec::new(),
             basket: Vec::new(),
             agent_session: None,
+            session: None,
             thread: None,
             overhead_harness: None,
         }
@@ -1675,10 +1750,11 @@ mod tests {
         );
     }
 
-    /// One contribution says at most `CONTEXT_BUDGET` characters, and all
-    /// of them together `CONTEXTS_BUDGET`: the rest is cut, visibly.
+    /// One contribution says at most `CONTEXT_BUDGET` characters: the rest
+    /// is cut, visibly. All of them together say at most `CONTEXTS_BUDGET`:
+    /// one that doesn't fit whole waits for the next prompt.
     #[tokio::test]
-    async fn extension_contexts_are_cut_to_their_budget() {
+    async fn extension_contexts_are_kept_to_their_budget() {
         let fx = crate::test_fixtures::services_with_thread().await;
         let long = |n: usize| format!("SELECT replace(printf('%{n}s', ''), ' ', 'x') AS text");
         with_context(
@@ -1692,18 +1768,46 @@ mod tests {
             ),
         )
         .await;
-        let blocks = prompt(&AgentContext::default(), &fx).await;
+        let ctx = AgentContext::default();
         let body = |b: &str| b.lines().nth(1).unwrap().to_string();
-        assert_eq!(blocks.len(), 3, "{blocks:?}");
+        let blocks = prompt(&ctx, &fx).await;
+        assert_eq!(blocks.len(), 2, "{blocks:?}");
         assert_eq!(body(&blocks[0]).len(), CONTEXT_BUDGET);
         assert!(blocks[0].contains(CONTEXT_CUT), "{}", blocks[0]);
         assert_eq!(body(&blocks[1]).len(), 1_400);
         assert!(!blocks[1].contains(CONTEXT_CUT));
-        assert_eq!(
-            body(&blocks[2]).len(),
-            CONTEXTS_BUDGET - CONTEXT_BUDGET - 1_400
-        );
-        assert!(blocks[2].contains(CONTEXT_CUT), "{}", blocks[2]);
+        let next = prompt(&ctx, &fx).await;
+        assert_eq!(next.len(), 1, "{next:?}");
+        assert!(next[0].starts_with("<context from=\"big/c\">"));
+        assert_eq!(body(&next[0]).len(), 1_400);
+        assert!(prompt(&ctx, &fx).await.is_empty());
+    }
+
+    /// Contexts that change on every prompt don't keep another from the
+    /// agent: one the session was never sent goes before them, whole, and
+    /// isn't repeated.
+    #[tokio::test]
+    async fn a_context_over_the_shared_budget_arrives_whole_and_once() {
+        let fx = crate::test_fixtures::services_with_thread().await;
+        let busy = "SELECT title || replace(printf('%1390s', ''), ' ', 'x') AS text FROM v_thread WHERE id = :thread_id";
+        with_context(
+            &fx.svc,
+            "big",
+            &format!(
+                "  - id: a\n    doc: A.\n    query: \"{busy}\"\n  - id: b\n    doc: B.\n    query: \"{busy}\"\n  - id: c\n    doc: C.\n    query: \"SELECT replace(printf('%1400s', ''), ' ', 'c') AS text\"\n"
+            ),
+        )
+        .await;
+        let ctx = AgentContext::default();
+        let mut got = Vec::new();
+        for title in ["T1", "T2", "T3", "T4"] {
+            retitle(&fx.svc, fx.thread, title).await;
+            got.extend(prompt(&ctx, &fx).await);
+        }
+        let c: Vec<&String> = got.iter().filter(|b| b.contains("big/c")).collect();
+        assert_eq!(c.len(), 1, "{c:?}");
+        assert!(!c[0].contains(CONTEXT_CUT), "{}", c[0]);
+        assert_eq!(c[0].lines().nth(1).unwrap().len(), 1_400);
     }
 
     /// What reaches the agent's context needs `agent.write`: without it

@@ -416,12 +416,13 @@ async fn handle_hook_inner(
     // carry policy.
     // PreCompact: the agent's context is about to be summarized, so what
     // it was told goes with it — forget the session's baselines and the
-    // next prompt carries the session context and decisions again.
+    // next prompt, or the running turn's next tool call, carries the
+    // session context and the extensions' contexts again.
     // (Claude Code delivers this; its HTTP SessionStart never arrives.)
     if event == "PreCompact" {
         ctx.services
             .agent_context
-            .reset_session(session_id.as_deref());
+            .session_compacted(session_id.as_deref());
         return respond(
             &ctx.services.harnesses,
             Some(&principal.harness),
@@ -453,15 +454,14 @@ async fn handle_hook_inner(
     ) {
         // A fresh start, or a compaction a harness reports only after the
         // fact (opencode posts PostCompact, never PreCompact): what the
-        // session was told is gone, so the next prompt says it again. An
+        // session was told is gone, so the next prompt (or, after a
+        // compaction, the next tool call) says it again. An
         // ended session's records go with it.
-        if matches!(
-            event.as_str(),
-            "SessionStart" | "PostCompact" | "SessionEnd"
-        ) {
-            ctx.services
-                .agent_context
-                .reset_session(session_id.as_deref());
+        let context = &ctx.services.agent_context;
+        match event.as_str() {
+            "PostCompact" => context.session_compacted(session_id.as_deref()),
+            "SessionStart" | "SessionEnd" => context.reset_session(session_id.as_deref()),
+            _ => {}
         }
         let kind = match event.as_str() {
             "SessionStart" => HookKind::SessionStart,
@@ -662,12 +662,29 @@ async fn handle_hook_inner(
     // nudges).
     if kind == HookKind::PostToolUse {
         if let Some(thread_id) = envelope_for_resume.thread_id.as_ref() {
-            if let Some(context) = ctx
-                .services
-                .agent_context
+            let agent = &ctx.services.agent_context;
+            let nudges = agent
                 .post_tool_context(&ctx.services, thread_id, harness, outcome.finished_tool_seq)
-                .await
-            {
+                .await;
+            // What a compaction in this turn took, on the agent's own call:
+            // a subagent's has a context of its own.
+            let own = tool.as_ref().is_none_or(|t| t.subagent.is_none());
+            let again = if own {
+                agent
+                    .after_compaction(
+                        &ctx.services,
+                        thread_id,
+                        envelope_for_resume.session_id.as_deref(),
+                        envelope_for_resume.agent_session_id,
+                        harness,
+                    )
+                    .await
+            } else {
+                None
+            };
+            let context = again.into_iter().chain(nudges).collect::<Vec<_>>();
+            if !context.is_empty() {
+                let context = context.join("\n\n");
                 return respond(
                     &ctx.services.harnesses,
                     harness,

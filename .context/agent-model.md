@@ -152,7 +152,9 @@ keyed by the harness's session id). Each extension's agent context
 session context, its block goes only when it differs from the one that
 session last got from it (`would_emit_extension_context`, keyed by
 session and `<namespace>/<id>`). It is not a nudge: no ledger row, no
-muting, its own budget (`CONTEXT_BUDGET`, `CONTEXTS_BUDGET`). The first
+muting, its own budget: one is cut to `CONTEXT_BUDGET`, and one that doesn't
+fit whole in what is left of `CONTEXTS_BUDGET` waits for a later prompt, the
+ones the session was never sent going first. The first
 prompt of a session always carries it, which is why the launch prompt
 leaves the session context out for a harness with `prompt_context`.
 Between them rides the thread's undelivered nudges, prompt advisories
@@ -163,7 +165,12 @@ the session-context block off.
 (`AgentContext::reset_session`): on `PreCompact` (Claude Code's; its HTTP
 `SessionStart` never arrives), on `PostCompact` (opencode's bridge posts
 only that one, after the fact) and on `SessionStart`, so the next
-prompt carries the session context and every extension context again. The baselines
+prompt carries the session context and every extension context again. A
+compaction can come in the middle of a turn, which may go on for long, so
+(`session_compacted`) the agent's own next tool call carries them, once, when
+no prompt comes first (`after_compaction`; a subagent's call has a context of
+its own and takes nothing). Codex has no tool channel: its injection waits for
+the turn's end. The baselines
 are in memory: a daemon restart costs at most one repeated block.
 
 A compaction is also logged, by every harness, as `agent.context.compacted@2`
