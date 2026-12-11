@@ -18,7 +18,8 @@ function injectDaemon(): Plugin {
         token: process.env.VITE_OXPLOW_REMOTE_TOKEN?.trim() || null,
         projectDir: null,
       }).replace(/</g, "\\u003c");
-      return html.replace("<head>", `<head><script>window.__OXPLOW__ = Object.freeze(${context});</script>`);
+      // A function: in a replacement string a `$` of the token would be a pattern.
+      return html.replace("<head>", () => `<head><script>window.__OXPLOW__ = Object.freeze(${context});</script>`);
     },
   };
 }
