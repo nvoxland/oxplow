@@ -28,8 +28,8 @@ that exists is refused):
 - `command` — a command whose script comments on a task, on a task's Commands menu;
 - `provider` — an external provider's declarations and a stub program
   (red until you write the program); `--capability <cap>` picks what it
-  implements: `snapshots` (the default),
-  `knowledge`, `filesystem` or `agent_harness` (a harness launching agent sessions: its command runs in
+  implements: `snapshots` (the default), `filesystem` or
+  `agent_harness` (a harness launching agent sessions: its command runs in
   the person's terminal, so the deploy that admits it (`process`) says that; if it can
   tell its subagents apart it declares the `subagents` feature and answers
   the `prompt` and `subagent` verbs).
@@ -44,13 +44,7 @@ that exists is refused):
   offset?, len? }` → `{ bytes }` (base64, null when absent), `list { rev?, parent? }` →
   `{ entries: [{ path, kind }] }` (no `parent`: the whole tree, `""`: the root) and, with
   the `writable` feature, `write { path, content }` (base64) → `{}`; `oxplow:` ids are
-  core's.
-  A `knowledge` provider answers `write_page { slug, title?,
-  body, verified_files, removed_files }` → `{ page }`, `delete_page { slug }` and
-  `link { page, target }`, each also answering the page's
-  `knowledge.page.recorded@2` event `{ page: { uri: "oxplow:oxplow/knowledge?id=<slug>&store=oxwiki", title,
-  body, uris, updated_at, deleted? } }` (`uris`: the body's links as `oxplow:oxplow/file?path=…` /
-  `oxplow:oxplow/knowledge?id=…&store=…`), and a `knowledge_pages` collector of the same rows;
+  core's;
 - `implementation` — a capability implemented by a script instead of a
   program: an `implementations:` entry whose `entry` is a Starlark file
   (`implementations/<id>.star`) with one function per verb, for the same

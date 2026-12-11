@@ -25,7 +25,7 @@ A diff alone rarely supplies all that context.
 |---|---|
 | Understand the software | Descriptions, connected references, knowledge, and custom pages |
 | See what changed | Observed activity, snapshots, analysis, and diffs |
-| Preserve scope and rationale | Optional task-tracker and knowledge providers |
+| Preserve scope and rationale | Optional task and knowledge stores |
 | Develop in parallel | Separate stream worktrees and a writer thread per stream |
 | Ask and investigate | Agent sessions in research and review threads |
 | Compare evidence | Collected facts, metrics, and dimensions |

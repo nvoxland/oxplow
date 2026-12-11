@@ -43,7 +43,7 @@ Try:
 > Describe what this project does and how its main parts fit together.
 > Link to the code that supports your explanation. Don't change files.
 
-Use the explanation to navigate. When a knowledge provider is active,
+Use the explanation to navigate. When a knowledge store is active,
 agent guidance also encourages saving useful understanding there; it is
 not required to answer the question.
 

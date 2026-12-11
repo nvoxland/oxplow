@@ -107,7 +107,7 @@ richer context than a file or task would provide on its own.
 ## How they fit together
 
 Open a project, ask questions, and supervise work in threads. Collected
-activity, snapshots, analysis, and optional task and knowledge providers
+activity, snapshots, analysis, and optional task and knowledge stores
 make the work understandable. Add collectors, metrics, dimensions, and
 pages when your questions need more information or a different view.
 Drill into code when you need to verify the explanation.

@@ -660,4 +660,33 @@ mod settings_tests {
         let duplicate = serde_json::from_value(serde_json::json!({"settings":[{"key":"model","title":"Model"},{"key":"model","title":"Model again"}]})).unwrap();
         assert!(check_harness_settings(&duplicate).is_err());
     }
+
+    /// The skill that teaches an agent to write a provider names the
+    /// capabilities one may implement, and describes no other.
+    #[test]
+    fn the_extension_skill_teaches_the_capabilities_there_are() {
+        let text = include_str!(
+            "../../../oxplow-agent-text/assets/skills/oxplow-extension/references/scaffolding.md"
+        );
+        let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        let choices = text
+            .split_once("`--capability <cap>` picks what it implements: ")
+            .and_then(|(_, rest)| rest.split_once(" (a harness"))
+            .expect("the list of capabilities")
+            .0;
+        let quoted = |s: &str| {
+            s.split('`')
+                .skip(1)
+                .step_by(2)
+                .map(str::to_string)
+                .collect()
+        };
+        let mut named: std::collections::BTreeSet<String> = quoted(choices);
+        for at in text.match_indices("` provider answers ").map(|(at, _)| at) {
+            named.extend(text[..at].rsplit('`').next().map(str::to_string));
+        }
+        let there_are: std::collections::BTreeSet<String> =
+            capabilities().map(str::to_string).collect();
+        assert_eq!(named, there_are);
+    }
 }

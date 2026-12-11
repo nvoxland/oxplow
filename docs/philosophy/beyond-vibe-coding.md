@@ -45,7 +45,7 @@ across turns. When a knowledge store is active, agent guidance encourages retain
 useful Q&A — rationale, comparisons, walkthroughs — with links back to
 its evidence. Threads preserve lines of work across sessions. Research
 threads can investigate and record understanding without owning
-worktree edits. Task-tracker and knowledge providers are optional.
+worktree edits. Task and knowledge stores are optional.
 
 ## Failure mode 4: no review trail
 
