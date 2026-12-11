@@ -50,6 +50,9 @@ pub use helpers::HelperError;
 use oxplow_domain::run::Budget;
 pub use runtime::TreeHost;
 
+/// A report format read in process: the report's text to what it holds.
+type NativeReader = fn(&str) -> Result<CollectorOutput, CollectError>;
+
 /// The *type* of thing a collector observes. Each kind has a fixed,
 /// host-side typed output contract (see [`CollectorOutput`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -413,7 +416,7 @@ impl Collector {
         // native parser, tested against the jq program (which stays the
         // reference): it read a 12 MB lcov in seconds, and held about twenty
         // times the size of an XML report, past a worker's 512 MB.
-        let native: Option<fn(&str) -> Result<CollectorOutput, CollectError>> = match p.name {
+        let native: Option<NativeReader> = match p.name {
             "lcov" => Some(|c| Ok(CollectorOutput::Coverage(helpers::lcov_coverage(c)))),
             "cobertura" => Some(|c| Ok(CollectorOutput::Coverage(helpers::cobertura_coverage(c)?))),
             "jacoco" => Some(|c| Ok(CollectorOutput::Coverage(helpers::jacoco_coverage(c)?))),

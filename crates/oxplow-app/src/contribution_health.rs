@@ -65,7 +65,7 @@ fn disabled_event(key: &ContributionKey, reason: &str, by: DisabledBy, source: &
         &ContributionDisabledV2 {
             contribution: key.id().to_string(),
             reason: reason.to_string(),
-            by: by,
+            by,
         },
     )
     .with_subject([key.id().to_string()])

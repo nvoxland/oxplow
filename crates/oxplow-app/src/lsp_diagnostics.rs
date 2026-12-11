@@ -113,13 +113,9 @@ pub async fn apply(svc: &Services, event: LspSessionEvent) -> Option<(i64, Vec<S
         LspSessionEvent::SessionStatus {
             stream_id,
             language,
-            status,
+            status: LspSessionStatus::Crashed | LspSessionStatus::Stopped,
             ..
-        } if matches!(
-            status,
-            LspSessionStatus::Crashed | LspSessionStatus::Stopped
-        ) =>
-        {
+        } => {
             // What it said no longer holds. A restart stops the old server
             // first (`Stopped`), so `Restarted` comes after the new one may
             // have reported.
