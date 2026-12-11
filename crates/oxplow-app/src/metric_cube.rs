@@ -242,7 +242,7 @@ impl MetricCubeBuilder {
         #[cfg(test)]
         self.loads.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         let folded = self
-            .build_measure_from(&measure, scope, producers, &grain)
+            .build_measure_from(&measure, scope, producers, &grain, at.1)
             .await?;
         // A pass an invalidation fenced (the epoch moved) isn't complete.
         if self.facts.cube_epoch().await? == at.1 {
@@ -291,12 +291,15 @@ impl MetricCubeBuilder {
     }
 
     /// [`Self::build_measure`]'s pass over `producers`' captures.
+    /// `epoch` is the cube's as read before anything the pass reads, so
+    /// whatever is wiped or replaced from then on fences its writes.
     async fn build_measure_from(
         &self,
         measure: &Measure,
         scope: CaptureScope,
         producers: Vec<String>,
         grain: &Grain,
+        epoch: i64,
     ) -> Result<usize, DomainError> {
         // Only the captures past each stream's watermark: a burst after one
         // new capture reads one capture, not the producers' whole history.
@@ -315,11 +318,11 @@ impl MetricCubeBuilder {
         for (stream, todo) in by_stream {
             folded += match scope {
                 CaptureScope::Complete => {
-                    self.build_stream_complete(measure, stream, &todo, grain)
+                    self.build_stream_complete(measure, stream, &todo, grain, epoch)
                         .await?
                 }
                 _ => {
-                    self.build_stream(measure, scope, stream, &todo, &producers, grain)
+                    self.build_stream(measure, scope, stream, &todo, &producers, grain, epoch)
                         .await?
                 }
             };
@@ -344,11 +347,11 @@ impl MetricCubeBuilder {
         stream: i64,
         todo: &[MetricCapture],
         grain: &Grain,
+        epoch: i64,
     ) -> Result<usize, DomainError> {
         if todo.is_empty() {
             return Ok(0);
         }
-        let epoch = self.facts.cube_epoch().await?;
         let mut folded = 0;
         for chunk in todo.chunks(BUILD_CHUNK) {
             let mut steps: Vec<(Option<oxplow_db::BatchApply>, oxplow_db::BatchRows)> = Vec::new();
@@ -430,6 +433,7 @@ impl MetricCubeBuilder {
     /// rewriting the same hot B-tree pages into the WAL every backfill; the
     /// chunk transaction writes them once. Crash story unchanged-or-better:
     /// a torn chunk lands NOTHING and replays idempotently.
+    #[allow(clippy::too_many_arguments)]
     async fn build_stream(
         &self,
         measure: &Measure,
@@ -438,6 +442,7 @@ impl MetricCubeBuilder {
         todo: &[MetricCapture],
         producers: &[String],
         grain: &Grain,
+        epoch: i64,
     ) -> Result<usize, DomainError> {
         if todo.is_empty() {
             return Ok(0);
@@ -445,7 +450,6 @@ impl MetricCubeBuilder {
         // The stream's whole capture list, for a seed's history: loaded at
         // most once, and only when a branch needs seeding.
         let mut history: Option<Vec<MetricCapture>> = None;
-        let epoch = self.facts.cube_epoch().await?;
         let mut folded = 0;
         // Branches this pass already seeded: the DB's seeded marker (the
         // cube_state row) only lands at flush, so a chunk's second capture on
@@ -1188,6 +1192,96 @@ mod tests {
             .unwrap();
         assert_eq!(builder.build_measure("acme.test_case").await.unwrap(), 1);
         assert_eq!(builder.loads(), 2);
+    }
+
+    /// A measure restated in place (one capture a day, each taking the
+    /// place of the day's earlier one) is folded while the next restatement
+    /// deletes the capture the pass already listed. The pass gives up, and
+    /// the next one folds the capture that stands.
+    #[tokio::test]
+    async fn a_capture_replaced_while_its_pass_folds_is_left_to_the_next_pass() {
+        let (_engine, facts, builder) = fixture().await;
+        let m = facts
+            .upsert_measure(oxplow_db::NewMeasure {
+                capture_scope: "complete".into(),
+                ..oxplow_db::NewMeasure::new("acme.pages", "acme.pages")
+            })
+            .await
+            .unwrap();
+        let restate = |at: &str| NewMetricCapture {
+            replaces: Some("day".into()),
+            ..cap_in(1, at)
+        };
+        facts
+            .record_facts(restate("2026-06-30T10:00:00Z"), vec![NewFact::new(m, 1.0)])
+            .await
+            .unwrap();
+        let measure = facts.get_measure("acme.pages").await.unwrap().unwrap();
+        let grain = builder.grain(&measure).await.unwrap();
+        let epoch = facts.cube_epoch().await.unwrap();
+        let listed = facts
+            .uncubed_captures(m, vec!["metrics".into()])
+            .await
+            .unwrap();
+        facts
+            .record_facts(restate("2026-06-30T11:00:00Z"), vec![NewFact::new(m, 2.0)])
+            .await
+            .unwrap();
+        assert_eq!(
+            builder
+                .build_stream_complete(&measure, 1, &listed, &grain, epoch)
+                .await
+                .unwrap(),
+            0
+        );
+        assert!(facts.cube_watermark(m, 1).await.unwrap().is_none());
+        assert_eq!(builder.build_measure("acme.pages").await.unwrap(), 1);
+        // One already folded is in no pass: replacing it fences none.
+        let epoch = facts.cube_epoch().await.unwrap();
+        facts
+            .record_facts(restate("2026-06-30T12:00:00Z"), vec![NewFact::new(m, 3.0)])
+            .await
+            .unwrap();
+        assert_eq!(facts.cube_epoch().await.unwrap(), epoch);
+        assert_eq!(builder.build_measure("acme.pages").await.unwrap(), 1);
+    }
+
+    /// The cube wiped after a pass began, before it listed its captures or
+    /// after: its folds land nowhere, so no capture counts as folded
+    /// without its rows.
+    #[tokio::test]
+    async fn a_pass_begun_before_a_wipe_lands_nothing() {
+        for scope in ["complete", "per-subject"] {
+            let (_engine, facts, builder) = fixture().await;
+            let m = facts
+                .upsert_measure(oxplow_db::NewMeasure {
+                    capture_scope: scope.into(),
+                    ..oxplow_db::NewMeasure::new("acme.n", "acme.n")
+                })
+                .await
+                .unwrap();
+            facts
+                .record_facts(cap_in(1, "2026-06-30T10:00:00Z"), vec![case(m, "t1", 1.0)])
+                .await
+                .unwrap();
+            let measure = facts.get_measure("acme.n").await.unwrap().unwrap();
+            let grain = builder.grain(&measure).await.unwrap();
+            let begun = facts.cube_epoch().await.unwrap();
+            facts.reset_cube(m).await.unwrap();
+            let folded = builder
+                .build_measure_from(
+                    &measure,
+                    parse_capture_scope("acme.n", scope).unwrap(),
+                    vec!["metrics".into()],
+                    &grain,
+                    begun,
+                )
+                .await
+                .unwrap();
+            assert_eq!(folded, 0, "{scope}");
+            assert!(facts.cube_watermark(m, 1).await.unwrap().is_none());
+            assert_eq!(builder.build_measure("acme.n").await.unwrap(), 1, "{scope}");
+        }
     }
 
     #[tokio::test]

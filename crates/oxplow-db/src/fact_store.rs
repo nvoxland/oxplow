@@ -927,6 +927,7 @@ pub fn record_facts_tx(
             &streams,
             capture_id,
             !replaced.ids.is_empty(),
+            replaced.unfolded,
         )
         .map_err(map_sql_err)?;
     }
@@ -942,6 +943,9 @@ pub fn record_facts_tx(
 #[derive(Debug, Default)]
 struct Replaced {
     ids: Vec<i64>,
+    /// One of them wasn't in the cube of one of `measures` yet, so a build
+    /// in flight may have listed it.
+    unfolded: bool,
     measures: std::collections::BTreeSet<i64>,
     streams: std::collections::BTreeSet<i64>,
 }
@@ -984,6 +988,23 @@ fn replace_captures_tx(
             out.measures.insert(m?);
         }
     }
+    out.unfolded = conn
+        .prepare_cached(
+            "SELECT EXISTS (
+               SELECT 1 FROM metric_capture c, json_each(?2) m
+                WHERE c.id IN (SELECT value FROM json_each(?1))
+                  AND NOT EXISTS (
+                    SELECT 1 FROM metric_cube_state s
+                     WHERE s.measure_id = m.value AND s.stream_id = c.stream_id
+                       AND (s.last_captured_at, s.last_capture_id) >= (c.captured_at, c.id)))",
+        )?
+        .query_row(
+            params![
+                ids,
+                serde_json::to_string(&out.measures).expect("ids serialize")
+            ],
+            |r| r.get(0),
+        )?;
     crate::fact_chain::rehome(conn, &out.ids)?;
     conn.execute(
         "DELETE FROM metric_capture WHERE id IN (SELECT value FROM json_each(?1))",
@@ -1000,13 +1021,17 @@ fn replace_captures_tx(
 /// before the capture, and the next build re-folds from there; a
 /// partial-scope one (a running state) drops its cube in those streams
 /// when the capture is behind its watermark or `replaced` removed others.
-/// Until a build catches up, its reads use the facts.
+/// Until a build catches up, its reads use the facts. A build in flight is
+/// fenced when any cube moved, and when a replaced capture was `unfolded`:
+/// the build may have listed it, and the next capture recorded can have its
+/// id.
 fn recube_from_tx(
     conn: &rusqlite::Connection,
     measures: &std::collections::BTreeSet<i64>,
     streams: &std::collections::BTreeSet<i64>,
     capture_id: i64,
     replaced: bool,
+    unfolded: bool,
 ) -> rusqlite::Result<()> {
     let at: String = conn.query_row(
         "SELECT captured_at FROM metric_capture WHERE id = ?1",
@@ -1015,7 +1040,7 @@ fn recube_from_tx(
     )?;
     let behind = "measure_id = ?1 AND stream_id = ?2
                   AND (last_captured_at > ?3 OR (last_captured_at = ?3 AND last_capture_id >= ?4))";
-    let mut moved = false;
+    let mut moved = unfolded;
     for &m in measures {
         let scope: Option<String> = conn
             .query_row(

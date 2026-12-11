@@ -685,7 +685,12 @@ welded to collection.
 > next `write_cube_rows` — carrying the epoch it planned under — refuses and
 > abandons rather than re-planting a watermark over captures whose rows the
 > wipe deleted ("covered but rowless" would serve explicit 0s). A fenced pass
-> costs one re-fold; a fenced write costs nothing. Slow, never wrong.
+> costs one re-fold; a fenced write costs nothing. Slow, never wrong. The
+> builder reads the epoch before it lists the captures it will fold. A capture
+> that replaces one (`replaces`) bumps the epoch too when the replaced one was
+> not folded yet: a build may have listed it, and SQLite can give its id to the
+> next capture. Replacing a folded one of a complete-scope measure bumps nothing,
+> so a daily restatement doesn't make every measure look for new captures.
 >
 > **Don't confuse `epoch` with `version` (V72).** The same singleton row
 > also carries a `version` counter, but it is a DIFFERENT tool. `epoch` fences
