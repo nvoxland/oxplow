@@ -185,13 +185,14 @@ impl SqliteCollectorStore {
             .await
     }
 
-    /// Drop every table, view and state row an extension owns.
-    /// Defer `owner`/`id`'s run to event `seq`: the latest event
-    /// wins, `since` stays the first deferral, `touched` is `now`.
+    /// Defer `owner`/`id`'s run over `stream` (`None`: a run of no one
+    /// stream) to event `seq`: the latest event wins, `since` stays the first
+    /// deferral, `touched` is `now`.
     pub async fn mark_pending(
         &self,
         owner: &str,
         id: &str,
+        stream: Option<i64>,
         seq: i64,
         now: &str,
     ) -> Result<(), DomainError> {
@@ -199,12 +200,12 @@ impl SqliteCollectorStore {
         self.db
             .transaction(move |tx| {
                 tx.execute(
-                    "INSERT INTO pending_run (owner, id, event_seq, since, touched)
-                     VALUES (?1, ?2, ?3, ?4, ?4)
-                     ON CONFLICT (owner, id) DO UPDATE SET
+                    "INSERT INTO pending_run (owner, id, event_seq, since, touched, stream_id)
+                     VALUES (?1, ?2, ?3, ?4, ?4, ?5)
+                     ON CONFLICT (owner, id, ifnull(stream_id, 0)) DO UPDATE SET
                        event_seq = max(pending_run.event_seq, excluded.event_seq),
                        touched = excluded.touched",
-                    rusqlite::params![owner, id, seq, now],
+                    rusqlite::params![owner, id, seq, now, stream],
                 )
                 .map_err(map_sql_err)
                 .map(|_| ())
@@ -218,8 +219,8 @@ impl SqliteCollectorStore {
             .read(|c| {
                 let mut stmt = c
                     .prepare(
-                        "SELECT owner, id, event_seq, since, touched FROM pending_run
-                         ORDER BY since, owner, id",
+                        "SELECT owner, id, event_seq, since, touched, stream_id FROM pending_run
+                         ORDER BY since, owner, id, stream_id",
                     )
                     .map_err(map_sql_err)?;
                 let rows = stmt
@@ -230,6 +231,7 @@ impl SqliteCollectorStore {
                             event_seq: r.get(2)?,
                             since: r.get(3)?,
                             touched: r.get(4)?,
+                            stream_id: r.get(5)?,
                         })
                     })
                     .map_err(map_sql_err)?;
@@ -239,20 +241,22 @@ impl SqliteCollectorStore {
             .await
     }
 
-    /// Clear `owner`/`id`'s deferral once its run for event `seq` is done —
+    /// Clear `owner`/`id`'s deferral over `stream` once its run for event `seq` is done —
     /// unless a newer event deferred it again meanwhile. Whether it cleared.
     pub async fn clear_pending(
         &self,
         owner: &str,
         id: &str,
+        stream: Option<i64>,
         seq: i64,
     ) -> Result<bool, DomainError> {
         let (owner, id) = (owner.to_string(), id.to_string());
         self.db
             .transaction(move |tx| {
                 tx.execute(
-                    "DELETE FROM pending_run WHERE owner = ?1 AND id = ?2 AND event_seq <= ?3",
-                    rusqlite::params![owner, id, seq],
+                    "DELETE FROM pending_run
+                      WHERE owner = ?1 AND id = ?2 AND event_seq <= ?3 AND stream_id IS ?4",
+                    rusqlite::params![owner, id, seq, stream],
                 )
                 .map_err(map_sql_err)
                 .map(|n| n > 0)
@@ -260,6 +264,7 @@ impl SqliteCollectorStore {
             .await
     }
 
+    /// Drop every table, view and state row an extension owns.
     pub async fn drop_extension(&self, extension: &str) -> Result<(), DomainError> {
         if !is_ext_name(extension) {
             return Err(DomainError::Invalid(format!(
@@ -470,6 +475,8 @@ pub fn record_run_in(
 pub struct PendingRun {
     pub owner: String,
     pub id: String,
+    /// The stream it'll run over; `None` for a run of no one stream.
+    pub stream_id: Option<i64>,
     /// The latest triggering event it'll run for.
     pub event_seq: i64,
     /// When it was first deferred.
@@ -928,11 +935,11 @@ mod tests {
         let db = Database::in_memory();
         let store = SqliteCollectorStore::new(db.clone());
         store
-            .mark_pending("project", "repo.a", 5, "2026-10-06T00:00:00.000000Z")
+            .mark_pending("project", "repo.a", None, 5, "2026-10-06T00:00:00.000000Z")
             .await
             .unwrap();
         store
-            .mark_pending("project", "repo.a", 9, "2026-10-06T00:00:10.000000Z")
+            .mark_pending("project", "repo.a", None, 9, "2026-10-06T00:00:10.000000Z")
             .await
             .unwrap();
         let pending = store.list_pending().await.unwrap();
@@ -947,9 +954,15 @@ mod tests {
             "since stays the first deferral"
         );
         assert_eq!(p.touched, "2026-10-06T00:00:10.000000Z");
-        assert!(!store.clear_pending("project", "repo.a", 5).await.unwrap());
+        assert!(!store
+            .clear_pending("project", "repo.a", None, 5)
+            .await
+            .unwrap());
         assert_eq!(store.list_pending().await.unwrap().len(), 1);
-        assert!(store.clear_pending("project", "repo.a", 9).await.unwrap());
+        assert!(store
+            .clear_pending("project", "repo.a", None, 9)
+            .await
+            .unwrap());
         assert!(store.list_pending().await.unwrap().is_empty());
         let rows = db
             .read(|c| {

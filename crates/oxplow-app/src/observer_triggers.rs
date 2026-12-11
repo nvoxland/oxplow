@@ -271,15 +271,30 @@ pub fn open_baseline(path: &Path) -> Option<Baseline> {
     .and_then(|c| data_version(&c).ok().map(|v| (c, v)))
 }
 
+/// Which file is at `path` now (`None`: none): another one put in its place
+/// differs, where a connection kept open goes on reading the old one.
+#[cfg(unix)]
+fn file_at(path: &Path) -> Option<(u64, u64)> {
+    use std::os::unix::fs::MetadataExt as _;
+    let file = std::fs::metadata(path).ok().filter(|m| m.is_file())?;
+    Some((file.dev(), file.ino()))
+}
+
+/// Windows doesn't let an open file be replaced: one is there or not.
+#[cfg(not(unix))]
+fn file_at(path: &Path) -> Option<(u64, u64)> {
+    path.is_file().then_some((0, 0))
+}
+
 /// Poll the SQLite file at `path` every `every` and send when another
 /// connection wrote to it. The connection is opened once the file exists and
-/// kept: `data_version` is only comparable on one connection. The first read
-/// is the baseline, not a change.
+/// kept: `data_version` is only comparable on one connection. A file that
+/// appears, or takes the place of the one polled, sends `start`: nothing
+/// read what it holds.
 ///
 /// `baseline` is the connection and `data_version` read before the `start`
 /// run (see [`open_baseline`]), so a write made after that read, while the
-/// run goes on, is heard. None: the first read the poll makes is the
-/// baseline.
+/// run goes on, is heard. None: there was no file yet.
 pub async fn poll_sqlite(
     path: PathBuf,
     every: Duration,
@@ -287,14 +302,25 @@ pub async fn poll_sqlite(
     baseline: Option<Baseline>,
 ) {
     let mut conn: Option<Baseline> = baseline;
+    let mut file = file_at(&path).filter(|_| conn.is_some());
     loop {
         tokio::time::sleep(every).await;
         if send.is_closed() {
             return;
         }
+        let now_at = file_at(&path);
+        if now_at != file {
+            conn = None;
+        }
         let Some((open, last)) = conn.as_mut() else {
-            if path.is_file() {
-                conn = open_baseline(&path);
+            // Which file was read before it opened: one that took its place
+            // meanwhile is another at the next look.
+            file = now_at;
+            conn = file.and_then(|_| open_baseline(&path));
+            if conn.is_none() {
+                file = None;
+            } else if send.send(RunTrigger::Start).is_err() {
+                return;
             }
             continue;
         };
@@ -842,12 +868,54 @@ mod tests {
             .execute_batch("CREATE TABLE t (x); INSERT INTO t VALUES (1);")
             .unwrap();
         tokio::time::sleep(Duration::from_millis(100)).await;
-        assert!(receive.try_recv().is_err(), "the first look is a baseline");
+        // What it already holds was never read: read it all.
+        assert!(matches!(receive.try_recv(), Ok(RunTrigger::Start)));
+        assert!(receive.try_recv().is_err(), "once");
         writer.execute_batch("INSERT INTO t VALUES (2);").unwrap();
         let heard = tokio::time::timeout(Duration::from_secs(5), receive.recv())
             .await
             .expect("heard in time");
         assert!(matches!(heard, Some(RunTrigger::Sqlite)));
+        poll.abort();
+    }
+
+    /// A file replaced by another (a restored backup, a checkout) is read
+    /// in full, and what is written to the new one is heard.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_replaced_sqlite_file_is_read_again_and_followed() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("tool.sqlite");
+        let make = |path: &Path| {
+            let c = rusqlite::Connection::open(path).unwrap();
+            c.execute_batch("CREATE TABLE t (x); INSERT INTO t VALUES (1);")
+                .unwrap();
+            c
+        };
+        drop(make(&file));
+        let (send, mut receive) = mpsc::unbounded_channel();
+        let poll = tokio::spawn(poll_sqlite(
+            file.clone(),
+            Duration::from_millis(20),
+            send,
+            open_baseline(&file),
+        ));
+        tokio::time::sleep(Duration::from_millis(60)).await;
+        assert!(receive.try_recv().is_err(), "nothing changed");
+
+        let other = dir.path().join("backup.sqlite");
+        drop(make(&other));
+        std::fs::rename(&other, &file).unwrap();
+        let next = |r: Result<Option<RunTrigger>, _>| r.ok().flatten();
+        let wait = Duration::from_secs(5);
+        let heard = next(tokio::time::timeout(wait, receive.recv()).await);
+        assert!(matches!(heard, Some(RunTrigger::Start)), "{heard:?}");
+        rusqlite::Connection::open(&file)
+            .unwrap()
+            .execute_batch("INSERT INTO t VALUES (2);")
+            .unwrap();
+        let heard = next(tokio::time::timeout(wait, receive.recv()).await);
+        assert!(matches!(heard, Some(RunTrigger::Sqlite)), "{heard:?}");
         poll.abort();
     }
 

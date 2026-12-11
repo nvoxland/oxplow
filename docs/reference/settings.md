@@ -168,7 +168,7 @@ Some frequently used settings and defaults (all support local, project and globa
 | `oxplow.metrics.retentionDays` | `0` | Days to keep raw metric facts. `0` means **keep everything** — pruning is opt-in. |
 | `oxplow.metrics.detailMaxPerProducer` | `100` | Keep each run's drill-in payload (`detail_json`) for only the newest N runs *per producer*. `0` disables the cap. |
 | `oxplow.metrics.detailRetentionDays` | `30` | Also drop drill-in payloads older than this many days. `0` disables. |
-| `oxplow.snapshots.maxFileBytes` | `5242880` (5 MiB) | Files larger than this are recorded but their bytes aren't stored. |
+| `oxplow.snapshots.maxFileBytes` | `5242880` (5 MiB) | Files larger than this are recorded but their bytes aren't stored. A raised limit holds from the next change; an unchanged file that now fits is stored at the next start. |
 | `oxplow.scripts.maxConcurrent` | `min(4, CPU cores)` | How many script workers run at once, across collectors, effects, command scripts and the rest. A run past it waits for a slot. Minimum `1`. |
 | `oxplow.scripts.memoryMb` | `512` | The memory one script worker may use, in MiB, before it is stopped. Minimum `64`. |
 | `oxplow.injectSessionContext` | `true` | Whether oxplow prepends the session-context block (stream / worktree / branch / thread) to the agent's prompt. |

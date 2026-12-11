@@ -18,8 +18,9 @@ loaders:
     sql: |
       SELECT h.kind || ' ' || h.contribution AS title, h.namespace || '/' || h.kind || '/' || h.contribution AS id,
              e.uri AS extension_uri, e.name AS extension, h.kind, h.contribution,
-             CASE h.state
-               WHEN 'disabled' THEN 'Stopped after ' || coalesce(h.reason, 'repeated failures') || '.'
+             CASE
+               WHEN h.disabled_by = 'person' THEN 'Turned off by hand.'
+               WHEN h.state = 'disabled' THEN 'Stopped after ' || coalesce(h.reason, 'repeated failures') || '.'
                ELSE 'Failing, ' || h.consecutive_failures || ' in a row.' END AS what,
              h.last_error AS error, h.last_ok_at, h.updated_at,
              (h.state = 'disabled') AS can_enable,

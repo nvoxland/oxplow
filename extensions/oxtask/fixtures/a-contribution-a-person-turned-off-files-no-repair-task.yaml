@@ -1,0 +1,8 @@
+# Turned off by hand is not broken: nothing to repair, so no task.
+requires: [oxplow-bundled, oxtask]
+given:
+  - { command: oxplow.contribution.disable, input: { namespace: oxplow, kind: collector, contribution: oxplow.request_outcome } }
+when:
+  sql: "SELECT title FROM v_oxplow_task"
+expect:
+  rows: 0

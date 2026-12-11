@@ -1,5 +1,5 @@
 # oxtask/repair-disabled: when an extension's contribution is disabled
-# after repeated failures, file one task asking for it to be repaired, and
+# after repeated failures (not by a person, by hand), file one task asking for it to be repaired, and
 # comment on that task when the contribution is disabled again while it is
 # still open. oxplow never sends the task to an agent; a person does.
 #
@@ -37,8 +37,9 @@ SELECT (SELECT file || ':' || coalesce(line, 1) FROM v_contribution WHERE uri = 
            WHERE :kind = 'effect' AND effect = :namespace || '/' || :contribution
              AND latest = 1 AND retryable = 1
            ORDER BY id DESC LIMIT 5)) AS effect_errors,
-       (SELECT last_error FROM v_contribution_health
-         WHERE namespace = :namespace AND contribution = :contribution AND kind = :kind) AS last_error
+       h.last_error, h.disabled_by
+  FROM (SELECT 1) LEFT JOIN v_contribution_health h
+    ON h.namespace = :namespace AND h.contribution = :contribution AND h.kind = :kind
 """
 
 def _list(text):
@@ -74,6 +75,8 @@ def transform(x):
         "sql": _FAILURES,
         "params": {"uri": p["contribution"], "namespace": namespace, "contribution": contribution, "kind": kind},
     })[0]
+    if found["disabled_by"] == "person":
+        return {"commands": []}
     extension = found["extension"] or namespace
     errors = _list(found["collector_errors"]) + _list(found["effect_errors"])
     if not errors and found["last_error"]:

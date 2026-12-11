@@ -1106,8 +1106,9 @@ Durations are `30s` / `5m` / `2h` (`parse_duration`). Checked at load
 
 - **Deferring.** The `collector.triggers` consumer runs the collectors an
   event triggers that don't defer it (`FactCollector::defers`, the passes'
-  `select`), and records the rest in `pending_run` (V3; one row per
-  collector: the latest `event_seq`, `since`, `touched`), readable as
+  `select`), and records the rest in `pending_run` (V120; one row per
+  fact collector and stream, since a run reads its event's stream, and one per
+  entity collector: the latest `event_seq`, `since`, `touched`), readable as
   `v_pending_run` — a view showing a collector's result can say
   it's updating while its row is there.
 - **Core's jobs too.** Change analysis's deep stage is paced the same
@@ -1116,7 +1117,8 @@ Durations are `30s` / `5m` / `2h` (`parse_duration`). Checked at load
   waits for the next pass).
 - **Running** (`crate::pacing`, spawned at boot, every 5 s): `run_due(now)`
   runs each pending collector once `due()` holds — settled since
-  `touched`, `at_most` since its last `collector_run`, idle (`idle_for`:
+  `touched`, `at_most` since its last `collector_run` (of any stream: streams that wait
+  take turns), idle (`idle_for`:
   no open `agent_turn`, and nothing since the last take that recorded
   files or agent event) — for its latest event, then clears it unless a
   newer event deferred it again meanwhile. A gone or no-longer-paced

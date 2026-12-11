@@ -42,7 +42,7 @@ pub fn count_failure_tx(
         return Ok(Verdict::Backoff { failures });
     }
     let reason = format!("{failures} failures in a row; the last: {error}");
-    disable_tx(conn, key, &reason, at)?;
+    disable_tx(conn, key, &reason, DisabledBy::Oxplow, at)?;
     let uri = key.id().to_string();
     let event = Envelope::typed::<ContributionDisabled>(
         "system:extensions",
@@ -97,6 +97,24 @@ impl ContributionKey {
     }
 }
 
+/// Who turned a contribution off.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DisabledBy {
+    /// oxplow, because it kept failing.
+    Oxplow,
+    /// A person, by hand: it stays off when every stopped one is started.
+    Person,
+}
+
+impl DisabledBy {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            DisabledBy::Oxplow => "oxplow",
+            DisabledBy::Person => "person",
+        }
+    }
+}
+
 /// One `contribution_health` row.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
@@ -107,6 +125,8 @@ pub struct ContributionHealthRow {
     /// `ok`, `failing` or `disabled`.
     pub state: String,
     pub reason: Option<String>,
+    /// `oxplow` or `person`, while it is disabled.
+    pub disabled_by: Option<String>,
     pub consecutive_failures: i64,
     pub last_ok_at: Option<String>,
     pub last_error: Option<String>,
@@ -116,7 +136,7 @@ pub struct ContributionHealthRow {
 }
 
 const SELECT: &str = "SELECT namespace, contribution, kind, state, reason, consecutive_failures,
-        last_ok_at, last_error, mean_ms, next_due_at, updated_at
+        last_ok_at, last_error, mean_ms, next_due_at, updated_at, disabled_by
         FROM contribution_health";
 
 /// The row a [`ContributionKey`] names, its parameters `:namespace`, `:kind`,
@@ -136,6 +156,7 @@ fn row(r: &rusqlite::Row<'_>) -> rusqlite::Result<ContributionHealthRow> {
         mean_ms: r.get(8)?,
         next_due_at: r.get(9)?,
         updated_at: r.get(10)?,
+        disabled_by: r.get(11)?,
     })
 }
 
@@ -234,17 +255,19 @@ pub fn disable_tx(
     c: &Connection,
     key: &ContributionKey,
     reason: &str,
+    by: DisabledBy,
     now: &str,
 ) -> Result<(), DomainError> {
     ensure(c, key, now)?;
     c.execute(
         &format!(
-            "UPDATE contribution_health SET state = 'disabled', reason = :reason, updated_at = :now
+            "UPDATE contribution_health SET state = 'disabled', reason = :reason, disabled_by = :by,
+               updated_at = :now
              WHERE {KEY}"
         ),
         named_params! {
             ":namespace": key.namespace, ":kind": key.kind, ":contribution": key.contribution,
-            ":reason": reason, ":now": now,
+            ":reason": reason, ":by": by.as_str(), ":now": now,
         },
     )
     .map(|_| ())
@@ -256,7 +279,7 @@ pub fn enable_tx(c: &Connection, key: &ContributionKey, now: &str) -> Result<(),
     ensure(c, key, now)?;
     c.execute(
         &format!(
-            "UPDATE contribution_health SET state = 'ok', reason = NULL, consecutive_failures = 0,
+            "UPDATE contribution_health SET state = 'ok', reason = NULL, disabled_by = NULL, consecutive_failures = 0,
                updated_at = :now
              WHERE {KEY}"
         ),
@@ -389,7 +412,7 @@ mod tests {
         db.transaction({
             let k = k.clone();
             move |tx| {
-                disable_tx(tx, &k, "broken", "t4")?;
+                disable_tx(tx, &k, "broken", DisabledBy::Oxplow, "t4")?;
                 failed_tx(tx, &k, "c", "t5")?;
                 succeeded_tx(tx, &k, None, "t6")
             }

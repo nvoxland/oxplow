@@ -423,8 +423,9 @@ collectors:
 - **`{ sqlite: own }`** or **`{ sqlite: <path> }`**: a SQLite file's
   `PRAGMA data_version` moved. It is polled every 2 s (`observer_triggers::POLL`)
   on one read-only connection kept for the file (`data_version` only
-  compares on one connection); the first read is the baseline, a file that
-  does not exist yet is opened when it appears. `own` is the extension's
+  compares on one connection); the first read is the baseline. A file that
+  appears, or one put in the place of the one polled (a restored backup, a
+  checkout), is opened and runs `start`. `own` is the extension's
   own file (`<state>/extensions-data/<name>.sqlite`, needs `storage: {
   sqlite: true }`); a `<path>` is relative to the project root and must be
   inside a `files:` folder the extension declares. Input: `x["trigger"] =

@@ -36,7 +36,7 @@ pub struct SnapshotCaptureRegistryConfig {
     pub blobs: BlobStore,
     /// The VCS whose object store backs clean files.
     pub vcs: Arc<dyn oxplow_domain::vcs::Vcs>,
-    pub max_file_bytes: u64,
+    pub max_file_bytes: crate::snapshot_capture::SizeLimit,
     /// The project's `build-output` globs, which every stream's filter judges by.
     pub build_output: oxplow_fs_watch::BuildOutputGlobs,
 }
@@ -111,7 +111,7 @@ impl SnapshotCaptureRegistry {
             worktree,
             self.config.vcs.clone(),
             stream.id,
-            self.config.max_file_bytes,
+            self.config.max_file_bytes.clone(),
             filter,
         )
         .with_sparse_history(matches!(stream.kind, oxplow_domain::StreamKind::Worktree));
@@ -200,7 +200,7 @@ impl SnapshotCaptureRegistry {
 
     /// The size above which a file's bytes aren't kept (`oversize`).
     pub fn max_file_bytes(&self) -> u64 {
-        self.config.max_file_bytes
+        self.config.max_file_bytes.get()
     }
 
     /// The snapshot implementations this pipeline takes for: the rest are
@@ -303,7 +303,7 @@ mod tests {
             vcs: std::sync::Arc::new(crate::vcs::GitProvider::default()),
             snapshot_store: Arc::new(SqliteSnapshotStore::new(db)),
             blobs: BlobStore::new(project.join(".oxplow/snapshots")),
-            max_file_bytes: 1_000_000,
+            max_file_bytes: 1_000_000.into(),
             build_output: Default::default(),
         }
     }

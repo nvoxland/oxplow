@@ -1952,6 +1952,7 @@ pub async fn next_boot(
                         kind: "language",
                     },
                     "turned off on this machine",
+                    oxplow_db::contribution_health_store::DisabledBy::Person,
                     &now,
                 )?;
             }

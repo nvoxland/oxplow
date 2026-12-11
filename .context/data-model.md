@@ -1127,7 +1127,7 @@ durable captures; deleting rows to save disk was aiming at the wrong
 mass.) The daily cleanup (`SnapshotCaptureService::run_cleanup`, boot +
 every 24h) GCs `<state>/snapshots/objects/` down to
 `retained_blob_hashes(cutoff)`: every row inside the retention window
-(default 7 days, `snapshotRetentionDays` in `.oxplow/project.yaml`)
+(default 7 days, `oxplow.snapshots.retentionDays`, read on each pass)
 plus each `(stream, path)`'s newest row at ANY age — so every
 worktree's current tree stays viewable/rollbackable forever. A blob (or a
 `.tmp`) written in the last day stays too, whatever the rows say: takes and
@@ -2352,7 +2352,8 @@ moves to a sibling) + `kind` (`provider` | `collector` | `effect`) +
 `contribution` (its provider's, collector's or effect's id) — V140 put `kind` in
 the key, since a provider and a collector may share an id:
 `state` (`ok` / `failing` /
-`disabled`), `reason`, `consecutive_failures`, `last_ok_at`,
+`disabled`), `reason`, `disabled_by` (V121: `oxplow`, the failure policy, or
+`person`, turned off by hand), `consecutive_failures`, `last_ok_at`,
 `last_error` (cleared by a success; a disabled one keeps it), `mean_ms` (a moving average), `next_due_at`, `updated_at`.
 `next_due_at` is when a scheduled contribution should have run again by
 — written each minute by the schedulers (`run_due_collectors` for an

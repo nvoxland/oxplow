@@ -1373,11 +1373,13 @@ impl Services {
         // Snapshot capture singleton — owned here so anything in
         // Services can request snapshots. The fs-watcher, startup sweep, and
         // cleanup loop are spawned by the host binary (main.rs).
-        let max_bytes = config_arc
-            .read()
-            .as_ref()
-            .map(|c| c.snapshot_max_file_bytes)
-            .unwrap_or(5 * 1024 * 1024);
+        let limits = config_arc.clone();
+        let max_file_bytes = snapshot_capture::SizeLimit::new(move || {
+            limits
+                .read()
+                .map(|c| c.snapshot_max_file_bytes)
+                .unwrap_or(5 * 1024 * 1024)
+        });
         // Snapshot capture is per-stream: each worktree gets its own
         // service so fs-watch sees edits in the right tree. The
         // registry holds them all and is the lookup point for any
@@ -1388,7 +1390,7 @@ impl Services {
                 vcs: vcs.clone(),
                 snapshot_store: snapshot_store.clone(),
                 blobs: blobs.clone(),
-                max_file_bytes: max_bytes,
+                max_file_bytes,
                 build_output: build_output.clone(),
             },
         );

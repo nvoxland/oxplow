@@ -311,7 +311,7 @@ pub async fn list_with(ctx: &Listing<'_>) -> Result<Vec<CollectorListing>, Domai
         for spec in ext.collectors.clone() {
             let run = runs
                 .iter()
-                .find(|r| r.owner == ext.name && r.id == spec.id)
+                .find(|r| r.owner == ext.namespace && r.id == spec.id)
                 .cloned();
             let credentials = spec
                 .credentials
@@ -3502,6 +3502,26 @@ pub(crate) mod tests {
         let expected = oxplow_domain::Timestamp::now().unix_ms() + 11 * 60_000;
         assert!((expected - due).abs() < 30_000, "{due} vs {expected}");
         assert!(fresh);
+    }
+
+    /// A scheduled collector waits its interval whatever its extension is
+    /// called: its runs are its namespace's, not its folder's.
+    #[tokio::test]
+    async fn a_schedule_holds_for_an_extension_whose_name_has_a_dash() {
+        let fx = crate::test_fixtures::services_with_thread().await;
+        let root = fx.svc.layout.project_dir.clone();
+        extension(
+            &root,
+            "my-work",
+            "manifest: 2\nname: my-work\nintent:\n  purpose: test\ncollectors:\n  - id: star\n    runtime: starlark\n    entry: hot.star\n    on: { every: 10m }\n    input: \"SELECT uri, title FROM v_thread\"\n    entities:\n      - { name: hot, key: uri, columns: { uri: text, title: text } }\n",
+            &[(
+                "hot.star",
+                "def transform(input):\n    return {\"entities\": {\"hot\": [{\"uri\": r[\"uri\"], \"title\": r[\"title\"]} for r in input[\"rows\"]]}}\n",
+            )],
+        );
+        crate::test_fixtures::activate_with_problems(&fx.svc).await;
+        assert_eq!(run_due_collectors(&fx.svc).await.len(), 1);
+        assert!(run_due_collectors(&fx.svc).await.is_empty(), "just ran");
     }
 
     /// `v_contribution_health`'s `next_due_at` and `fresh` for a contribution.

@@ -1262,7 +1262,7 @@ datasets:
     - { not_null: resource }
     - { unique: resource }
 - name: contribution_health
-  version: 8
+  version: 9
   description: "Each extension contribution's health on this machine: a provider instance, a collector or an effect, under one failure policy — three failures in a row disable it until a person runs `oxplow.contribution.enable`."
   fields:
     - { name: "uri", type: "TEXT", doc: "The contribution's URI (`effect:tracker/fake`): the same as its `v_contribution.uri`." }
@@ -1271,6 +1271,7 @@ datasets:
     - { name: "kind", type: "TEXT", doc: "`provider`, `collector` or `effect`." }
     - { name: "state", type: "TEXT", doc: "`ok`, `failing` or `disabled`." }
     - { name: "reason", type: "TEXT", doc: "Why it's disabled." }
+    - { name: "disabled_by", type: "TEXT", doc: "Who disabled it: `oxplow` (it kept failing) or `person` (turned off by hand); NULL while it isn't. `oxplow.contribution.enable_all` starts only the first again. (v9)" }
     - { name: "consecutive_failures", type: "INTEGER", doc: "Failures since its last success." }
     - { name: "last_ok_at", type: "TEXT", doc: "When it last succeeded (RFC 3339)." }
     - { name: "last_error", type: "TEXT", doc: "Its last failure, kept until one succeeds (empty after a success); a disabled one keeps it." }
@@ -1617,12 +1618,13 @@ datasets:
   tests:
     - { not_null: last_run_id }
 - name: pending_run
-  version: 2
-  key: [owner, id]
+  version: 3
+  key: [owner, id, stream_id]
   description: "Runs deferred by pacing: a collector whose trigger sets `settle`, `at_most` or `idle`, or core's change analysis of a working tree or running request (`owner` `core`, `id` `change/<kind>/<target>`). Each waiting job, the latest event it'll run for, and since when; a view showing its result can say it's updating while the row is here, and the row goes once the run happens."
   fields:
     - { name: "owner", type: "TEXT", doc: "Whose job: a collector's extension, `project` or `built-in`; `core` for change analysis." }
     - { name: "id", type: "TEXT", doc: "The collector's id within its owner, or `change/working/<stream>` / `change/request/<stream>/<request>`." }
+    - { name: "stream_id", type: "INTEGER", doc: "The stream it will run over: a fact collector waits once per stream. NULL for a collector over the whole project and for change analysis, whose id names its stream. (v3)" }
     - { name: "event_seq", type: "INTEGER", doc: "The latest triggering event it will run for (v_event.seq)." }
     - { name: "since", type: "TEXT", doc: "When its run was first deferred (RFC 3339)." }
     - { name: "touched", type: "TEXT", doc: "When a triggering event last arrived for it (RFC 3339): what `settle` counts from." }

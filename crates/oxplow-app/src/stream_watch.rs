@@ -394,7 +394,7 @@ mod tests {
                 vcs: Arc::new(crate::vcs::GitProvider::default()),
                 snapshot_store: Arc::new(oxplow_db::SqliteSnapshotStore::new(db)),
                 blobs: crate::blob_store::BlobStore::new(project.join(".oxplow/snapshots")),
-                max_file_bytes: 1_000_000,
+                max_file_bytes: 1_000_000.into(),
                 build_output: Default::default(),
             },
         );

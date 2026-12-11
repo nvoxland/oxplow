@@ -1,4 +1,4 @@
-SELECT CAST(h.uri AS TEXT) AS uri, h.namespace, h.contribution, h.kind, h.state, h.reason, h.consecutive_failures,
+SELECT CAST(h.uri AS TEXT) AS uri, h.namespace, h.contribution, h.kind, h.state, h.reason, h.disabled_by, h.consecutive_failures,
        h.last_ok_at, h.last_error, h.mean_ms, h.next_due_at, h.updated_at,
        (SELECT count(*) FROM source('event_dead_letter') d
           JOIN source('event_log') e ON e.seq = d.event_seq

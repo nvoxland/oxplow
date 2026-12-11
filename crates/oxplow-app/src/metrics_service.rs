@@ -3293,6 +3293,52 @@ mod tests {
         );
     }
 
+    /// Two streams' takes while a paced collector waits are two runs: the
+    /// later one doesn't take the place of the first.
+    #[tokio::test]
+    async fn a_deferred_run_waits_for_each_stream() {
+        let (svc, dir) = fixture().await;
+        std::fs::write(
+            project_ext_file(dir.path(), "seen.star"),
+            "def transform(input):\n    return {\"facts\": []}\n",
+        )
+        .unwrap();
+        write_project_extension(
+            dir.path(),
+            "permissions: [files.read]\ncollectors:\n  - { id: repo.seen, runtime: starlark, entry: seen.star, on: [snapshot.taken], settle: 30s, facts: [code_metrics.ast_hit] }\n",
+        );
+        crate::test_fixtures::activate_with_problems(&svc).await;
+        svc.db
+            .transaction(|tx| {
+                tx.execute_batch(
+                    "INSERT INTO streams (id, kind, title, branch, branch_ref, branch_source, worktree_path, created_at, updated_at)
+                     SELECT 2, 'worktree', 'Two', 'two', 'refs/heads/two', branch_source, worktree_path || '-two', created_at, updated_at
+                       FROM streams WHERE id = 1",
+                )
+                .map_err(oxplow_db::map_sql_err)
+            })
+            .await
+            .unwrap();
+        let consumer = crate::collector_triggers::CollectorTriggers::new(Arc::downgrade(&svc));
+        use crate::event_pump::AsyncEventConsumer as _;
+        let snap = snapshot_with_content(&svc, &[("src/a.rs", Some("a"))]).await;
+        for stream in [1, 2] {
+            let mut event = log_take(&svc, snap, SnapshotTrigger::TurnEnd, false, 1).await;
+            event.envelope.anchors.stream_id = Some(StreamId::new(stream));
+            consumer.handle(&event).await.unwrap();
+        }
+        let waiting = |svc: Arc<crate::Services>| async move {
+            let pending = svc.collector_store.list_pending().await.unwrap();
+            pending.iter().map(|p| p.stream_id).collect::<Vec<_>>()
+        };
+        assert_eq!(waiting(svc.clone()).await, [Some(1), Some(2)]);
+        let later = oxplow_domain::Timestamp::from_unix_ms(
+            oxplow_domain::Timestamp::now().unix_ms() + 31_000,
+        );
+        assert_eq!(crate::pacing::run_due(&svc, later).await.unwrap(), 2);
+        assert!(waiting(svc.clone()).await.is_empty());
+    }
+
     use oxplow_domain::snapshot::SnapshotTrigger;
 
     /// Log `snapshot.taken` for snapshot `snap` on stream 1, as the take

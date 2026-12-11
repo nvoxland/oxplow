@@ -878,7 +878,13 @@ pub(super) async fn observe_health(host: &Host, body: &Value) -> Result<(), Stri
     host.svc
         .db
         .transaction(move |tx| {
-            oxplow_db::contribution_health_store::disable_tx(tx, &key, &reason, &now)
+            oxplow_db::contribution_health_store::disable_tx(
+                tx,
+                &key,
+                &reason,
+                oxplow_db::contribution_health_store::DisabledBy::Oxplow,
+                &now,
+            )
         })
         .await
         .map_err(|e| e.to_string())

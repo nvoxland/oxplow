@@ -94,7 +94,7 @@ in (a row's extension is `v_contribution`'s for its `uri`; Enable takes
   `contribution.disabled@1`, the Extensions page), with or without a task
   store. Filing the repair task is **oxtask's** effect `oxtask/repair-disabled`
   (`extensions/oxtask/effects/repair_disabled.star`, on `contribution.disabled`,
-  `needs: [sql.read]`): it composes `oxtask.task.create`, titled `Repair
+  `needs: [sql.read]`; nothing for one a person turned off): it composes `oxtask.task.create`, titled `Repair
   <namespace> <contribution>: <reason>`. It is a store's effect because
   bundled names no store's command and an effect can't run an action point.
   Its body is what failed (the reason), where it is declared (`v_contribution`
@@ -148,8 +148,8 @@ in (a row's extension is `v_contribution`'s for its `uri`; Enable takes
   rail's Alerts shows "N events couldn't be delivered" while any wait.
   **Enable All Disabled** (a page action, atop the Extensions list and Data → Collectors)
   runs `oxplow.contribution.enable_all { extension? }` as the person: every
-  failure-disabled contribution, or one extension's, each enabled as the
-  single command does (one `contribution.enabled@1` apiece; an `External`
+  failure-disabled contribution, or one extension's (one a person turned off
+  stays off), each enabled as the single command does (one `contribution.enabled@1` apiece; an `External`
   command like it, so, like it, not undoable).
 - **For agents.** `questions/extensions.yaml` and the extension skill's
   "Health and repair" section: read `v_contribution_health`,

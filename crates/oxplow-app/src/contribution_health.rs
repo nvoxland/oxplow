@@ -24,12 +24,12 @@ use serde::Deserialize;
 
 use crate::commands::{Handler, HandlerOutput, Invocation};
 
-pub use store::{Verdict, FAILURES_TO_DISABLE};
+pub use store::{DisabledBy, Verdict, FAILURES_TO_DISABLE};
 /// The command a person runs to enable a disabled contribution again.
 pub const ENABLE: &str = "oxplow.contribution.enable";
 /// The command a person runs to enable every disabled contribution again.
 pub const ENABLE_ALL: &str = "oxplow.contribution.enable_all";
-/// What a disable is logged as.
+/// What a disable after failures is logged as.
 const SOURCE: &str = "system:extensions";
 
 /// The policy over `contribution_health`. A cheap handle: clone it.
@@ -59,9 +59,9 @@ fn now() -> String {
     oxplow_domain::Timestamp::now().to_string()
 }
 
-fn disabled_event(key: &ContributionKey, reason: &str) -> Envelope {
+fn disabled_event(key: &ContributionKey, reason: &str, source: &str) -> Envelope {
     Envelope::typed::<ContributionDisabled>(
-        SOURCE,
+        source,
         &ContributionDisabledV1 {
             contribution: key.id().to_string(),
             reason: reason.to_string(),
@@ -101,9 +101,6 @@ impl ContributionHealth {
             .await
     }
 
-    /// Disable it now, for `reason` — something other than a count of
-    /// failures (a provider that no longer answers with its approved
-    /// declarations). Logged once: already disabled, nothing changes.
     /// Forget `key`: its contribution is gone (a removed provider instance).
     pub async fn forget(&self, key: &ContributionKey) -> Result<(), DomainError> {
         store::SqliteContributionHealthStore::new(self.db.clone())
@@ -118,18 +115,41 @@ impl ContributionHealth {
             .await
     }
 
+    /// Disable it now, for `reason` — something other than a count of
+    /// failures (a provider that no longer answers with its approved
+    /// declarations). Logged once: already disabled, nothing changes.
     pub async fn disable(&self, key: &ContributionKey, reason: &str) -> Result<(), DomainError> {
+        self.disable_as(key, reason, DisabledBy::Oxplow, SOURCE)
+            .await
+    }
+
+    /// A person turned it off (`oxplow.contribution.disable`, logged as
+    /// `source`).
+    pub async fn turn_off(&self, key: &ContributionKey, source: &str) -> Result<(), DomainError> {
+        let reason = format!("turned off by {source}");
+        self.disable_as(key, &reason, DisabledBy::Person, source)
+            .await
+    }
+
+    async fn disable_as(
+        &self,
+        key: &ContributionKey,
+        reason: &str,
+        by: DisabledBy,
+        source: &str,
+    ) -> Result<(), DomainError> {
         let (key, reason, vocabulary) = (key.clone(), reason.to_string(), self.vocabulary.clone());
+        let source = source.to_string();
         self.db
             .transaction(move |tx| {
                 if store::get_tx(tx, &key)?.is_some_and(|r| r.state == "disabled") {
                     return Ok(());
                 }
-                store::disable_tx(tx, &key, &reason, &now())?;
+                store::disable_tx(tx, &key, &reason, by, &now())?;
                 oxplow_db::event_log_store::append_tx(
                     tx,
                     &vocabulary.current(),
-                    &disabled_event(&key, &reason),
+                    &disabled_event(&key, &reason, &source),
                 )
                 .map(|_| ())
             })
@@ -375,9 +395,7 @@ pub fn disable_op(
                     kind: kind.as_str(),
                 };
                 let was = health.disabled_reason(&key).await?;
-                health
-                    .disable(&key, &format!("turned off by {}", actor.source()))
-                    .await?;
+                health.turn_off(&key, &actor.source()).await?;
                 reactivate_for(kind, &activation);
                 Ok(HandlerOutput {
                     result: serde_json::json!({
@@ -435,7 +453,9 @@ pub fn enable_all_op(
                 })?;
                 let mut enabled = Vec::new();
                 for row in health.list().await? {
-                    if row.state != "disabled"
+                    // Not what a person turned off: that stays off until
+                    // they turn it on.
+                    if row.disabled_by.as_deref() != Some(DisabledBy::Oxplow.as_str())
                         || namespace.as_deref().is_some_and(|n| n != row.namespace)
                     {
                         continue;
@@ -603,6 +623,36 @@ mod enable_all_tests {
 
     async fn state(health: &ContributionHealth, key: &ContributionKey) -> String {
         health.get(key).await.unwrap().unwrap().state
+    }
+
+    /// What a person turned off by hand stays off when every stopped one is
+    /// started again: only turning it on itself starts it.
+    #[tokio::test]
+    async fn enable_all_leaves_off_what_a_person_turned_off() {
+        let fx = crate::test_fixtures::services_with_thread().await;
+        let health = ContributionHealth::new(fx.svc.db.clone(), VocabularyHandle::core());
+        let (off, broken) = (collector("one", "off"), collector("one", "broken"));
+        let run = |command: &'static str, input: serde_json::Value| {
+            let svc = fx.svc.clone();
+            async move {
+                svc.commands
+                    .run(&Actor::Human, command, input, false)
+                    .await
+                    .unwrap()
+            }
+        };
+        let named = json!({ "namespace": "one", "kind": "collector", "contribution": "off" });
+        run("oxplow.contribution.disable", named.clone()).await;
+        health
+            .disable(&broken, "3 failures in a row")
+            .await
+            .unwrap();
+        let out = run(ENABLE_ALL, json!({})).await;
+        assert_eq!(out.result["enabled"].as_array().unwrap().len(), 1);
+        assert_eq!(state(&health, &broken).await, "ok");
+        assert_eq!(state(&health, &off).await, "disabled");
+        run(ENABLE, named).await;
+        assert_eq!(state(&health, &off).await, "ok");
     }
 
     /// One command turns back on every contribution that stopped after

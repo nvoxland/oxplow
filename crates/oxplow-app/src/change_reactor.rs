@@ -360,7 +360,7 @@ impl AsyncEventConsumer for ChangeReactor {
                 deep_now(&svc, target, event.seq).await.map_err(failed)?;
             } else if let Some(job) = job_id(&target) {
                 svc.collector_store
-                    .mark_pending(CORE, &job, event.seq, &now)
+                    .mark_pending(CORE, &job, None, event.seq, &now)
                     .await?;
             }
         }
@@ -442,7 +442,9 @@ async fn deep_now(svc: &Services, target: ChangeTarget, seq: i64) -> Result<(), 
     let job = job_id(&target);
     crate::change_analysis::refresh_change(svc, target).await?;
     if let Some(job) = job {
-        svc.collector_store.clear_pending(CORE, &job, seq).await?;
+        svc.collector_store
+            .clear_pending(CORE, &job, None, seq)
+            .await?;
     }
     Ok(())
 }

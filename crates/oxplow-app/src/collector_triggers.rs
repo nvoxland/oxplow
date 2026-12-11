@@ -353,10 +353,12 @@ impl CollectorTriggers {
             .into_iter()
             .filter(|c| c.runs_on(event_type) && c.trigger.where_fits(&event.envelope.payload))
             .collect();
-        // The paced ones wait, recorded pending (`crate::pacing`).
+        // The paced ones wait, recorded pending (`crate::pacing`): a fact
+        // collector per stream, since a run reads its event's stream.
+        let stream = event.envelope.anchors.stream_id.map(|s| s.value());
         for c in facts.iter().filter(|c| c.defers(event_type)) {
             svc.collector_store
-                .mark_pending(&c.owner, &c.key, event.seq, &now)
+                .mark_pending(&c.owner, &c.key, stream, event.seq, &now)
                 .await?;
         }
         let mut entities = Vec::new();
@@ -366,7 +368,7 @@ impl CollectorTriggers {
             }
             if matches!(&spec.trigger, Trigger::On { pacing, .. } if pacing.defers(event_type)) {
                 svc.collector_store
-                    .mark_pending(&owner, &spec.id, event.seq, &now)
+                    .mark_pending(&owner, &spec.id, None, event.seq, &now)
                     .await?;
                 continue;
             }

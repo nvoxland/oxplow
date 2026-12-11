@@ -255,6 +255,27 @@ pub trait HeadSync: Send + Sync {
     async fn sync(&self, stream: StreamId, restate: bool);
 }
 
+/// The size above which a file's bytes aren't kept, read each time it is
+/// asked: a changed setting holds from the next take.
+#[derive(Clone)]
+pub struct SizeLimit(Arc<dyn Fn() -> u64 + Send + Sync>);
+
+impl SizeLimit {
+    pub fn new(read: impl Fn() -> u64 + Send + Sync + 'static) -> Self {
+        Self(Arc::new(read))
+    }
+
+    pub fn get(&self) -> u64 {
+        (self.0)()
+    }
+}
+
+impl From<u64> for SizeLimit {
+    fn from(bytes: u64) -> Self {
+        Self::new(move || bytes)
+    }
+}
+
 struct Inner {
     store: Arc<SqliteSnapshotStore>,
     blobs: BlobStore,
@@ -265,7 +286,7 @@ struct Inner {
     stream_id: StreamId,
     /// Files larger than this skip blob hashing and are flagged
     /// `oversize`. Pulled from `OxplowConfig::snapshot_max_file_bytes`.
-    max_file_bytes: u64,
+    max_file_bytes: SizeLimit,
     /// Workspace-relative path filter — drives BOTH the fs-watch
     /// event handler's "should I react to this change" check and the
     /// startup-sweep WalkDir's filter_entry. Built from the project's
@@ -389,7 +410,7 @@ impl SnapshotCaptureService {
         project_dir: PathBuf,
         vcs: Arc<dyn Vcs>,
         stream_id: StreamId,
-        max_file_bytes: u64,
+        max_file_bytes: impl Into<SizeLimit>,
         workspace_filter: WorkspaceFilter,
     ) -> Self {
         Self {
@@ -399,7 +420,7 @@ impl SnapshotCaptureService {
                 project_dir,
                 vcs,
                 stream_id,
-                max_file_bytes,
+                max_file_bytes: max_file_bytes.into(),
                 workspace_filter,
                 sparse_history: false,
                 watching: std::sync::atomic::AtomicBool::new(false),
@@ -1240,11 +1261,12 @@ impl SnapshotCaptureService {
     }
 
     /// Spawn a long-running cleanup loop: runs once shortly after
-    /// boot, then every 24h. When `bts` is provided, each iteration
+    /// boot, then every 24h, each pass over the window `retention_days` says
+    /// then. When `bts` is provided, each iteration
     /// surfaces as a row in the BackgroundTask HUD.
     pub fn spawn_cleanup_loop(
         &self,
-        retention_days: u32,
+        retention_days: impl Fn() -> u32 + Send + 'static,
         bts: Option<crate::background_task::BackgroundTaskStore>,
     ) -> tokio::task::JoinHandle<()> {
         let this = self.clone();
@@ -1262,6 +1284,7 @@ impl SnapshotCaptureService {
                     })
                 });
                 let cleanup_started = Instant::now();
+                let retention_days = retention_days();
                 match this.run_cleanup(retention_days).await {
                     Ok(blobs) => {
                         tracing::info!(
@@ -1380,7 +1403,7 @@ impl SnapshotCaptureService {
         let walk_from = self.inner.project_dir.join(under);
         let under_listed = spelled_as_listed(&self.inner.project_dir, under);
         let project_dir = self.inner.project_dir.clone();
-        let max_bytes = self.inner.max_file_bytes;
+        let max_bytes = self.inner.max_file_bytes.get();
         let blobs = self.inner.blobs.clone();
         let keep_bytes = self.content_policy().keeps();
         let sparse = self.inner.sparse_history;
@@ -1516,14 +1539,16 @@ impl SnapshotCaptureService {
                 // touched since the last capture. Skip read+hash.
                 if let Some(p) = prior.as_ref() {
                     if let (Some(prior_mtime), Some(cur_mtime)) = (p.mtime_ms, mtime_ms) {
-                        if p.size_bytes == size && prior_mtime == cur_mtime {
+                        // One too large to keep then may fit now.
+                        let fits_now = p.storage.is_oversize() && size as u64 <= max_bytes;
+                        if p.size_bytes == size && prior_mtime == cur_mtime && !fits_now {
                             shortcircuit_hits += 1;
                             continue;
                         }
                     }
                 }
                 // Oversize files are tracked by metadata-only rows, so we
-                // can't hash-compare. A prior with the same size+mtime was
+                // can't hash-compare. One still too large with the same size+mtime was
                 // short-circuited above, so any file reaching here changed:
                 // new, grown past the cap from a normal row, recreated over
                 // a tombstone, or an oversize file touched.
@@ -1919,7 +1944,7 @@ impl SnapshotCaptureService {
 
         let project_dir = self.inner.project_dir.clone();
         let stream_id = self.inner.stream_id;
-        let max_bytes = self.inner.max_file_bytes;
+        let max_bytes = self.inner.max_file_bytes.get();
         let blobs = self.inner.blobs.clone();
         let keep_bytes = policy.keeps();
         let objects = self.inner.vcs.object_store(&project_dir);
@@ -4409,6 +4434,47 @@ mod tests {
         );
     }
 
+    /// A changed retention holds from the next daily pass: turned off, what
+    /// the old window would have expired stays.
+    #[tokio::test(start_paused = true)]
+    async fn a_changed_retention_holds_from_the_next_pass() {
+        let project = tempdir().unwrap();
+        let file = project.path().join("a.txt");
+        let (svc, store) = svc_for(project.path()).await;
+        for text in ["v1", "v2"] {
+            std::fs::write(&file, text).unwrap();
+            svc.mark_dirty(file.clone(), WatchEventKind::Other);
+            svc.request_snapshot(SnapshotTrigger::Startup)
+                .await
+                .unwrap();
+        }
+        oxplow_db::SqliteSnapshotStore::backdate_for_test(
+            store.clone(),
+            "a.txt",
+            Timestamp::from_unix_ms(0),
+        )
+        .await;
+        let v1 = store.list_for_path("a.txt").await.unwrap().remove(1);
+        let v1 = v1.blob_hash.unwrap();
+        svc.inner.blobs.backdate_for_test(&v1);
+
+        let days = Arc::new(std::sync::atomic::AtomicU32::new(1));
+        let passes = Arc::new(AtomicU64::new(0));
+        let read = (days.clone(), passes.clone());
+        let pass = svc.spawn_cleanup_loop(
+            move || {
+                read.1.fetch_add(1, Ordering::SeqCst);
+                read.0.load(Ordering::SeqCst)
+            },
+            None,
+        );
+        days.store(0, Ordering::SeqCst);
+        tokio::time::sleep(Duration::from_secs(3 * 24 * 60 * 60)).await;
+        assert!(passes.load(Ordering::SeqCst) >= 2, "read on each pass");
+        assert!(svc.inner.blobs.has(&v1), "no pass expired it");
+        pass.abort();
+    }
+
     #[tokio::test]
     async fn zero_retention_days_disables_cleanup_entirely() {
         // . `snapshotRetentionDays: 0` is documented as "disabled", and
@@ -4639,6 +4705,56 @@ mod tests {
         assert!(rows[0].blob_hash.is_none());
     }
 
+    /// A raised limit holds from the next take, and the next sweep keeps the
+    /// bytes of an unchanged file that now fits.
+    #[tokio::test]
+    async fn a_raised_size_limit_keeps_what_now_fits() {
+        let project = tempdir().unwrap();
+        for name in ["edited.bin", "still.bin"] {
+            std::fs::write(project.path().join(name), vec![0u8; 1024]).unwrap();
+        }
+        let db = Database::in_memory();
+        seed_stream(&db).await;
+        let store = Arc::new(SqliteSnapshotStore::new(db));
+        let limit = Arc::new(AtomicU64::new(512));
+        let read = limit.clone();
+        let svc = SnapshotCaptureService::new(
+            store.clone(),
+            BlobStore::new(project.path().join(".oxplow/snapshots")),
+            project.path().to_path_buf(),
+            std::sync::Arc::new(crate::vcs::GitProvider::default()),
+            TEST_STREAM,
+            SizeLimit::new(move || read.load(Ordering::SeqCst)),
+            oxplow_fs_watch::WorkspaceFilter::default(),
+        )
+        .with_settle_duration(Duration::ZERO)
+        .with_predrain_delay(Duration::ZERO);
+        let newest = |path: &'static str| {
+            let store = store.clone();
+            async move { store.list_for_path(path).await.unwrap().remove(0) }
+        };
+        svc.enqueue_startup_diff().await.unwrap();
+        svc.request_snapshot(SnapshotTrigger::Startup)
+            .await
+            .unwrap();
+        assert!(newest("still.bin").await.storage.is_oversize());
+
+        limit.store(4096, Ordering::SeqCst);
+        let edited = project.path().join("edited.bin");
+        std::fs::write(&edited, vec![1u8; 1024]).unwrap();
+        svc.mark_dirty(edited, WatchEventKind::Other);
+        svc.request_snapshot(SnapshotTrigger::Startup)
+            .await
+            .unwrap();
+        assert!(newest("edited.bin").await.blob_hash.is_some());
+
+        svc.enqueue_startup_diff().await.unwrap();
+        svc.request_snapshot(SnapshotTrigger::Startup)
+            .await
+            .unwrap();
+        assert!(newest("still.bin").await.blob_hash.is_some());
+    }
+
     // --- ContentPolicy: hashes only -----------------------------------
 
     /// The reader over a service's store and blobs (a primary checkout).
@@ -4838,7 +4954,7 @@ mod tests {
                 snapshot_store: Arc::new(SqliteSnapshotStore::new(db)),
                 blobs: BlobStore::new(project.path().join(".oxplow/snapshots")),
                 vcs: std::sync::Arc::new(crate::vcs::GitProvider::default()),
-                max_file_bytes: 1_000_000,
+                max_file_bytes: 1_000_000.into(),
                 build_output: Default::default(),
             },
         );

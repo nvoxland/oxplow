@@ -208,7 +208,7 @@ pub async fn run_due(
             .await?;
         let Some((paced, pacing)) = found else {
             svc.collector_store
-                .clear_pending(&p.owner, &p.id, i64::MAX)
+                .clear_pending(&p.owner, &p.id, p.stream_id, i64::MAX)
                 .await?;
             continue;
         };
@@ -226,7 +226,7 @@ pub async fn run_due(
             Err(e) => return Err(e),
         }
         svc.collector_store
-            .clear_pending(&p.owner, &p.id, p.event_seq)
+            .clear_pending(&p.owner, &p.id, p.stream_id, p.event_seq)
             .await?;
     }
     Ok(ran)

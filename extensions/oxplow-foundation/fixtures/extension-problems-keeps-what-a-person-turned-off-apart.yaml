@@ -1,0 +1,20 @@
+# What a person turned off by hand is listed as that, not as something that
+# stopped, and Start All Stopped leaves it off.
+given:
+  - observe: { health: { namespace: oxplow, contribution: oxplow.review.unused, kind: collector, disable: 3 failures in a row } }
+  - { command: oxplow.contribution.disable, input: { namespace: oxplow, kind: collector, contribution: oxplow.request_outcome } }
+steps:
+  - when: { page: oxplow/extension-problems }
+    expect:
+      loaders:
+        problems:
+          rows:
+            - { contribution: oxplow.review.unused, what: Stopped after 3 failures in a row., can_enable: 1 }
+            - { contribution: oxplow.request_outcome, what: Turned off by hand., can_enable: 1 }
+  - given: [{ command: oxplow.contribution.enable_all, input: {} }]
+  - when: { page: oxplow/extension-problems }
+    expect:
+      loaders:
+        problems:
+          rows:
+            - { contribution: oxplow.request_outcome }

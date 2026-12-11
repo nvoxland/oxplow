@@ -196,13 +196,15 @@ pub async fn run_boot_orchestration(
     // Snapshot cleanup loop — expires blob CONTENT older than the configured
     // retention window (the rows are permanent records; each
     // (stream, path)'s newest content is kept at any age). Runs ~60s after
-    // boot and every 24h. `snapshotRetentionDays: 0` disables it.
+    // boot and every 24h, and reads the window on each pass. 0 disables it.
     {
-        let retention_days = state
-            .config
-            .read()
-            .map(|c| c.snapshot_retention_days)
-            .unwrap_or(7);
+        let config = state.config.clone();
+        let retention_days = move || {
+            config
+                .read()
+                .map(|c| c.snapshot_retention_days)
+                .unwrap_or(7)
+        };
         snapshot_svc.spawn_cleanup_loop(retention_days, Some(state.background_tasks.clone()));
     }
 
