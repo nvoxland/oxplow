@@ -1073,6 +1073,63 @@ mod tests {
         );
     }
 
+    /// The paced runs that are due don't share a pin: an activation that
+    /// comes while one computes waits neither for it nor for the rest (a
+    /// deploy once waited 14 s behind them).
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_activation_does_not_wait_for_a_paced_collectors_script() {
+        use std::os::unix::fs::PermissionsExt;
+        let fx = crate::test_fixtures::services_with_thread().await;
+        let gates = tempfile::tempdir().unwrap();
+        let g = gates.path().display().to_string();
+        let script = format!(
+            "#!/bin/sh\ntouch {g}/slow.started\nwhile [ ! -e {g}/slow.go ]; do sleep 0.05; done\necho '{{\"facts\":[{{\"measure\":\"work.n\",\"value\":1}}]}}'\n"
+        );
+        let dir = fx.svc.layout.project_dir.join(".oxplow/extensions/work");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("slow.sh"), &script).unwrap();
+        std::fs::set_permissions(dir.join("slow.sh"), std::fs::Permissions::from_mode(0o755))
+            .unwrap();
+        std::fs::write(
+            dir.join("extension.yaml"),
+            format!("{HEAD}measures:\n  - {{ key: work.n, title: N }}\ncollectors:\n  - {{ id: work.slow, runtime: exec, entry: slow.sh, on: [thread.closed], settle: 30s, facts: [work.n] }}\n"),
+        )
+        .unwrap();
+        let held = crate::test_fixtures::activate_with_problems(&fx.svc).await;
+        assert!(held.is_empty(), "{held:?}");
+        let ev = log(&fx.svc, fx.thread, "e").await;
+        CollectorTriggers::new(Arc::downgrade(&fx.svc))
+            .handle(&ev)
+            .await
+            .unwrap();
+        let later = oxplow_domain::Timestamp::from_unix_ms(
+            oxplow_domain::Timestamp::now().unix_ms() + 31_000,
+        );
+        let svc = fx.svc.clone();
+        let running = tokio::spawn(async move { crate::pacing::run_due(&svc, later).await });
+        let started = gates.path().join("slow.started");
+        for _ in 0..400 {
+            if started.exists() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+        assert!(started.exists(), "the paced collector never started");
+        let svc = fx.svc.clone();
+        let activated = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            tokio::spawn(async move { crate::test_fixtures::activate_with_problems(&svc).await }),
+        )
+        .await;
+        std::fs::write(gates.path().join("slow.go"), "").unwrap();
+        assert_eq!(running.await.unwrap().unwrap(), 1);
+        assert!(
+            activated.is_ok(),
+            "the activation waited for the paced collector's script"
+        );
+    }
+
     /// A collector naming nothing in `after:` isn't loaded: the order
     /// can't be honored.
     #[tokio::test]

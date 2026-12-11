@@ -393,7 +393,10 @@ removes between runs is skipped (`run_for_event` looks it up again). Pinned by
 collector pins less: only while its runner is built from its declaration and
 while its facts are published. Its script computes unpinned, and a revocation
 of its extension's authority stops it (one snapshot's code collectors once held
-a disable 36 s; `an_activation_does_not_wait_for_a_fact_collectors_script`). A carried RunContext pin can re-enter a reader on another task
+a disable 36 s; `an_activation_does_not_wait_for_a_fact_collectors_script`). Paced runs
+(`pacing::run_due`) follow the same rule, and core's deep change analysis among
+them runs unpinned (one pass once held a deploy 14 s;
+`an_activation_does_not_wait_for_a_paced_collectors_script`). A carried RunContext pin can re-enter a reader on another task
 without acquiring a second fair-lock reader behind a waiting writer. Entity-run
 notifications compare the current entity view/version/SQL/column/key contracts
 with the signature captured in the activation transaction. Data-only runs do

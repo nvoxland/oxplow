@@ -183,16 +183,11 @@ fn find(svc: &crate::Services, owner: &str, id: &str) -> Option<Paced> {
 /// event it waited on, and clear it — unless a newer event deferred it
 /// again while it ran. One whose collector is gone, no longer paced, or
 /// whose event has expired is dropped. Returns how many ran.
+///
+/// The generation is pinned while one is found and again by its run, never
+/// across them all: an activation waits for neither the rest nor a fact
+/// collector's script.
 pub async fn run_due(
-    svc: &crate::Services,
-    now: oxplow_domain::Timestamp,
-) -> Result<usize, oxplow_domain::DomainError> {
-    svc.sql
-        .read_generation(run_due_in_generation(svc, now))
-        .await?
-}
-
-async fn run_due_in_generation(
     svc: &crate::Services,
     now: oxplow_domain::Timestamp,
 ) -> Result<usize, oxplow_domain::DomainError> {
@@ -203,13 +198,15 @@ async fn run_due_in_generation(
     let idle = idle_for(svc, now).await?;
     let mut ran = 0;
     for p in pending {
-        let Some(paced) = find(svc, &p.owner, &p.id) else {
-            svc.collector_store
-                .clear_pending(&p.owner, &p.id, i64::MAX)
-                .await?;
-            continue;
-        };
-        let Some(pacing) = paced.pacing() else {
+        let found = svc
+            .sql
+            .read_generation(async {
+                let paced = find(svc, &p.owner, &p.id)?;
+                let pacing = paced.pacing()?.clone();
+                Some((paced, pacing))
+            })
+            .await?;
+        let Some((paced, pacing)) = found else {
             svc.collector_store
                 .clear_pending(&p.owner, &p.id, i64::MAX)
                 .await?;
@@ -219,7 +216,7 @@ async fn run_due_in_generation(
             .map(|t| between(t, now))
             .unwrap_or(Duration::MAX);
         let since_run = since_run(svc, &paced, &p.owner, &p.id, now).await?;
-        if !due(pacing, since_touched, since_run, idle) {
+        if !due(&pacing, since_touched, since_run, idle) {
             continue;
         }
         match run_one(svc, paced, &p).await {
@@ -277,9 +274,13 @@ async fn run_one(
             };
             let root = svc.layout.project_dir.clone();
             let ctx = crate::collector_runner::Collectors::of(svc, &root);
-            if let crate::collector_runner::EventRun::Ran(Err(error)) =
-                crate::collector_runner::run_for_event(&ctx, &owner, &spec.id, event).await?
-            {
+            let run = svc
+                .sql
+                .read_generation(crate::collector_runner::run_for_event(
+                    &ctx, &owner, &spec.id, event,
+                ))
+                .await??;
+            if let crate::collector_runner::EventRun::Ran(Err(error)) = run {
                 tracing::warn!(collector = %format!("{owner}/{}", spec.id), %error, "paced collector failed");
             }
             Ok(true)
