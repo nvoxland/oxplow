@@ -487,7 +487,7 @@ impl CodeIntelligence for LspProvider {
         for path in std::iter::once(&at.path).chain(edit.files.iter().map(|f| &f.path)) {
             let Some(held) =
                 self.sessions
-                    .mirrored(&at.stream.to_string(), &language, &uri_of(&ws, path))
+                    .mirrored(&at.stream.to_string(), &language, &ws.join(path))
             else {
                 continue;
             };
@@ -668,7 +668,8 @@ mod tests {
     async fn a_rename_is_refused_while_an_editor_holds_unsaved_edits() {
         let (svc, dir, stream) = fixture().await;
         let text = "\n\nclass Widget:\n    def spin(self): pass\n";
-        let uri = uri_of(dir.path(), "w.py");
+        // An editor may encode a path's characters another way.
+        let uri = uri_of(dir.path(), "w.py").replace("/w.py", "/%77.py");
         let say = |method: &'static str, params: Value| {
             let (sessions, cwd) = (svc.lsp_sessions.clone(), dir.path().to_path_buf());
             async move {

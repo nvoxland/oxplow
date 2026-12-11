@@ -1428,7 +1428,7 @@ fn revision_col(row: &rusqlite::Row<'_>, i: usize) -> rusqlite::Result<Option<Re
 }
 
 /// Point a snapshot at VCS revision `revision` and flip every file ref
-/// pinned to it to that exact version.
+/// pinned to it to that exact version, a removed row's waiting ones too.
 fn stamp_revision_tx(
     conn: &rusqlite::Connection,
     snapshot_id: i64,
@@ -1439,11 +1439,15 @@ fn stamp_revision_tx(
         params![revision.to_string(), snapshot_id],
     )?;
     if let Revision::Vcs { rev, .. } = revision {
-        conn.execute(
-            "UPDATE page_ref SET closest_vcs_rev = ?1, vcs_rev_exact = 1
-              WHERE local_snapshot_id = ?2",
-            params![rev, snapshot_id],
-        )?;
+        for table in ["page_ref", "page_ref_removed"] {
+            conn.execute(
+                &format!(
+                    "UPDATE {table} SET closest_vcs_rev = ?1, vcs_rev_exact = 1
+                      WHERE local_snapshot_id = ?2"
+                ),
+                params![rev, snapshot_id],
+            )?;
+        }
     }
     Ok(())
 }
@@ -5853,6 +5857,11 @@ mod tests {
                              'knowledge_file_ref', NULL, ?1, 'aaaa', 0)",
                     params![snap_id],
                 )?;
+                // A removed row's edges wait, and come back with their pins.
+                conn.execute(
+                    "INSERT INTO page_ref_removed SELECT * FROM page_ref",
+                    [],
+                )?;
                 Ok(())
             })
         })
@@ -5884,6 +5893,18 @@ mod tests {
             .unwrap();
         assert_eq!(edge_sha.as_deref(), Some("bbbb"));
         assert_eq!(edge_exact, 1);
+        let waiting: (Option<String>, i64) = db
+            .read(|c| {
+                c.query_row(
+                    "SELECT closest_vcs_rev, vcs_rev_exact FROM page_ref_removed",
+                    [],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .map_err(crate::map_sql_err)
+            })
+            .await
+            .unwrap();
+        assert_eq!(waiting, (Some("bbbb".into()), 1));
     }
 
     #[tokio::test]

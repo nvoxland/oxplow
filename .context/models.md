@@ -599,11 +599,12 @@ manifest parsing in `shared_models.rs`):
 
 - A removed row is a **tombstone**: `removed_at` is set and the view
   hides it (`v_<ns>_<model>` has no removed rows; `v_<ns>_<model>_all`
-  has them). Its fields, edges and every annotation keyed by its URI stay
-  for 30 days; the same id coming back (an undone delete) revives the row
+  has them). Its fields, edges and every annotation keyed by its URI stay;
+  the same id coming back (an undone delete) revives the row
   with them. The edges wait in `page_ref_removed`, with the pins they had, so
   nothing that reads `page_ref` counts a removed row as a backlink.
-  After 30 days a sweep deletes it and them.
+  `sweep_tombstones_tx` deletes it and them once they are older than a date;
+  nothing runs it yet, so for now they stay.
 - A table rebuild (a removed or retyped column) copies the rows into the
   new table in place and logs no event.
 

@@ -271,7 +271,8 @@ export function toEditorNavigationTarget(stream: Stream, uri: string, range?: {
 }
 
 function encodeFileUri(path: string): string {
-  return `file://${encodeURI(path)}`;
+  // `encodeURI` leaves what ends a URI's path.
+  return `file://${encodeURI(path).replace(/[?#]/g, encodeURIComponent)}`;
 }
 
 function ensureLeadingSlash(path: string): string {

@@ -831,13 +831,25 @@ pub fn verify_pins_tx(
 /// (or its stated refs), its edge columns, its children's edges — from
 /// what is stored, by diff: the repair after a change to how edges are
 /// projected (a migration, a fixed projection). Pins already there are
-/// kept, and a removed row has none to restate. How many rows it went over.
+/// kept. A removed row has none to restate, and one it still has is put
+/// aside. How many rows it went over.
 pub fn repair_edges_tx(
     conn: &rusqlite::Connection,
     decl: &ModelDecl,
     kinds: &oxplow_domain::uri::resources::ResourceRegistry,
 ) -> Result<usize, DomainError> {
     validate(decl)?;
+    let removed: Vec<String> = conn
+        .prepare(&format!(
+            "SELECT uri FROM {} t WHERE removed_at IS NOT NULL
+               AND EXISTS (SELECT 1 FROM page_ref p WHERE p.source_uri = t.uri)",
+            quote(&decl.table())
+        ))
+        .and_then(|mut st| st.query_map([], |r| r.get(0))?.collect())
+        .map_err(map_sql_err)?;
+    for uri in &removed {
+        move_edges_tx(conn, "page_ref", "page_ref_removed", uri)?;
+    }
     let cols: Vec<String> = decl.columns.iter().map(|c| quote(&c.name)).collect();
     let n = decl.columns.len();
     let rows: Vec<(String, Vec<rusqlite::types::Value>, Option<String>)> = conn
@@ -3716,6 +3728,39 @@ mod tests {
             .await
             .unwrap();
         assert_eq!((n, edges(&db, B1).await), (0, vec![]));
+    }
+
+    /// An edge a removed row still has (from a build that kept them) is put
+    /// aside by the repair, and what already waits stays.
+    #[tokio::test]
+    async fn the_repair_puts_aside_the_edges_a_removed_row_still_has() {
+        let db = Database::in_memory();
+        write_decl(
+            &db,
+            book(),
+            vec![row(
+                json!({"id": "b1", "title": "t", "body": "see [[file:src/a.rs]]"}),
+            )],
+        )
+        .await;
+        remove_b1(&db, book()).await;
+        db.transaction(|tx| move_edges_tx(tx, "page_ref_removed", "page_ref", B1))
+            .await
+            .unwrap();
+        assert_eq!(edges(&db, B1).await.len(), 1, "as the older build left it");
+        for _ in 0..2 {
+            db.transaction(|tx| repair_edges_tx(tx, &book(), &kinds()))
+                .await
+                .unwrap();
+            let waiting: i64 = db
+                .read(|c| {
+                    c.query_row("SELECT count(*) FROM page_ref_removed", [], |r| r.get(0))
+                        .map_err(map_sql_err)
+                })
+                .await
+                .unwrap();
+            assert_eq!((edges(&db, B1).await.len(), waiting), (0, 1));
+        }
     }
 
     /// A pinned body's file refs are pinned to the primary stream's latest

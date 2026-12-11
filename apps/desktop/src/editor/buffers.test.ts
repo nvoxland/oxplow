@@ -239,7 +239,7 @@ test("a file whose text can't be written back as it was is never saved", async (
   const { store, models, saves } = fixture({ "a.txt": "caf\ufffd" }, {}, { "a.txt": "not UTF-8" });
   expect(await store.open(stream, "a.txt")).toMatchObject({ state: "ready", readOnly: "not UTF-8" });
   models.get("a.txt")!.type("x");
-  expect(store.save("str1", "a.txt")).rejects.toThrow("not UTF-8");
+  await expect(store.save("str1", "a.txt")).rejects.toThrow("not UTF-8");
   expect(saves).toEqual([]);
 });
 

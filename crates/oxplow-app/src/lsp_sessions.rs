@@ -822,15 +822,20 @@ impl LspSessionManager {
         }
     }
 
-    /// The text an editor holds for the document `uri`, which is what the
+    /// The text an editor holds for the file at `path`, which is what the
     /// server for `language` answers about; `None` when none has it open.
-    pub fn mirrored(&self, stream_id: &str, language: &str, uri: &str) -> Option<String> {
+    /// Compared as a path: two encoders spell one's URI differently.
+    pub fn mirrored(&self, stream_id: &str, language: &str, path: &Path) -> Option<String> {
         let key = SessionKey {
             stream_id: stream_id.to_string(),
             language: language.to_string(),
         };
         let docs = self.docs.lock().expect("docs mutex");
-        Some(docs.get(&key)?.get(uri)?.text.clone())
+        let at = |uri: &str| url::Url::parse(uri).ok()?.to_file_path().ok();
+        docs.get(&key)?
+            .iter()
+            .find(|(uri, _)| at(uri).as_deref() == Some(path))
+            .map(|(_, doc)| doc.text.clone())
     }
 
     /// Keep the mirror current and say what the server is to be sent: the

@@ -27,6 +27,9 @@ const stream = {
 describe("streamFileUri helpers", () => {
   test("builds a real file URI inside the stream worktree", () => {
     expect(streamFileUri(stream, "src/App.tsx")).toBe("file:///tmp/proj1/src/App.tsx");
+    const odd = streamFileUri(stream, "src/a#b?.tsx");
+    expect(new URL(odd).pathname).toBe("/tmp/proj1/src/a%23b%3F.tsx");
+    expect(relativePathFromFileUri(stream, odd)).toBe("src/a#b?.tsx");
   });
 
   test("maps file URIs back to stream-relative paths", () => {

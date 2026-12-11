@@ -1,5 +1,5 @@
 /// The window's open files: the one buffer store (`buffers.ts`) wired to
-/// the backend and Monaco — reads through `read_at` at the working
+/// the backend and Monaco — reads bytes (`readBytesAt`) at the working
 /// revision, saves through `oxplow.file.save`, a Monaco model per buffer
 /// at the file's URI, a stream's LSP mirror (`lspMirror.ts`), and the
 /// worktree followed (a change on disk; `window/useWindowTabs.ts` tells the

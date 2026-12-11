@@ -579,8 +579,8 @@ markdown itself, nor edits it in a `<textarea>`.
   through its own Save, and the tab cap never closes such a tab.
 - **Closing a dirty file tab** is fire-and-undo: the close completes
   immediately and a toast offers Undo (which restores both the saved
-  buffer and the unsaved draft). See `window/useWindowOpeners.ts` →
-  `handleCloseOpenFile`.
+  buffer and the unsaved draft, in the stream the file is in). See
+  `window/useWindowTabs.ts` → `offerBack`.
 
 ## Actions that reach outside oxplow
 

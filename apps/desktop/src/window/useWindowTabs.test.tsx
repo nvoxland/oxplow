@@ -227,6 +227,33 @@ test("closing a tab with unsaved edits offers them back, also when they are a st
   expect(tabIds(hook)).toEqual([fileRef("b.ts").id]);
 });
 
+test("the edits of a tab closed in another stream come back there, not in the one shown", async () => {
+  disk["e.ts"] = "disk";
+  const str2 = { id: "str2", worktree_path: "/w2" } as import("../api.js").Stream;
+  const threadStates = {
+    ...withThreads("thr1"),
+    str2: { selectedThreadId: "thr9", threads: [{ id: "thr8" }, { id: "thr9" }] },
+  } as unknown as ReturnType<typeof withThreads>;
+  const hook = renderHook(
+    (p: { selectedThreadId: string; stream: typeof str1 }) =>
+      useWindowTabs({ streams: [str1, str2], selectedThreadSessions: null, threadStates, ...p }),
+    { initialProps: { selectedThreadId: "thr9", stream: str2 } },
+  );
+  await act(async () => {});
+  await act(async () => void (await buffers.open(str2, "e.ts")));
+  act(() => hook.result.current.openTab(fileRef("e.ts")));
+  act(() => models["e.ts"]!.setValue("my edits"));
+  act(() => hook.result.current.closePageTab(fileRef("e.ts").id));
+  hook.rerender({ selectedThreadId: "thr1", stream: str1 });
+  await act(async () => {
+    toasts[0]!.onUndo!();
+    await Bun.sleep(0);
+  });
+  expect(hook.result.current.threadPageTabs.thr1 ?? []).toEqual([]);
+  expect(hook.result.current.threadPageTabs.thr9!.map((t) => t.id)).toEqual([fileRef("e.ts").id]);
+  expect(buffers.list("str2").filter(isDirty)).toHaveLength(1);
+});
+
 test("a step forward dropped by another link offers its unsaved edits back", async () => {
   const hook = await editing("c.ts");
   act(() =>

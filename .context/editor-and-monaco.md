@@ -27,7 +27,7 @@ stay in the window), and an answer is never an editor (`spec_problem`).
 one **buffer** per (stream, path): the saved text, the draft, its state
 (`loading` / `ready` / `missing` / `unshown` / `error`), and a disk `conflict`.
 `editor/openFiles.ts` is the window's one store (`buffers`): it `stat`s
-the file first and reads through `read_at` at the working revision (a
+the file first and reads its bytes (`readBytesAt`) at the working revision (a
 binary, too-large or folder path is `unshown`, its reason in `error`, and
 gets no model: the viz shows the reason line the `code` viz shows; a file
 that isn't UTF-8 is shown `readOnly` and never saved, since its other bytes
@@ -247,10 +247,9 @@ Tab labels honor an optional `labelOverride` so inline diffs can show
 The pane's top toolbar carries three buttons: Prev / Next (which call
 `editor.goToDiff("previous" | "next")` — Monaco's built-in diff
 navigation on the diff editor instance) and Open file (fires the
-`onJumpToSource` prop). `App.tsx` wires `onJumpToSource` to
-`handleOpenFile(spec.path)` followed by `closeDiffTab(diff.id)`, so
-jumping to source opens the working copy of the right-side path in the
-regular editor pane and closes the diff tab. For literal-content diffs
+`onJumpToSource` prop, which `viz/DiffViz.tsx` wires to the page's file
+opener): it opens the working copy of the right-side path in the regular
+editor pane. For literal-content diffs
 (e.g. Compare with Clipboard) this still opens the workspace file,
 which is the useful action.
 

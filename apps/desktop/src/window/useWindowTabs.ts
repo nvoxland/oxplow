@@ -327,11 +327,19 @@ export function useWindowTabs({ selectedThreadId, stream, streams, threadStates,
     showToast({
       message: `Closed "${stash.path.split("/").pop()}" with unsaved changes.`,
       actionLabel: "Undo",
-      onUndo: () => void buffers.restore(stash).then(() => openTabRef.current(fileRef(stash.path))),
+      onUndo: () => void buffers.restore(stash).then(() => showRestoredRef.current(stash)),
     });
   };
-  const openTabRef = useRef(openTab);
-  openTabRef.current = openTab;
+  // In the shown thread when it is in the file's stream, else in the thread
+  // that stream shows: the same path elsewhere is another file.
+  const showRestored = ({ stream: { id }, path }: Stash) => {
+    const there = threadStates[id];
+    const thread = there?.selectedThreadId ?? there?.threads[0]?.id;
+    if (!thread || (selectedThreadId && streamOfThread(threadStates, selectedThreadId) === id)) openTab(fileRef(path));
+    else updateSession(thread, (session) => sessionOpen(session, { ref: fileRef(path) }, { pinned: false }));
+  };
+  const showRestoredRef = useRef(showRestored);
+  showRestoredRef.current = showRestored;
 
   // A file's buffer lives while a tab of any thread shows the file (any
   // step of its history): the rest close, their models disposed. Not until
