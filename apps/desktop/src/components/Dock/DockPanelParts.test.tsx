@@ -1,4 +1,4 @@
-import { afterAll, afterEach, expect, mock, test } from "bun:test";
+import { afterAll, afterEach, beforeEach, expect, mock, test } from "bun:test";
 import { cleanup, fireEvent, render, waitFor } from "@testing-library/react";
 
 import type { ExtensionPanel, PageRun } from "../../tauri-bridge/generated/bindings.js";
@@ -43,6 +43,9 @@ mock.module("../../api.js", () => ({
 const { Dock } = await import("./Dock.js");
 const { dockStore } = await import("./dockStore.js");
 const { PanelRunsProvider } = await import("../Panels/PanelRunsContext.js");
+
+// Any file's "Add to Context" opens the dock, and the store is the process's.
+beforeEach(() => dockStore.close());
 
 afterEach(() => {
   cleanup();

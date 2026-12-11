@@ -1,4 +1,4 @@
-import { afterAll, afterEach, expect, mock, test } from "bun:test";
+import { afterAll, afterEach, beforeEach, expect, mock, test } from "bun:test";
 import { cleanup, within, fireEvent, render, waitFor } from "@testing-library/react";
 
 // Everything that needs the person is counted by the dock's Alerts icon and
@@ -98,6 +98,9 @@ const withRuns = (node: React.ReactNode) => (
     {node}
   </PanelRunsProvider>
 );
+
+// Any file's "Add to Context" opens the dock, and the store is the process's.
+beforeEach(() => dockStore.close());
 
 afterEach(() => {
   saved.length = 0;

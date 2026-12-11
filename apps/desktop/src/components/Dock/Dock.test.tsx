@@ -1,4 +1,4 @@
-import { afterAll, afterEach, expect, mock, test } from "bun:test";
+import { afterAll, afterEach, beforeEach, expect, mock, test } from "bun:test";
 import { act, cleanup, fireEvent, render } from "@testing-library/react";
 
 const realApi = { ...(await import("../../api.js")) }; // a copy: `mock.module` patches a loaded module in place
@@ -12,6 +12,9 @@ const { Dock } = await import("./Dock.js");
 const { dockStore } = await import("./dockStore.js");
 const { PanelRunsProvider } = await import("../Panels/PanelRunsContext.js");
 const { alertsRef, contextRef } = await import("../../tabs/pageRefs.js");
+
+// Any file's "Add to Context" opens the dock, and the store is the process's.
+beforeEach(() => dockStore.close());
 
 afterEach(() => {
   cleanup();
