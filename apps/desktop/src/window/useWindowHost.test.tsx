@@ -63,7 +63,7 @@ const page = (n: number) => ({ id: `oxplow:oxplow/page?page=e2e/item&uri=${n}` }
 function setup(ready: { extensions: unknown[] | null }, shown?: string) {
   return renderHook(
     ({ extensions }: { extensions: unknown[] | null }) => {
-      const tabs = useWindowTabs({ selectedThreadId: "thr1", stream, threadStates: {}, selectedThreadSessions: null });
+      const tabs = useWindowTabs({ selectedThreadId: "thr1", stream, streams: [], threadStates: {}, selectedThreadSessions: null });
       const host = useWindowHost({
         stream,
         streams: [stream],
@@ -222,7 +222,7 @@ test("navigating to a thread of another stream switches the stream once", async 
   const selected: string[] = [];
   const other = { id: "str2", title: "o", branch: "o", created_at: "2", worktree_path: "/o" } as never;
   const hook = renderHook(() => {
-    const tabs = useWindowTabs({ selectedThreadId: "thr1", stream, threadStates: {}, selectedThreadSessions: null });
+    const tabs = useWindowTabs({ selectedThreadId: "thr1", stream, streams: [], threadStates: {}, selectedThreadSessions: null });
     const host = useWindowHost({
       stream,
       streams: [stream, other],

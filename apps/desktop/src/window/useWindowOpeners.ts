@@ -3,7 +3,6 @@ import type { Stream, Thread, ThreadState } from "../api.js";
 import { readThreadSessions } from "../agentSessions.js";
 import { listStreams, recordUsage, resolveSymbol } from "../api.js";
 import { type DiffSpec } from "../components/Diff/DiffPane.js";
-import { showToast } from "../components/toastStore.js";
 import { buffers } from "../editor/openFiles.js";
 import { logUi } from "../logger.js";
 import { type EditorNavigationTarget } from "../lsp.js";
@@ -130,26 +129,6 @@ export function useWindowOpeners({ stream, selectedThread, selectedThreadSession
   async function handleNavigateToLocation(target: EditorNavigationTarget, ref?: TabRef) {
     await handleOpenFile(target.path, ref ?? fileRefAt(target.path, target.line));
   }
-
-  /** Close the tab showing the working file `path`. Unsaved edits close
-   *  with it, and a toast offers Undo for a while: the tab and its draft
-   *  come back. */
-  function handleCloseOpenFile(id: string, path: string) {
-    if (!stream) return;
-    const stashed = buffers.stash(stream.id, path);
-    closePageTab(id);
-    if (!stashed) return;
-    const basename = path.split("/").pop() ?? path;
-    showToast({
-      message: `Closed "${basename}" with unsaved changes.`,
-      actionLabel: "Undo",
-      onUndo: () => {
-        void buffers.restore(stashed).then(() => openTab(fileRef(path)));
-      },
-    });
-  }
-
-  const closeDiffTab = (id: string) => closePageTab(id);
 
   // The same function every render, calling the latest: what memoizes on
   // it (the page opener, the window's handlers) is not rebuilt each render.
@@ -341,9 +320,7 @@ export function useWindowOpeners({ stream, selectedThread, selectedThreadSession
   }, [handleOpenPage]);
 
   return {
-    closeDiffTab,
     extensionsRef,
-    handleCloseOpenFile,
     handleNavigateInTab,
     handleNavigateToLocation,
     handleOpenCommit,

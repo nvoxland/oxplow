@@ -355,7 +355,8 @@ and retries slowly. A project page holds its project for the device at load
 and before each reconnect (`checkHost`): the app's host starts again with no
 holds, and holding twice is one hold. After each reconnect the page compares `/host/me`'s
 `build` (a hash of the served `index.html`) with the one it loaded with, and
-loads again when it changed.
+loads again when it changed, unless files have unsaved edits, which live only in
+the page: then a strip says so and the person reloads (`NewBuildBanner`).
 
 ## The `Host` check
 

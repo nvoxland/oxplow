@@ -114,8 +114,30 @@ export function readSessionMessage(message: string): SessionMessage | null {
   return null;
 }
 
+/** How many of `chunks`, the output that arrived while the session opened,
+ *  `replay` ends with: the replay is the session at some moment of that time,
+ *  so it holds the first of them and the rest came after. */
+export function replayed(replay: Uint8Array, chunks: readonly Uint8Array[]): number {
+  for (let n = chunks.length; n > 0; n--) {
+    const held = chunks.slice(0, n);
+    let at = replay.length - held.reduce((sum, c) => sum + c.length, 0);
+    if (at < 0) continue;
+    if (
+      held.every((chunk) => {
+        const from = at;
+        at += chunk.length;
+        return chunk.every((byte, i) => replay[from + i] === byte);
+      })
+    ) {
+      return n;
+    }
+  }
+  return 0;
+}
+
 /** After opening the pane's session again: `same` when the session the pane
- *  shows is still the one running (a reconnect that lost nothing), `new`
+ *  shows is still the one running (a reconnect; the replay has what was
+ *  missed), `new`
  *  when it was replaced and the screen must start over from its replay. */
 export function reopened(current: string | null, opened: string): "same" | "new" {
   return current === opened ? "same" : "new";

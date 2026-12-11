@@ -49,7 +49,7 @@ const page = (n: number) => ({ id: `oxplow:oxplow/page?page=e2e/item&uri=${n}` }
 function setup() {
   const errors: Array<string | null> = [];
   const hook = renderHook(() => {
-    const tabs = useWindowTabs({ selectedThreadId: "thr1", stream, threadStates: {}, selectedThreadSessions: null });
+    const tabs = useWindowTabs({ selectedThreadId: "thr1", stream, streams: [], threadStates: {}, selectedThreadSessions: null });
     const openers = useWindowOpeners({
       stream,
       selectedThread: thread,
@@ -124,7 +124,7 @@ test("a session read that ends in another thread is not shown on the way back", 
   const errors: Array<string | null> = [];
   const hook = renderHook(
     ({ thread }: { thread: { id: string; title: string } }) => {
-      const tabs = useWindowTabs({ selectedThreadId: thread.id, stream, threadStates: {}, selectedThreadSessions: null });
+      const tabs = useWindowTabs({ selectedThreadId: thread.id, stream, streams: [], threadStates: {}, selectedThreadSessions: null });
       const openers = useWindowOpeners({
         stream,
         selectedThread: thread as never,
@@ -153,7 +153,7 @@ type Rows = Parameters<typeof useWindowTabs>[0]["selectedThreadSessions"];
 function setupWithSessions() {
   return renderHook(
     ({ rows }: { rows: Rows }) => {
-      const tabs = useWindowTabs({ selectedThreadId: "thr1", stream, threadStates: {}, selectedThreadSessions: rows });
+      const tabs = useWindowTabs({ selectedThreadId: "thr1", stream, streams: [], threadStates: {}, selectedThreadSessions: rows });
       const openers = useWindowOpeners({
         stream,
         selectedThread: thread,

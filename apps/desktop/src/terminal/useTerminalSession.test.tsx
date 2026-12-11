@@ -20,6 +20,7 @@ let answer: Promise<void> = Promise.resolve();
 let sized: { cols: number; rows: number; owner: string | null; you: string | null } = { cols: 120, rows: 40, owner: null, you: "con-me" };
 // The session id the next open answers; null: a new one each time.
 let sameSession: string | null = null;
+let replay = "hello";
 let reconnect: () => void = () => {};
 mock.module("../api.js", () => ({
   ...realApi,
@@ -33,7 +34,7 @@ mock.module("../api.js", () => ({
     openTerminalSession: async (uri: string, cols: number, rows: number) => {
       calls.push(`open ${uri} ${cols}x${rows}`);
       await answer;
-      return { sessionId: sameSession ?? `term-${next++}`, replayB64: btoa("hello"), ...sized };
+      return { sessionId: sameSession ?? `term-${next++}`, replayB64: btoa(replay), ...sized };
     },
     lookupTerminalSession: async (uri: string) => {
       calls.push(`lookup ${uri}`);
@@ -60,6 +61,7 @@ afterEach(() => {
   answer = Promise.resolve();
   sized = { cols: 120, rows: 40, owner: null, you: "con-me" };
   sameSession = null;
+  replay = "hello";
 });
 
 function fakeTerm() {
@@ -321,6 +323,29 @@ test("a reopen of the same session takes the answer's grid", async () => {
   act(() => reconnect());
   await waitFor(() => expect(result.current.grid).toEqual({ cols: 100, rows: 30 }));
   expect(result.current.ownedElsewhere).toBe(true);
+});
+
+const output = (sessionId: string, text: string) => listener({ sessionId, message: JSON.stringify({ type: "data", bytes: btoa(text) }) });
+
+// Output while the socket was down reached nobody: the daemon's replay is
+// the terminal as it is now. What came since is in it or after it, once.
+test("a reopen of the same session draws what was missed, once", async () => {
+  sameSession = "term-7";
+  const { result } = renderHook(() => useTerminalSession(SHELL, { shown: true }));
+  const { term, written } = fakeTerm();
+  act(() => void result.current.attach(term));
+  await waitFor(() => expect(written).toContain("hello"));
+  replay = "hello missed one";
+  let opened = () => {};
+  answer = new Promise((resolve) => (opened = resolve));
+  act(() => reconnect());
+  act(() => output("term-7", " one"));
+  act(() => output("term-7", " two"));
+  opened();
+  await waitFor(() => expect(written).toContain("<reset>"));
+  expect(written.slice(written.indexOf("<reset>") + 1).join("")).toBe("hello missed one two");
+  act(() => output("term-7", " three"));
+  expect(written.at(-1)).toBe(" three");
 });
 
 test("a reopen asks for the pane's size, not the grid the terminal draws", async () => {

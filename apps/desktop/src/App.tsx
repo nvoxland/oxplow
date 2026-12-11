@@ -29,6 +29,8 @@ import { paramOf, typeOf } from "./uri/uri.js";
 import { nextMode, openWithOf } from "./pages/renderers.js";
 import { drawnByRenderer } from "./pages/useRenderers.js";
 import { PersonCommandConfirm } from "./components/PersonCommandConfirm.js";
+import { buffers } from "./editor/openFiles.js";
+import { NewBuildBanner } from "./components/NewBuildBanner.js";
 import { RemoteConnectionBanner } from "./components/RemoteConnectionBanner.js";
 import { useBackendSubscriptions } from "./useBackendSubscriptions.js";
 import { Menubar } from "./components/Menubar.js";
@@ -52,7 +54,7 @@ import { useThreadSessions } from "./agentSessions.js";
 import { rollUpAgentStatus, threadStatuses } from "./agentStatusRollup.js";
 import { useExtensions } from "./extensionsStore.js";
 import { foundationDown, foundationDownText } from "./foundationDown.js";
-import { diskFilePath,  refFromTabId, recordedPageKind,  newStreamRef, alertsRef,  streamSettingsRef, threadSettingsRef, viewParamsOf,  pageTabRef, terminalRef } from "./tabs/pageRefs.js";
+import {  refFromTabId, recordedPageKind,  newStreamRef, alertsRef,  streamSettingsRef, threadSettingsRef, viewParamsOf,  pageTabRef, terminalRef } from "./tabs/pageRefs.js";
 import { setSelectedThread } from "./contextBasket.js";
 import { recordOpError, setOpErrorContext } from "./opErrors.js";
 import { installContextMenuSuppressor } from "./context-menu.js";
@@ -213,12 +215,10 @@ export function App() {
     handleStepOrigin,
     handleGoBack,
     handleGoForward,
-  } = useWindowTabs({ selectedThreadId, stream, threadStates, selectedThreadSessions });
+  } = useWindowTabs({ selectedThreadId, stream, streams, threadStates, selectedThreadSessions });
   // Where a ref opens: its tab, its file, a thread or a stream.
   const {
-    closeDiffTab,
     extensionsRef,
-    handleCloseOpenFile,
     handleNavigateInTab,
     handleOpenDiffInTab,
     handleOpenFile,
@@ -399,8 +399,8 @@ export function App() {
       },
       compareWith: openCompareWith,
       rollback: openRollback,
-      ignore: (path) =>
-        void runCommand("oxplow.git.ignore", { stream: streamId, entry: path }).catch((e: unknown) =>
+      ignore: (pattern) =>
+        void runCommand("oxplow.git.ignore", { stream: streamId, entry: pattern }).catch((e: unknown) =>
           recordOpError({ label: "Add to .gitignore", message: e instanceof Error ? e.message : String(e) }),
         ),
     });
@@ -607,14 +607,10 @@ export function App() {
     tabLabelByIdRef,
   });
 
-  // A tab's close, for every shell: a file's tab closes its file, a diff's
-    // its diff, an agent session's the session (its toast offers Undo), any
-    // other page its tab.
+  // A tab's close, for every shell: an agent session's closes the session
+    // (its toast offers Undo), any other page's its tab.
     const closeTab = (id) => {
-    const path = diskFilePath(id);
-    if (path !== null) handleCloseOpenFile(id, path);
-    else if (id.startsWith("diff:")) closeDiffTab(id);
-    else if (typeOf(id) === "oxplow/agent_session") {
+    if (typeOf(id) === "oxplow/agent_session") {
       // Closing a session's tab closes the session at once, its
       // toast offering Undo (it reopens on the saved
       // conversation); its tab goes when its row closes.
@@ -841,6 +837,7 @@ export function App() {
       <UndoToastStack />
       <PersonCommandConfirm />
       <RemoteConnectionBanner />
+      <NewBuildBanner buffers={buffers} />
     </div>
     </WindowProviders>
   );

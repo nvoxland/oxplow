@@ -282,6 +282,25 @@ export function close(s: Session, slot: string): Session {
   return { ...s, tabs, mru, active };
 }
 
+/** The session with each step's page as `moved` has it (a renamed file's, by
+ *  its new path). A step that changes loses its title and label, which named
+ *  the old one; the same session when none does. */
+export function movePages(s: Session, moved: (ref: TabRef) => TabRef): Session {
+  return s.tabs.reduce(
+    (out, { slot }) =>
+      withTab(out, slot, (t) => {
+        const entries = t.entries.map((entry) => {
+          const ref = moved(entry.ref);
+          if (ref.id === entry.ref.id) return entry;
+          const { title: _title, label: _label, ...rest } = entry;
+          return { ...rest, ref };
+        });
+        return entries.some((e, i) => e !== t.entries[i]) ? { ...t, entries } : t;
+      }),
+    s,
+  );
+}
+
 /** Each tab's current page, in strip order. */
 export function refsOf(s: Session): TabRef[] {
   return s.tabs.map((t) => current(t).ref);

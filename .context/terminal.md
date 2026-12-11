@@ -533,7 +533,10 @@ reopening the tab). It takes no keys, and a reconnect tries the open again.
 
 The pane opens its session through one `openSession` path — first mount,
 Start Again, and `onRemoteReconnect` (the daemon came back). Opening again returns the same id
-for a session that survived (nothing changes) or a new one: the screen is
+for a session that survived or a new one. A surviving session's output of the
+gap reached nobody, so the screen is drawn again from the replay, and what
+arrived while it opened is written after it unless the replay ends with it
+(`replayed`). For a new one the screen is
 reset and the new session's replay is written under a dim "the previous
 session ended; this one was started again" line. Helpers in
 `components/terminalSession.ts`.

@@ -23,6 +23,7 @@ import {
   ownedElsewhere,
   readSessionMessage,
   reopened,
+  replayed,
   RESTARTED_NOTICE,
 } from "../components/terminalSession.js";
 
@@ -167,8 +168,8 @@ export function useTerminalSession(uri: string, opts: TerminalSessionOptions): T
       if (pane) paneRef.current = pane;
       const mounted = performance.now();
       let disposed = false;
-      // Output may arrive before the open answers (a replay sent from
-      // inside it): held until the session id is known.
+      // What arrives while the session opens: the answer's replay may hold
+      // it or not (`replayed`). With no session shown yet, it waits for one.
       const pendingEvents: TerminalEvent[] = [];
       let opening = false;
       let followRestart = false;
@@ -203,12 +204,14 @@ export function useTerminalSession(uri: string, opts: TerminalSessionOptions): T
           return;
         }
         if (event.sessionId !== sessionIdRef.current) return;
+        if (opening) pendingEvents.push(event);
         applyEvent(event);
       });
 
       const openSession = (again: boolean) => {
         if (opening || disposed) return;
         opening = true;
+        if (sessionIdRef.current !== null) pendingEvents.length = 0;
         const room = paneRef.current ?? { cols: term.cols, rows: term.rows };
         logUi("info", "opening terminal session", { uri, cols: room.cols, rows: room.rows, again });
         // Where a switch back to a terminal spends its time, in the log.
@@ -226,15 +229,17 @@ export function useTerminalSession(uri: string, opts: TerminalSessionOptions): T
             setGrid({ cols, rows });
             youRef.current = you ?? null;
             setOwners({ owner: owner ?? null, you: you ?? null });
-            if (reopened(sessionIdRef.current, sessionId) === "same") return;
+            const same = reopened(sessionIdRef.current, sessionId) === "same";
             if (again) {
               term.reset();
-              term.write(RESTARTED_NOTICE);
+              if (!same) term.write(RESTARTED_NOTICE);
             }
             sessionIdRef.current = sessionId;
-            endedRef.current = false;
-            launchFailedRef.current = false;
-            setEnded(null);
+            if (!same) {
+              endedRef.current = false;
+              launchFailedRef.current = false;
+              setEnded(null);
+            }
             const answered = performance.now();
             const timing = (decoded: number) => ({
               uri,
@@ -245,17 +250,31 @@ export function useTerminalSession(uri: string, opts: TerminalSessionOptions): T
               drawnMs: Math.round(performance.now() - answered),
             });
             // The ring buffer: the screen as it was left.
+            let bytes = new Uint8Array();
             if (replayB64) {
               try {
                 const bin = atob(replayB64);
-                const bytes = new Uint8Array(bin.length);
+                bytes = new Uint8Array(bin.length);
                 for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
                 const decoded = performance.now();
                 term.write(bytes, () => logUi("info", "terminal replay drawn", timing(decoded)));
               } catch {}
             }
-            for (const event of pendingEvents) if (event.sessionId === sessionId) applyEvent(event);
-            pendingEvents.length = 0;
+            const since = pendingEvents.splice(0).filter((event) => event.sessionId === sessionId);
+            const isOutput = (event: TerminalEvent) => readSessionMessage(event.message)?.kind === "data";
+            const output = since.filter(isOutput);
+            const held = replayed(
+              bytes,
+              output.flatMap((event) => {
+                const msg = readSessionMessage(event.message);
+                return msg?.kind === "data" ? [msg.bytes] : [];
+              }),
+            );
+            const drawn = new Set(output.slice(0, held));
+            // The same session's other news (its size, its exit) was taken
+            // as it came.
+            for (const event of since) if (!drawn.has(event) && (!same || isOutput(event))) applyEvent(event);
+            if (same) return;
             // Not from a field the person is typing in elsewhere.
             if (live.current.shown && !(term.element && typingElsewhere(term.element))) term.focus();
             logUi("info", "terminal session opened", { uri, sessionId, again });

@@ -2,8 +2,9 @@
 /// the backend and Monaco — reads through `read_at` at the working
 /// revision, saves through `oxplow.file.save`, a Monaco model per buffer
 /// at the file's URI, a stream's LSP mirror (`lspMirror.ts`), and the
-/// worktree followed (a change on disk, a rename, a delete).
-import { readAt, runCommand, runCommandForCall, statFile, subscribeWorkspaceEvents, type Stream } from "../api.js";
+/// worktree followed (a change on disk; `window/useWindowTabs.ts` tells the
+/// store of renames and deletes, which its tabs follow too).
+import { onRemoteReconnect, readBytesAt, runCommand, runCommandForCall, statFile, subscribeWorkspaceEvents, type Stream } from "../api.js";
 import { languageForPath } from "../editor-language.js";
 import { registerLspProviders } from "../components/editor-lsp-providers.js";
 import { LspClient, registerLspApplyEditHandler, streamFileUri } from "../lsp.js";
@@ -11,8 +12,8 @@ import { normalizeWorkspaceEdit } from "../lsp-monaco-mapping.js";
 import { hasLspServer, refreshLspServers, subscribeLspServers } from "../lsp-servers-store.js";
 import { applyNormalizedWorkspaceEdit, workspaceEditIOForStream } from "../lsp-workspace-edit.js";
 import { unshownReason } from "../filesystem.js";
+import { decodeText, NOT_UTF8 } from "../fileText.js";
 import { WORKING } from "../revision.js";
-import { watchFileEvents } from "../watchFileEvents.js";
 import { createBufferStore, type ModelHandle } from "./buffers.js";
 import { LspMirror } from "./lspMirror.js";
 import { startEditorLanguages } from "../editorLanguages.js";
@@ -125,14 +126,12 @@ function answerApplyEdit(stream: Stream, status: (message: string | null) => voi
 }
 
 /** Follow `streamId`'s worktree: a file changed on disk (debounced per
- *  path), renamed or deleted. */
+ *  path), or the daemon came back, and what changed meanwhile went unsaid. */
 function watch(
   streamId: string,
   on: {
     changed(path: string): void;
     everythingChanged(): void;
-    renamed(from: string, to: string): void;
-    deleted(path: string): void;
   },
 ): () => void {
   const timers = new Map<string, ReturnType<typeof setTimeout>>();
@@ -150,13 +149,10 @@ function watch(
       );
     }
   });
-  const offLog = watchFileEvents(streamId, (event) => {
-    if (event.kind === "renamed") on.renamed(event.from, event.to);
-    else on.deleted(event.path);
-  });
+  const offReconnect = onRemoteReconnect(() => on.everythingChanged());
   return () => {
     offDisk();
-    offLog();
+    offReconnect();
     for (const t of timers.values()) clearTimeout(t);
   };
 }
@@ -168,8 +164,10 @@ export const buffers = createBufferStore({
     if (!stat) return null;
     const unshown = unshownReason(stat);
     if (unshown) return { unshown };
-    const text = await readAt(stream, path, { rev: WORKING });
-    return text === null ? null : { text };
+    const bytes = await readBytesAt(stream, path, { rev: WORKING });
+    if (bytes === null) return null;
+    const { text, exact } = decodeText(bytes);
+    return { text, readOnly: exact ? null : NOT_UTF8 };
   },
   save: async (stream, path, content, call) => {
     // An audited write that logs `file.saved` (its content isn't kept in
@@ -187,7 +185,15 @@ export const buffers = createBufferStore({
     model.onWillDispose(() => {
       if (filesByUri.get(key)?.path === path) filesByUri.delete(key);
     });
-    return model;
+    // Its byte order mark is part of the text: `getValue` leaves it out
+    // unless asked, and a save would drop it.
+    return {
+      getValue: () => model.getValue(undefined, true),
+      setValue: (next) => model.setValue(next),
+      onDidChangeContent: (cb) => model.onDidChangeContent(cb),
+      dispose: () => model.dispose(),
+      editorModel: model,
+    };
   },
   services: (stream, store) => {
     // Another worktree may carry another `.oxplow/project.yaml`.

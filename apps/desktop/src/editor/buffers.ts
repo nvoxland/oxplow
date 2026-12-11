@@ -29,6 +29,9 @@ export interface Buffer {
   state: "loading" | "ready" | "missing" | "unshown" | "error";
   error: string | null;
   saving: boolean;
+  /** Why its text can't be written back as it was (not UTF-8): it is shown
+   *  and never saved. Null for a file that can be edited. */
+  readOnly: string | null;
   /** The disk changed under unsaved edits: its text, until Reload or Keep
    *  Mine decides. */
   conflict: string | null;
@@ -45,6 +48,8 @@ export interface ModelHandle {
   setValue(text: string): void;
   onDidChangeContent(cb: () => void): { dispose(): void };
   dispose(): void;
+  /** The Monaco model itself, for the editor that shows it. */
+  readonly editorModel?: unknown;
 }
 
 /** What a stream's language services hear (the LSP mirror). */
@@ -56,9 +61,10 @@ export interface StreamServices {
   dispose(): void;
 }
 
-/** What a read of a working-tree file gives: its text, or why it is not
- *  shown (`unshownReason`: binary, too large, a folder). */
-export type FileRead = { text: string } | { unshown: string };
+/** What a read of a working-tree file gives: its text (with why it can't be
+ *  edited, when it can't), or why it is not shown (`unshownReason`: binary,
+ *  too large, a folder). */
+export type FileRead = { text: string; readOnly: string | null } | { unshown: string };
 
 /** What the store needs from the world, injected so it tests alone. */
 export interface BufferIO {
@@ -70,15 +76,13 @@ export interface BufferIO {
   model(stream: Stream, path: string, text: string): Promise<ModelHandle>;
   /** The stream's language services, started with its first buffer. */
   services?(stream: Stream, store: BufferStore): StreamServices;
-  /** Follow the stream's worktree: a file changed on disk, renamed or
-   *  deleted (by anyone). Returns the stop. */
+  /** Follow the stream's worktree: a file changed on disk (by anyone), or
+   *  something did and nobody can say what. Returns the stop. */
   watch?(
     stream: string,
     on: {
       changed(path: string): void;
       everythingChanged(): void;
-      renamed(from: string, to: string): void;
-      deleted(path: string): void;
     },
   ): () => void;
 }
@@ -98,8 +102,8 @@ export interface Stash {
 }
 
 export interface BufferStore {
-  /** Open `path`'s buffer (reading it once; again while it loads is the
-   *  same read). */
+  /** Open `path`'s buffer: read once (again while it loads is the same
+   *  read), and again when there was nothing to show. */
   open(stream: Stream, path: string): Promise<Buffer>;
   get(stream: string, path: string): Buffer | undefined;
   /** How many files, of every stream, hold unsaved edits. */
@@ -111,12 +115,15 @@ export interface BufferStore {
   /** The stream, while it has buffers. */
   streamOf(stream: string): Stream | undefined;
   save(stream: string, path: string, call?: CallRef | null): Promise<void>;
-  /** A dirty buffer's text, before its tab closes; null when clean. */
-  stash(stream: string, path: string): Stash | null;
   restore(stash: Stash): Promise<void>;
-  /** Close every buffer no tab shows now (`keep`: the ones that do). */
-  retainOnly(keep: readonly { stream: string; path: string }[]): void;
+  /** Close every buffer no tab shows now (`keep`: the ones that do), and
+   *  give back the text of those with unsaved edits: however their last tab
+   *  went, they can be restored. */
+  retainOnly(keep: readonly { stream: string; path: string }[]): Stash[];
+  /** A file or a folder moved: its buffers go with it, edits and all. */
   renamed(stream: string, from: string, to: string): void;
+  /** A file or a folder was deleted: its buffers are missing, but for the
+   *  ones with unsaved edits, which keep them (a save writes the file). */
   deleted(stream: string, path: string): void;
   /** Read the file again after the disk changed under it. */
   diskChanged(stream: string, path: string): Promise<void>;
@@ -135,6 +142,10 @@ interface Held {
   buffer: Buffer;
   model?: ModelHandle;
   off?: { dispose(): void };
+  /** Saves begun: a disk read that a save overtook is out of date. */
+  saves: number;
+  /** The disk changed while a save ran: read it once the save is done. */
+  changed?: boolean;
 }
 
 interface StreamHeld {
@@ -173,8 +184,6 @@ export function createBufferStore(io: BufferIO): BufferStore {
             if (h.buffer.stream === stream.id) void store.diskChanged(stream.id, h.buffer.path);
           }
         },
-        renamed: (from, to) => store.renamed(stream.id, from, to),
-        deleted: (path) => store.deleted(stream.id, path),
       });
     } else {
       s.stream = stream;
@@ -222,24 +231,40 @@ export function createBufferStore(io: BufferIO): BufferStore {
     notify();
   };
 
-  const load = async (stream: Stream, path: string, given?: { saved: string; draft: string }): Promise<Buffer> => {
+  /** Read `path` into its buffer, made when there is none: one read at a
+   *  time, shared by whoever asks. A buffer with nothing to show keeps
+   *  saying so until the read has an answer. */
+  const load = (stream: Stream, path: string, given?: { saved: string; draft: string }): Promise<Buffer> => {
+    const key = keyOf(stream.id, path);
+    const waiting = pending.get(key);
+    if (waiting) return waiting;
+    const p = fill(stream, path, given).finally(() => pending.delete(key));
+    pending.set(key, p);
+    return p;
+  };
+
+  const fill = async (stream: Stream, path: string, given?: { saved: string; draft: string }): Promise<Buffer> => {
     const key = keyOf(stream.id, path);
     const s = streamHeld(stream);
-    const h: Held = {
-      buffer: { stream: stream.id, path, saved: "", draft: "", state: "loading", error: null, saving: false, conflict: null },
-    };
-    held.set(key, h);
-    notify();
+    let h = held.get(key)!;
+    if (!h) {
+      h = {
+        buffer: { stream: stream.id, path, saved: "", draft: "", state: "loading", error: null, saving: false, readOnly: null, conflict: null },
+        saves: 0,
+      };
+      held.set(key, h);
+      notify();
+    }
     let read: FileRead | null;
     try {
-      read = given ? { text: given.saved } : await io.read(stream.id, path);
+      read = given ? { text: given.saved, readOnly: null } : await io.read(stream.id, path);
     } catch (e) {
       set(h, { state: "error", error: e instanceof Error ? e.message : String(e) });
       return h.buffer;
     }
     if (held.get(key) !== h) return h.buffer;
     if (read === null) {
-      set(h, { state: "missing" });
+      set(h, { state: "missing", error: null });
       return h.buffer;
     }
     if ("unshown" in read) {
@@ -254,7 +279,7 @@ export function createBufferStore(io: BufferIO): BufferStore {
       h.model?.dispose();
       return h.buffer;
     }
-    set(h, { saved: text, draft, state: "ready" });
+    set(h, { saved: text, draft, state: "ready", error: null, readOnly: read.readOnly });
     s.services?.opened(h.buffer);
     return h.buffer;
   };
@@ -263,15 +288,11 @@ export function createBufferStore(io: BufferIO): BufferStore {
     open(stream, path) {
       const key = keyOf(stream.id, path);
       const h = held.get(key);
-      if (h && h.buffer.state !== "loading") {
+      if (h?.buffer.state === "ready") {
         streamHeld(stream);
         return Promise.resolve(h.buffer);
       }
-      const waiting = pending.get(key);
-      if (waiting) return waiting;
-      const p = load(stream, path).finally(() => pending.delete(key));
-      pending.set(key, p);
-      return p;
+      return load(stream, path);
     },
     get: (stream, path) => held.get(keyOf(stream, path))?.buffer,
     unsaved: () => [...held.values()].filter((h) => isDirty(h.buffer)).length,
@@ -282,36 +303,51 @@ export function createBufferStore(io: BufferIO): BufferStore {
       const h = held.get(keyOf(stream, path));
       if (!h) throw new Error(`\`${path}\` isn't open`);
       if (h.buffer.state !== "ready") throw new Error(`\`${path}\` is still loading`);
+      if (h.buffer.readOnly) throw new Error(`\`${path}\` can't be saved: ${h.buffer.readOnly}`);
       const content = h.buffer.draft;
+      h.saves++;
       set(h, { saving: true });
       try {
         await io.save(stream, path, content, call);
+        set(h, { saving: false, saved: content, conflict: null });
+        servicesOf(stream)?.saved(h.buffer);
       } catch (e) {
         set(h, { saving: false });
         throw e;
+      } finally {
+        if (h.changed) {
+          h.changed = false;
+          void store.diskChanged(stream, h.buffer.path);
+        }
       }
-      set(h, { saving: false, saved: content, conflict: null });
-      servicesOf(stream)?.saved(h.buffer);
-    },
-    stash(stream, path) {
-      const h = held.get(keyOf(stream, path));
-      const s = streams.get(stream);
-      if (!h || !s || !isDirty(h.buffer)) return null;
-      return { stream: s.stream, path, saved: h.buffer.saved, draft: h.buffer.draft };
     },
     async restore(stash) {
+      await pending.get(keyOf(stash.stream.id, stash.path));
       close(keyOf(stash.stream.id, stash.path));
       await load(stash.stream, stash.path, { saved: stash.saved, draft: stash.draft });
     },
     retainOnly(keep) {
       const wanted = new Set(keep.map((k) => keyOf(k.stream, k.path)));
+      const unsaved: Stash[] = [];
       // A file still being read has no tab yet (its tab opens once the read
       // is done), so it is not the rest.
-      for (const key of [...held.keys()]) if (!wanted.has(key) && !pending.has(key)) close(key);
+      for (const [key, h] of [...held.entries()]) {
+        if (wanted.has(key) || pending.has(key)) continue;
+        const { stream, path, saved, draft } = h.buffer;
+        const s = streams.get(stream);
+        if (s && isDirty(h.buffer)) unsaved.push({ stream: s.stream, path, saved, draft });
+        close(key);
+      }
+      return unsaved;
     },
     renamed(stream, from, to) {
       for (const [key, h] of [...held.entries()]) {
         if (h.buffer.stream !== stream || !isUnder(h.buffer.path, from)) continue;
+        // Nothing to carry: the moved file is read when it is next shown.
+        if (h.buffer.state !== "ready") {
+          close(key);
+          continue;
+        }
         const path = movedPath(h.buffer.path, from, to);
         const s = streams.get(stream);
         servicesOf(stream)?.closed(h.buffer.path);
@@ -334,15 +370,36 @@ export function createBufferStore(io: BufferIO): BufferStore {
     },
     deleted(stream, path) {
       for (const [key, h] of [...held.entries()]) {
-        if (h.buffer.stream === stream && isUnder(h.buffer.path, path)) close(key);
+        if (h.buffer.stream !== stream || !isUnder(h.buffer.path, path) || isDirty(h.buffer)) continue;
+        const gone = h.buffer;
+        h.off?.dispose();
+        h.model?.dispose();
+        h.model = undefined;
+        // Not while it loads: that read says what is there.
+        if (pending.has(key)) continue;
+        if (gone.state === "ready") servicesOf(stream)?.closed(gone.path);
+        set(h, { state: "missing", error: null, saved: "", draft: "", conflict: null, readOnly: null });
       }
     },
     async diskChanged(stream, path) {
       const h = held.get(keyOf(stream, path));
-      if (!h || h.buffer.state !== "ready" || h.buffer.saving) return;
+      const s = streams.get(stream);
+      if (!h || !s) return;
+      // It had nothing to show: it may have now.
+      if (h.buffer.state !== "ready") {
+        await load(s.stream, path);
+        return;
+      }
+      if (h.buffer.saving) {
+        h.changed = true;
+        return;
+      }
+      const saves = h.saves;
       const read = await io.read(stream, path);
+      if (h.saves !== saves) return store.diskChanged(stream, path);
       // Gone, or no longer text: the buffer keeps what it has.
-      if (read === null || "unshown" in read || held.get(keyOf(stream, path)) !== h) return;
+      if (read === null || "unshown" in read || h.buffer.state !== "ready" || held.get(keyOf(stream, path)) !== h) return;
+      if (h.buffer.readOnly !== read.readOnly) set(h, { readOnly: read.readOnly });
       const disk = read.text;
       const b = h.buffer;
       if (disk === b.saved) return;

@@ -172,7 +172,16 @@ async function checkHost(): Promise<void> {
   const me = (await answer.json().catch(() => null)) as { build?: string | null } | null;
   const build = me?.build ?? null;
   if (loadedBuild === undefined) loadedBuild = build;
-  else if (build !== null && build !== loadedBuild) window.location.reload();
+  else if (build !== null && build !== loadedBuild) newBuild();
+}
+
+/// What a new build of the served UI does to this page: load it again,
+/// until the window says otherwise (`NewBuildBanner`, which asks first when
+/// files have unsaved edits).
+let newBuild: () => void = () => window.location.reload();
+
+export function setNewBuildHandler(handler: (() => void) | null): void {
+  newBuild = handler ?? (() => window.location.reload());
 }
 
 /** The event socket says which device and page load it is (a browser

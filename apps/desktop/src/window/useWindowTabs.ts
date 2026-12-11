@@ -1,12 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { Stream, ThreadState } from "../api.js";
 import type { AgentSessionRow } from "../agentSessions.js";
-import { isDirty } from "../editor/buffers.js";
+import { showToast } from "../components/toastStore.js";
+import { isDirty, type Stash } from "../editor/buffers.js";
 import { buffers } from "../editor/openFiles.js";
 import { logUi } from "../logger.js";
 import { newThreadOpening } from "../newThreadSession.js";
 import { liveItemsOf } from "../tabs/liveOrigin.js";
-import { agentSessionRef, diskFilePath, isPage, newSessionRef } from "../tabs/pageRefs.js";
+import { agentSessionRef, diskFilePath, fileRef, isPage, movedFileRef, newSessionRef } from "../tabs/pageRefs.js";
 import { typeOf } from "../uri/uri.js";
 import type { TabEditing } from "../tabs/PageNavigationContext.js";
 import {
@@ -18,6 +19,7 @@ import {
   evictions,
   forward as sessionForward,
   MAX_PAGE_TABS,
+  movePages,
   open as sessionOpen,
   refsOf,
   reorder as sessionReorder,
@@ -26,12 +28,14 @@ import {
   setStrip,
   slotShowing,
   stepOrigin,
+  type Entry,
   type OriginItem,
 } from "../tabs/session.js";
 import { reconcileSessionTabs } from "../tabs/sessionTabs.js";
 import type { TabRef } from "../tabs/tabState.js";
 import { streamOfThread } from "../tabs/threadTabOps.js";
 import { useTabSessions } from "../tabs/useTabSessions.js";
+import { watchFileEvents } from "../watchFileEvents.js";
 
 /** No tab chosen: the thread's home tab shows — its first agent session's,
  *  else the session picker if it's open, else its first tab (`homeTabOf`). */
@@ -42,6 +46,8 @@ export interface WindowTabsOptions {
   selectedThreadId: string | null;
   /** The stream it is in (a file's unsaved edits are kept by stream). */
   stream: Stream | null;
+  /** Every stream of the window. */
+  streams: Stream[];
   /** Every stream's threads: which stream a thread's files belong to. */
   threadStates: Record<string, ThreadState>;
   /** The shown thread's open agent sessions; null until they are read. */
@@ -55,7 +61,7 @@ export interface WindowTabsOptions {
  *  buffers the tabs keep. Opening a page by its ref, which needs the
  *  window's openers, is not here. Shell-neutral: a shell draws its strip
  *  from it. */
-export function useWindowTabs({ selectedThreadId, stream, threadStates, selectedThreadSessions }: WindowTabsOptions) {
+export function useWindowTabs({ selectedThreadId, stream, streams, threadStates, selectedThreadSessions }: WindowTabsOptions) {
   // Every thread's center tabs: a session of entries per thread
   // (`tabs/session.ts`), restored on start and stored on every change.
   // The strip, the bodies, history, origins and the active tab all come
@@ -275,32 +281,84 @@ export function useWindowTabs({ selectedThreadId, stream, threadStates, selected
     if (!selectedThreadId) return;
     const session = sessions[selectedThreadId];
     if (!session) return;
-    const dirty = (id: string) => {
+    // Any step of its history: Back leads to the edits.
+    const dirty = ({ ref: { id } }: Entry) => {
       const path = diskFilePath(id);
       return !!dirtyTabs[id] || (path !== null && !!stream && isDirty(buffers.get(stream.id, path)));
     };
-    const victims = evictions(session, MAX_PAGE_TABS, (t) => dirty(currentEntry(t).ref.id));
+    const victims = evictions(session, MAX_PAGE_TABS, (t) => t.entries.some(dirty));
     for (const slot of victims) {
       const tab = session.tabs.find((t) => t.slot === slot);
       if (tab) closePageTab(currentEntry(tab).ref.id);
     }
   }, [sessions, selectedThreadId, stream, closePageTab, dirtyTabs]);
 
+  // Each stream with a tab on one of its files, followed for files that move
+  // or go: their buffers and the tabs of every thread of the stream go
+  // together, so no tab is left on the old path and no edits without a tab.
+  const threadStatesRef = useRef(threadStates);
+  threadStatesRef.current = threadStates;
+  const followed = useRef(new Map<string, () => void>());
+  const follow = useCallback((streamId: string) => {
+    if (followed.current.has(streamId)) return;
+    const stop = watchFileEvents(streamId, (event) => {
+      if (event.kind === "deleted") {
+        buffers.deleted(streamId, event.path);
+        return;
+      }
+      buffers.renamed(streamId, event.from, event.to);
+      for (const thread of threadStatesRef.current[streamId]?.threads ?? []) {
+        updateSession(thread.id, (session) => movePages(session, (ref) => movedFileRef(ref, event.from, event.to)));
+      }
+    });
+    followed.current.set(streamId, stop);
+  }, [updateSession]);
+  useEffect(() => {
+    const now = followed.current;
+    return () => {
+      for (const stop of now.values()) stop();
+      now.clear();
+    };
+  }, []);
+
+  /** Unsaved edits whose last tab is gone, however it went (closed by the
+   *  person or an agent, its history moved on): a toast offers them back. */
+  const offerBack = (stash: Stash) => {
+    showToast({
+      message: `Closed "${stash.path.split("/").pop()}" with unsaved changes.`,
+      actionLabel: "Undo",
+      onUndo: () => void buffers.restore(stash).then(() => openTabRef.current(fileRef(stash.path))),
+    });
+  };
+  const openTabRef = useRef(openTab);
+  openTabRef.current = openTab;
+
   // A file's buffer lives while a tab of any thread shows the file (any
-  // step of its history): the rest close, their models disposed. Not
-  // until every thread with tabs is placed in a stream, so no buffer is
-  // dropped for a thread not yet loaded.
+  // step of its history): the rest close, their models disposed. Not until
+  // every stream's threads are known, so no buffer is dropped for a thread
+  // not yet loaded; a thread in none of them then is a closed one.
+  const placed = streams.length > 0 && streams.every((s) => threadStates[s.id]);
   useEffect(() => {
     const keep: { stream: string; path: string }[] = [];
     for (const [thread, session] of Object.entries(sessions)) {
       const files = session.tabs.flatMap((tab) => tab.entries.flatMap((entry) => diskFilePath(entry.ref.id) ?? []));
       if (files.length === 0) continue;
       const streamId = streamOfThread(threadStates, thread);
-      if (!streamId) return;
+      if (!streamId) {
+        if (placed) continue;
+        return;
+      }
       for (const path of files) keep.push({ stream: streamId, path });
     }
-    buffers.retainOnly(keep);
-  }, [sessions, threadStates]);
+    const streamsShown = new Set(keep.map((k) => k.stream));
+    for (const id of streamsShown) follow(id);
+    for (const [id, stop] of followed.current) {
+      if (streamsShown.has(id)) continue;
+      stop();
+      followed.current.delete(id);
+    }
+    buffers.retainOnly(keep).forEach(offerBack);
+  }, [sessions, threadStates, placed, follow]);
 
   return {
     sessions,

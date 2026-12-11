@@ -7,7 +7,8 @@
 /// directly on disk. Used by the rename/code-action providers and by
 /// server-initiated `workspace/applyEdit` requests.
 
-import { readAt, writeWorkspaceFile, type Stream } from "./api.js";
+import { readBytesAt, writeWorkspaceFile, type Stream } from "./api.js";
+import { decodeText, NOT_UTF8 } from "./fileText.js";
 import { WORKING } from "./revision.js";
 import {
   applyTextEditsToContent,
@@ -44,9 +45,11 @@ export function workspaceEditIOForStream(monaco: any, stream: Stream): Workspace
     findModel: (uri) => monaco.editor.getModel(monaco.Uri.parse(uri)) ?? null,
     pathFromUri: (uri) => relativePathFromFileUri(stream, uri),
     readFile: async (path) => {
-      const content = await readAt(stream.id, path, { rev: WORKING });
-      if (content == null) throw new Error("file not found in worktree");
-      return content;
+      const bytes = await readBytesAt(stream.id, path, { rev: WORKING });
+      if (bytes == null) throw new Error("file not found in worktree");
+      const { text, exact } = decodeText(bytes);
+      if (!exact) throw new Error(`\`${path}\` can't be edited: ${NOT_UTF8}`);
+      return text;
     },
     writeFile: async (path, content) => {
       await writeWorkspaceFile(stream.id, path, content);

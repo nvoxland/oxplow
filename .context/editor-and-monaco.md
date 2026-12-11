@@ -29,7 +29,9 @@ one **buffer** per (stream, path): the saved text, the draft, its state
 `editor/openFiles.ts` is the window's one store (`buffers`): it `stat`s
 the file first and reads through `read_at` at the working revision (a
 binary, too-large or folder path is `unshown`, its reason in `error`, and
-gets no model: the viz shows the reason line the `code` viz shows), saves through
+gets no model: the viz shows the reason line the `code` viz shows; a file
+that isn't UTF-8 is shown `readOnly` and never saved, since its other bytes
+are stand-ins in the text: `fileText.ts`), saves through
 `oxplow.file.save` (an agent's Save for its call), and makes a **Monaco
 model per buffer** at `streamFileUri(stream, path)`. The model *is* the
 draft: typing, and an LSP edit to a file no editor shows, are edits to
@@ -39,13 +41,20 @@ model and its undo history; an `EditorPane` only `setModel`s it.
 - **Buffers follow the tabs.** `window/useWindowTabs.ts` calls `buffers.retainOnly` with
   every file a tab of any thread shows (any step of its history): the
   rest close and their models are disposed — except a file still being
-  read, whose tab opens only once the read is done. A closed tab with unsaved
-  edits is `stash`ed first, and the toast's Undo `restore`s it.
+  read, whose tab opens only once the read is done. It gives back the edits of
+  the ones that held some ("Closing a dirty tab offers Undo").
 - **The worktree is followed per stream** (`watch`): a file changed on
   disk (debounced 75 ms) is read again — a clean buffer takes it, a
   draft gets a `conflict` the viz asks about (Reload from disk / Keep my
-  changes); a `file.renamed` / `file.deleted` from the event log
-  (`watchFileEvents.ts`, whoever ran it) moves or closes the buffers.
+  changes). A change that comes while a save runs is read once the save is
+  done, a read that a save overtook is made again, and after a reconnect every
+  open file is read. A file that was missing or couldn't be read is read again
+  when opened or changed.
+- **Tabs and buffers follow renames and deletes together**
+  (`useWindowTabs.ts`, from the event log: `watchFileEvents.ts`, whoever ran
+  it): a rename moves the buffers, edits and all, and every step of the
+  stream's tabs that shows them (`movePages`); a delete leaves a clean buffer
+  `missing` and one with unsaved edits as it is (a save writes the file again).
 - **A stream's language services start with its first buffer** and stop
   with its last (`StreamServices`: the LSP mirror, "LSP bridge").
 
@@ -77,10 +86,11 @@ before deleting either binding.
 
 ## Closing a dirty tab offers Undo
 
-`handleCloseOpenFile` in `apps/desktop/src/window/useWindowOpeners.ts` stashes a dirty
-buffer (`buffers.stash`), closes the tab at once, and shows a toast
-whose Undo restores the buffer and reopens the tab with the draft. The
-tab cap (`evictions`) never closes a tab whose page is dirty.
+A buffer with unsaved edits never goes silently, however its last tab went
+(closed by the person or an agent, its history moved on, its thread closed):
+`buffers.retainOnly` gives its text back, and `useWindowTabs.ts` shows a toast
+whose Undo restores the buffer and opens its tab with the draft. The tab cap
+(`evictions`) never closes a tab with unsaved edits at any step of its history.
 
 ## Custom context menu
 

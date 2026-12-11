@@ -34,17 +34,25 @@ class FakeModel implements ModelHandle {
   }
 }
 
-function fixture(files: Record<string, string | null> = { "a.rs": "fn a() {}" }, unshown: Record<string, string> = {}) {
+function fixture(files: Record<string, string | null> = { "a.rs": "fn a() {}" }, unshown: Record<string, string> = {}, readOnly: Record<string, string> = {}) {
+  // What holds a save's answer, or a read's after it read the disk.
+  const gate: { save: Promise<void> | null; read: Promise<void> | null } = { save: null, read: null };
   const disk = { ...files };
   const watching: { everythingChanged?: () => void } = {};
   const saves: { path: string; content: string; call: unknown }[] = [];
   const models = new Map<string, FakeModel>();
   const services: string[] = [];
   const io: BufferIO = {
-    read: async (_s, path) => (unshown[path] ? { unshown: unshown[path]! } : disk[path] == null ? null : { text: disk[path]! }),
+    read: async (_s, path) => {
+      if (unshown[path]) return { unshown: unshown[path]! };
+      const text = disk[path];
+      if (gate.read) await gate.read;
+      return text == null ? null : { text, readOnly: readOnly[path] ?? null };
+    },
     save: async (_s, path, content, call) => {
       saves.push({ path, content, call });
       disk[path] = content;
+      if (gate.save) await gate.save;
     },
     model: async (_s, path, text) => {
       const m = new FakeModel(text);
@@ -66,7 +74,7 @@ function fixture(files: Record<string, string | null> = { "a.rs": "fn a() {}" },
     watching.everythingChanged = on.everythingChanged;
     return () => {};
   };
-  return { store: createBufferStore(io), disk, saves, models, services, watching };
+  return { store: createBufferStore(io), disk, saves, models, services, watching, gate };
 }
 
 test("opening reads the file once; the buffer is clean and its model holds the text", async () => {
@@ -141,14 +149,13 @@ test("subscribers hear each change", async () => {
   off();
 });
 
-test("buffers follow the tabs: one no tab holds is closed, its model disposed; a dirty one can be stashed and restored", async () => {
+test("buffers follow the tabs: one no tab holds is closed, its model disposed; a dirty one can be restored", async () => {
   const { store, models } = fixture({ "a.rs": "A", "b.rs": "B" });
   await store.open(stream, "a.rs");
   await store.open(stream, "b.rs");
   models.get("a.rs")!.type("A2");
-  const stash = store.stash("str1", "a.rs");
+  const [stash] = store.retainOnly([{ stream: "str1", path: "b.rs" }]);
   expect(stash).toEqual({ stream, path: "a.rs", saved: "A", draft: "A2" });
-  store.retainOnly([{ stream: "str1", path: "b.rs" }]);
   expect(store.get("str1", "a.rs")).toBeUndefined();
   expect(models.get("a.rs")!.disposed).toBe(true);
   await store.restore(stash!);
@@ -156,13 +163,7 @@ test("buffers follow the tabs: one no tab holds is closed, its model disposed; a
   expect(isDirty(store.get("str1", "a.rs")!)).toBe(true);
 });
 
-test("a clean buffer has nothing to stash", async () => {
-  const { store } = fixture();
-  await store.open(stream, "a.rs");
-  expect(store.stash("str1", "a.rs")).toBeNull();
-});
-
-test("a rename moves the buffers under it; a delete closes them", async () => {
+test("a rename moves the buffers under it; a delete leaves no text of them", async () => {
   const { store } = fixture({ "src/a.rs": "A", "src/b.rs": "B", "c.rs": "C" });
   await store.open(stream, "src/a.rs");
   await store.open(stream, "src/b.rs");
@@ -171,8 +172,85 @@ test("a rename moves the buffers under it; a delete closes them", async () => {
   expect(store.get("str1", "lib/a.rs")?.saved).toBe("A");
   expect(store.get("str1", "src/a.rs")).toBeUndefined();
   store.deleted("str1", "lib/b.rs");
-  expect(store.get("str1", "lib/b.rs")).toBeUndefined();
-  expect(store.get("str1", "c.rs")).toBeTruthy();
+  expect(store.get("str1", "lib/b.rs")?.state).toBe("missing");
+  expect(store.get("str1", "c.rs")?.state).toBe("ready");
+});
+
+test("a deleted file keeps the person's unsaved edits, and saving writes it again", async () => {
+  const { store, models, disk } = fixture({ "a.rs": "A" });
+  await store.open(stream, "a.rs");
+  models.get("a.rs")!.type("mine");
+  disk["a.rs"] = null;
+  store.deleted("str1", "a.rs");
+  expect(store.get("str1", "a.rs")!.draft).toBe("mine");
+  expect(store.unsaved()).toBe(1);
+  await store.save("str1", "a.rs");
+  expect(disk["a.rs"]).toBe("mine");
+});
+
+// A file that came back, or a daemon that answers again.
+test("a file that wasn't there or couldn't be read is read again when opened and when the disk changes", async () => {
+  const { store, disk, watching } = fixture({ "b.rs": "B" });
+  expect((await store.open(stream, "a.rs")).state).toBe("missing");
+  disk["a.rs"] = "A";
+  expect((await store.open(stream, "a.rs")).state).toBe("ready");
+  expect((await store.open(stream, "new.rs")).state).toBe("missing");
+  disk["new.rs"] = "N";
+  watching.everythingChanged!();
+  await Bun.sleep(0);
+  expect(store.get("str1", "new.rs")).toMatchObject({ state: "ready", draft: "N" });
+});
+
+// A formatter that runs on save writes before the save has answered.
+test("a disk change that comes while a save runs is read once the save is done", async () => {
+  const { store, models, disk, gate } = fixture({ "a.rs": "A" });
+  await store.open(stream, "a.rs");
+  models.get("a.rs")!.type("mine");
+  let answer = () => {};
+  gate.save = new Promise<void>((done) => (answer = done));
+  const saving = store.save("str1", "a.rs");
+  await Bun.sleep(0);
+  disk["a.rs"] = "mine, formatted";
+  await store.diskChanged("str1", "a.rs");
+  answer();
+  await saving;
+  await Bun.sleep(0);
+  expect(store.get("str1", "a.rs")).toMatchObject({ saved: "mine, formatted", draft: "mine, formatted" });
+});
+
+// A read the save overtook holds what the disk had before it.
+test("a disk read that a save overtook doesn't put the old text back", async () => {
+  const { store, models, disk, gate } = fixture({ "a.rs": "A" });
+  await store.open(stream, "a.rs");
+  disk["a.rs"] = "B";
+  let answer = () => {};
+  gate.read = new Promise<void>((done) => (answer = done));
+  const reading = store.diskChanged("str1", "a.rs");
+  models.get("a.rs")!.type("mine");
+  await store.save("str1", "a.rs");
+  gate.read = null;
+  answer();
+  await reading;
+  expect(store.get("str1", "a.rs")).toMatchObject({ saved: "mine", draft: "mine", conflict: null });
+});
+
+// Saving would write the stand-ins for what couldn't be read.
+test("a file whose text can't be written back as it was is never saved", async () => {
+  const { store, models, saves } = fixture({ "a.txt": "caf\ufffd" }, {}, { "a.txt": "not UTF-8" });
+  expect(await store.open(stream, "a.txt")).toMatchObject({ state: "ready", readOnly: "not UTF-8" });
+  models.get("a.txt")!.type("x");
+  expect(store.save("str1", "a.txt")).rejects.toThrow("not UTF-8");
+  expect(saves).toEqual([]);
+});
+
+// Whoever drops the last tab of a file, its edits can be had back.
+test("closing the buffers no tab shows gives back the ones with unsaved edits", async () => {
+  const { store, models } = fixture({ "a.rs": "A", "b.rs": "B" });
+  await store.open(stream, "a.rs");
+  await store.open(stream, "b.rs");
+  models.get("a.rs")!.type("A2");
+  expect(store.retainOnly([])).toEqual([{ stream, path: "a.rs", saved: "A", draft: "A2" }]);
+  expect(store.retainOnly([])).toEqual([]);
 });
 
 // A burst too big to name its paths: whatever is open may have changed.

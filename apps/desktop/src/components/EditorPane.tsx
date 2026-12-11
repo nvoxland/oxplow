@@ -296,15 +296,24 @@ export function EditorPane({
 
   // The editor shows its buffer's model: the draft, shared with every
   // editor of the file. Edits to it are the buffer's (the store listens),
-  // and the stream's LSP mirror sends them on.
+  // and the stream's LSP mirror sends them on. A renamed file's buffer gets
+  // another model.
+  const model = buffers.model(stream.id, filePath)?.editorModel;
   useEffect(() => {
     const editor = editorRef.current;
-    if (!editor || !ready) return;
-    const model = buffers.model(stream.id, filePath);
-    if (!model || editor.getModel() === model) return;
+    if (!editor || !ready || !model || editor.getModel() === model) return;
     closeFindWidget(editor);
     editor.setModel(model);
-  }, [stream.id, filePath, ready, monacoReady]);
+  }, [stream.id, filePath, ready, monacoReady, model]);
+
+  // A file whose text can't be written back as it was is shown only.
+  const readOnly = buffer?.readOnly ?? null;
+  useEffect(() => {
+    editorRef.current?.updateOptions({
+      readOnly: readOnly !== null,
+      readOnlyMessage: readOnly === null ? undefined : { value: `This file can't be edited: ${readOnly}.` },
+    });
+  }, [readOnly, monacoReady]);
 
   // The menu's Find (Ctrl/Cmd+F outside the editor).
   useEffect(() => {

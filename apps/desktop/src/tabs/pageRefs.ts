@@ -21,6 +21,7 @@
  */
 
 import type { TabRef } from "./tabState.js";
+import { isUnder, movedPath } from "../fileEvents.js";
 import { LOCAL_FS } from "../filesystem.js";
 import {
   WORKING,
@@ -171,6 +172,15 @@ export function diskFilePath(tabId: string): string | null {
   const filesystem = r.params.filesystem;
   if (filesystem !== undefined && filesystem !== LOCAL_FS) return null;
   return r.params.path ?? null;
+}
+
+/** `ref` after `from` moved to `to` in the working tree: a file in it by its
+ *  new path, in the same view; any other page unchanged. */
+export function movedFileRef(ref: TabRef, from: string, to: string): TabRef {
+  const path = diskFilePath(ref.id);
+  if (path === null || !isUnder(path, from)) return ref;
+  const u = parseUri(ref.id)!;
+  return { ...ref, id: formatUri({ ...u, params: { ...u.params, path: movedPath(path, from, to) } }) };
 }
 
 export function directoryRef(path: string): TabRef {
