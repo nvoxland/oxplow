@@ -1,5 +1,5 @@
 import { afterAll, afterEach, expect, mock, test } from "bun:test";
-import { cleanup, fireEvent, render } from "@testing-library/react";
+import { act, cleanup, fireEvent, render } from "@testing-library/react";
 
 import type { Stream } from "../api.js";
 
@@ -7,8 +7,11 @@ import type { Stream } from "../api.js";
 // Tasks.
 const realApi = await import("../api.js");
 const pristineApi = { ...realApi };
+// What a search answers, and when: a test that searches sets it.
+let search: (q: string, resources?: string[]) => Promise<unknown[]> = () => Promise.reject(new Error("no backend"));
 mock.module("../api.js", () => ({
   ...realApi,
+  searchSite: (q: string, _stream: string | null, o: { resources?: string[] } = {}) => search(q, o.resources),
   listExtensions: async () => [
     {
       name: "oxplow-foundation",
@@ -229,4 +232,70 @@ test("a launcher opened with a query starts on it", () => {
     />,
   );
   expect((view.container.querySelector("input") as HTMLInputElement).value).toBe("needle");
+});
+
+// Enter pressed before the search has answered waits for the answer to what is
+// typed, at the first search and when the launcher opens on the same words.
+test("Enter waits for this search's answer, and closing or typing drops it", async () => {
+  const hit = { uri: "oxplow:oxplow/file?path=src/main.rs", resource: "oxplow/file", title: "src/main.rs", snippet: "", stream_id: "str1", tier: 0, score: 1 };
+  let answer: (() => void)[] = [];
+  search = (_q, resources) => new Promise((done) => answer.push(() => done(resources?.[0] === "oxplow/file" ? [hit] : [])));
+  const opened: string[] = [];
+  const toggled: string[] = [];
+  const overlay = (open: boolean) => (
+    <QuickOpenOverlay
+      open={open}
+      stream={stream}
+      threadId="thr1"
+      selectedFilePath={null}
+      offers={[]}
+      onClose={() => {}}
+      onOpenFile={(path) => opened.push(path)}
+      onOpenPage={(ref) => toggled.push(ref.id)}
+      onOpenSearchHit={(h) => opened.push(h.uri)}
+    />
+  );
+  const view = render(overlay(true));
+  const input = () => view.getByPlaceholderText(/Search everything/);
+  const type = (value: string) => fireEvent.change(input(), { target: { value } });
+  const enter = () => fireEvent.keyDown(input(), { key: "Enter" });
+  const answered = async () => {
+    for (let i = 0; answer.length < 4 && i < 100; i++) await act(() => new Promise((r) => setTimeout(r, 5)));
+    const all = answer;
+    answer = [];
+    await act(async () => all.forEach((a) => a()));
+  };
+  await view.findByTestId("launcher-category-Work");
+  const sections = () => [...view.container.querySelectorAll("[aria-expanded]")].map((r) => r.getAttribute("aria-expanded"));
+  const atOpen = sections();
+  type("main.rs");
+  await answered();
+  enter();
+  expect(opened).toHaveLength(1);
+
+  // Opened again on the same words.
+  view.rerender(overlay(false));
+  view.rerender(overlay(true));
+  type("main.rs");
+  expect(view.queryByText("No matches.")).toBeNull();
+  enter();
+  await answered();
+  expect(opened).toHaveLength(2);
+
+  // An Enter that was still waiting is gone with the launcher.
+  type("main");
+  enter();
+  view.rerender(overlay(false));
+  answer = [];
+  view.rerender(overlay(true));
+  await act(() => new Promise((r) => setTimeout(r, 20)));
+  expect(sections()).toEqual(atOpen);
+  expect(opened).toHaveLength(2);
+
+  // So is one before more was typed.
+  type("main");
+  enter();
+  type("main.rs");
+  await answered();
+  expect(opened).toHaveLength(2);
 });

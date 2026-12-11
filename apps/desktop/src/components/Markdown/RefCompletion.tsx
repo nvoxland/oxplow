@@ -4,6 +4,7 @@ import { ReactRenderer } from "@tiptap/react";
 import Suggestion, { type SuggestionKeyDownProps, type SuggestionProps } from "@tiptap/suggestion";
 import { PluginKey } from "@tiptap/pm/state";
 
+import { pointerMoved } from "../../kit/useListNav.js";
 import { PageKindIcon } from "../../pageKinds.js";
 import { refLinkOf } from "./markdownLinks.js";
 import type { RefOption, RefSearch } from "./refOptions.js";
@@ -129,7 +130,7 @@ const RefList = forwardRef<RefListHandle, RefListProps>(function RefList({ items
             aria-selected={i === cursor}
             data-testid={`ref-completion-row-${item.uri}`}
             className="ox-ref-completion-row"
-            onMouseEnter={() => setCursor(i)}
+            onMouseMove={(e) => pointerMoved(e) && setCursor(i)}
             // The editor keeps focus: pick on the press, before a blur.
             onMouseDown={(e) => {
               e.preventDefault();

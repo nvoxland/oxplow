@@ -1087,7 +1087,8 @@ its right-click menu.
 - **Every page table and list is keyboard-driven the same way.** Focus the
   table (Tab, or click a row) and ↑/↓ move the cursor (`data-cursor`, drawn
   while the table has focus); a row that takes the focus is the cursor's, and
-  the arrows take the focus along. A tree has the keys that act on its focused
+  the arrows take the focus along. What an expanded row shows has rows and
+  keys of its own, which are never the outer row's. A tree has the keys that act on its focused
   row (Space, a row action's `key:`), not the arrows. Enter opens the cursor row's first link — with
   the column's rows as the opened page's origin — or, when the row has no
   link, runs its first row action. A row that picks a param (`select`) keeps

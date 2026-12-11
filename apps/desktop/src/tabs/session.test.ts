@@ -316,6 +316,13 @@ describe("origin: the collection a page was opened from", () => {
     expect(now.from?.live?.node).toBe("x/y");
   });
 
+  test("a step to a page another tab shows leaves one", () => {
+    let s = open(emptySession(), e(fileRef("src/b.ts")));
+    s = open(s, e(fileRef("src/a.ts"), { from: origin }));
+    s = stepOrigin(s, s.active!, 1);
+    expect(ids(s)).toEqual([fileRef("src/b.ts").id]);
+  });
+
   test("a step out of range changes nothing", () => {
     const s = open(emptySession(), e(fileRef("src/a.ts"), { from: origin }));
     expect(stepOrigin(s, s.active!, 3)).toBe(s);
@@ -442,6 +449,16 @@ describe("dropCurrent: the page's record is gone", () => {
     s = dropCurrent(s, slot);
     expect(ids(s)).toEqual(["oxplow:oxplow/knowledge?id=a&store=oxwiki"]);
     expect(s.tabs[0]!.entries.map((x) => x.ref.id)).toEqual(["oxplow:oxplow/knowledge?id=a&store=oxwiki", "oxplow:oxplow/knowledge?id=c&store=oxwiki"]);
+  });
+
+  test("going back to a page another tab shows leaves one", () => {
+    let s = open(emptySession(), e(a));
+    const slot = s.active!;
+    s = open(navigate(s, slot, e(b)), e(a));
+    expect(s.tabs).toHaveLength(2);
+    s = dropCurrent(s, slot);
+    expect(ids(s)).toEqual([e(a).ref.id]);
+    expect(s.active).toBe(slot);
   });
 
   test("with nothing to go back to, closes the tab", () => {

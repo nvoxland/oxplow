@@ -222,7 +222,7 @@ test("useListNav follows the pointer and comes back into range when the list shr
     );
   }
   const { getAllByRole, getByText } = render(<Shrinking />);
-  fireEvent.mouseEnter(getAllByRole("option")[2]!);
+  fireEvent.mouseMove(getAllByRole("option")[2]!, { screenX: 7, screenY: 9 });
   expect(getAllByRole("option")[2]!.getAttribute("aria-selected")).toBe("true");
   fireEvent.click(getByText("shrink"));
   expect(getAllByRole("option")[0]!.getAttribute("aria-selected")).toBe("true");

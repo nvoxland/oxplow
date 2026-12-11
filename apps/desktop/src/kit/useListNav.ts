@@ -1,4 +1,14 @@
-import { useEffect, useState, type HTMLAttributes, type InputHTMLAttributes, type KeyboardEvent } from "react";
+import { useEffect, useState, type HTMLAttributes, type InputHTMLAttributes, type KeyboardEvent, type MouseEvent } from "react";
+
+let pointer: { x: number; y: number } | null = null;
+
+/** Whether the pointer is somewhere else than at the last event asked about:
+ *  a list that scrolls under a still one isn't pointed at. */
+export function pointerMoved(e: { screenX: number; screenY: number }): boolean {
+  const moved = pointer === null || pointer.x !== e.screenX || pointer.y !== e.screenY;
+  pointer = { x: e.screenX, y: e.screenY };
+  return moved;
+}
 
 /**
  * The one keyboard contract for a list driven from an input (a filter):
@@ -70,7 +80,9 @@ export function useListNav({
     id: optionId(i),
     role: "option",
     "aria-selected": i === cursor,
-    onMouseEnter: () => setCursor(i),
+    onMouseMove: (e: MouseEvent) => {
+      if (pointerMoved(e)) setCursor(i);
+    },
   });
   return { cursor, setCursor, keyProps, inputProps, listProps, optionProps };
 }

@@ -39,7 +39,7 @@ import { shownFields, withSubfields, type Drafts, type Field } from "../componen
 import { NO_READS, useRerunOnChange } from "./rerun.js";
 import { RouteLink, routeDispatch } from "../tabs/RouteLink.js";
 import { linkOrigins } from "./linkOrigin.js";
-import { useListNav } from "../kit/useListNav.js";
+import { pointerMoved, useListNav } from "../kit/useListNav.js";
 import { parseUri, typeOf } from "../uri/uri.js";
 import { openRefInWindow } from "../tabs/openRef.js";
 import { useOptionalPageNavigation } from "../tabs/PageNavigationContext.js";
@@ -914,10 +914,13 @@ function RowsBody({
   };
   const rowProps = (row: SqlCell[]): RowMenuProps => ({
     tabIndex: 0,
-    "data-viz-row": "",
+    "data-viz-row": String(drawnAt.get(row) ?? ""),
     // The focused row is the cursor's: the keys of the list act on it.
-    onFocus: () => rowNav.setCursor(drawnAt.get(row) ?? 0),
+    onFocus: (e) => {
+      if (!inDetail(e)) rowNav.setCursor(drawnAt.get(row) ?? 0);
+    },
     onKeyDown: (e) => {
+      if (inDetail(e)) return;
       if (picks && e.key === "Enter" && e.target === e.currentTarget) {
         e.preventDefault();
         picks.pick(row);
@@ -931,10 +934,13 @@ function RowsBody({
       }
       ctxMenu.openForKey(e, rowItems(row));
     },
-    onContextMenu: (e) => ctxMenu.open(e, rowItems(row)),
+    onContextMenu: (e) => {
+      if (!inDetail(e)) ctxMenu.open(e, rowItems(row));
+    },
     // Cmd/Ctrl+click marks the row, Shift+click the range to it; a plain
     // click clears the marks, then picks or runs the primary action.
     onClick: (e: React.MouseEvent) => {
+      if (inDetail(e)) return;
       const index = drawnKeys.indexOf(rowKey(row));
       const onControl = (e.target as Element).closest("a, button, input, select, textarea") !== null;
       // The marks still shown: a row whose cells changed (a bulk action ran
@@ -1145,20 +1151,22 @@ function RowsBody({
     const open = cols.filter((c) => c.expand && expanded.has(expansionKey(c, row)));
     if (open.length === 0) return null;
     return (
-      <div data-testid={`viz-row-expansion-${index}`} style={expansionStyle}>
+      <div data-testid={`viz-row-expansion-${index}`} data-viz-detail="" style={expansionStyle}>
         {open.map((c) => (
           <RowExpansion key={c.key} target={c.expand!} params={rowRecord(result.columns, row)} streamId={streamId} onOpenPage={onOpenPage} />
         ))}
       </div>
     );
   };
-  // The keys that act on the cursor row or the marks; whether `e` was one.
+  // The keys that act on the focused row (the cursor's, with the focus on the
+  // list itself) or the marks; whether `e` was one.
   const rowKeys = (e: React.KeyboardEvent): boolean => {
-    const at = drawn[rowNav.cursor];
+    const index = rowIndex(e.target as Element) ?? rowNav.cursor;
+    const at = drawn[index];
     // Space marks the cursor row; Escape clears the marks.
     if (marks && e.key === " " && at) {
       e.preventDefault();
-      const next = marksAfterClick(marks.keys, drawnKeys, rowNav.cursor, marks.anchor, { toggle: true, range: false });
+      const next = marksAfterClick(marks.keys, drawnKeys, index, marks.anchor, { toggle: true, range: false });
       marks.set(next.marks, next.anchor);
       return true;
     }
@@ -1178,10 +1186,10 @@ function RowsBody({
     if (records.length > 0) actions.runMany(keyed, records);
     return true;
   };
-  // A key that is a control's in the row, not the row's: an input's, or one
+  // A key that isn't the row's: a nested viz's under it, an input's, or one
   // that presses the button or link it is on.
   const controlKey = (e: React.KeyboardEvent): boolean => {
-    if (e.defaultPrevented || (e.target as Element).closest("input, select, textarea")) return true;
+    if (e.defaultPrevented || inDetail(e) || (e.target as Element).closest("input, select, textarea")) return true;
     const on = (e.target as Element).closest("button, a")?.tagName;
     return (e.key === "Enter" && on !== undefined) || (e.key === " " && on === "BUTTON");
   };
@@ -1204,8 +1212,9 @@ function RowsBody({
           // The arrows take the focus along when a row has it.
           const step = e.key === "ArrowDown" ? 1 : e.key === "ArrowUp" ? -1 : 0;
           if (step === 0 || document.activeElement?.closest("[data-viz-row]") !== document.activeElement) return;
-          const rows = e.currentTarget.querySelectorAll<HTMLElement>("[data-viz-row]");
-          rows[rowNav.cursor + step]?.focus();
+          const next = (rowIndex(document.activeElement) ?? rowNav.cursor) + step;
+          const list = e.currentTarget;
+          [...list.querySelectorAll<HTMLElement>(`[data-viz-row="${next}"]`)].find((r) => !inDetailOf(list, r))?.focus();
         },
       },
       treeProps: {
@@ -1234,6 +1243,21 @@ function RowsBody({
       {ctxMenu.menu}
     </>
   );
+}
+
+/** Whether `el` is in what an expanded row of `list` shows: a viz with rows
+ *  and keys of its own. */
+function inDetailOf(list: Element, el: Element): boolean {
+  const detail = el.closest("[data-viz-detail]");
+  return detail !== null && list.contains(detail);
+}
+
+const inDetail = (e: React.SyntheticEvent): boolean => inDetailOf(e.currentTarget, e.target as Element);
+
+/** The index of the row `el` is in, or null outside one. */
+function rowIndex(el: Element | null): number | null {
+  const at = el?.closest("[data-viz-row]")?.getAttribute("data-viz-row");
+  return at ? Number(at) : null;
 }
 
 /** How far each `depth` level indents a row, px. */
@@ -1368,7 +1392,7 @@ export const FORM_WIDTH = "36rem";
 type RowMenuProps = {
   tabIndex: number;
   "data-viz-row": string;
-  onFocus(): void;
+  onFocus(e: React.FocusEvent): void;
   onKeyDown(e: React.KeyboardEvent): void;
   onClick?(e: React.MouseEvent): void;
   onContextMenu(e: React.MouseEvent): void;
@@ -2487,7 +2511,7 @@ function ListViz({ rows, cols, cell, rowMenu, view, dense = false }: RowsVizProp
         data-dense={dense ? "true" : undefined}
         data-cursor={view?.cursor.isCursor(row) ? "true" : undefined}
         className={look.picks ? "ox-clickable" : undefined}
-        onMouseEnter={() => view?.cursor.point(row)}
+        onMouseMove={(e) => pointerMoved(e) && view?.cursor.point(row)}
         style={{
           ...(dense ? denseRowStyle : listRowStyle),
           ...(last ? { borderBottom: "none" } : {}),
@@ -2587,7 +2611,7 @@ function BoardViz({ rows, cols, cell, rowMenu, view }: RowsVizProps) {
                   data-testid={`viz-row-${i}`}
                   className="ox-card"
                   data-cursor={view?.cursor.isCursor(row) ? "true" : undefined}
-                  onMouseEnter={() => view?.cursor.point(row)}
+                  onMouseMove={(e) => pointerMoved(e) && view?.cursor.point(row)}
                   style={look.emphasized || look.selected ? emphasisStyle : undefined}
                   {...rowMenu(row)}
                   {...look.props}
@@ -2684,7 +2708,9 @@ function TableViz({ rows, cols, cell, rowMenu, view, header, revealed, singleLin
         return {
           "data-testid": `viz-row-${i}`,
           "data-cursor": view?.cursor.isCursor(row) ? "true" : undefined,
-          onMouseEnter: () => view?.cursor.point(row),
+          onMouseMove: (e: React.MouseEvent) => {
+            if (pointerMoved(e)) view?.cursor.point(row);
+          },
           className:
             [look.emphasized ? "ox-emphasis" : "", look.picks ? "ox-clickable" : "", look.selected ? "ox-selected" : ""].filter(Boolean).join(" ") ||
             undefined,

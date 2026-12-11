@@ -75,7 +75,7 @@ const RECENT_LIMIT = 10;
 /** A row's id and aria state from the list contract. Not its hover: the
  *  launcher scrolls the cursor's row into view, so a cursor that follows
  *  the pointer would fight the wheel. */
-const rowA11y = ({ onMouseEnter: _hover, ...rest }: ReturnType<ReturnType<typeof useListNav>["optionProps"]>) => rest;
+const rowA11y = ({ onMouseMove: _hover, ...rest }: ReturnType<ReturnType<typeof useListNav>["optionProps"]>) => rest;
 
 export function QuickOpenOverlay({ open, initialQuery, stream, threadId, selectedFilePath, offers, onClose, onOpenFile, onOpenPage, onOpenSearchHit }: Props) {
   const [query, setQuery] = useState("");
@@ -87,6 +87,8 @@ export function QuickOpenOverlay({ open, initialQuery, stream, threadId, selecte
   const [error, setError] = useState<string | null>(null);
   // The query the search last answered: "No matches." only once it has.
   const [answered, setAnswered] = useState<string | null>(null);
+  // Enter was pressed before the answer to what is typed now.
+  const [pickWhenAnswered, setPickWhenAnswered] = useState(false);
   // The one section of the empty launcher that is open (Recent at first):
   // opening another closes it.
   const [openSection, setOpenSection] = useAppPreference<LauncherSection | null>("quickOpen.openSection", "Recent");
@@ -137,9 +139,13 @@ export function QuickOpenOverlay({ open, initialQuery, stream, threadId, selecte
 
   // A fresh query each time it opens — only then: the stream finishing
   // loading while it's open must not wipe what the person typed.
+  // What the last opening found and waited for went with it.
   useEffect(() => {
     if (!open) return;
     setQuery(initialQuery ?? "");
+    setGroupHits(NO_HITS);
+    setAnswered(null);
+    setPickWhenAnswered(false);
   }, [open]);
   // Its input has the focus whenever it shows: it renders only once there
   // is a stream, which on a fresh window can be just after it opened.
@@ -158,6 +164,7 @@ export function QuickOpenOverlay({ open, initialQuery, stream, threadId, selecte
     const q = query.trim();
     if (!q) {
       setGroupHits(NO_HITS);
+      setAnswered(null);
       setError(null);
       return;
     }
@@ -178,6 +185,7 @@ export function QuickOpenOverlay({ open, initialQuery, stream, threadId, selecte
         .catch((e) => {
           if (cancelled) return;
           setGroupHits(NO_HITS);
+          setPickWhenAnswered(false);
           setError(String(e));
         });
     }, SEARCH_DEBOUNCE_MS);
@@ -263,7 +271,6 @@ export function QuickOpenOverlay({ open, initialQuery, stream, threadId, selecte
   // was typed runs: Enter then waits for its answer and takes its first
   // row, never a row of the earlier query.
   const stale = !launcherMode && answered !== query.trim();
-  const [pickWhenAnswered, setPickWhenAnswered] = useState(false);
   useEffect(() => {
     if (!pickWhenAnswered || stale) return;
     setPickWhenAnswered(false);
@@ -354,6 +361,7 @@ export function QuickOpenOverlay({ open, initialQuery, stream, threadId, selecte
           value={query}
           onChange={(event) => {
             setQuery(event.target.value);
+            setPickWhenAnswered(false);
             setSelectedIndex(0);
           }}
           {...nav.inputProps}

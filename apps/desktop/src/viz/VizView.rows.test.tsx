@@ -4,6 +4,7 @@ import { act, cleanup, fireEvent, render as rtlRender, waitFor } from "@testing-
 import type { ReactElement, ReactNode } from "react";
 import type { VizConfig, ColumnLink, VizRun, SqlCell } from "../tauri-bridge/generated/bindings.js";
 import { VizActionRunnerContext, type VizActionRunner } from "./vizActionRunner.js";
+import { VizPagesContext } from "./vizPages.js";
 import { PageNavigationContext, type PageNavigation } from "../tabs/PageNavigationContext.js";
 
 // A viz node's rows can be grouped under headings (with actions there),
@@ -819,6 +820,59 @@ test("Space, a row action's key and Enter act on the focused row, and the arrows
     await waitFor(() => expect(did()).toEqual(["del Next", "openit Child"]));
     cleanup();
   }
+});
+
+// Rows come and go around a focused one, which stays the one its keys act on.
+test("a tree's key acts on the focused row when rows came above it", async () => {
+  actionRuns.length = 0;
+  const actions = [{ id: "del", label: "Delete", command: "acme.del", input: {}, row: true, key: "Delete" }] as never;
+  const files = (paths: string[]) =>
+    ({ config: { ...base, viz: "tree", tree: { id: "path", parent: "up", label: "path" }, actions }, params: {}, result: { columns: ["path", "up"], rows: paths.map((p) => [p, null]), truncated: false } }) as unknown as VizRun;
+  const view = render(<VizView run={files(["b.rs", "c.rs"])} onOpenPage={() => {}} />);
+  const row = () => view.getByText("c.rs").closest<HTMLElement>("[data-testid='viz-tree-row']")!;
+  act(() => row().focus());
+  view.rerender(<VizView run={files(["a.rs", "b.rs", "c.rs"])} onOpenPage={() => {}} />);
+  expect(document.activeElement).toBe(row());
+  fireEvent.keyDown(row(), { key: "Delete" });
+  await waitFor(() => expect(actionRuns.map((r) => (r.row as { path: string }).path)).toEqual(["c.rs"]));
+});
+
+// What an expanded row shows has rows and keys of its own.
+test("the arrows pass an expanded row's own rows, and a key in them isn't the outer row's", async () => {
+  const actions = [{ id: "del", label: "Delete", command: "acme.del", input: {}, row: true, key: "Delete" }] as never;
+  const inner = { ...runOf({ viz: "list", columns: [{ key: "title", label: null, link: null, unit: null }] as never }) };
+  const pages = { Expansion: () => <div data-testid="inner"><VizView run={inner} onOpenPage={() => {}} /></div> } as never;
+  for (const viz of ["list", "table"] as const) {
+    actionRuns.length = 0;
+    const run = runOf({ viz, columns: [{ key: "title", label: null, link: null, unit: null, expand: "x/y" }] as never, actions });
+    const view = render(<VizPagesContext.Provider value={pages}><VizView run={run} onOpenPage={() => {}} /></VizPagesContext.Provider>);
+    const outer = (i: number) => view.getAllByTestId(`viz-row-${i}`).find((r) => !r.closest("[data-testid=inner]"))!;
+    fireEvent.click(outer(0).querySelector("[aria-expanded]")!);
+    const nested = view.getByTestId("inner").querySelector<HTMLElement>("[data-testid=viz-row-0]")!;
+    act(() => outer(0).focus());
+    fireEvent.keyDown(outer(0), { key: "ArrowDown" });
+    expect(document.activeElement === outer(1)).toBe(true);
+    act(() => nested.focus());
+    fireEvent.keyDown(nested, { key: "Delete" });
+    await new Promise((r) => setTimeout(r, 10));
+    expect(actionRuns).toEqual([]);
+    cleanup();
+  }
+});
+
+// A list that scrolls under a still pointer isn't pointed at.
+test("a row takes the cursor when the pointer moves, not when it comes under it", () => {
+  const view = render(<VizView run={runOf({ viz: "list" })} onOpenPage={() => {}} />);
+  const row = (i: number) => view.getByTestId(`viz-row-${i}`);
+  const at = { screenX: 40, screenY: 50, bubbles: true };
+  const cursor = () => view.container.querySelector("[data-cursor]")?.getAttribute("data-testid");
+  fireEvent.mouseMove(row(1), at);
+  expect(cursor()).toBe("viz-row-1");
+  fireEvent.mouseEnter(row(2), at);
+  fireEvent.mouseMove(row(2), at);
+  expect(cursor()).toBe("viz-row-1");
+  fireEvent.mouseMove(row(2), { ...at, screenY: 51 });
+  expect(cursor()).toBe("viz-row-2");
 });
 
 test("a row action's key works in a tree, on the focused row and never from a made folder", async () => {

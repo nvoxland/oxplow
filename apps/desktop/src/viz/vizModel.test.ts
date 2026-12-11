@@ -185,6 +185,8 @@ describe("parseParamInput", () => {
     expect(parseParamInput("done")).toBe("done");
     expect(parseParamInput("  ")).toBeNull();
     expect(parseParamInput("007x")).toBe("007x");
+    // A number that wouldn't be written as it was typed is a name or an id.
+    for (const t of ["1.10", "2.0", "007", "-0", "12345678901234567890"]) expect(parseParamInput(t)).toBe(t);
   });
 });
 

@@ -269,7 +269,7 @@ export function forward(s: Session, slot: string): Session {
  *  Down step through a collection without touching history. A live origin
  *  steps through `items`, as the host resolved them. */
 export function stepOrigin(s: Session, slot: string, index: number, items?: OriginItem[]): Session {
-  return withTab(s, slot, (t) => {
+  const stepped = withTab(s, slot, (t) => {
     const now = current(t);
     const item = (items ?? now.from?.items)?.[index];
     if (!now.from || !item || index === now.from.index) return t;
@@ -277,6 +277,7 @@ export function stepOrigin(s: Session, slot: string, index: number, items?: Orig
     entries[t.at] = { ref: item.ref, from: { ...now.from, index } };
     return { ...t, entries };
   });
+  return stepped === s ? s : onlyShowing(stepped, slot);
 }
 
 /** Close `slot`. Closing the active tab leaves the most recent other one
@@ -339,7 +340,8 @@ export function dropCurrent(s: Session, slot: string): Session {
   const tab = s.tabs.find((t) => t.slot === slot);
   if (!tab) return s;
   if (tab.at === 0) return close(s, slot);
-  return withTab(s, slot, (t) => ({ ...t, entries: t.entries.filter((_, i) => i !== t.at), at: t.at - 1 }));
+  const dropped = withTab(s, slot, (t) => ({ ...t, entries: t.entries.filter((_, i) => i !== t.at), at: t.at - 1 }));
+  return onlyShowing(dropped, slot);
 }
 
 /** The tabs in `order`; any it doesn't name follow, in their order. */

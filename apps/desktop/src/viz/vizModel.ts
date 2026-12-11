@@ -526,13 +526,14 @@ export function mergeDirectory(
     .map((x) => x.p);
 }
 
-/** Turn a param input box's text into a bound value: numeric text binds
- *  as a number (so `:id = 3` matches integer columns), blank as NULL,
- *  anything else as text. */
+/** Turn a param input box's text into a bound value: a number binds as one
+ *  (so `:id = 3` matches integer columns), blank as NULL, anything else as
+ *  text, also a number written as no number is (`1.10`, `007`: a name or an
+ *  id). */
 export function parseParamInput(text: string): SqlCell {
   const t = text.trim();
   if (t === "") return null;
-  if (/^-?\d+(\.\d+)?$/.test(t)) return Number(t);
+  if (/^-?\d+(\.\d+)?$/.test(t) && String(Number(t)) === t) return Number(t);
   return t;
 }
 
