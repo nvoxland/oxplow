@@ -272,7 +272,8 @@ impl WorkspaceFiles {
 /// list), matching fs-watch/snapshots. `.gitignore` is deliberately
 /// NOT consulted: a path being absent from git doesn't mean the user
 /// doesn't want to find it. The single source of truth for "don't
-/// index this" is the `build-output` file kinds.
+/// index this" is the `build-output` file kinds. A link to a folder is
+/// left out, with what it leads to.
 pub fn list_workspace_files(
     root_dir: &Path,
     statuses: &HashMap<String, FileStatus>,
@@ -291,9 +292,10 @@ pub fn list_workspace_files(
         if ignore(&path) {
             continue;
         }
-        if entry.file_type()?.is_dir() {
+        let folder = Folder::of(&entry)?;
+        if folder == Some(Folder::Own) {
             files.extend(list_workspace_files(root_dir, statuses, &path, ignore)?);
-        } else {
+        } else if folder.is_none() {
             files.push(WorkspaceIndexedFile {
                 path: path.clone(),
                 status: statuses.get(&path).copied(),
@@ -304,12 +306,37 @@ pub fn list_workspace_files(
     Ok(files)
 }
 
+/// An entry that is a folder: the tree's own, or a link to one. A walk
+/// enters its own alone: a link may lead to a folder above it, or to a tree
+/// that is another project's.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Folder {
+    Own,
+    Linked,
+}
+
+impl Folder {
+    /// What `entry` is; `None` for a file, a link to one, and a link that
+    /// leads nowhere.
+    fn of(entry: &std::fs::DirEntry) -> std::io::Result<Option<Self>> {
+        let kind = entry.file_type()?;
+        Ok(if kind.is_dir() {
+            Some(Self::Own)
+        } else if kind.is_symlink() && entry.path().is_dir() {
+            Some(Self::Linked)
+        } else {
+            None
+        })
+    }
+}
+
 /// The files and folders in `relative_path` that `ignore` keeps (asked
 /// with each workspace-relative path and whether it is a folder), and with
 /// `recursive` everything below them; an ignored folder is pruned, never
 /// entered. So one folder's listing is exactly the rows the whole walk has
 /// with that parent: a folder that is ignored, lies under an ignored one,
-/// or isn't there has none.
+/// or isn't there has none. A link to a folder is a folder the walk names
+/// and doesn't enter: what it leads to is listed when asked for by path.
 pub fn list_workspace_paths(
     root_dir: &Path,
     statuses: &HashMap<String, FileStatus>,
@@ -346,11 +373,12 @@ pub fn list_workspace_paths(
             continue;
         }
         let path = normalize_relative_path(relative_path, &name);
-        let is_dir = entry.file_type()?.is_dir();
+        let folder = Folder::of(&entry)?;
+        let is_dir = folder.is_some();
         if ignore(&path, is_dir) {
             continue;
         }
-        if is_dir && recursive {
+        if folder == Some(Folder::Own) && recursive {
             paths.extend(list_workspace_paths(
                 root_dir, statuses, &path, true, ignore,
             )?);
@@ -910,6 +938,54 @@ mod tests {
         let files = list_workspace_files(dir.path(), &HashMap::new(), "", &|_| false).unwrap();
         let paths: Vec<_> = files.iter().map(|f| f.path.as_str()).collect();
         assert_eq!(paths, vec!["sub/deep.txt", "top.txt"]);
+    }
+
+    /// A link to a folder is a folder to open, whose rows are its own when
+    /// it is asked for; a walk of the whole tree names it and stays out of
+    /// it, so a link to a folder above it ends. A link to a file is a file,
+    /// and one that leads nowhere is too: there is nothing to open in it.
+    #[cfg(unix)]
+    #[test]
+    fn a_linked_folder_is_a_folder_the_walk_does_not_enter() {
+        use std::os::unix::fs::symlink;
+        let outside = tempdir().unwrap();
+        std::fs::write(outside.path().join("far.txt"), "needle").unwrap();
+        let dir = tempdir().unwrap();
+        let root = dir.path();
+        create_workspace_directory(root, "sub").unwrap();
+        write_workspace_file(root, "sub/deep.txt", "").unwrap();
+        symlink(outside.path(), root.join("linked")).unwrap();
+        symlink(root, root.join("sub/up")).unwrap();
+        symlink(root.join("sub/deep.txt"), root.join("file")).unwrap();
+        symlink(root.join("nowhere"), root.join("broken")).unwrap();
+        let list = |folder: &str, recursive: bool| {
+            list_workspace_paths(root, &HashMap::new(), folder, recursive, &|_, _| false)
+                .unwrap()
+                .into_iter()
+                .map(|p| (p.path, p.is_dir))
+                .collect::<Vec<_>>()
+        };
+        let row = |path: &str, is_dir: bool| (path.to_string(), is_dir);
+        assert_eq!(
+            list("", true),
+            [
+                row("broken", false),
+                row("file", false),
+                row("linked", true),
+                row("sub", true),
+                row("sub/deep.txt", false),
+                row("sub/up", true),
+            ]
+        );
+        assert_eq!(list("linked", false), [row("linked/far.txt", false)]);
+        assert!(list("sub/up", false).contains(&row("sub/up/sub", true)));
+        // Quick open and the text search name files, and only the tree's own.
+        let files = list_workspace_files(root, &HashMap::new(), "", &|_| false).unwrap();
+        let paths: Vec<_> = files.iter().map(|f| f.path.as_str()).collect();
+        assert_eq!(paths, ["broken", "file", "sub/deep.txt"]);
+        assert!(search_workspace_text(root, "needle", 10, &|_| false)
+            .unwrap()
+            .is_empty());
     }
 
     #[test]

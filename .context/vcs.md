@@ -107,7 +107,9 @@ that runs each call under `spawn_blocking`. `Services.vcs` holds it as
   is refused; a nested `.git` is only a name). Where a symlink leads is
   **not** checked, on purpose: people link what they want the project to work
   with, also from outside it. These checks catch slips, not attacks (an agent
-  has a shell). Listings are annotated with `vcs.status`. Writes
+  has a shell). A link to a folder lists as a folder and opens as one; a walk
+  of the whole tree (quick open, the text search, the file index) names it and
+  doesn't enter it, as snapshots don't. Listings are annotated with `vcs.status`. Writes
   announce `WorkspaceChanged`. Every change (write, create, rename,
   delete) resolves its stream with `resolve_strict` — no stream, a bad
   id or an unknown stream is refused (`NoStream`, IPC `INVALID`), never
