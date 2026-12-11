@@ -1171,14 +1171,19 @@ fn edit_top_level_key(text: &str, key: &str, block: Option<&str>) -> String {
     };
     // The block runs to the next top-level key, less the comments and blank
     // lines after its last line of value: those belong to what follows (or to
-    // the end of the file), not to this key.
+    // the end of the file), not to this key. One that is a line of its text
+    // (a `|` value's) only looks like a comment: without it the value differs.
+    let value = |end: usize| {
+        let block = lines[at..end].concat();
+        serde_yaml::from_str::<serde_yaml::Value>(&block).ok()
+    };
     let mut end = lines[at + 1..]
         .iter()
         .position(|l| top_key(l).is_some())
         .map_or(lines.len(), |i| at + 1 + i);
     while end > at + 1 && {
         let t = lines[end - 1].trim_start();
-        t.is_empty() || t.starts_with('#')
+        (t.is_empty() || t.starts_with('#')) && value(end - 1) == value(end)
     } {
         end -= 1;
     }

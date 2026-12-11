@@ -6,7 +6,7 @@ use oxplow_config::settings::{Level, SettingsError};
 use oxplow_domain::events::schema::{ConfigChanged, ConfigChangedV3};
 use oxplow_domain::{Actor, CommandCall, CommandError, Envelope};
 use schemars::JsonSchema;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use super::config_commands::ConfigTarget;
@@ -30,6 +30,20 @@ struct SetInput {
     key: String,
     value: Value,
     level: Level,
+    /// Given by the undo of a command that changed a part of a list or a
+    /// map: only what that run changed goes back to `value`.
+    #[serde(default)]
+    undo: Option<Undone>,
+}
+
+/// What the run an undo takes back did to a setting.
+#[derive(Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct Undone {
+    /// The value it wrote.
+    wrote: Value,
+    /// Whether the level had a value before it.
+    was_set: bool,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -173,17 +187,17 @@ pub(super) fn ops(target: ConfigTarget) -> Vec<Op> {
             let target = set_target.clone();
             Box::pin(async move {
                 let input: SetInput = parse(input)?;
-                write(
-                    target,
-                    invocation,
-                    input.key,
-                    Some(input.value),
-                    input.level,
-                )
+                let value = match input.undo {
+                    Some(undone) => {
+                        undone.taken_back(&target, &input.key, input.value, input.level)?
+                    }
+                    None => Some(input.value),
+                };
+                write(target, invocation, input.key, value, input.level)
             })
         })),
     )
-    .with_unrecorded(&["value"]);
+    .with_unrecorded(&["value", "undo"]);
     let unset_target = target.clone();
     let unset = Op::new(
         "config.write",
@@ -220,6 +234,82 @@ pub(super) fn ops(target: ConfigTarget) -> Vec<Op> {
     )
     .with_unrecorded(&["set"]);
     vec![list, get, set, unset, update]
+}
+
+impl Undone {
+    /// What `key` is at `level` with the run's changes to `before` taken
+    /// back, and those made since kept.
+    fn taken_back(
+        self,
+        target: &ConfigTarget,
+        key: &str,
+        before: Value,
+        level: Level,
+    ) -> Result<Option<Value>, CommandError> {
+        let snapshot = target.settings()?.snapshot().map_err(error)?;
+        Ok(match snapshot.documents().at(level).get(key) {
+            // Unset since: there is nothing of the run's there.
+            None => None,
+            Some(now) if *now == self.wrote => self.was_set.then_some(before),
+            Some(now) => Some(without_edit(now, &self.wrote, before)),
+        })
+    }
+}
+
+/// `now` with the edit that made `wrote` of `before` taken back, entry by
+/// entry; what isn't a list or a map goes back whole.
+fn without_edit(now: &Value, wrote: &Value, before: Value) -> Value {
+    match (now, wrote, before) {
+        (Value::Array(now), Value::Array(wrote), Value::Array(before)) => {
+            let added = |entry: &Value| wrote.contains(entry) && !before.contains(entry);
+            let mut out: Vec<Value> = now.iter().filter(|e| !added(e)).cloned().collect();
+            for (at, entry) in before.iter().enumerate() {
+                if !wrote.contains(entry) && !out.contains(entry) {
+                    out.insert(at.min(out.len()), entry.clone());
+                }
+            }
+            Value::Array(out)
+        }
+        (Value::Object(now), Value::Object(wrote), Value::Object(before)) => {
+            let mut out = now.clone();
+            for key in wrote.keys().chain(before.keys()) {
+                let edited = wrote.get(key) != before.get(key);
+                if edited && now.get(key) == wrote.get(key) {
+                    match before.get(key) {
+                        Some(value) => out.insert(key.clone(), value.clone()),
+                        None => out.remove(key),
+                    };
+                }
+            }
+            Value::Object(out)
+        }
+        (_, _, before) => before,
+    }
+}
+
+/// A domain action's edit of a part of the list or map `key`: `before`, as
+/// it is in effect at `level`, becomes `after`. Its undo takes back that
+/// edit alone.
+pub(super) fn write_edit(
+    target: &ConfigTarget,
+    actor: &Actor,
+    key: &str,
+    (before, after): (Value, Value),
+    level: Level,
+) -> Result<HandlerOutput, CommandError> {
+    let changes = vec![(key.to_owned(), Some(after.clone()))];
+    let mut out = write_changes(target, actor, changes, level)?;
+    if let Some(inverse) = &mut out.inverse {
+        let undo = Undone {
+            wrote: after,
+            was_set: inverse.name == super::config_commands::SET,
+        };
+        *inverse = CommandCall {
+            name: super::config_commands::SET.into(),
+            input: json!({ "key": key, "value": before, "level": level, "undo": undo }),
+        };
+    }
+    Ok(out)
 }
 
 fn write(

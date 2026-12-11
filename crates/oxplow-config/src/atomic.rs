@@ -25,8 +25,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 /// pid distinguishes them across processes.
 static SEQ: AtomicU64 = AtomicU64::new(0);
 
-/// Replace `path`'s contents with `bytes`, atomically.
+/// Replace `path`'s contents with `bytes`, atomically, its mode kept. A
+/// link is followed: the file it leads to is the one replaced.
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let path = &followed(path);
     let parent = path.parent().unwrap_or_else(|| Path::new("."));
     std::fs::create_dir_all(parent)?;
 
@@ -36,6 +38,9 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     let tmp = temp_sibling(path, parent);
     let write = (|| -> std::io::Result<()> {
         let mut f = std::fs::File::create(&tmp)?;
+        if let Ok(was) = std::fs::metadata(path) {
+            f.set_permissions(was.permissions())?;
+        }
         f.write_all(bytes)?;
         // Rename ordering says nothing about the *contents* reaching
         // disk; without this a crash right after can leave the new name
@@ -51,6 +56,19 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
         return Err(e);
     }
     Ok(())
+}
+
+/// Where `path` leads when it is a link, also to a file not there yet.
+fn followed(path: &Path) -> PathBuf {
+    let mut at = path.to_path_buf();
+    // Links that lead around in a circle are written as they are.
+    for _ in 0..40 {
+        let Ok(to) = std::fs::read_link(&at) else {
+            return at;
+        };
+        at = at.parent().unwrap_or_else(|| Path::new("")).join(to);
+    }
+    path.to_path_buf()
 }
 
 fn temp_sibling(path: &Path, parent: &Path) -> PathBuf {
@@ -99,6 +117,31 @@ mod tests {
             "an in-place rewrite would keep the inode — and with it the \
              truncated-file window this exists to close"
         );
+    }
+
+    /// A settings file kept elsewhere (a dotfiles repo) and linked here is
+    /// written there: the link stays, and so does the file's mode.
+    #[cfg(unix)]
+    #[test]
+    fn writing_through_a_link_keeps_the_link() {
+        use std::os::unix::fs::PermissionsExt;
+        let (dir, kept) = (tempdir().unwrap(), tempdir().unwrap());
+        let (link, file) = (dir.path().join("doc.yaml"), kept.path().join("real.yaml"));
+        std::fs::write(&file, "first").unwrap();
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
+        std::os::unix::fs::symlink(&file, &link).unwrap();
+        write_atomic(&link, b"second").unwrap();
+        assert!(std::fs::symlink_metadata(&link).unwrap().is_symlink());
+        assert_eq!(std::fs::read(&file).unwrap(), b"second");
+        let mode = std::fs::metadata(&file).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+
+        // A link whose file isn't there yet makes it.
+        let (link, file) = (dir.path().join("new.yaml"), kept.path().join("new.yaml"));
+        std::os::unix::fs::symlink(&file, &link).unwrap();
+        write_atomic(&link, b"third").unwrap();
+        assert_eq!(std::fs::read(&file).unwrap(), b"third");
+        assert!(std::fs::symlink_metadata(&link).unwrap().is_symlink());
     }
 
     #[test]

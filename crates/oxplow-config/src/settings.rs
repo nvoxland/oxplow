@@ -2208,6 +2208,33 @@ mod tests {
         assert!(text.contains("# end of file note"), "{text}");
     }
 
+    /// A text's last lines are the text, also ones that look like a comment.
+    #[test]
+    fn a_text_that_ends_in_a_hash_line_can_be_changed_and_removed() {
+        let (_project, _global, store) = store(vec![
+            number_definition(),
+            definition("example.hint", json!({ "type": "string" }), None),
+        ]);
+        let key = "example.hint";
+        for text in [
+            "Run bun test.\n# never run cargo test",
+            "Two\nlines",
+            "One, then blanks.\n\n# a heading\n\n\n",
+            "One line",
+            "Again\n# one",
+        ] {
+            store.set(key, json!(text), Level::Project).unwrap();
+            let read = store.snapshot().unwrap().get(key, Some(Level::Project));
+            assert_eq!(read.unwrap().value, Some(json!(text)));
+        }
+        store
+            .set("example.limit", json!(3), Level::Project)
+            .unwrap();
+        store.unset(key, Level::Project).unwrap();
+        let file = std::fs::read_to_string(store.path(Level::Project)).unwrap();
+        assert_eq!(file, "example.limit: 3\n");
+    }
+
     #[test]
     fn settings_concurrent_writers_preserve_each_others_keys() {
         let definitions: Vec<_> = (0..12)

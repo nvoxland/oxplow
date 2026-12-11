@@ -239,8 +239,8 @@ export function editDraft(saved: Drafts, draft: Drafts, path: string, raw: strin
 /** What says "nothing" for an emptied field: null where the schema takes
  *  it, an empty text or list; undefined for one that has no such value. */
 function emptied(f: Field): unknown {
-  if (f.nullable) return null;
   if (f.kind === "strings") return [];
+  if (f.nullable) return null;
   return f.kind === "text" || f.kind === "markdown" ? "" : undefined;
 }
 

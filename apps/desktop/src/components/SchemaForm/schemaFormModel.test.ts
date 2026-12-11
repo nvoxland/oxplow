@@ -158,3 +158,8 @@ describe("a yes-or-no field's starting value", () => {
     expect(valueOf(fields, draftsFrom(fields, { on: 1 })).value).toEqual({ on: true });
   });
 });
+
+test("an emptied list that may be null is an empty list, which a command doesn't read as left out", () => {
+  const fields = fieldsOf({ type: "object", properties: { names: { type: ["array", "null"], items: { type: "string" } } } });
+  expect(valueOf(fields, { names: "" }, { names: "studio.local" }).value).toEqual({ names: [] });
+});

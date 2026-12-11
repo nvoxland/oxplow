@@ -204,6 +204,7 @@ pub fn ops(target: ConfigTarget) -> Vec<Op> {
                         message: error.to_string(),
                     })?
                     .unwrap_or_default();
+                let before = json!(kinds);
                 let at = kinds.iter().position(|rule| {
                     rule["kind"] == "build-output" && rule["glob"] == glob.as_str()
                 });
@@ -215,12 +216,7 @@ pub fn ops(target: ConfigTarget) -> Vec<Op> {
                     // Already so: the same value, which changes nothing.
                     (true, Some(_)) | (false, None) => {}
                 }
-                super::settings_commands::write_changes(
-                    &t,
-                    actor,
-                    vec![(key.to_owned(), Some(json!(kinds)))],
-                    level,
-                )
+                super::settings_commands::write_edit(&t, actor, key, (before, json!(kinds)), level)
             }),
         )
     };
@@ -289,6 +285,7 @@ pub fn ops(target: ConfigTarget) -> Vec<Op> {
                 )?
                 .and_then(|v| v.as_object().cloned())
                 .unwrap_or_default();
+                let before = Value::Object(chosen.clone());
                 match input
                     .whose
                     .as_deref()
@@ -302,13 +299,11 @@ pub fn ops(target: ConfigTarget) -> Vec<Op> {
                         chosen.remove(&target);
                     }
                 }
-                super::settings_commands::write_changes(
+                super::settings_commands::write_edit(
                     &t,
                     actor,
-                    vec![(
-                        oxplow_config::core_settings::keys::REPLACEMENTS.to_owned(),
-                        Some(Value::Object(chosen)),
-                    )],
+                    oxplow_config::core_settings::keys::REPLACEMENTS,
+                    (before, Value::Object(chosen)),
                     Level::Project,
                 )
             }),
@@ -826,6 +821,62 @@ mod tests {
             at(Level::Project),
             Some(json!([{"kind": "ci", "glob": "ci/**"}]))
         );
+    }
+
+    /// An undo takes back what its run changed in a list or a map, and
+    /// keeps what was changed since.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn undoing_one_mark_or_choice_keeps_the_later_ones() {
+        let (_dir, target, bus) = setup();
+        let at = |key: &str| {
+            let store = target.settings().unwrap();
+            let snapshot = store.snapshot().unwrap();
+            snapshot.get(key, Some(Level::Project)).unwrap().value
+        };
+        let run = |name: &'static str, input: Value| {
+            let bus = bus.clone();
+            async move {
+                let out = bus.run(&Actor::Human, name, input, false).await.unwrap();
+                out.inverse.unwrap()
+            }
+        };
+        let undo = |inverse: oxplow_domain::CommandCall| {
+            let bus = bus.clone();
+            async move {
+                bus.run(&Actor::Human, &inverse.name, inverse.input, false)
+                    .await
+                    .unwrap()
+            }
+        };
+        let kinds = "oxplow.files.kinds";
+        let mark = "oxplow.file.mark_build_output";
+        let rule = |glob: &str| json!({ "kind": "build-output", "glob": glob });
+
+        let first = run(mark, json!({ "glob": "dist/**" })).await;
+        run(mark, json!({ "glob": "site/**" })).await;
+        undo(first).await;
+        assert_eq!(at(kinds), Some(json!([rule("site/**")])));
+
+        // Taken off and put back, a rule is where it was.
+        run(mark, json!({ "glob": "z/**" })).await;
+        let off = run(mark, json!({ "glob": "site/**", "build_output": false })).await;
+        run(mark, json!({ "glob": "y/**" })).await;
+        undo(off).await;
+        assert_eq!(
+            at(kinds),
+            Some(json!([rule("site/**"), rule("z/**"), rule("y/**")]))
+        );
+
+        // With nothing changed since, the level is as it was: not set.
+        let map = "oxplow.replacements";
+        let choose = "oxplow.replacement.choose";
+        let board = run(choose, json!({ "target": "task.board", "whose": "a" })).await;
+        undo(board).await;
+        assert_eq!(at(map), None);
+        let board = run(choose, json!({ "target": "task.board", "whose": "a" })).await;
+        run(choose, json!({ "target": "task.list", "whose": "b" })).await;
+        undo(board).await;
+        assert_eq!(at(map), Some(json!({ "task.list": "b" })));
     }
 
     #[tokio::test]

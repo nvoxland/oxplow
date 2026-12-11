@@ -74,16 +74,20 @@ pub struct SettingsInput {
     /// Other devices may reach this computer.
     #[serde(default)]
     pub allow_other_devices: Option<bool>,
-    /// The IP address of this computer's they use (one of its private ones).
-    #[serde(default)]
-    pub address: Option<String>,
+    /// The IP address of this computer's they use (one of its private ones);
+    /// null is none.
+    #[serde(default, deserialize_with = "given")]
+    #[schemars(with = "Option<String>")]
+    pub address: Option<Option<String>>,
     /// The port they come in on; null is 7400.
     #[serde(default, deserialize_with = "given")]
     #[schemars(with = "Option<u16>")]
     pub port: Option<Option<u16>>,
-    /// Names a device may use besides the address (`studio.local`).
-    #[serde(default)]
-    pub names: Option<Vec<String>>,
+    /// Names a device may use besides the address (`studio.local`); null
+    /// is none.
+    #[serde(default, deserialize_with = "given")]
+    #[schemars(with = "Option<Vec<String>>")]
+    pub names: Option<Option<Vec<String>>>,
     /// A certificate of your own (a PEM file) in place of the host's; null
     /// is the host's.
     #[serde(default, deserialize_with = "given")]
@@ -115,9 +119,12 @@ impl SettingsInput {
             allow_other_devices: self
                 .allow_other_devices
                 .unwrap_or(saved.allow_other_devices),
-            address: self.address.map_or(saved.address, |a| a.trim().to_string()),
+            address: self
+                .address
+                .map_or(saved.address, |a| a.unwrap_or_default().trim().to_string()),
             names: self.names.map_or(saved.names, |names| {
-                let names = names.iter().map(|n| n.trim().to_string());
+                let names = names.unwrap_or_default().into_iter();
+                let names = names.map(|n| n.trim().to_string());
                 names.filter(|n| !n.is_empty()).collect()
             }),
             tls_cert: self.tls_cert.map_or(saved.tls_cert, path),
@@ -961,5 +968,8 @@ mod tests {
         };
         assert_eq!(cleared, expected);
         assert_eq!(over(json!({ "address": " 10.0.0.2 " })).address, "10.0.0.2");
+        // Null clears each of them.
+        let emptied = over(json!({ "address": null, "names": null }));
+        assert_eq!((emptied.address.as_str(), emptied.names.len()), ("", 0));
     }
 }

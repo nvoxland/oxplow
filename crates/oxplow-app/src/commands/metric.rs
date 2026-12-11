@@ -19,7 +19,8 @@
 //! extension metric is on until an `enabled: false` marker turns it off — so
 //! the command computes the new `metrics:` list with the metrics service's
 //! rule and hands it to `oxplow.config.set`'s core: validated, written before
-//! success is recorded, logged as `config.changed`, undone by restoring the old list. The
+//! success is recorded, logged as `config.changed`, undone by taking back its
+//! own edit of the list. The
 //! reseed (and `v_metric_catalog`) follows `ConfigChanged` as for any
 //! config edit.
 
@@ -362,19 +363,22 @@ pub fn ops(target: MetricTarget) -> Vec<Op> {
                     message: e.to_string(),
                 })?
                 .unwrap_or_default();
+                let preferences = |list: &[oxplow_config::MetricEntry]| {
+                    serde_json::to_value(list)
+                        .map(|v| oxplow_config::core_settings::metric_preferences(&v))
+                        .map_err(|e| CommandError::Failed {
+                            message: e.to_string(),
+                        })
+                };
+                let before = preferences(&list)?;
                 for key in &input.keys {
                     metrics.apply_metric_enabled(&mut list, key, input.enabled);
                 }
-                let value = serde_json::to_value(&list).map_err(|e| CommandError::Failed {
-                    message: e.to_string(),
-                })?;
-                super::settings_commands::write_changes(
+                super::settings_commands::write_edit(
                     &target,
                     invocation.actor(),
-                    vec![(
-                        oxplow_config::core_settings::keys::METRICS.to_owned(),
-                        Some(oxplow_config::core_settings::metric_preferences(&value)),
-                    )],
+                    oxplow_config::core_settings::keys::METRICS,
+                    (before, preferences(&list)?),
                     Level::Project,
                 )
             })
