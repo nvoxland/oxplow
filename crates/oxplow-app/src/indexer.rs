@@ -5,7 +5,8 @@
 //! dataset (`v_search_<kind>`), restated as assets by `kind_search`. A
 //! file's text comes from snapshot blobs, outside the tables, so it is
 //! ingestion: on each `snapshot.taken` (the `search.index` pump consumer —
-//! durable, redelivered after a crash) and once per stream at boot, the
+//! durable, redelivered after a crash), when HEAD's files of a worktree
+//! with no snapshot change, and once per stream at boot, the
 //! stream's files are **restated to its snapshot tree** — every file the
 //! tree has, named by its file name, titled by its path, with its contents
 //! as the body when they can be read. Each entry is versioned by its blob,
@@ -41,7 +42,7 @@ pub async fn reconcile_all(svc: &Arc<Services>) {
     };
     let indexer = Indexer::new(svc.clone());
     for stream in streams.iter().filter(|s| s.archived_at.is_none()) {
-        if let Ok(Some(snapshot)) = svc
+        if let Ok(snapshot) = svc
             .snapshot_store
             .latest_snapshot_id_for_stream(stream.id)
             .await
@@ -63,7 +64,7 @@ impl crate::event_pump::AsyncEventConsumer for SearchIndexConsumer {
     }
 
     fn handles(&self, event_type: &str) -> bool {
-        event_type == "snapshot.taken"
+        matches!(event_type, "snapshot.taken" | "stream.head_tree_changed")
     }
 
     async fn handle(
@@ -79,12 +80,29 @@ impl crate::event_pump::AsyncEventConsumer for SearchIndexConsumer {
         let stream = payload["stream"]
             .as_str()
             .and_then(|s| s.parse::<StreamId>().ok());
+        // HEAD's files are all a worktree with no snapshot has. With one, the
+        // take that follows a moved HEAD says what changed.
+        if event.envelope.event_type == "stream.head_tree_changed" {
+            let Some(stream) = stream else {
+                return Ok(());
+            };
+            let latest = svc
+                .snapshot_store
+                .latest_snapshot_id_for_stream(stream)
+                .await?;
+            if latest.is_none() {
+                Indexer::new(svc)
+                    .reconcile_stream_files(&stream, None)
+                    .await;
+            }
+            return Ok(());
+        }
         let snapshot = payload["snapshot"].as_i64();
         let files = payload["file_count"].as_u64().unwrap_or(0);
         // A snapshot that changed no file has the tree already indexed.
         if let (Some(stream), Some(snapshot), true) = (stream, snapshot, files > 0) {
             Indexer::new(svc)
-                .reconcile_stream_files(&stream, snapshot)
+                .reconcile_stream_files(&stream, Some(snapshot))
                 .await;
         }
         Ok(())
@@ -155,14 +173,19 @@ impl Indexer {
         Self { services }
     }
 
-    /// Restate `stream_id`'s files to its tree at `snapshot_id` (see the
-    /// module). Failures are logged: the next snapshot restates again.
-    pub async fn reconcile_stream_files(&self, stream_id: &StreamId, snapshot_id: i64) -> Restated {
+    /// Restate `stream_id`'s files to its tree at `snapshot_id`, or to its
+    /// HEAD's with no snapshot (see the module). Failures are logged: the
+    /// next snapshot restates again.
+    pub async fn reconcile_stream_files(
+        &self,
+        stream_id: &StreamId,
+        snapshot_id: Option<i64>,
+    ) -> Restated {
         let _one = RECONCILING.lock().await;
         match self.reconcile(stream_id, snapshot_id).await {
             Ok(restated) => restated,
             Err(error) => {
-                tracing::warn!(%error, stream = %stream_id, snapshot_id, "indexing the stream's files failed");
+                tracing::warn!(%error, stream = %stream_id, ?snapshot_id, "indexing the stream's files failed");
                 Restated::default()
             }
         }
@@ -171,7 +194,7 @@ impl Indexer {
     async fn reconcile(
         &self,
         stream_id: &StreamId,
-        snapshot_id: i64,
+        snapshot_id: Option<i64>,
     ) -> Result<Restated, oxplow_domain::DomainError> {
         let svc = &self.services;
         if !self.live(stream_id).await {
@@ -188,26 +211,44 @@ impl Indexer {
         // The contents, where the snapshot tree has them. "Track changes
         // only" keeps none: then every file is found by name alone.
         let bodies = svc.snapshot_captures.no_contents_reason().is_none();
-        let mut captured: BTreeMap<String, oxplow_db::FileSnapshot> = BTreeMap::new();
-        if bodies {
-            for f in svc.snapshot_store.list_tree_files_at(snapshot_id).await? {
-                if f.blob_hash.is_some() && !f.storage.is_oversize() {
-                    captured.insert(f.path.clone(), f);
+        let mut captured: BTreeMap<String, Body> = BTreeMap::new();
+        match snapshot_id {
+            _ if !bodies => {}
+            Some(snapshot) => {
+                for f in svc.snapshot_store.list_tree_files_at(snapshot).await? {
+                    if let Some(address) = f.blob_hash.filter(|_| !f.storage.is_oversize()) {
+                        captured.insert(
+                            f.path,
+                            Body {
+                                storage: f.storage,
+                                address,
+                                size: f.size_bytes,
+                            },
+                        );
+                    }
+                }
+            }
+            None => {
+                let head = svc.snapshot_store.head_tree(*stream_id).await?;
+                for (path, address) in head.map(|(_, files)| files).unwrap_or_default() {
+                    captured.insert(
+                        path,
+                        Body {
+                            storage: oxplow_db::SnapshotStorage::Git,
+                            address,
+                            size: 0,
+                        },
+                    );
                 }
             }
         }
         let mut versions: BTreeMap<EntryKey, String> = BTreeMap::new();
-        let mut files: BTreeMap<EntryKey, (String, Option<oxplow_db::FileSnapshot>)> =
-            BTreeMap::new();
+        let mut files: BTreeMap<EntryKey, (String, Option<Body>)> = BTreeMap::new();
         for p in paths.into_iter().filter(|p| !p.is_dir) {
             let key = (file_uri(&p.path), Some(stream.clone()));
             let snap = captured.remove(&p.path);
             let version = match &snap {
-                Some(f) => format!(
-                    "{}:{}",
-                    f.storage.as_db_str(),
-                    f.blob_hash.as_deref().unwrap_or_default()
-                ),
+                Some(f) => format!("{}:{}", f.storage.as_db_str(), f.address),
                 None => "name".to_string(),
             };
             versions.insert(key.clone(), version);
@@ -231,7 +272,7 @@ impl Indexer {
                 files
                     .get(key)
                     .and_then(|(_, snap)| snap.as_ref())
-                    .map_or(0, |f| f.size_bytes.clamp(0, MAX_INDEX_FILE_BYTES))
+                    .map_or(0, |f| f.size.clamp(0, MAX_INDEX_FILE_BYTES))
             };
             write_chunks(&keys, size, WRITE_CHUNK, WRITE_CHUNK_BYTES)
         };
@@ -243,7 +284,7 @@ impl Indexer {
             if !self.live(stream_id).await {
                 return Ok(out);
             }
-            let wanted: Vec<(EntryKey, String, Option<oxplow_db::FileSnapshot>)> = chunk
+            let wanted: Vec<(EntryKey, String, Option<Body>)> = chunk
                 .iter()
                 .filter_map(|key| {
                     let (path, snap) = files.get(key)?;
@@ -295,18 +336,23 @@ impl Indexer {
     }
 }
 
+/// Where a file's contents are, and how large they are (0: not known).
+#[derive(Clone)]
+struct Body {
+    storage: oxplow_db::SnapshotStorage,
+    address: String,
+    size: i64,
+}
+
 /// A file's contents as text, or nothing: a too-large body, binary content
 /// or minified output has none worth indexing.
-fn body(content: &crate::snapshot_content::SnapshotContent, f: &oxplow_db::FileSnapshot) -> String {
-    let Some(hash) = f.blob_hash.as_deref() else {
-        return String::new();
-    };
-    if f.size_bytes > MAX_INDEX_FILE_BYTES {
+fn body(content: &crate::snapshot_content::SnapshotContent, f: &Body) -> String {
+    if f.size > MAX_INDEX_FILE_BYTES {
         return String::new();
     }
     // Route through the read seam so VCS-backed rows resolve via the
-    // object store (their `blob_hash` is an object id).
-    let Ok(bytes) = content.read(f.storage, hash) else {
+    // object store (their address is an object id).
+    let Ok(bytes) = content.read(f.storage, &f.address) else {
         return String::new();
     };
     // A HEAD file in a worktree's tree carries no size: its bytes say.
@@ -436,7 +482,7 @@ mod tests {
         let indexer = Indexer::new(svc.clone());
 
         let snap = capture_file(&svc, &stream.id, "src/frob.rs", Some(b"fn frobnicate() {}")).await;
-        indexer.reconcile_stream_files(&stream.id, snap).await;
+        indexer.reconcile_stream_files(&stream.id, Some(snap)).await;
         let hits = svc
             .search_store
             .search(
@@ -453,7 +499,9 @@ mod tests {
 
         // A later capture with no blob = deletion → index row removed.
         let snap2 = capture_file(&svc, &stream.id, "src/frob.rs", None).await;
-        indexer.reconcile_stream_files(&stream.id, snap2).await;
+        indexer
+            .reconcile_stream_files(&stream.id, Some(snap2))
+            .await;
         assert!(search(&svc, &stream.id, "frobnicate").await.is_empty());
         assert!(search(&svc, &stream.id, "frob").await.is_empty());
     }
@@ -467,7 +515,7 @@ mod tests {
         capture_file(&svc, &stream.id, "src/MarkdownView.tsx", Some(b"export {}")).await;
         let snap = capture_file(&svc, &stream.id, "DEV.md", Some(b"run from source")).await;
         Indexer::new(svc.clone())
-            .reconcile_stream_files(&stream.id, snap)
+            .reconcile_stream_files(&stream.id, Some(snap))
             .await;
         assert_eq!(
             search(&svc, &stream.id, "view").await,
@@ -477,6 +525,31 @@ mod tests {
             search(&svc, &stream.id, "dev").await,
             vec!["oxplow:oxplow/file?path=DEV.md"]
         );
+    }
+
+    /// A worktree stream on a clean tree has no snapshot: its files are
+    /// found, by name and by what HEAD has in them, once it is there.
+    #[tokio::test]
+    async fn a_new_worktrees_files_are_found() {
+        let dir = tempfile::tempdir().unwrap();
+        crate::test_fixtures::init_git_repo(dir.path());
+        let svc = Services::in_memory(dir.path()).await.unwrap();
+        register(&svc);
+        std::fs::write(dir.path().join("frob.rs"), "fn widget() {}").unwrap();
+        crate::test_fixtures::commit_all(dir.path(), "base");
+        crate::test_fixtures::add_worktree_stream(&svc, 9, dir.path()).await;
+        let stream = StreamId::new(9);
+        assert!(crate::stream_head::reconcile(&svc, stream).await.unwrap());
+        svc.event_pump.run_once().await.unwrap();
+        let found = vec!["oxplow:oxplow/file?path=frob.rs"];
+        assert_eq!(search(&svc, &stream, "frob").await, found);
+        assert_eq!(search(&svc, &stream, "widget").await, found);
+
+        // So at boot, with nothing left to consume.
+        svc.search_store.purge_stream_files("str9").await.unwrap();
+        assert!(search(&svc, &stream, "frob").await.is_empty());
+        reconcile_all(&svc).await;
+        assert_eq!(search(&svc, &stream, "widget").await, found);
     }
 
     /// A file of the working tree no snapshot holds (a worktree stream's
@@ -490,7 +563,7 @@ mod tests {
         std::fs::write(root.join("docs/untouched.md"), "never captured").unwrap();
         let snap = capture_file(&svc, &stream.id, "a.rs", Some(b"fn a() {}")).await;
         Indexer::new(svc.clone())
-            .reconcile_stream_files(&stream.id, snap)
+            .reconcile_stream_files(&stream.id, Some(snap))
             .await;
         assert_eq!(
             search(&svc, &stream.id, "untouched").await,
@@ -508,7 +581,7 @@ mod tests {
             .set_content_policy(crate::snapshot_capture::ContentPolicy::HashesOnly);
         let snap = capture_file(&svc, &stream.id, "src/frob.rs", Some(b"fn widget() {}")).await;
         Indexer::new(svc.clone())
-            .reconcile_stream_files(&stream.id, snap)
+            .reconcile_stream_files(&stream.id, Some(snap))
             .await;
         assert!(search(&svc, &stream.id, "widget").await.is_empty());
         assert_eq!(
@@ -524,7 +597,7 @@ mod tests {
         // NUL byte → treated as binary: its body isn't indexed.
         let snap = capture_file(&svc, &stream.id, "a.bin", Some(b"frobnicate\0\xffbinary")).await;
         Indexer::new(svc.clone())
-            .reconcile_stream_files(&stream.id, snap)
+            .reconcile_stream_files(&stream.id, Some(snap))
             .await;
         assert!(search(&svc, &stream.id, "frobnicate").await.is_empty());
         assert_eq!(
@@ -541,11 +614,11 @@ mod tests {
         let snap = capture_file(&svc, &stream.id, "a.rs", Some(b"fn a() {}")).await;
         let indexer = Indexer::new(svc.clone());
         assert!(indexer
-            .reconcile_stream_files(&stream.id, snap)
+            .reconcile_stream_files(&stream.id, Some(snap))
             .await
             .wrote());
         assert!(!indexer
-            .reconcile_stream_files(&stream.id, snap)
+            .reconcile_stream_files(&stream.id, Some(snap))
             .await
             .wrote());
     }

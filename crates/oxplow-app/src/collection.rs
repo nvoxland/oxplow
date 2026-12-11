@@ -115,8 +115,16 @@ fn only_names(sub: &str) -> bool {
     };
     let mut exec = first.rsplit(['/', '\\']).next().unwrap_or(first);
     match exec {
-        // `git bisect run <command>` runs it.
-        "git" => return words.next() != Some("bisect"),
+        // `git bisect run <command>` and `git submodule foreach <command>`
+        // run it.
+        "git" => {
+            while let Some(word) = words.next_if(|w| w.starts_with('-')) {
+                if matches!(word, "-C" | "-c") {
+                    words.next();
+                }
+            }
+            return !matches!(words.next(), Some("bisect" | "submodule"));
+        }
         "command" => return matches!(words.next(), Some("-v" | "-V")),
         _ if exec.starts_with("python") && words.next_if(|w| *w == "-m").is_some() => {
             exec = words.next().unwrap_or_default();
@@ -384,8 +392,8 @@ const PROGRAM_EXTENSIONS: &[&str] = &[
 /// or end of the text, or a character that can't continue a name
 /// (a letter, digit, `_` or `-`): a path separator or a `:` does not continue
 /// one (`./gradlew test`, `npm run test:unit`). A `.` and an extension makes
-/// it a file's name (`jest.config.js`), unless that is the program's own
-/// (`jest.js`, `pytest.exe`).
+/// a program's name a file's (`jest.config.js`), unless that is the program's
+/// own (`jest.js`, `pytest.exe`); a script's goes on (`npm run test.unit`).
 fn contains_command(command: &str, pattern: &str) -> bool {
     let name = |c: char| c.is_alphanumeric() || c == '_' || c == '-';
     command.match_indices(pattern).any(|(at, found)| {
@@ -396,6 +404,7 @@ fn contains_command(command: &str, pattern: &str) -> bool {
             let ext = ext.unwrap_or_default();
             !ext.trim_matches('.').is_empty() && !PROGRAM_EXTENSIONS.contains(&ext)
         });
+        let file = file && !pattern.contains(' ');
         !before.is_some_and(name) && !rest.starts_with(name) && !file
     })
 }
@@ -4502,6 +4511,7 @@ mod tests {
         let others = vec!["gradlew test".to_string(), "npm run test".to_string()];
         assert!(detect_test_run("./gradlew test --info", &others));
         assert!(detect_test_run("npm run test:unit", &others));
+        assert!(detect_test_run("npm run test.unit", &others));
     }
 
     fn with(kind: RunKind, extra: &[String]) -> Vec<String> {
@@ -4895,6 +4905,8 @@ mod tests {
             "command pytest",
             "env CI=1 pytest",
             "git bisect run pytest",
+            "git -C sub -c a.b=c bisect run pytest",
+            "git submodule foreach npm test",
             "vitest run -c vitest.config.ts",
             "pip install pytest && pytest",
         ] {

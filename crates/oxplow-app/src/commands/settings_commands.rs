@@ -251,9 +251,20 @@ impl Undone {
             // Unset since: there is nothing of the run's there.
             None => None,
             Some(now) if *now == self.wrote => self.was_set.then_some(before),
-            Some(now) => Some(without_edit(now, &self.wrote, before)),
+            Some(now) => {
+                let was_empty = self.was_set && empty(&before);
+                let kept = without_edit(now, &self.wrote, before);
+                // The last edit taken back leaves nothing set, as before the
+                // first: an empty list would stand in for the level above.
+                (was_empty || !empty(&kept)).then_some(kept)
+            }
         })
     }
+}
+
+fn empty(value: &Value) -> bool {
+    matches!(value, Value::Array(v) if v.is_empty())
+        || matches!(value, Value::Object(v) if v.is_empty())
 }
 
 /// `now` with the edit that made `wrote` of `before` taken back, entry by

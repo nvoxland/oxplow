@@ -857,6 +857,27 @@ mod tests {
         undo(first).await;
         assert_eq!(at(kinds), Some(json!([rule("site/**")])));
 
+        // With each taken back, whatever the order, nothing is set.
+        let site = run(mark, json!({ "glob": "site/**", "build_output": false })).await;
+        undo(site).await;
+        let first = run(mark, json!({ "glob": "site/**", "build_output": false })).await;
+        assert_eq!(at(kinds), Some(json!([])));
+        undo(first).await;
+        bus.run(
+            &Actor::Human,
+            "oxplow.config.unset",
+            json!({ "key": kinds, "level": "project" }),
+            false,
+        )
+        .await
+        .unwrap();
+        let first = run(mark, json!({ "glob": "dist/**" })).await;
+        let second = run(mark, json!({ "glob": "site/**" })).await;
+        undo(first).await;
+        undo(second).await;
+        assert_eq!(at(kinds), None);
+        run(mark, json!({ "glob": "site/**" })).await;
+
         // Taken off and put back, a rule is where it was.
         run(mark, json!({ "glob": "z/**" })).await;
         let off = run(mark, json!({ "glob": "site/**", "build_output": false })).await;

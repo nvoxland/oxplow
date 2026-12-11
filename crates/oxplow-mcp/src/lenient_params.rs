@@ -11,13 +11,13 @@
 //! This module is a drop-in replacement [`Parameters`] (same name, so
 //! the `#[tool]` macro still recognizes it in handler signatures and
 //! derives the schema from the inner `P`). Before deserializing it
-//! case-folds incoming object keys to snake_case **additively** — it
+//! case-folds the arguments' own keys to snake_case **additively** — it
 //! inserts a snake_case copy of any camelCase/kebab key, never removing
 //! the original — so:
 //!
 //! - snake_case input is left byte-for-byte untouched (canonical form),
 //! - a reasonable camelCase call just works,
-//! - free-form nested values keep their original keys.
+//! - what is inside a field (a command's input) is untouched.
 //!
 //! snake_case stays the advertised/canonical name: the JSON schema is
 //! still derived from `P` unchanged; aliases are only tolerated input.
@@ -64,10 +64,9 @@ where
 /// reasonable wrong-casing call just works. On failure returns a clear,
 /// self-describing [`McpError`] (`invalid_params`) instead of an opaque
 /// transport error.
-pub fn lenient_from_object<P: DeserializeOwned>(arguments: JsonObject) -> Result<P, McpError> {
-    let mut value = Value::Object(arguments);
-    add_snake_case_aliases(&mut value);
-    serde_json::from_value(value).map_err(|e| {
+pub fn lenient_from_object<P: DeserializeOwned>(mut arguments: JsonObject) -> Result<P, McpError> {
+    add_snake_case_aliases(&mut arguments);
+    serde_json::from_value(Value::Object(arguments)).map_err(|e| {
         McpError::invalid_params(
             format!(
                 "Invalid parameters for this tool: {e}. Field names are snake_case \
@@ -102,39 +101,17 @@ pub fn fold_to_schema(input: &mut Value, schema: &Value) {
     }
 }
 
-/// Recursively walk a JSON value and, for every object key whose
-/// snake_case form differs and isn't already present, insert a
-/// snake_case copy of the entry (without removing the original).
-/// Additive: snake_case input is untouched, and free-form nested values
-/// keep their original keys.
-fn add_snake_case_aliases(value: &mut Value) {
-    match value {
-        Value::Object(map) => {
-            let aliases: Vec<(String, Value)> = map
-                .iter()
-                .filter_map(|(k, v)| {
-                    let snake = to_snake_case(k);
-                    if snake != *k && !map.contains_key(&snake) {
-                        Some((snake, v.clone()))
-                    } else {
-                        None
-                    }
-                })
-                .collect();
-            for (k, v) in aliases {
-                map.insert(k, v);
-            }
-            for v in map.values_mut() {
-                add_snake_case_aliases(v);
-            }
-        }
-        Value::Array(items) => {
-            for v in items {
-                add_snake_case_aliases(v);
-            }
-        }
-        _ => {}
-    }
+/// For each top-level key of `arguments` whose snake_case form differs and
+/// isn't there, insert a snake_case copy of the entry (the original stays).
+/// What is inside a field is the caller's data, and is left as given.
+fn add_snake_case_aliases(arguments: &mut JsonObject) {
+    let aliases: Vec<(String, Value)> = arguments
+        .iter()
+        .map(|(k, v)| (to_snake_case(k), v))
+        .filter(|(snake, _)| !arguments.contains_key(snake))
+        .map(|(snake, v)| (snake, v.clone()))
+        .collect();
+    arguments.extend(aliases);
 }
 
 /// camelCase / kebab-case → snake_case (ASCII). Already-snake keys pass
@@ -193,23 +170,28 @@ mod tests {
         assert_eq!(to_snake_case("threadID"), "thread_id");
     }
 
+    /// A tool's own fields are aliased, never what is inside one: a
+    /// command's input is its data, and a command refuses a key it doesn't
+    /// name (`oxplow.config.update` a setting there is none of).
     #[test]
-    fn add_snake_case_aliases_is_additive_and_recursive() {
-        let mut v = serde_json::json!({
-            "touchedFiles": ["a.rs"],
-            "id": "tsk1",
-            "impacts": [{ "targetKind": "knowledge", "id": "x" }],
+    fn only_a_tools_own_fields_are_aliased() {
+        #[derive(serde::Deserialize)]
+        struct Run {
+            command_id: String,
+            input: Value,
+        }
+        let input = serde_json::json!({
+            "level": "project",
+            "set": { "oxplow.snapshots.retentionDays": 14 },
+            "tiles": [{ "pageId": "p" }],
         });
-        add_snake_case_aliases(&mut v);
-        let map = v.as_object().unwrap();
-        // Snake alias added, original camel key preserved.
-        assert_eq!(map["touched_files"], serde_json::json!(["a.rs"]));
-        assert_eq!(map["touchedFiles"], serde_json::json!(["a.rs"]));
-        // Single-word key untouched, no spurious alias.
-        assert_eq!(map["id"], "tsk1");
-        // Recurses into array elements.
-        let impact = &map["impacts"][0];
-        assert_eq!(impact["target_kind"], "knowledge");
+        let run: Run = lenient_from_object(obj(serde_json::json!({
+            "commandId": "oxplow.config.update",
+            "input": input,
+        })))
+        .unwrap();
+        assert_eq!(run.command_id, "oxplow.config.update");
+        assert_eq!(run.input, input);
     }
 
     #[test]

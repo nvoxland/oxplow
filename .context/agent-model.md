@@ -284,9 +284,10 @@ revision content, live language-server answers, site search, a page's
 rendering, a dry run.
 
 **`oxplow_read { uri }`** (`oxplow_app::ref_read`) reads anything a URI names and
-returns `{ uri, resource, row, related, content, truncated }`: the owning
+returns `{ uri, resource, row, related, related_truncated?, content, truncated }`: the owning
 model's row, `related` lists (a task's links and comments, a
-commit's or a request's files), and `content` for the resources whose body no
+commit's or a request's files; at most 200 rows each, `related_truncated`
+naming the longer ones), and `content` for the resources whose body no
 model holds — a file at a revision (`oxplow:oxplow/file?path=src/a.rs` is the working tree;
 `oxplow:oxplow/file?path=src/a.rs&rev=git:HEAD#lines=10-40`; `rev=snap:<id>` a local-history snapshot),
 an event's stored body (`oxplow:oxplow/event?id=<id>#part=input`, `part=output`, `part=prompt`, `part=summary`; the
@@ -344,7 +345,11 @@ none), so the tool list never changes with a switch. What an
 implementation owns is commands, offered only while it's active
 (`capabilities::Active::refusal`).
 
-`McpError` (`lenient_from_object`, `to_snake_case`). A declared tool's
+**Parameter names are lenient at the top.** A core tool's own camelCase or
+kebab-case argument is taken for the snake_case one, and a missing one is a
+clear `McpError` (`lenient_from_object`, `to_snake_case`). What is inside an
+argument (`run_command`'s `input`) is the command's, and reaches it as sent.
+A declared tool's
 input reaches a command whose schema refuses unknown keys, so there a
 top-level camelCase key is *renamed* to the schema property it stands for
 (`fold_to_schema`). Inferable fields are optional and inferred in the
@@ -1016,7 +1021,8 @@ badge (`nextPrompt`, `sendingNext`) and the Context page's `next` loader all
 read it), a named basket's items under a line
 `From your "<name>" basket:`, numbered. Each page is
 `[oxplow uri …]` with its label; each piece of text is quoted (up to
-`BASKET_TEXT_IN_CONTEXT` characters) with where it came from; a text whose
+`BASKET_TEXT_IN_CONTEXT` characters; a longer one keeps its start and its
+end) with where it came from; a text whose
 source has no lines to read back (a terminal) brings its `around` in a
 second fence under "Selected from these lines:", so the agent tells the
 selection from its surroundings. Each item records the stream it was
