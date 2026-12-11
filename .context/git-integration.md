@@ -735,6 +735,9 @@ window of 500, doubled while the oldest it read was new (a pull longer
 than the window is indexed whole, no gap; then the parents of what it indexed are walked until a stored commit is reached, so a merged branch dated before the window is not left out), up to 5000, which is also the
 horizon: a first boot indexes the newest 5000 — through the VCS capability (`Vcs::log`, `Vcs::revision`;
 [vcs.md](./vcs.md)) — stores them (`v_commit`, `v_commit_file`),
+each after its parents and each linked and logged as it is stored (so a
+pass that is cut off leaves only the newest out, and the next one stores
+the rest),
 restates branches and tags (`v_branch`, `v_tag`), and projects each
 commit into the unified `page_ref` graph (see
 [data-model.md](./data-model.md)):

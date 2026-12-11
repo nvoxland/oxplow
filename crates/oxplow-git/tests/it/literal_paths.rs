@@ -93,6 +93,35 @@ fn a_conflicted_path_takes_its_side() {
     assert_eq!(std::fs::read_to_string(p.join("cfg.txt")).unwrap(), "b\n");
 }
 
+/// One side deleted the file, the other edited it: taking the side that
+/// deleted it removes it, taking the other keeps the edit.
+#[test]
+fn taking_the_side_that_deleted_a_file_removes_it() {
+    for (ours, left) in [(true, None), (false, Some("edited\n"))] {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path();
+        init(p);
+        commit_file(p, "keep.txt", "k\n", "keep");
+        commit_file(p, "g.txt", "a\n", "base");
+        git(p, &["switch", "-q", "-c", "side"]);
+        commit_file(p, "g.txt", "edited\n", "side");
+        git(p, &["switch", "-q", "main"]);
+        git(p, &["rm", "-q", "g.txt"]);
+        git(p, &["commit", "-q", "-m", "gone"]);
+        let merged = Command::new("git")
+            .args(["merge", "--no-edit", "side"])
+            .current_dir(p)
+            .output()
+            .unwrap();
+        assert!(!merged.status.success(), "the merge must conflict");
+        let taken = take_conflict_side(p, "g.txt", ours).unwrap();
+        assert!(taken.success, "ours={ours}: {}", taken.stderr);
+        let now = std::fs::read_to_string(p.join("g.txt")).ok();
+        assert_eq!(now.as_deref(), left, "ours={ours}");
+        assert_eq!(git(p, &["ls-files", "-u"]), "", "ours={ours}");
+    }
+}
+
 #[test]
 fn staging_one_path_stages_no_other_file() {
     let dir = tempfile::tempdir().unwrap();

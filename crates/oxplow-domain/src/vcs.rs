@@ -322,11 +322,15 @@ pub trait ObjectStore: Send + Sync {
 /// Which files are, per the VCS's own cached stat, byte-for-byte their
 /// head object ([`Vcs::clean_baseline`]).
 pub trait CleanBaseline: Send + Sync {
-    /// The head object `path` still is, given its current size and
+    /// The head object `path`'s bytes still are, given its current size and
     /// mtime `(secs, nanos)`; `None` when that can't be vouched for (not
     /// in the head, edited, or touched too close to the VCS's last stat
     /// to tell).
     fn clean_object(&self, path: &str, size: u64, mtime: (i64, u32)) -> Option<ObjectId>;
+    /// Whether the VCS says `path` is as in the head, by the same stat. Its
+    /// bytes may still not be the object's (a filter or a line-ending
+    /// conversion between them): then `clean_object` vouches for none.
+    fn unmodified(&self, path: &str, size: u64, mtime: (i64, u32)) -> bool;
     /// The object `path` is in the head, whatever is on disk now; `None`
     /// when it isn't in the head, or is staged differently.
     fn head_object(&self, path: &str) -> Option<ObjectId>;
@@ -464,10 +468,10 @@ pub trait Vcs: Send + Sync {
     ) -> Result<Vec<RevisionInfo>, VcsError>;
 
     // --- trees ---
-    /// Every file at `rev`: path → object id.
+    /// Every file at `rev`: path → object id. A link is no file, as on disk.
     async fn files_at(&self, ws: &Path, rev: &str) -> Result<BTreeMap<String, ObjectId>, VcsError>;
     /// The file at `path` in `rev` — one lookup, not a tree walk; `None`
-    /// for a missing path or a directory.
+    /// for a missing path, a directory or a link.
     async fn object_at(
         &self,
         ws: &Path,

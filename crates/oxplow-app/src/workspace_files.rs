@@ -514,6 +514,25 @@ pub fn create_workspace_directory(
     Ok(path)
 }
 
+/// Whether two paths name one file or folder, spelled in another case on a
+/// volume where case doesn't count.
+fn same_entry(a: &Path, b: &Path) -> bool {
+    let lower = |p: &Path| p.to_string_lossy().to_lowercase();
+    if lower(a) != lower(b) {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt as _;
+        let id = |p: &Path| p.symlink_metadata().map(|m| (m.dev(), m.ino()));
+        matches!((id(a), id(b)), (Ok(a), Ok(b)) if a == b)
+    }
+    #[cfg(not(unix))]
+    {
+        matches!((a.canonicalize(), b.canonicalize()), (Ok(a), Ok(b)) if a == b)
+    }
+}
+
 pub fn rename_workspace_path(
     root_dir: &Path,
     from_path: &str,
@@ -526,7 +545,7 @@ pub fn rename_workspace_path(
     if !from_abs.exists() {
         return Err(WorkspaceError::NotFound);
     }
-    if to_abs.exists() {
+    if to_abs.exists() && !same_entry(&from_abs, &to_abs) {
         return Err(WorkspaceError::AlreadyExists);
     }
     if let Some(parent) = to_abs.parent() {
@@ -823,6 +842,30 @@ mod tests {
             read_workspace_file(dir.path(), "b.txt").unwrap().content,
             "x"
         );
+    }
+
+    /// Where a name's case doesn't count (macOS, Windows), the new name finds
+    /// the file itself: that is no other file in the way.
+    #[test]
+    fn rename_changes_only_a_names_case() {
+        let dir = tempdir().unwrap();
+        create_workspace_file(dir.path(), "docs/readme.md", "x").unwrap();
+        rename_workspace_path(dir.path(), "docs/readme.md", "docs/README.md").unwrap();
+        rename_workspace_path(dir.path(), "docs", "Docs").unwrap();
+        let names = |path: &str| -> Vec<String> {
+            std::fs::read_dir(dir.path().join(path))
+                .unwrap()
+                .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+                .collect()
+        };
+        assert_eq!(names(""), ["Docs"]);
+        assert_eq!(names("Docs"), ["README.md"]);
+        // Another file in the way is still refused.
+        write_workspace_file(dir.path(), "a.txt", "a").unwrap();
+        assert!(matches!(
+            rename_workspace_path(dir.path(), "a.txt", "Docs/README.md"),
+            Err(WorkspaceError::AlreadyExists)
+        ));
     }
 
     #[test]

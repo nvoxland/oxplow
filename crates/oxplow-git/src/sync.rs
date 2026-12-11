@@ -284,7 +284,8 @@ pub fn checkout_branch(repo: &Path, name: &str, create: bool) -> std::io::Result
     }
 }
 
-/// Settle a conflicted path by taking one side whole and staging it.
+/// Settle a conflicted path by taking one side whole and staging it: the
+/// file that side has, or its removal when that side deleted it.
 /// Refused, with nothing changed, for a path that is not one of the
 /// unmerged paths: a file with no conflict, a folder or `.` would lose
 /// its unstaged edits to the checkout.
@@ -295,6 +296,16 @@ pub fn take_conflict_side(repo: &Path, path: &str, ours: bool) -> std::io::Resul
     }
     if !unmerged.stdout.split('\0').any(|p| p == path) {
         return Ok(refused(&format!("`{path}` has no conflict to settle")));
+    }
+    // A side with no entry of the file deleted it.
+    let entries = run(&["ls-files", "-u", "-z", "--", path], repo)?;
+    if !entries.success {
+        return Ok(entries);
+    }
+    // `<mode> <id> <stage>\t<path>`
+    let stage = if ours { " 2\t" } else { " 3\t" };
+    if !entries.stdout.split('\0').any(|e| e.contains(stage)) {
+        return run(&["rm", "-q", "--", path], repo);
     }
     let side = if ours { "--ours" } else { "--theirs" };
     let taken = run(&["checkout", side, "--", path], repo)?;

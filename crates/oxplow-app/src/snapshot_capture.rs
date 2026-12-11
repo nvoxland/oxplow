@@ -1620,24 +1620,28 @@ impl SnapshotCaptureService {
                         // byte-clean vs HEAD (judged from the walk's stat —
                         // no read) is recorded by its HEAD blob OID, which
                         // lives in the git odb. Decided here so the 19k-file
-                        // fan-out stays parallel. The `rel` borrow ends
-                        // inside the closure so `path` is free to move.
+                        // fan-out stays parallel.
+                        let rel = path
+                            .strip_prefix(&project_dir)
+                            .unwrap_or(&path)
+                            .to_string_lossy()
+                            .into_owned();
+                        // A stream that holds only what it touched has no
+                        // history of this file, and nothing changed. A row
+                        // now would be every file in the tree "added".
+                        if sparse
+                            && prior_storage.is_none()
+                            && mtime
+                                .is_some_and(|mt| clean_baseline.unmodified(&rel, size as u64, mt))
+                        {
+                            return None;
+                        }
                         let clean_oid = mtime.and_then(|mt| {
-                            let rel = path
-                                .strip_prefix(&project_dir)
-                                .unwrap_or(&path)
-                                .to_string_lossy();
                             clean_baseline
                                 .clean_object(&rel, size as u64, mt)
                                 .map(|id| id.0)
                         });
                         if let Some(oid) = clean_oid {
-                            // A stream that holds only what it touched has no
-                            // history of this file, and nothing changed. A row
-                            // now would be every file in the tree "added".
-                            if sparse && prior_storage.is_none() {
-                                return None;
-                            }
                             // Prior row already at this OID → unchanged.
                             if prior_hash.as_deref() == Some(oid.as_str()) {
                                 return None;
@@ -1679,8 +1683,7 @@ impl SnapshotCaptureService {
                         // of a fresh worktree. With no history here, the same
                         // bytes as HEAD are no change either.
                         if sparse && prior_storage.is_none() {
-                            let rel = path.strip_prefix(&project_dir).unwrap_or(&path);
-                            let head = clean_baseline.head_object(&rel.to_string_lossy());
+                            let head = clean_baseline.head_object(&rel);
                             if head.is_some_and(|head| head == objects.id_of(&bytes)) {
                                 return None;
                             }
@@ -2479,6 +2482,38 @@ mod tests {
         let sig = repo.signature().unwrap();
         repo.commit(Some("HEAD"), &sig, &sig, "init", &tree, &[])
             .unwrap();
+    }
+
+    /// git stores an LFS file or a CRLF text as other bytes than the disk's.
+    /// History holds the disk's, so a restore brings the file back, not its
+    /// pointer; a stream that records only what it touched records neither.
+    #[tokio::test]
+    async fn a_sweep_records_a_converted_file_by_its_bytes_on_disk() {
+        let project = tempdir().unwrap();
+        init_git_repo_with(
+            project.path(),
+            &[
+                (".gitattributes", "*.win text eol=crlf\n"),
+                ("a.win", "one\r\ntwo\r\n"),
+            ],
+        );
+        let (svc, store) = svc_for(project.path()).await;
+        svc.enqueue_startup_diff().await.unwrap();
+        svc.request_snapshot(SnapshotTrigger::Startup)
+            .await
+            .unwrap();
+        let rows = store.list_for_path("a.win").await.unwrap();
+        assert_eq!(rows.len(), 1);
+        let hash = rows[0].blob_hash.clone().unwrap();
+        let bytes = svc.content().read(rows[0].storage, &hash).unwrap();
+        assert_eq!(bytes, b"one\r\ntwo\r\n");
+
+        let (svc, store) = sparse_svc_for(project.path()).await;
+        svc.enqueue_startup_diff().await.unwrap();
+        svc.request_snapshot(SnapshotTrigger::Startup)
+            .await
+            .unwrap();
+        assert!(store.list_for_path("a.win").await.unwrap().is_empty());
     }
 
     #[tokio::test]

@@ -142,7 +142,7 @@ async fn a_dataset_backed_resource_is_its_datasets_row() {
     let found = svc
         .sql
         .query_sql(
-            "SELECT uri, sha, subject FROM v_commit LIMIT 1",
+            "SELECT uri, sha, subject FROM v_commit WHERE subject = 'first'",
             vec![],
             None,
         )

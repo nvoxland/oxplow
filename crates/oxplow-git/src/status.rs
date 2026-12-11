@@ -1,7 +1,7 @@
 //! `git status`-like inspection via libgit2. Returns a path → status
 //! map (and the status counts the rail shows).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
@@ -22,7 +22,7 @@ pub struct WorktreeStatus {
     /// Every changed/untracked path and its classification.
     pub statuses: HashMap<String, GitFileStatus>,
     /// Every path with a change in the index (`git add`ed).
-    pub staged: std::collections::HashSet<String>,
+    pub staged: HashSet<String>,
     /// Every path left unmerged, sorted.
     pub conflicted: Vec<String>,
 }
@@ -99,6 +99,11 @@ fn scan(repo_path: &Path, opts: &mut git2::StatusOptions) -> WorktreeStatus {
         | git2::Status::INDEX_MODIFIED
         | git2::Status::INDEX_DELETED
         | git2::Status::INDEX_TYPECHANGE;
+    // A type change is a file that became a link, or a link a file.
+    let modified = git2::Status::WT_MODIFIED
+        | git2::Status::INDEX_MODIFIED
+        | git2::Status::WT_TYPECHANGE
+        | git2::Status::INDEX_TYPECHANGE;
     for entry in statuses.iter() {
         let Ok(path) = entry.path().map(|s| s.to_string()) else {
             continue;
@@ -121,8 +126,7 @@ fn scan(repo_path: &Path, opts: &mut git2::StatusOptions) -> WorktreeStatus {
             GitFileStatus::Untracked
         } else if s.contains(git2::Status::WT_DELETED) || s.contains(git2::Status::INDEX_DELETED) {
             GitFileStatus::Deleted
-        } else if s.contains(git2::Status::WT_MODIFIED) || s.contains(git2::Status::INDEX_MODIFIED)
-        {
+        } else if s.intersects(modified) {
             GitFileStatus::Modified
         } else {
             continue;
@@ -141,7 +145,7 @@ pub fn list_git_statuses(repo_path: &Path) -> HashMap<String, GitFileStatus> {
 
 /// Every path with a change in the index (`git add`ed): new, modified,
 /// deleted or renamed against HEAD. Empty when not a repo.
-pub fn list_staged_paths(repo_path: &Path) -> std::collections::HashSet<String> {
+pub fn list_staged_paths(repo_path: &Path) -> HashSet<String> {
     worktree_status(repo_path).staged
 }
 
@@ -163,6 +167,11 @@ type Mtime = (i64, u32);
 /// written can't be trusted by stat alone). "Clean vs HEAD" additionally
 /// requires the index entry's OID to equal HEAD's (not staged-modified).
 ///
+/// Clean in git's eyes is not yet the blob's bytes: a filter (LFS, git-crypt)
+/// or a line-ending conversion stores others. Such a file's size on disk is
+/// not its blob's: it is unmodified ([`Self::is_unmodified`]), but no blob is
+/// vouched for ([`Self::clean_head_oid`]).
+///
 /// Conservative by construction: any uncertainty returns `None`, so the
 /// caller falls back to reading + hashing the content. A genuinely
 /// modified file is therefore never mistaken for clean.
@@ -173,6 +182,9 @@ pub struct GitCleanBaseline {
     head_oids: HashMap<String, String>,
     /// path → (index `file_size`, index cached mtime).
     index_stat: HashMap<String, (u64, Mtime)>,
+    /// Those whose bytes on disk are not their blob's, for a filter or a
+    /// line-ending conversion between them.
+    converted: HashSet<String>,
     /// mtime of the `.git/index` file — the racy-clean threshold. A
     /// working file whose mtime is `>=` this can't be trusted by stat
     /// alone. `(0, 0)` disables git-backing (treated as "always racy").
@@ -206,7 +218,7 @@ impl GitCleanBaseline {
         });
         // Index: keep only stage-0 entries whose OID matches HEAD (i.e.
         // not staged-modified) — those are the candidates for clean-vs-HEAD.
-        if let Ok(index) = repo.index() {
+        if let (Ok(index), Ok(odb)) = (repo.index(), repo.odb()) {
             for e in index.iter() {
                 let stage = (e.flags >> 12) & 0x3;
                 if stage != 0 {
@@ -215,6 +227,12 @@ impl GitCleanBaseline {
                 let path = String::from_utf8_lossy(&e.path).into_owned();
                 let oid = e.id.to_string();
                 if head_tree.get(&path) == Some(&oid) {
+                    let same_size = odb
+                        .read_header(e.id)
+                        .is_ok_and(|(size, _)| size == e.file_size as usize);
+                    if !same_size {
+                        out.converted.insert(path.clone());
+                    }
                     let mtime = (e.mtime.seconds() as i64, e.mtime.nanoseconds());
                     out.index_stat
                         .insert(path.clone(), (e.file_size as u64, mtime));
@@ -238,29 +256,32 @@ impl GitCleanBaseline {
     /// `None` whenever the stat-shortcut can't be trusted — the caller
     /// then reads + hashes the bytes instead.
     pub fn clean_head_oid(&self, rel: &str, size: u64, mtime: Mtime) -> Option<&str> {
-        if self.index_mtime == (0, 0) {
-            return None;
-        }
         let head = self.head_oids.get(rel)?;
-        let (isize, imtime) = self.index_stat.get(rel)?;
-        // Stat must match the index's cached stat exactly...
-        if *isize != size || *imtime != mtime {
-            return None;
-        }
-        // ...and not be racy (mtime strictly older than the index write,
-        // compared at nanosecond precision).
-        if mtime >= self.index_mtime {
-            return None;
-        }
-        Some(head.as_str())
+        (!self.converted.contains(rel) && self.is_unmodified(rel, size, mtime))
+            .then_some(head.as_str())
     }
 
-    /// Number of git-back candidate paths (clean-in-index tracked files).
+    /// Whether git says the working file is HEAD's, by its stat: its bytes
+    /// may still not be the blob's.
+    pub fn is_unmodified(&self, rel: &str, size: u64, mtime: Mtime) -> bool {
+        if self.index_mtime == (0, 0) {
+            return false;
+        }
+        let Some((isize, imtime)) = self.index_stat.get(rel) else {
+            return false;
+        };
+        // Stat must match the index's cached stat exactly...
+        // ...and not be racy (mtime strictly older than the index write,
+        // compared at nanosecond precision).
+        *isize == size && *imtime == mtime && mtime < self.index_mtime
+    }
+
     /// `rel`'s HEAD blob OID, whatever is on disk now.
     pub fn head_oid(&self, rel: &str) -> Option<&str> {
         self.head_oids.get(rel).map(String::as_str)
     }
 
+    /// Number of git-back candidate paths (clean-in-index tracked files).
     pub fn candidate_count(&self) -> usize {
         self.head_oids.len()
     }
@@ -685,5 +706,74 @@ mod tests {
         // a.txt is staged-modified (index OID != HEAD) → not a candidate.
         assert!(!b.head_oids.contains_key("a.txt"));
         assert!(b.index_mtime.0 > 0, "index mtime should be populated");
+    }
+
+    /// A file a filter changes on its way into git (LFS, CRLF) is not its
+    /// blob, however unmodified git says it is: recorded as the blob, a
+    /// restore would write the LFS pointer over the file.
+    #[test]
+    fn a_file_whose_blob_is_not_its_bytes_is_never_clean() {
+        let dir = init_repo();
+        let git = |args: &[&str]| {
+            let out = std::process::Command::new("git")
+                .args(args)
+                .current_dir(dir.path())
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{args:?}: {out:?}");
+        };
+        git(&[
+            "config",
+            "filter.point.clean",
+            "echo pointer; cat >/dev/null",
+        ]);
+        git(&["config", "filter.point.smudge", "cat"]);
+        std::fs::write(
+            dir.path().join(".gitattributes"),
+            "*.bin filter=point\n*.win text eol=crlf\n",
+        )
+        .unwrap();
+        std::fs::write(dir.path().join("big.bin"), "the real bytes of the file").unwrap();
+        std::fs::write(dir.path().join("a.win"), "one\r\ntwo\r\n").unwrap();
+        std::fs::write(dir.path().join("plain.txt"), "plain\n").unwrap();
+        git(&["add", "-A"]);
+        git(&["commit", "-q", "-m", "files"]);
+        let b = GitCleanBaseline::build(dir.path());
+        // As if git had written its index a second later (not racy).
+        let b = GitCleanBaseline {
+            index_mtime: (b.index_mtime.0 + 1, 0),
+            ..b
+        };
+        let vouched = |path: &str| {
+            let (size, mtime) = b.index_stat[path];
+            assert!(b.is_unmodified(path, size, mtime), "{path}");
+            b.clean_head_oid(path, size, mtime).is_some()
+        };
+        assert!(vouched("plain.txt"));
+        assert!(!vouched("big.bin"));
+        assert!(!vouched("a.win"));
+    }
+
+    /// A file that became a link, and a link that became a file, is a
+    /// change, in the worktree and in the index.
+    #[cfg(unix)]
+    #[test]
+    fn a_file_replaced_by_a_link_is_modified() {
+        let dir = init_repo();
+        commit_files(dir.path(), &[("a.txt", "alpha"), ("b.txt", "beta")]);
+        let link = |path: &str| {
+            std::fs::remove_file(dir.path().join(path)).unwrap();
+            std::os::unix::fs::symlink("a.txt", dir.path().join(path)).unwrap();
+        };
+        link("b.txt");
+        let scan = worktree_status(dir.path());
+        assert_eq!(scan.statuses.get("b.txt"), Some(&GitFileStatus::Modified));
+        let repo = git2::Repository::open(dir.path()).unwrap();
+        let mut index = repo.index().unwrap();
+        index.add_path(Path::new("b.txt")).unwrap();
+        index.write().unwrap();
+        let scan = worktree_status(dir.path());
+        assert_eq!(scan.statuses.get("b.txt"), Some(&GitFileStatus::Modified));
+        assert!(scan.staged.contains("b.txt"));
     }
 }

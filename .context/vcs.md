@@ -16,7 +16,8 @@ provider stays testable against a tempdir.
   `revisions_between`, `file_history`.
 - **Trees:** `files_at(rev)` (path → `ObjectId`), `object_at(rev,
   path)` (one path lookup — git's `tree.get_path` — what `Trees::read_at`
-  uses, so reading one file at a revision never walks the whole tree;),
+  uses, so reading one file at a revision never walks the whole tree),
+  neither with a link: it is no file, as in a walk of the files on disk;
   `object_store(ws)` — a synchronous `ObjectStore` (`read(id)`,
   `id_of(bytes)`: the id without writing it) — and
   `clean_baseline(ws)`, a synchronous `CleanBaseline` that vouches, by

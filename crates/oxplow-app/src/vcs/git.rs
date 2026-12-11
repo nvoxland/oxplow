@@ -311,6 +311,10 @@ impl CleanBaseline for GitBaseline {
             .map(|oid| ObjectId(oid.to_string()))
     }
 
+    fn unmodified(&self, path: &str, size: u64, mtime: (i64, u32)) -> bool {
+        self.0.is_unmodified(path, size, mtime)
+    }
+
     fn head_object(&self, path: &str) -> Option<ObjectId> {
         self.0.head_oid(path).map(|oid| ObjectId(oid.to_string()))
     }

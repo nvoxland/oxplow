@@ -614,6 +614,11 @@ fn terminal_frame(
     }
 }
 
+/// The largest request body a command takes: the text of the largest file
+/// the editor opens (5 MiB, `apps/desktop/src/filesystem.ts`), each byte of
+/// it escaped.
+const MAX_BODY: usize = 32 * 1024 * 1024;
+
 /// Build the daemon router. Split out so tests and the binary share
 /// the exact route table.
 pub fn router(state: DaemonState) -> Router {
@@ -624,6 +629,7 @@ pub fn router(state: DaemonState) -> Router {
     let guarded = Router::new()
         .route("/events", get(events_ws))
         .route("/ipc/{name}", post(ipc_handler))
+        .layer(axum::extract::DefaultBodyLimit::max(MAX_BODY))
         .route_layer(axum::middleware::from_fn_with_state(
             state.clone(),
             require_token,
@@ -1220,6 +1226,23 @@ mod tests {
             .unwrap();
         assert_eq!(resp["status"], "ok");
         assert_eq!(resp["data"], "pong");
+    }
+
+    /// Any file the editor opens can be saved: 5 MiB of text, longer still
+    /// once its quotes and line ends are escaped.
+    #[tokio::test]
+    async fn ipc_takes_the_text_of_the_largest_file_the_editor_opens() {
+        let (svc, _dir) = services().await;
+        let daemon = run_server("127.0.0.1:0".parse().unwrap(), daemon_state(svc))
+            .await
+            .unwrap();
+        let resp = client()
+            .post(format!("http://{}/ipc/ping", daemon.bind_addr))
+            .json(&serde_json::json!({ "content": "\"\n".repeat(5 * 1024 * 1024 / 2) }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), 200);
     }
 
     #[tokio::test]

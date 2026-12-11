@@ -13,8 +13,8 @@ use std::path::Path;
 
 /// The content tree of `rev` (any revspec libgit2 resolves — sha,
 /// branch, tag): `path -> blob oid`. Walks the commit's tree
-/// recursively; blobs only (sub-trees are traversed, submodules
-/// skipped).
+/// recursively; files only (sub-trees are traversed, submodules and
+/// links skipped, as a walk of the files on disk does).
 pub fn tree_at_commit(
     repo_path: impl AsRef<Path>,
     rev: &str,
@@ -25,7 +25,7 @@ pub fn tree_at_commit(
 
     let mut out: BTreeMap<String, String> = BTreeMap::new();
     tree.walk(git2::TreeWalkMode::PreOrder, |root, entry| {
-        if entry.kind() == Some(git2::ObjectType::Blob) {
+        if is_file(entry) {
             if let Ok(name) = entry.name() {
                 // `root` is "" at the top level, else "dir/.../".
                 out.insert(format!("{root}{name}"), entry.id().to_string());
@@ -36,8 +36,14 @@ pub fn tree_at_commit(
     Ok(out)
 }
 
+/// Whether a tree entry is a file. A link is a blob too: its target's path.
+fn is_file(entry: &git2::TreeEntry<'_>) -> bool {
+    entry.kind() == Some(git2::ObjectType::Blob)
+        && entry.filemode() != i32::from(git2::FileMode::Link)
+}
+
 /// The blob at `path` in `rev`'s tree — a path lookup, not a walk;
-/// `None` for a missing path or a directory.
+/// `None` for a missing path, a directory or a link.
 pub fn blob_at(
     repo_path: impl AsRef<Path>,
     rev: &str,
@@ -46,9 +52,7 @@ pub fn blob_at(
     let repo = git2::Repository::open(repo_path.as_ref())?;
     let tree = repo.revparse_single(rev)?.peel_to_commit()?.tree()?;
     match tree.get_path(Path::new(path)) {
-        Ok(entry) if entry.kind() == Some(git2::ObjectType::Blob) => {
-            Ok(Some(entry.id().to_string()))
-        }
+        Ok(entry) if is_file(&entry) => Ok(Some(entry.id().to_string())),
         Ok(_) => Ok(None),
         Err(e) if e.code() == git2::ErrorCode::NotFound => Ok(None),
         Err(e) => Err(e),

@@ -8,10 +8,9 @@
 //!   wikilink/finding_mention--> (target)` edges appear too.
 //!
 //! Idempotent. The indexer uses [`SqlitePageRefStore::replace_source`]
-//! per commit, so re-walking the same commit set is a no-op. We
-//! avoid an explicit cursor by checking [`source_already_indexed`]
-//! before re-diffing — the diff + edge build is the only expensive
-//! step, the existence probe is one indexed SELECT.
+//! per commit, so re-walking the same commit set is a no-op. A
+//! stored commit is skipped ([`unindexed`]): the diff + edge build is the
+//! only expensive step, the probe is one indexed SELECT.
 //!
 //! The boot path scans the commits reachable from every stream's head
 //! down to the ones already stored ([`IndexDepth`]) (so a worktree stream's own commits are in `v_commit`);
@@ -20,6 +19,7 @@
 //! same pass restates `v_branch` and `v_tag`. Everything reads through
 //! the VCS capability (`.context/vcs.md`).
 
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 use oxplow_db::page_ref_projections::{
@@ -105,23 +105,19 @@ pub fn commit_edges(kinds: &ResourceRegistry, detail: &RevisionDetail) -> Vec<Pa
     out
 }
 
-/// Walk the revisions reachable from workspace `ws`'s head, newest
-/// first and as deep as `depth` says, store each new one (`v_commit`,
-/// `v_commit_file`) and project it into `page_ref`. Returns the ones
-/// newly indexed, with when each was committed.
-pub async fn index_recent(
-    kinds: &ResourceRegistry,
+/// The revisions reachable from workspace `ws`'s head that aren't stored
+/// yet, as deep as `depth` says, each after its parents. Stored in that
+/// order, a stored commit's history is stored too: a pass that is cut off
+/// leaves the newest commits out, and the next one finds them all.
+async fn unindexed(
     vcs: &dyn Vcs,
     ws: &Path,
-    page_refs: &SqlitePageRefStore,
     git: &oxplow_db::SqliteGitStore,
     depth: IndexDepth,
-) -> Vec<(String, oxplow_domain::Timestamp)> {
-    let mut this_pass: std::collections::HashSet<String> = std::collections::HashSet::new();
-    let mut indexed = Vec::new();
-    // Parents of what this pass indexed: history the window may not reach
-    // (a merged branch dated before everything in it).
-    let mut unreached: Vec<String> = Vec::new();
+) -> Vec<String> {
+    // The new ones, newest first, and each one's parents.
+    let mut found: Vec<String> = Vec::new();
+    let mut parents_of: HashMap<String, Vec<String>> = HashMap::new();
     let mut limit = depth.window.min(depth.max);
     loop {
         let log = vcs
@@ -137,48 +133,63 @@ pub async fn index_recent(
         let exhausted = log.len() < limit;
         let oldest = log.last().map(|i| i.id.clone());
         for info in log {
-            if this_pass.contains(&info.id) {
-                continue;
-            }
-            // Cheap probe: a stored commit is fully indexed. replace_source
-            // is idempotent, but the diff walk is O(filecount) and we'd
-            // rather not pay it on every boot for old commits.
-            if git.has_commit(&info.id).await.unwrap_or(false) {
-                continue;
-            }
-            if let Some((committed, parents)) =
-                index_one(kinds, vcs, ws, page_refs, git, &info.id).await
+            if parents_of.contains_key(&info.id) || git.has_commit(&info.id).await.unwrap_or(false)
             {
-                this_pass.insert(info.id.clone());
-                indexed.push((info.id, committed));
-                unreached.extend(parents);
+                continue;
             }
+            found.push(info.id.clone());
+            parents_of.insert(info.id, info.parents);
         }
         // The walk goes on below the window only while its oldest
         // revision was new: new history is longer than the window.
-        let oldest_was_new = oldest.is_some_and(|o| this_pass.contains(&o));
+        let oldest_was_new = oldest.is_some_and(|o| parents_of.contains_key(&o));
         if !oldest_was_new || exhausted || limit >= depth.max {
-            // Walk parents until a stored commit is reached: what the
-            // window's date order left out is still new history.
-            while let Some(sha) = unreached.pop() {
-                if indexed.len() >= depth.max {
-                    break;
-                }
-                if this_pass.contains(&sha) || git.has_commit(&sha).await.unwrap_or(false) {
-                    continue;
-                }
-                if let Some((committed, parents)) =
-                    index_one(kinds, vcs, ws, page_refs, git, &sha).await
-                {
-                    this_pass.insert(sha.clone());
-                    indexed.push((sha, committed));
-                    unreached.extend(parents);
-                }
-            }
-            return indexed;
+            break;
         }
         limit = (limit * 2).min(depth.max);
     }
+    // Then the parents, until a stored commit is reached: history the
+    // window's date order left out (a merged branch dated before everything
+    // in it) is still new.
+    let mut unreached: Vec<String> = parents_of.values().flatten().cloned().collect();
+    while let Some(sha) = unreached.pop() {
+        if found.len() >= depth.max {
+            break;
+        }
+        if parents_of.contains_key(&sha) || git.has_commit(&sha).await.unwrap_or(false) {
+            continue;
+        }
+        if let Ok(Some(detail)) = vcs.revision(ws, &sha).await {
+            unreached.extend(detail.info.parents.iter().cloned());
+            found.push(sha.clone());
+            parents_of.insert(sha, detail.info.parents);
+        }
+    }
+    parents_first(&found, &parents_of)
+}
+
+/// `found`, each after those of its parents that are in `parents_of`.
+fn parents_first(found: &[String], parents_of: &HashMap<String, Vec<String>>) -> Vec<String> {
+    let mut ordered = Vec::with_capacity(found.len());
+    let mut seen: HashSet<&str> = HashSet::new();
+    for start in found {
+        // (revision, whether its parents are done)
+        let mut stack = vec![(start.as_str(), false)];
+        while let Some((sha, done)) = stack.pop() {
+            if done {
+                ordered.push(sha.to_string());
+                continue;
+            }
+            let Some(parents) = parents_of.get(sha) else {
+                continue;
+            };
+            if seen.insert(sha) {
+                stack.push((sha, true));
+                stack.extend(parents.iter().map(|p| (p.as_str(), false)));
+            }
+        }
+    }
+    ordered
 }
 
 /// Index commit `sha` when the index lacks it: a query named it
@@ -216,7 +227,7 @@ pub async fn ensure_commit(
         return Ok(true);
     }
     let vocabulary = svc.vocabulary.current();
-    let Some((committed, _)) = index_one(
+    let Some(committed) = index_one(
         &vocabulary.resources,
         &*svc.vcs,
         &ws,
@@ -232,8 +243,7 @@ pub async fn ensure_commit(
     Ok(true)
 }
 
-/// Store and project one revision; when it was committed and its parents,
-/// if it was stored.
+/// Store and project one revision; when it was committed, if it was stored.
 async fn index_one(
     kinds: &ResourceRegistry,
     vcs: &dyn Vcs,
@@ -241,7 +251,7 @@ async fn index_one(
     page_refs: &SqlitePageRefStore,
     git: &oxplow_db::SqliteGitStore,
     sha: &str,
-) -> Option<(oxplow_domain::Timestamp, Vec<String>)> {
+) -> Option<oxplow_domain::Timestamp> {
     let Ok(Some(detail)) = vcs.revision(ws, sha).await else {
         return None;
     };
@@ -257,9 +267,8 @@ async fn index_one(
         tracing::warn!(?e, %sha, "commit indexer: storing the commit failed");
         return None;
     }
-    Some((
-        oxplow_domain::Timestamp::from_unix_ms(detail.info.time * 1000),
-        detail.info.parents.clone(),
+    Some(oxplow_domain::Timestamp::from_unix_ms(
+        detail.info.time * 1000,
     ))
 }
 
@@ -324,24 +333,32 @@ async fn index_workspace(
     stream: Option<oxplow_domain::StreamId>,
 ) -> usize {
     let vocabulary = svc.vocabulary.current();
-    let indexed = index_recent(
-        &vocabulary.resources,
-        &*svc.vcs,
-        ws,
-        &svc.page_ref_store,
-        &svc.git_store,
-        IndexDepth::DEFAULT,
-    )
-    .await;
-    for (sha, committed) in &indexed {
-        if let Err(e) = crate::commit_links::link_commit(svc, ws, sha, *committed).await {
+    let mut indexed = 0;
+    for sha in unindexed(&*svc.vcs, ws, &svc.git_store, IndexDepth::DEFAULT).await {
+        // Linked and logged as it is stored: a stored commit isn't visited
+        // again, so one left for the end of a pass that is cut off would
+        // never be.
+        let Some(committed) = index_one(
+            &vocabulary.resources,
+            &*svc.vcs,
+            ws,
+            &svc.page_ref_store,
+            &svc.git_store,
+            &sha,
+        )
+        .await
+        else {
+            continue;
+        };
+        indexed += 1;
+        if let Err(e) = crate::commit_links::link_commit(svc, ws, &sha, committed).await {
             tracing::warn!(?e, %sha, "linking a commit to its requests failed");
         }
         if let Some(stream) = stream {
-            log_indexed(svc, stream, sha, *committed).await;
+            log_indexed(svc, stream, &sha, committed).await;
         }
     }
-    indexed.len()
+    indexed
 }
 
 /// `vcs.commit.indexed` for a commit found from `stream`'s workspace:
@@ -466,6 +483,23 @@ fn branch_rows(branches: &[Branch], streams: &[(i64, String)]) -> Vec<oxplow_db:
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// One pass over `ws`, stored at once. How many it stored.
+    async fn index_new(
+        ws: &Path,
+        page_refs: &SqlitePageRefStore,
+        git: &oxplow_db::SqliteGitStore,
+        depth: IndexDepth,
+    ) -> usize {
+        let vcs = crate::vcs::GitProvider::default();
+        let new = unindexed(&vcs, ws, git, depth).await;
+        for sha in &new {
+            index_one(&tasks_kinds(), &vcs, ws, page_refs, git, sha)
+                .await
+                .expect("stored");
+        }
+        new.len()
+    }
 
     /// The core kinds with oxtask as the task tracker (`tsk<n>`).
     fn tasks_kinds() -> oxplow_domain::uri::resources::ResourceRegistry {
@@ -763,7 +797,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn index_recent_against_real_repo() {
+    async fn a_repos_commits_are_indexed_once() {
         let dir = tempfile::tempdir().unwrap();
         // Build a tiny real git repo with one commit referencing wi-X.
         std::process::Command::new("git")
@@ -796,9 +830,7 @@ mod tests {
         let db = oxplow_db::Database::in_memory();
         let page_refs = SqlitePageRefStore::new(db.clone());
         let git = oxplow_db::SqliteGitStore::new(db.clone());
-        let n = index_recent(
-            &tasks_kinds(),
-            &crate::vcs::GitProvider::default(),
+        let n = index_new(
             dir.path(),
             &page_refs,
             &git,
@@ -807,8 +839,7 @@ mod tests {
                 max: 50,
             },
         )
-        .await
-        .len();
+        .await;
         assert_eq!(n, 1, "should index the one commit");
 
         // The commit and its file read through v_*.
@@ -852,9 +883,7 @@ mod tests {
             ));
 
         // Re-index — nothing new.
-        let n2 = index_recent(
-            &tasks_kinds(),
-            &crate::vcs::GitProvider::default(),
+        let n2 = index_new(
             dir.path(),
             &page_refs,
             &git,
@@ -863,8 +892,7 @@ mod tests {
                 max: 50,
             },
         )
-        .await
-        .len();
+        .await;
         assert_eq!(n2, 0, "second pass must skip already-indexed commits");
     }
 
@@ -888,18 +916,7 @@ mod tests {
         let pass = |max: usize| {
             let (page_refs, git) = (page_refs.clone(), git.clone());
             let ws = dir.path().to_path_buf();
-            async move {
-                index_recent(
-                    &tasks_kinds(),
-                    &crate::vcs::GitProvider::default(),
-                    &ws,
-                    &page_refs,
-                    &git,
-                    IndexDepth { window: 3, max },
-                )
-                .await
-                .len()
-            }
+            async move { index_new(&ws, &page_refs, &git, IndexDepth { window: 3, max }).await }
         };
         let stored = || {
             let db = db.clone();
@@ -926,6 +943,32 @@ mod tests {
         // The cap bounds a pass: 4 more new ones, a cap of 2.
         commit_n(12, 16);
         assert_eq!(pass(2).await, 2);
+    }
+
+    /// A pass cut off (oxplow quit, or crashed) leaves the newest commits
+    /// out, never a hole below them: the next one stores all the rest.
+    #[tokio::test]
+    async fn a_pass_that_is_cut_off_leaves_no_hole() {
+        let dir = tempfile::tempdir().unwrap();
+        crate::test_fixtures::init_git_repo(dir.path());
+        for i in 0..9 {
+            std::fs::write(dir.path().join("n.txt"), i.to_string()).unwrap();
+            crate::test_fixtures::commit_all(dir.path(), "c");
+        }
+        let db = oxplow_db::Database::in_memory();
+        let page_refs = SqlitePageRefStore::new(db.clone());
+        let git = oxplow_db::SqliteGitStore::new(db);
+        let vcs = crate::vcs::GitProvider::default();
+        let depth = IndexDepth {
+            window: 3,
+            max: 100,
+        };
+        let new = unindexed(&vcs, dir.path(), &git, depth).await;
+        assert_eq!(new.len(), 10);
+        for sha in &new[..4] {
+            index_one(&tasks_kinds(), &vcs, dir.path(), &page_refs, &git, sha).await;
+        }
+        assert_eq!(index_new(dir.path(), &page_refs, &git, depth).await, 6);
     }
 
     /// A merge brings in commits older than everything in the window: the
@@ -973,9 +1016,7 @@ mod tests {
             let (page_refs, git) = (page_refs.clone(), git.clone());
             let ws = dir.path().to_path_buf();
             async move {
-                index_recent(
-                    &tasks_kinds(),
-                    &crate::vcs::GitProvider::default(),
+                index_new(
                     &ws,
                     &page_refs,
                     &git,
@@ -985,7 +1026,6 @@ mod tests {
                     },
                 )
                 .await
-                .len()
             }
         };
         assert_eq!(pass().await, 4);

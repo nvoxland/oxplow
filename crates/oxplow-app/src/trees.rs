@@ -1284,6 +1284,30 @@ mod tests {
         assert!(d.contains_key(".oxplow/project.yaml"), "{d:?}");
     }
 
+    /// A tracked link is none of the tree's files, at a commit as on disk:
+    /// one nobody touched is no deletion.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_tracked_link_is_no_file_of_either_side() {
+        let f = services_with_thread().await;
+        let ws = f.svc.layout.project_dir.clone();
+        std::fs::write(ws.join("AGENTS.md"), "hi\n").unwrap();
+        std::os::unix::fs::symlink("AGENTS.md", ws.join("CLAUDE.md")).unwrap();
+        let c1 = commit_all(&ws, "c1");
+        std::fs::write(ws.join("AGENTS.md"), "hello\n").unwrap();
+        let trees = &f.svc.trees;
+        let d = trees
+            .diff(&ws, Some(&Revision::git(c1.clone())), &Revision::Working)
+            .await
+            .unwrap();
+        let d: Vec<_> = by_path(&d).into_keys().collect();
+        assert_eq!(d, ["AGENTS.md"]);
+        let asked = ["AGENTS.md".to_string(), "CLAUDE.md".to_string()];
+        let d = trees.diff_paths(&ws, &c1, &asked).await.unwrap();
+        let d: Vec<_> = d.into_iter().map(|e| e.path).collect();
+        assert_eq!(d, ["AGENTS.md"]);
+    }
+
     /// a diff between two commits honours the workspace filter
     /// like every other pair — a build-output path isn't reported.
     #[tokio::test]
