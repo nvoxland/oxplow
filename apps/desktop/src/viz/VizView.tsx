@@ -1164,6 +1164,9 @@ function RowsBody({
         tabIndex: 0,
         onKeyDown: (e) => {
           if (e.defaultPrevented || (e.target as Element).closest("input, select, textarea")) return;
+          // A row's own button or link is pressed, not the cursor row.
+          const on = (e.target as Element).closest("button, a")?.tagName;
+          if ((e.key === "Enter" && on) || (e.key === " " && on === "BUTTON")) return;
           const at = drawn[rowNav.cursor];
           // Space marks the cursor row; Escape clears the marks.
           if (marks && e.key === " " && at) {
@@ -2359,6 +2362,7 @@ function LineViz({ run, onSetParam, rowMenu }: { run: VizRun; onSetParam: VizVie
           <TrendChart
             points={s.points}
             target={s.target}
+            byDay={s.byDay}
             width={640}
             height={180}
             onSelectRange={onSelectRange}

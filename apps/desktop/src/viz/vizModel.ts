@@ -11,6 +11,7 @@ import type { VizActionRunner } from "./vizActionRunner.js";
 import {
   formatBytes,
   formatDateOnly,
+  parseDay,
   formatDurationMs,
   formatInteger,
   formatMetricValue,
@@ -1151,7 +1152,7 @@ export function barRows(viz: VizConfig, result: SqlQueryResult): { label: string
 function toTime(v: SqlCell): number | null {
   if (typeof v === "number") return v;
   if (typeof v === "string") {
-    const t = Date.parse(v);
+    const t = parseDay(v)?.getTime() ?? Date.parse(v);
     return Number.isNaN(t) ? null : t;
   }
   return null;
@@ -1159,11 +1160,12 @@ function toTime(v: SqlCell): number | null {
 
 /** `line` viz: one series per `chart.series` value (a single unnamed
  *  series without it), points sorted by time, each with the row it draws
- *  (so a click can pick it). */
+ *  (so a click can pick it). `byDay` when its x values are days, with no
+ *  time to show. */
 export function lineSeries(
   viz: VizConfig,
   result: SqlQueryResult,
-): { name: string; points: { t: number; v: number; row: SqlCell[] }[]; target: number | null }[] {
+): { name: string; points: { t: number; v: number; row: SqlCell[] }[]; target: number | null; byDay: boolean }[] {
   const xs = columnValues(result, viz.chart?.x);
   const ys = columnValues(result, viz.chart?.y);
   if (!xs || !ys) return [];
@@ -1183,10 +1185,12 @@ export function lineSeries(
     const goal = goals?.[i];
     if (goal !== null && goal !== undefined && goal !== "" && !Number.isNaN(Number(goal))) targets.set(name, Number(goal));
   });
+  const byDay = xs.every((x) => x === null || (typeof x === "string" && parseDay(x) !== null));
   return [...bySeries.entries()].map(([name, points]) => ({
     name,
     points: points.sort((a, b) => a.t - b.t),
     target: targets.get(name) ?? null,
+    byDay,
   }));
 }
 

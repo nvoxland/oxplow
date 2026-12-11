@@ -53,12 +53,20 @@ export function formatTimeOnly(input: string): string {
   return d.toLocaleTimeString();
 }
 
+/** A date with no time (`2026-12-10`) as that day's start where the person
+ *  is, or null. `Date` reads one as UTC, which is the evening before west
+ *  of it. */
+export function parseDay(input: string): Date | null {
+  const [, y, m, d] = /^(\d{4})-(\d{2})-(\d{2})$/.exec(input) ?? [];
+  return y === undefined ? null : new Date(Number(y), Number(m) - 1, Number(d));
+}
+
 /**
  * Date-only label (locale form, no time). Used for the diff range's
  * date line. Falls back to the raw string if `Date` can't parse it.
  */
 export function formatDateOnly(input: string): string {
-  const d = new Date(input);
+  const d = parseDay(input) ?? new Date(input);
   if (Number.isNaN(d.getTime())) return input;
   return d.toLocaleDateString();
 }

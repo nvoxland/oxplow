@@ -85,7 +85,13 @@ markdown itself, nor edits it in a `<textarea>`.
   Escape) puts the saved values back. What the person typed is a draft
   in the tab's history state (`useDraft`; a page form keeps it as
   `form:<page id>`), so Back, Forward and a restart give it back, and a
-  re-read of the saved values never wipes it. A secret (a key, a token)
+  re-read of the saved values never wipes it. The draft holds only the
+  fields the person changed: any other shows, and is submitted, as it is
+  saved now, so a Save never writes back an old value over someone else's.
+  An emptied field that had a value is submitted as null where the schema
+  takes it, else as an empty text or list: left out, it would be kept. A
+  field hidden by `visible_if` is left out, so a command behind an edit form
+  keeps what it isn't given. A secret (a key, a token)
   is masked, never kept in a draft (history state is written to disk),
   and blank means "keep the saved one". `SchemaForm`'s `mode: "edit"`,
   `draft` / `onDraft` and `fields` specs do all of this; a page form

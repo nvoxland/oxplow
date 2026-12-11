@@ -19,6 +19,8 @@ export interface Field {
   description: string | null;
   kind: FieldKind;
   required: boolean;
+  /** It takes null: what clears it. */
+  nullable: boolean;
   /** `enum`: the choices. */
   options: string[];
   /** `object`: its fields. */
@@ -77,8 +79,19 @@ function typeOf(s: Schema): string | null {
   return null;
 }
 
+/** An enum's choices: none when one isn't text. A null among them says the
+ *  field is optional, and is no choice. */
+function enumOptions(s: Schema): string[] {
+  const values = Array.isArray(s.enum) ? s.enum.filter((v) => v !== null) : [];
+  return values.every((v) => typeof v === "string") ? values : [];
+}
+
+function takesNull(s: Schema): boolean {
+  return s.nullable === true || (Array.isArray(s.type) && s.type.includes("null")) || (Array.isArray(s.enum) && s.enum.includes(null));
+}
+
 function kindOf(s: Schema, root: Schema): FieldKind {
-  if (Array.isArray(s.enum) && s.enum.every((v) => typeof v === "string")) return "enum";
+  if (enumOptions(s).length > 0) return "enum";
   switch (typeOf(s)) {
     case "string":
       return s.contentMediaType === "text/markdown" ? "markdown" : "text";
@@ -159,8 +172,9 @@ function fieldsIn(s: Schema, root: Schema, prefix: string): Field[] {
       label: typeof prop.title === "string" ? prop.title : labelOf(key),
       description: typeof prop.description === "string" ? prop.description : null,
       kind,
-      required: required.has(key) && prop.nullable !== true && !(Array.isArray(prop.type) && prop.type.includes("null")),
-      options: kind === "enum" ? (prop.enum as string[]) : [],
+      required: required.has(key) && !takesNull(prop),
+      nullable: takesNull(prop),
+      options: kind === "enum" ? enumOptions(prop) : [],
       children: kind === "object" ? fieldsIn(prop, root, path) : [],
     };
   });
@@ -207,9 +221,33 @@ export function draftsFrom(fields: Field[], value: unknown): Drafts {
   return out;
 }
 
+/** The edits `draft` holds, laid over what is saved (or a form's defaults).
+ *  A draft holds only what the person changed, so a field someone else
+ *  changed meanwhile shows, and is submitted, as it is now. */
+export function withEdits(saved: Drafts, draft: Drafts): Drafts {
+  return { ...saved, ...draft };
+}
+
+/** `draft` with `path` edited to `raw`: gone from it when that is what is
+ *  saved. Null once nothing is edited. */
+export function editDraft(saved: Drafts, draft: Drafts, path: string, raw: string): Drafts | null {
+  const next = { ...draft, [path]: raw };
+  for (const [key, value] of Object.entries(next)) if (value === (saved[key] ?? "")) delete next[key];
+  return Object.keys(next).length > 0 ? next : null;
+}
+
+/** What says "nothing" for an emptied field: null where the schema takes
+ *  it, an empty text or list; undefined for one that has no such value. */
+function emptied(f: Field): unknown {
+  if (f.nullable) return null;
+  if (f.kind === "strings") return [];
+  return f.kind === "text" || f.kind === "markdown" ? "" : undefined;
+}
+
 /** The value `drafts` make, and each field's error (none when valid). An
- *  empty optional field is left out. */
-export function valueOf(fields: Field[], drafts: Drafts): { value: Record<string, unknown>; errors: Record<string, string> } {
+ *  empty optional field is left out; with `saved` (an edit form's), one that
+ *  had a value says so, or the command would keep it. */
+export function valueOf(fields: Field[], drafts: Drafts, saved: Drafts = {}): { value: Record<string, unknown>; errors: Record<string, string> } {
   const errors: Record<string, string> = {};
   const build = (fs: Field[]): Record<string, unknown> => {
     const out: Record<string, unknown> = {};
@@ -226,6 +264,10 @@ export function valueOf(fields: Field[], drafts: Drafts): { value: Record<string
       }
       if (raw.trim() === "") {
         if (f.required) errors[f.path] = `${f.label} is required`;
+        else if ((saved[f.path] ?? "").trim() !== "") {
+          const cleared = emptied(f);
+          if (cleared !== undefined) out[f.key] = cleared;
+        }
         continue;
       }
       switch (f.kind) {
@@ -318,10 +360,4 @@ export function hiddenOf(shown: ShownField[], drafts: Drafts): Set<string> {
     });
   for (const f of shown) if (isHidden(f, new Set([f.name]))) hidden.add(f.name);
   return hidden;
-}
-
-/** Whether two drafts hold the same values (an emptied field is no value). */
-export function sameDrafts(a: Drafts, b: Drafts): boolean {
-  const filled = (d: Drafts) => Object.entries(d).filter(([, v]) => v !== "").sort(([x], [y]) => x.localeCompare(y));
-  return JSON.stringify(filled(a)) === JSON.stringify(filled(b));
 }

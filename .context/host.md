@@ -151,7 +151,8 @@ The app's host is a child of the app, as a daemon is a child of the host
   Connect a device offers pairing only while the host listens for other
   devices. It
   writes with `oxplow.host.pair`, `rename_device`, `remove_device`
-  (confirm) and `set_settings` (`commands/host_devices.rs`: checked there
+  (confirm) and `set_settings` (`commands/host_devices.rs`: laid over what is
+  saved, so a setting left out stays and null clears one; checked there
   first, so a refusal names its field, then `PUT /host/settings`), a person's
   only (an agent, an effect or a job is refused), each posting `HostChanged`
   so the datasets are read again. **What changes in the host itself** (a

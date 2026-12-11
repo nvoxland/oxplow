@@ -53,3 +53,12 @@ test("a compact chart thins the time axis to its two endpoints", () => {
   // Default (760-wide) gets 4 time ticks; a tile-sized chart gets 2.
   expect(timeish(wide.container).length).toBeGreaterThan(timeish(compact.container).length);
 });
+
+test("points that are days are labelled by their day", () => {
+  const at = (day: number) => new Date(2026, 11, day).getTime();
+  const { container } = render(<TrendChart points={[{ t: at(8), v: 1 }, { t: at(10), v: 2 }]} byDay />);
+  const labels = [...container.querySelectorAll("text")].map((t) => t.textContent ?? "");
+  expect(labels).toContain("12/8");
+  expect(labels).toContain("12/10");
+  expect(labels.some((l) => /AM|PM|:/.test(l))).toBe(false);
+});

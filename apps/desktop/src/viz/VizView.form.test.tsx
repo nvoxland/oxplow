@@ -454,7 +454,7 @@ test("an edit form keeps its draft in the tab and saves only when changed", asyn
   const title = await waitFor(() => view.getByTestId("viz-form-fields-title") as HTMLInputElement);
   expect((view.getByTestId("viz-form-fields-submit") as HTMLButtonElement).disabled).toBe(true);
   fireEvent.change(title, { target: { value: "Half" } });
-  expect(state["form:x/l"]).toEqual({ uri: "oxplow:oxplow/task?id=tsk1&provider=oxtask", title: "Half" });
+  expect(state["form:x/l"]).toEqual({ title: "Half" });
   cleanup();
 
   // The page again, from its kept step: the draft is there.

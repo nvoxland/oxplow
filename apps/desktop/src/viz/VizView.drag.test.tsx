@@ -217,6 +217,18 @@ test("a row action's key runs it on the cursor row; Space marks it, Escape clear
   expect(view.getByTestId("viz-row-1").getAttribute("data-marked")).toBeNull();
 });
 
+test("Space and Enter on a button in a row are the button's", () => {
+  const view = render(<VizView run={runOf({ viz: "table", actions: [finish] })} onOpenPage={() => {}} />);
+  const menu = view.getByTestId("viz-row-menu-1");
+  for (const key of [" ", "Enter"]) {
+    const press = createEvent.keyDown(menu, { key });
+    fireEvent(menu, press);
+    expect({ key, taken: press.defaultPrevented }).toEqual({ key, taken: false });
+  }
+  expect(view.getByTestId("viz-row-0").getAttribute("data-marked")).toBeNull();
+  expect(view.getByTestId("viz-row-1").getAttribute("data-marked")).toBeNull();
+});
+
 test("a board is a column per group, its values first and empty ones too; a drop on an empty column binds its value", async () => {
   const view = render(
     <VizView run={runOf({ viz: "board", group: { by: "state", link: null, values: ["todo", "doing", "done"] }, actions: [move] })} onOpenPage={() => {}} />,

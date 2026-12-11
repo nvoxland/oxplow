@@ -20,10 +20,11 @@ import {
   draftsFrom,
   fieldsOf,
   hiddenOf,
-  sameDrafts,
+  editDraft,
   secretFields,
   shownFields,
   valueOf,
+  withEdits,
   type Drafts,
   type Field,
   type FieldSpec,
@@ -67,8 +68,8 @@ export interface SchemaFormProps {
   /** `edit`: it edits what is saved — Save only when changed, and a
    *  Discard. Default `create`. */
   mode?: "create" | "edit";
-  /** The person's edits, kept by the host (a tab's history state): null
-   *  is untouched, so the form shows `initial`. Without it the form keeps
+  /** The person's edits, kept by the host (a tab's history state): only the
+   *  fields that differ from `initial`, null when none does. Without it the form keeps
    *  its own. A secret is never in it. */
   draft?: Drafts | null;
   /** Each edit's draft: null once it is back to `initial`. */
@@ -141,9 +142,10 @@ export function SchemaForm({
   useEffect(() => setEdited(new Set()), [serverText]);
   // eslint-disable-next-line react-hooks/exhaustive-deps -- keyed on the content
   const initialDrafts = useMemo(() => draftsFrom(fields, initial ?? {}), [fields, initialText]);
-  const [own, setOwn] = useState<Drafts>(initialDrafts);
+  const [own, setOwn] = useState<Drafts>({});
   const kept = draft !== undefined;
-  const publicDrafts = kept ? (draft ?? initialDrafts) : own;
+  const edits = kept ? (draft ?? {}) : own;
+  const publicDrafts = useMemo(() => withEdits(initialDrafts, edits), [initialDrafts, edits]);
   // A secret's text is this form's alone: never a draft the host keeps.
   const [secretDrafts, setSecretDrafts] = useState<Drafts>({});
   const drafts = useMemo(() => ({ ...publicDrafts, ...secretDrafts }), [publicDrafts, secretDrafts]);
@@ -155,19 +157,23 @@ export function SchemaForm({
   const [startedFrom, setStartedFrom] = useState(startKey);
   if (startedFrom !== startKey) {
     setStartedFrom(startKey);
-    setOwn(initialDrafts);
+    setOwn({});
   }
+  // What an emptied field clears: an edit form's saved value. A secret's
+  // is never known here, and blank keeps it.
+  const saved = mode === "edit" ? initialDrafts : {};
   // What is submitted: every field but those hidden by their conditions;
   // a secret is never required (blank keeps the saved one).
   const submitted = (d: Drafts) => {
     const hidden = specs ? hiddenOf(specs, d) : new Set<string>();
     return fields.filter((f) => !hidden.has(f.path)).map((f) => (secrets.has(f.path) ? { ...f, required: false } : f));
   };
-  const { value, errors } = valueOf(submitted(drafts), drafts);
+  const made = (d: Drafts) => valueOf(submitted(d), d, saved);
+  const { value, errors } = made(drafts);
   const valid = Object.keys(errors).length === 0;
-  const dirty = !sameDrafts(publicDrafts, initialDrafts) || Object.values(secretDrafts).some((v) => v !== "");
+  const dirty = Object.entries(edits).some(([path, raw]) => raw !== (initialDrafts[path] ?? "")) || Object.values(secretDrafts).some((v) => v !== "");
   const report = (next: Drafts) => {
-    const out = valueOf(submitted(next), next);
+    const out = made(next);
     onChange?.(Object.keys(out.errors).length === 0 ? out.value : null);
   };
   const edit = (path: string, raw: string) => {
@@ -178,13 +184,13 @@ export function SchemaForm({
       setSecretDrafts(nextSecrets);
       return report({ ...publicDrafts, ...nextSecrets });
     }
-    const next = { ...publicDrafts, [path]: raw };
-    if (!kept) setOwn(next);
-    onDraft?.(sameDrafts(next, initialDrafts) ? null : next);
-    report({ ...next, ...secretDrafts });
+    const next = editDraft(initialDrafts, edits, path, raw);
+    if (!kept) setOwn(next ?? {});
+    onDraft?.(next);
+    report({ ...withEdits(initialDrafts, next ?? {}), ...secretDrafts });
   };
   const discard = () => {
-    setOwn(initialDrafts);
+    setOwn({});
     setSecretDrafts({});
     onDraft?.(null);
     report(initialDrafts);

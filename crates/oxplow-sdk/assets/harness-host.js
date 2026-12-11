@@ -11603,43 +11603,18 @@
   function escapeLabel(text) {
     return text.replace(/[\\`*[\]<>~|]|(?<![A-Za-z0-9])_|_(?![A-Za-z0-9])|&(?=#?\w+;)/g, "\\$&");
   }
-  function fileTargetUri(target) {
-    let body = target;
-    let rev = null;
-    let line = null;
-    const atIdx = body.indexOf("@");
-    if (atIdx > 0) {
-      const versionPart = body.slice(atIdx + 1);
-      body = body.slice(0, atIdx);
-      let token = versionPart;
-      const colonIdx = versionPart.lastIndexOf(":");
-      if (colonIdx >= 0 && /^\d+$/.test(versionPart.slice(colonIdx + 1))) {
-        token = versionPart.slice(0, colonIdx);
-        line = Number(versionPart.slice(colonIdx + 1));
-      }
-      const lower = token.toLowerCase();
-      if (lower !== "disk" && lower !== "local" && token)
-        rev = revisionSlot(gitRevision(token));
-    }
-    if (line === null) {
-      const m = body.match(/^(.+?):(\d+)$/);
-      if (m) {
-        body = m[1];
-        line = Number(m[2]);
-      }
-    }
-    return line === null ? fileUri(body, rev) : fileLinesUri(body, line, line, rev);
-  }
-  function looksLikeFilePath(target) {
-    const atIdx = target.indexOf("@");
-    const path = atIdx > 0 ? target.slice(0, atIdx) : target;
-    if (path.includes("/"))
-      return true;
-    const dot = path.lastIndexOf(".");
-    if (dot <= 0)
-      return false;
-    const ext = path.slice(dot + 1).toLowerCase();
-    return ext.length > 0 && ext !== "md" && /^[a-z0-9]+$/i.test(ext);
+  function fileTarget(target) {
+    const [, named = "", from, to] = /^(.*?)(?::(\d+)(?:-(\d+))?)?$/.exec(target) ?? [];
+    const lines = from === undefined ? null : [Number(from), Number(to ?? from)];
+    const at = named.search(/(?<=[^/])@/);
+    const path = at === -1 ? named : named.slice(0, at);
+    const version = at === -1 ? "" : named.slice(at + 1).trim();
+    if (path.includes(":"))
+      return null;
+    if (!path.includes("/") && !/^.+\.(?=[a-z0-9]*[a-z])[a-z0-9]+$/i.test(path))
+      return null;
+    const rev = version === "" || /^(disk|local)$/i.test(version) ? null : revisionSlot(gitRevision(version));
+    return { path, rev, lines };
   }
   function preprocessWikilinks(body) {
     return mapProse(body, expandWikilinks);
@@ -11680,12 +11655,14 @@
         if (named)
           return `[${display}](${linkTarget(named)})`;
       }
-      if (looksLikeFilePath(target)) {
-        return `[${display}](${linkTarget(fileTargetUri(target))})`;
-      }
       const bare = recordOfBareId(target.endsWith(".md") ? target.slice(0, -3) : target, false);
       if (bare)
         return `[${display}](${linkTarget(bare)})`;
+      const file = fileTarget(target);
+      if (file) {
+        const uri = file.lines ? fileLinesUri(file.path, file.lines[0], file.lines[1], file.rev) : fileUri(file.path, file.rev);
+        return `[${display}](${linkTarget(uri)})`;
+      }
       return `[${display}](${INVALID_LINK}${encodeURIComponent(target)})`;
     });
   }

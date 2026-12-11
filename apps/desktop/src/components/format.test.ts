@@ -20,6 +20,18 @@ describe("formatDateOnly", () => {
   test("returns a non-empty date label for a valid timestamp", () => {
     expect(formatDateOnly("2026-06-27T03:00:00").length).toBeGreaterThan(0);
   });
+  test("a date with no time is that day, wherever the person is", () => {
+    const zone = process.env.TZ;
+    try {
+      for (const tz of ["America/Chicago", "Pacific/Auckland", "UTC"]) {
+        process.env.TZ = tz;
+        expect(formatDateOnly("2026-12-10")).toBe(new Date(2026, 11, 10).toLocaleDateString());
+      }
+    } finally {
+      if (zone === undefined) delete process.env.TZ;
+      else process.env.TZ = zone;
+    }
+  });
   test("falls back to the raw string when unparseable", () => {
     expect(formatDateOnly("not a date")).toBe("not a date");
   });

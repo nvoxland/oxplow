@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { draftsFrom, fieldsOf, hiddenOf, sameDrafts, shownFields, valueOf, withSubfields } from "./schemaFormModel.js";
+import { draftsFrom, editDraft, fieldsOf, hiddenOf, shownFields, valueOf, withEdits, withSubfields } from "./schemaFormModel.js";
 
 /** What schemars writes for a command input: `$defs`, `Option<T>`, an enum. */
 const schema = {
@@ -39,6 +39,11 @@ describe("fieldsOf", () => {
   });
 });
 
+test("a null among an enum's values makes it optional, and is no choice", () => {
+  const [field] = fieldsOf({ type: "object", required: ["p"], properties: { p: { enum: ["low", "high", null] } } });
+  expect(field).toMatchObject({ kind: "enum", options: ["low", "high"], required: false, nullable: true });
+});
+
 describe("valueOf", () => {
   const fields = fieldsOf(schema);
   test("builds the value, leaving empty optional fields out", () => {
@@ -52,6 +57,16 @@ describe("valueOf", () => {
     });
     expect(errors).toEqual({});
     expect(value).toEqual({ title: "Fix it", to: "done", count: 3, labels: ["a", "b"], urgent: true, target: { team: "core" } });
+  });
+
+  test("an emptied field says so when it had a value", () => {
+    const saved = { title: "Fix it", body: "Text", to: "done", priority: "high", count: "3", labels: "a\nb", "target.team": "core" };
+    const { value, errors } = valueOf(fields, { title: "Fix it", to: "done", body: "", priority: "", count: "", labels: "", "target.team": "core" }, saved);
+    expect(errors).toEqual({});
+    // `count` takes no null: there is nothing to say.
+    expect(value).toEqual({ title: "Fix it", to: "done", body: null, priority: null, labels: [], target: { team: "core" } });
+    // One that had none says nothing.
+    expect(valueOf(fields, { body: "", labels: "" }, { title: "Fix it" }).value).toEqual({});
   });
 
   test("names each field's problem", () => {
@@ -87,8 +102,14 @@ describe("shown fields", () => {
     expect([...hiddenOf(shown, { kind: "file", url: "x" })]).toEqual(["url", "token"]);
   });
   test("drafts are the same when they hold the same values", () => {
-    expect(sameDrafts({ a: "1", b: "" }, { a: "1" })).toBe(true);
-    expect(sameDrafts({ a: "1" }, { a: "2" })).toBe(false);
+    expect(editDraft({ a: "1" }, {}, "a", "2")).toEqual({ a: "2" });
+    expect(editDraft({ a: "1" }, { a: "2", b: "3" }, "a", "1")).toEqual({ b: "3" });
+    expect(editDraft({ a: "1" }, { a: "2" }, "a", "1")).toBeNull();
+    expect(editDraft({}, { b: "3" }, "b", "")).toBeNull();
+    // What someone else saved meanwhile shows under the person's edit.
+    expect(withEdits({ a: "theirs", c: "new" }, { b: "3" })).toEqual({ a: "theirs", b: "3", c: "new" });
+    // An emptied field stays empty.
+    expect(withEdits({ a: "1" }, editDraft({ a: "1" }, {}, "a", "")!)).toEqual({ a: "" });
   });
 });
 

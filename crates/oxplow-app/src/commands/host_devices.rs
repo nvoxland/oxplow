@@ -73,22 +73,58 @@ pub struct DeviceInput {
 pub struct SettingsInput {
     /// Other devices may reach this computer.
     #[serde(default)]
-    pub allow_other_devices: bool,
+    pub allow_other_devices: Option<bool>,
     /// The IP address of this computer's they use (one of its private ones).
     #[serde(default)]
-    pub address: String,
-    /// The port they come in on; none is 7400.
-    #[serde(default)]
-    pub port: Option<u16>,
+    pub address: Option<String>,
+    /// The port they come in on; null is 7400.
+    #[serde(default, deserialize_with = "given")]
+    #[schemars(with = "Option<u16>")]
+    pub port: Option<Option<u16>>,
     /// Names a device may use besides the address (`studio.local`).
     #[serde(default)]
-    pub names: Vec<String>,
-    /// A certificate of your own (a PEM file) in place of the host's.
-    #[serde(default)]
-    pub tls_cert: Option<String>,
+    pub names: Option<Vec<String>>,
+    /// A certificate of your own (a PEM file) in place of the host's; null
+    /// is the host's.
+    #[serde(default, deserialize_with = "given")]
+    #[schemars(with = "Option<String>")]
+    pub tls_cert: Option<Option<String>>,
     /// Its key (a PEM file).
-    #[serde(default)]
-    pub tls_key: Option<String>,
+    #[serde(default, deserialize_with = "given")]
+    #[schemars(with = "Option<String>")]
+    pub tls_key: Option<Option<String>>,
+}
+
+/// A value that was given, null among them: a field left out is `None`.
+fn given<'de, T: Deserialize<'de>, D: serde::Deserializer<'de>>(
+    from: D,
+) -> Result<Option<T>, D::Error> {
+    T::deserialize(from).map(Some)
+}
+
+impl SettingsInput {
+    /// These laid over what is `saved`: a setting left out stays as it is
+    /// (a form leaves out a field it doesn't show).
+    fn over(self, saved: HostSettings) -> HostSettings {
+        let path = |p: Option<String>| {
+            p.map(|p| p.trim().to_string())
+                .filter(|p| !p.is_empty())
+                .map(PathBuf::from)
+        };
+        HostSettings {
+            allow_other_devices: self
+                .allow_other_devices
+                .unwrap_or(saved.allow_other_devices),
+            address: self.address.map_or(saved.address, |a| a.trim().to_string()),
+            names: self.names.map_or(saved.names, |names| {
+                let names = names.iter().map(|n| n.trim().to_string());
+                names.filter(|n| !n.is_empty()).collect()
+            }),
+            tls_cert: self.tls_cert.map_or(saved.tls_cert, path),
+            tls_key: self.tls_key.map_or(saved.tls_key, path),
+            port: self.port.unwrap_or(saved.port),
+        }
+    }
 }
 
 /// The person's only: a person, or a page or component a person pressed.
@@ -455,24 +491,15 @@ pub fn ops(services: ServicesSlot) -> Vec<Op> {
                 Box::pin(async move {
                     person_only(invocation.actor(), "Letting other devices in")?;
                     let input: SettingsInput = parse(input)?;
-                    let path = |p: Option<String>| {
-                        p.map(|p| p.trim().to_string())
-                            .filter(|p| !p.is_empty())
-                            .map(PathBuf::from)
-                    };
-                    let wanted = HostSettings {
-                        allow_other_devices: input.allow_other_devices,
-                        address: input.address.trim().to_string(),
-                        names: input
-                            .names
-                            .iter()
-                            .map(|n| n.trim().to_string())
-                            .filter(|n| !n.is_empty())
-                            .collect(),
-                        tls_cert: path(input.tls_cert),
-                        tls_key: path(input.tls_key),
-                        port: input.port,
-                    };
+                    let view = call(home(&services)?, "GET", "/host/settings".into(), None)
+                        .await
+                        .map_err(host_error)?;
+                    let saved = serde_json::from_value(view["saved"].clone()).map_err(|e| {
+                        CommandError::Failed {
+                            message: format!("the host's settings can't be read: {e}"),
+                        }
+                    })?;
+                    let wanted = input.over(saved);
                     // What cannot work is said here, at its field; the host
                     // checks again, applies them at once and keeps them.
                     let kept = wanted.checked().map_err(|e| {
@@ -899,5 +926,40 @@ mod tests {
             ["https://[fd7a::1]:7401/"]
         );
         assert!(super::open_on_device(&json!({ "state": "off" })).is_empty());
+    }
+
+    /// A setting left out stays as it is saved: the Devices page leaves out
+    /// the fields it doesn't show, and has two forms over these.
+    #[test]
+    fn a_setting_left_out_stays_as_it_is() {
+        use super::{HostSettings, SettingsInput};
+        let saved = HostSettings {
+            allow_other_devices: true,
+            address: "192.168.1.20".into(),
+            names: vec!["studio.local".into()],
+            port: Some(7500),
+            tls_cert: Some("/a.pem".into()),
+            tls_key: Some("/a.key".into()),
+        };
+        let over = |input: Value| {
+            serde_json::from_value::<SettingsInput>(input)
+                .unwrap()
+                .over(saved.clone())
+        };
+        let off = HostSettings {
+            allow_other_devices: false,
+            ..saved.clone()
+        };
+        assert_eq!(over(json!({ "allow_other_devices": false })), off);
+        let cleared = over(json!({ "port": null, "names": [], "tls_cert": null, "tls_key": null }));
+        let expected = HostSettings {
+            names: vec![],
+            port: None,
+            tls_cert: None,
+            tls_key: None,
+            ..saved.clone()
+        };
+        assert_eq!(cleared, expected);
+        assert_eq!(over(json!({ "address": " 10.0.0.2 " })).address, "10.0.0.2");
     }
 }

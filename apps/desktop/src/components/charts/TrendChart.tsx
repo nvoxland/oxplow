@@ -13,14 +13,20 @@ function fmt(v: number, unit?: string | null): string {
   return formatMetricValue(v, unit);
 }
 
-/** Short date+time label for an epoch-ms tick on the time axis. */
-function fmtTick(t: number): string {
+/** Short label for an epoch-ms tick on the time axis: its day, and the time
+ *  unless the points are whole days. */
+function fmtTick(t: number, byDay: boolean): string {
   return new Date(t).toLocaleString(undefined, {
     month: "numeric",
     day: "numeric",
-    hour: "numeric",
-    minute: "2-digit",
+    ...(byDay ? {} : { hour: "numeric", minute: "2-digit" }),
   });
+}
+
+/** `t`'s nearest start of a day. */
+function nearestDay(t: number): number {
+  const d = new Date(t);
+  return new Date(d.getFullYear(), d.getMonth(), d.getDate() + (d.getHours() >= 12 ? 1 : 0)).getTime();
 }
 
 /** Single-series trend line over already-transformed points, with a labeled
@@ -30,6 +36,7 @@ function fmtTick(t: number): string {
 export function TrendChart({
   points: pts,
   target,
+  byDay = false,
   onSelectRange,
   shade,
   marks,
@@ -41,6 +48,8 @@ export function TrendChart({
 }: {
   points: ChartPoint[];
   target?: number | null;
+  /** The points are whole days: labelled by the day, with no time. */
+  byDay?: boolean;
   onSelectRange?: (from: number, to: number) => void;
   /** A span (epoch ms) drawn shaded: the range a page holds selected. */
   shade?: { from: number; to: number } | null;
@@ -119,7 +128,8 @@ export function TrendChart({
   const d = pts.map((p, i) => `${i === 0 ? "M" : "L"}${x(p.t).toFixed(1)},${y(p.v).toFixed(1)}`).join(" ");
   // Date labels are wide; a compact chart only has room for the two endpoints.
   const tickCount = compact ? 2 : 4;
-  const ticks = Array.from({ length: tickCount }, (_, i) => tMin + (i / (tickCount - 1)) * tRange);
+  const spaced = Array.from({ length: tickCount }, (_, i) => tMin + (i / (tickCount - 1)) * tRange);
+  const ticks = byDay ? [...new Set(spaced.map(nearestDay))].filter((t) => t >= tMin && t <= tMax) : spaced;
 
   // Nearest point (by x) to a given SVG-x — drives the hover tooltip.
   const nearestIndex = (svgX: number) => {
@@ -221,7 +231,7 @@ export function TrendChart({
               fontSize={9}
               fill="var(--text-muted, #888)"
             >
-              {fmtTick(t)}
+              {fmtTick(t, byDay)}
             </text>
           </g>
         );
@@ -264,7 +274,7 @@ export function TrendChart({
                 cy={y(p.v)}
                 r={7}
                 fill="transparent"
-                aria-label={`${fmtTick(p.t)}: ${fmt(p.v, unit)}`}
+                aria-label={`${fmtTick(p.t, byDay)}: ${fmt(p.v, unit)}`}
                 {...markProps(marks, i, stop)}
                 onClick={() => {
                   // A drag across the chart that ended here picked a span.
@@ -292,7 +302,7 @@ export function TrendChart({
             const px = x(p.t);
             const py = y(p.v);
             const valLbl = fmt(p.v, unit);
-            const timeLbl = fmtTick(p.t);
+            const timeLbl = fmtTick(p.t, byDay);
             const boxW = Math.max(valLbl.length, timeLbl.length) * 6.2 + 12;
             const boxH = 32;
             // Prefer the right of the point; flip left near the edge; clamp.

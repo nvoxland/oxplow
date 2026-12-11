@@ -335,6 +335,26 @@ test("a kept draft is shown; untouched follows the starting value", () => {
   expect(drafts).toEqual([{ title: "New" }, null]);
 });
 
+test("an edit form submits what someone else saved meanwhile for a field the person didn't change, and clears one they emptied", () => {
+  const saved: unknown[] = [];
+  const task = {
+    type: "object",
+    required: ["title"],
+    properties: { title: { type: "string" }, priority: { enum: ["low", "high", null] }, parent: { type: ["string", "null"] } },
+  };
+  function Host({ now }: { now: Record<string, unknown> }) {
+    const [kept, setKept] = useState<Record<string, string> | null>(null);
+    return <SchemaForm schema={task} mode="edit" initial={now} draft={kept} onDraft={setKept} onSubmit={(v) => saved.push(v)} testIdPrefix="f" />;
+  }
+  const view = render(<Host now={{ title: "Start", priority: "low", parent: "tsk1" }} />);
+  fireEvent.change(view.getByTestId("f-title"), { target: { value: "Mine" } });
+  fireEvent.change(view.getByTestId("f-parent"), { target: { value: "" } });
+  view.rerender(<Host now={{ title: "Start", priority: "high", parent: "tsk1" }} />);
+  expect((view.getByTestId("f-priority") as HTMLSelectElement).value).toBe("high");
+  fireEvent.submit(view.getByTestId("f"));
+  expect(saved).toEqual([{ title: "Mine", priority: "high", parent: null }]);
+});
+
 test("a second submit sends the same value as its own, and Enter keeps the primary", () => {
   const sent: string[] = [];
   const { getByTestId } = render(
