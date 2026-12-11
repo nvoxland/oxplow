@@ -549,12 +549,13 @@ action_points:
       stage: string
   - name: task.edit
     label: Edit Task
-    doc: Change a task's title, description or parent epic. A store's own fields (priority, …) are its own edit part's.
+    doc: Change a task's title, description, priority or parent epic. A store's other fields are its own edit part's.
     item: uri
     context:
       uri: uri
       title?: string
       body?: string
+      priority?: string
       parent?: uri
   - name: task.unparent
     label: Make Top-level

@@ -23,7 +23,7 @@ export interface VizActionDeps {
     option?: string | null,
   ): Promise<CommandOutcome>;
   /** A toast; with `undo`, it offers Undo. */
-  toast(message: string, undo?: () => void, open?: () => void): void;
+  toast(message: string, undo?: () => Promise<unknown>, open?: () => void): void;
   /** Undo the run recorded as `commandRunId`, as the person. */
   undo(commandRunId: number): Promise<unknown>;
   /** The person's runner (`commands/runForPerson.ts`): a failure is
@@ -50,6 +50,33 @@ export type VizActionOutcome = "done" | { confirm: string[] } | { skipped: strin
  *  of the run's rows were skipped. */
 export function skipSummary(label: string, why: string[], total: number): string {
   return total === 1 ? `${label}: skipped — ${why[0]}` : `${label}: ${why.length} of ${total} skipped — ${why[0]}`;
+}
+
+/** What one run of an action says once it's done. */
+export interface RanToast {
+  message: string;
+  undo?: () => Promise<unknown>;
+  open?: () => void;
+}
+
+/** What the runs of one press say together: one run's own toast; several
+ *  runs' as one, with how many, whose Undo takes every one back, the last
+ *  first. Null when none ran. */
+export function ranTogether(ran: RanToast[]): RanToast | null {
+  const last = ran.at(-1);
+  if (!last) return null;
+  if (ran.length === 1) return last;
+  const undos = ran.flatMap((r) => (r.undo ? [r.undo] : [])).reverse();
+  return {
+    message: `${last.message} (${ran.length})`,
+    ...(undos.length > 0
+      ? {
+          undo: async () => {
+            for (const undo of undos) await undo();
+          },
+        }
+      : {}),
+  };
 }
 
 /** A row as its column → value map (what a row action binds `{{row.*}}`
@@ -193,7 +220,7 @@ export async function performVizAction(
   const uri = resultUri(outcome.result);
   deps.toast(
     ranMessage(action.label, outcome.result),
-    commandRunId === null ? undefined : () => void deps.run(`Undo ${action.label}`, () => deps.undo(commandRunId)),
+    commandRunId === null ? undefined : () => deps.run(`Undo ${action.label}`, () => deps.undo(commandRunId)),
     uri === null ? undefined : () => deps.openPage(uri, false),
   );
   await openAfterAction(action, outcome, deps);

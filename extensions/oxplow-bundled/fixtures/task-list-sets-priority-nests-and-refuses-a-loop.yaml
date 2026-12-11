@@ -1,0 +1,26 @@
+# The Task List's Priority actions and its Nest under (a row dropped on
+# another) change the task through its store. A task can't go under itself or
+# under one of its own children.
+requires: [oxtask]
+given:
+  - { command: oxtask.task.create, input: { title: Epic, stage: ready } }
+  - { command: oxtask.task.create, input: { title: Step, stage: ready } }
+  - { command: oxtask.task.create, input: { title: Part, stage: ready } }
+when: { page: task-list, params: { state: todo, priority: any, stream_id: 1 } }
+expect:
+  loaders: { list: { rows: [{ title: Epic }, { title: Step }, { title: Part }] } }
+steps:
+  - press: { action: priority-high, node: list, row: { uri: "oxplow:oxplow/task?id=tsk1&provider=oxtask" } }
+    expect: { ok: true }
+  - press: { action: nest, node: list, row: { uri: "oxplow:oxplow/task?id=tsk2&provider=oxtask" }, drop: { onto: { uri: "oxplow:oxplow/task?id=tsk1&provider=oxtask", id: tsk1 } } }
+    expect: { ok: true }
+  - press: { action: nest, node: list, row: { uri: "oxplow:oxplow/task?id=tsk3&provider=oxtask" }, drop: { onto: { uri: "oxplow:oxplow/task?id=tsk2&provider=oxtask", id: tsk2 } } }
+    expect: { ok: true }
+  - when: { sql: "SELECT native_id, parent_uri, json_extract(native, '$.priority') AS priority FROM v_oxplow_task ORDER BY native_id" }
+    expect:
+      rows:
+        - { native_id: tsk1, parent_uri: null, priority: high }
+        - { native_id: tsk2, parent_uri: "oxplow:oxplow/task?id=tsk1&provider=oxtask", priority: null }
+        - { native_id: tsk3, parent_uri: "oxplow:oxplow/task?id=tsk2&provider=oxtask", priority: null }
+  - press: { action: nest, node: list, row: { uri: "oxplow:oxplow/task?id=tsk1&provider=oxtask" }, drop: { onto: { uri: "oxplow:oxplow/task?id=tsk3&provider=oxtask", id: tsk3 } } }
+    expect: { ok: false }

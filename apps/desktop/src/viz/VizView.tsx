@@ -120,7 +120,7 @@ import { SectionsViz } from "./SectionsViz.js";
 import { Stat } from "../kit/Stat.js";
 import { recordOpError } from "../opErrors.js";
 import { showToast } from "../components/toastStore.js";
-import { skipSummary, actionAnchor, actionHelp, actionEnabled, actionOffered, formAlso, offeredWholePage, drawnRow, rowMenuAction, bulkOffers, openAfterAction, performVizAction, promptField, rowRecord, truthyCell, type ActionTarget } from "./vizActions.js";
+import { skipSummary, actionAnchor, actionHelp, actionEnabled, actionOffered, formAlso, offeredWholePage, drawnRow, rowMenuAction, bulkOffers, openAfterAction, performVizAction, promptField, ranTogether, rowRecord, truthyCell, type ActionTarget, type RanToast } from "./vizActions.js";
 import { useActionAnchor, useRunner } from "../commands/RunnerContext.js";
 import { InlineError } from "../kit/InlineError.js";
 import { useHistoryState } from "../tabs/useHistoryState.js";
@@ -405,8 +405,9 @@ export function useVizActions(run: ActionTarget, streamId: string | null, runner
   const pressOnRun = runner ?? fromContext;
   const [busy, setBusy] = useState<string | null>(null);
   // A command that asks: what it asks about, and the runs that wait on the
-  // answer (one confirmation for a bulk action's runs).
-  const [pending, setPending] = useState<{ action: DeclaredPageAction; presses: Press[]; details: string[] } | null>(null);
+  // answer (one confirmation for a bulk action's runs), and what those
+  // before them said.
+  const [pending, setPending] = useState<{ action: DeclaredPageAction; presses: Press[]; details: string[]; ran: RanToast[] } | null>(null);
   // A form action pressed: its form is open until it runs or is closed.
   const [form, setForm] = useState<{ action: DeclaredPageAction; row: Record<string, SqlCell> | null } | null>(null);
   const deps = {
@@ -420,28 +421,39 @@ export function useVizActions(run: ActionTarget, streamId: string | null, runner
       drop?: Drop | null,
       option?: string | null,
     ) => pressOnRun(id, action, params, row, stream, confirmed, null, drop ?? null, option ?? null),
-    toast: (message: string, undo?: () => void, open?: () => void) =>
-      showToast({ message, onUndo: undo, ...(open ? { link: { label: "Open", onClick: open } } : {}) }),
     // The person's click on Undo is their confirmation of it.
     undo: (commandRunId: number) => undoCommand(commandRunId, true),
     ...openAfter,
   };
+  const say = (ran: RanToast[]) => {
+    const all = ranTogether(ran);
+    if (!all) return;
+    const { message, undo, open } = all;
+    showToast({ message, ...(undo ? { onUndo: () => void undo() } : {}), ...(open ? { link: { label: "Open", onClick: open } } : {}) });
+  };
   // The runs in order; a run that asks stops them, the rest waiting on
-  // the person's answer. Only the last says it's done (one toast).
-  const press = async (action: DeclaredPageAction, presses: Press[], confirmed: boolean) => {
+  // the person's answer. What ran is said once, in one toast that undoes
+  // all of it, whatever stopped the rest.
+  const press = async (action: DeclaredPageAction, presses: Press[], confirmed: boolean, before: RanToast[] = []) => {
     setBusy(action.id);
+    const ran = [...before];
+    let asks = false;
     try {
       const skipped: string[] = [];
       for (let i = 0; i < presses.length; i++) {
         const p = presses[i]!;
         // A failure shows beside the action's button on this page (a row's
         // action has none there: it is the toast's).
-        const anchored = { ...deps, anchor: actionAnchor(run.config.id, action.id) };
-        const quiet = i < presses.length - 1 ? { ...anchored, toast: () => {} } : anchored;
-        const outcome = await performVizAction(action, run, p.row, streamId, confirmed, quiet, p.drop, p.option ?? null);
+        const held = {
+          ...deps,
+          anchor: actionAnchor(run.config.id, action.id),
+          toast: (message: string, undo?: () => Promise<unknown>, open?: () => void) => void ran.push({ message, undo, open }),
+        };
+        const outcome = await performVizAction(action, run, p.row, streamId, confirmed, held, p.drop, p.option ?? null);
         if (typeof outcome === "object" && "skipped" in outcome) skipped.push(outcome.skipped);
         else if (typeof outcome === "object") {
-          setPending({ action, presses: presses.slice(i), details: outcome.confirm });
+          asks = true;
+          setPending({ action, presses: presses.slice(i), details: outcome.confirm, ran });
           return;
         }
         if (outcome === "failed") break;
@@ -449,6 +461,7 @@ export function useVizActions(run: ActionTarget, streamId: string | null, runner
       if (skipped.length > 0) showToast({ message: skipSummary(action.label, skipped, presses.length) });
       setPending(null);
     } finally {
+      if (!asks) say(ran);
       setBusy(null);
     }
   };
@@ -468,9 +481,12 @@ export function useVizActions(run: ActionTarget, streamId: string | null, runner
     /** A drag action for each dropped row, with where it landed. */
     runDrops: (action: DeclaredPageAction, presses: Press[]) => void press(action, presses, false),
     confirm: () => {
-      if (pending) void press(pending.action, pending.presses, true);
+      if (pending) void press(pending.action, pending.presses, true, pending.ran);
     },
-    cancel: () => setPending(null),
+    cancel: () => {
+      if (pending) say(pending.ran);
+      setPending(null);
+    },
   };
 }
 

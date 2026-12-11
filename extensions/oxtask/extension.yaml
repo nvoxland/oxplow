@@ -204,6 +204,7 @@ commands:
         id: "{{uri.id}}"
         title: "{{context.title}}"
         body: "{{context.body}}"
+        priority: "{{context.priority}}"
         parent: "{{context.parent.id}}"
     example: { id: tsk1, title: A clearer title }
   - name: task.unparent

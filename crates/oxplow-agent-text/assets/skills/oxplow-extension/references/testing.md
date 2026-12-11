@@ -127,7 +127,7 @@ A `given` step is one of:
 - `{ observe: { <kind>: {..} } }`
 - `{ command, input?, as?, confirmed?, bind? }`
 
-A step of a page's or a part's `steps` (`press` is `{ action, node?, row?, input?, option?, confirmed? }`, `submit` `{ node, input?, confirmed? }`):
+A step of a page's or a part's `steps` (`press` is `{ action, node?, row?, input?, option?, drop?, confirmed? }`, `submit` `{ node, input?, confirmed? }`):
 
 - `{ given?, ui, node?, params? }`
 - `{ given?, when, expect? }`

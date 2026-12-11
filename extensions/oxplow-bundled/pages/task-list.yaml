@@ -127,7 +127,7 @@ view:
     when: can_nest
     context:
       uri: '{{row.uri}}'
-      parent: '{{onto.id}}'
+      parent: '{{onto.uri}}'
   # Mark ▸ the list's stages, the row's own checked.
   - id: mark
     label: Mark

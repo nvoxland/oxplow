@@ -4,6 +4,11 @@
 # once it landed. The author is who ran the command (`x["actor"]["uri"]`), with its kind
 # (`x["actor"]["kind"]`: person, agent or system).
 
+def uri(to):
+    if ":" in to:
+        return to
+    return "oxplow:oxplow/task?id=" + to + "&provider=oxtask"
+
 def transform(x):
     i = x["input"]
     parent = i.get("parent")
@@ -26,7 +31,7 @@ def transform(x):
         batch.append({
             "sql": "INSERT INTO task_link (task_id, to_uri, type) " +
                    "SELECT id, ?1, ?2 FROM task ORDER BY n DESC LIMIT 1",
-            "params": [link["to"], link["type"]],
+            "params": [uri(link["to"]), link["type"]],
             "expect_changes": 1,
         })
     return {

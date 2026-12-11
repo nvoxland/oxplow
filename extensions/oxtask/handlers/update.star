@@ -22,6 +22,15 @@ def transform(x):
         there = scope("store.sql", {"sql": "SELECT 1 AS there FROM task WHERE id = ?1 AND deleted = 0", "params": [parent]})["rows"]
         if len(there) == 0:
             return {"refuse": "no such task " + parent}
+        if parent == id:
+            return {"refuse": id + " can't be its own parent"}
+        under = scope("store.sql", {
+            "sql": "WITH RECURSIVE up (id) AS (SELECT ?1 UNION SELECT t.parent FROM task t JOIN up ON t.id = up.id WHERE t.parent IS NOT NULL) " +
+                   "SELECT 1 AS there FROM up WHERE id = ?2",
+            "params": [parent, id],
+        })["rows"]
+        if len(under) > 0:
+            return {"refuse": parent + " is under " + id + ": it can't be its parent too"}
     sets.append("updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')")
     write = {
         "sql": "UPDATE task SET " + ", ".join(sets) + " WHERE id = ?1 AND deleted = 0",

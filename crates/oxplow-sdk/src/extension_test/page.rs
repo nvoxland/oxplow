@@ -951,6 +951,22 @@ impl PageAt<'_> {
             .and_then(Value::as_bool)
             .unwrap_or(true);
         let input = what.get("input").cloned();
+        let drop = match what
+            .get("drop")
+            .map(|d| serde_json::from_value::<oxplow_app::viz_actions::Drop>(d.clone()))
+            .transpose()
+        {
+            Ok(drop) => drop,
+            Err(e) => {
+                report.errors.push(error(
+                    shown,
+                    self.ex.line("steps"),
+                    "fixture.step",
+                    format!("{label}: `drop` is `{{ before?, after?, onto?, group?, order? }}`, each row its columns: {e}"),
+                ));
+                return None;
+            }
+        };
         let outcome = if submit {
             oxplow_app::pages::actions::submit_page_form(
                 &self.host.svc,
@@ -973,7 +989,7 @@ impl PageAt<'_> {
                     action: action.to_string(),
                     row: what.get("row").map(cells),
                     input,
-                    drop: None,
+                    drop,
                     option: what
                         .get("option")
                         .and_then(Value::as_str)

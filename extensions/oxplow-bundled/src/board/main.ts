@@ -244,8 +244,10 @@ function start(c: Component) {
       clearDrop();
       if (!card) return;
       const beforeLi = dragging?.stage === stage ? beforeAt(e.clientY) : null;
-      const before = beforeLi ? records(data.board).find((r) => String(r.uri) === beforeLi.dataset.uri) ?? null : null;
-      const act = dropAct(card, stage, before);
+      const drawn = new Map(records(data.board).map((r) => [String(r.uri), r]));
+      const cards = [...list.querySelectorAll<HTMLElement>(".ox-card:not(.live)")].flatMap((li) => drawn.get(li.dataset.uri ?? "") ?? []);
+      const before = beforeLi ? drawn.get(beforeLi.dataset.uri ?? "") ?? null : null;
+      const act = dropAct(card, stage, before, cards);
       if (!act) return;
       // Drawn where it lands at once; the re-run redraws it, a refusal puts it back.
       const li = document.querySelector<HTMLElement>(`.ox-card[data-uri="${CSS.escape(String(card.uri))}"]`);

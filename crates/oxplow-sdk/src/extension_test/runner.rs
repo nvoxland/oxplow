@@ -469,7 +469,7 @@ pub(super) fn steps_list() -> String {
         lines("A `given` step is one of:", GIVEN_STEPS),
         lines(
             "A step of a page's or a part's `steps` (`press` is \
-             `{ action, node?, row?, input?, option?, confirmed? }`, `submit` \
+             `{ action, node?, row?, input?, option?, drop?, confirmed? }`, `submit` \
              `{ node, input?, confirmed? }`):",
             PAGE_STEPS,
         ),

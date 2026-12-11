@@ -72,7 +72,7 @@ pub(super) const STEPS: &[(&str, &str)] =
 const UI_STEPS: &str =
     "{ click, fill, key, drag, press, view_params, given, confirm, form, expect }";
 
-const PRESS: &str = "{ action, node?, row?, input?, option?, confirmed? }";
+const PRESS: &str = "{ action, node?, row?, input?, option?, drop?, confirmed? }";
 const SUBMIT: &str = "{ node, input?, confirmed? }";
 const VIEW: &str = "{ stream?, thread?, device? }";
 const MODEL: &str = "{ replies }";

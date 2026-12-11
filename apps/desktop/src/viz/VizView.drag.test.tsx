@@ -11,18 +11,22 @@ import { PageNavigationContext, type PageNavigation } from "../tabs/PageNavigati
 // and run a row action from its key; a board is columns of them.
 
 const realApi = { ...(await import("../api.js")) }; // a copy: `mock.module` patches a loaded module in place
+const undone: number[] = [];
+let undoable = false;
 const ran: { action: string; row: unknown; drop: unknown; confirmed: boolean }[] = [];
 mock.module("../api.js", () => ({
   ...realApi,
   listExtensions: async () => [],
+  undoCommand: async (id: number) => (undone.push(id), { result: null, command_run_id: 100 + id, event_id: null, inverse: null }),
   querySql: async () => ({ columns: [], rows: [], truncated: false, reads: { datasets: [], tables: [], measures: [] }, freshness: {} }),
 }));
 const { VizView } = await import("./VizView.js");
+const { getToastStore } = await import("../components/toastStore.js");
 
 // A viz presses through the page that draws it: a runner stands in for it.
 const press: VizActionRunner = async (_id, action, _params, row, _streamId, confirmed, _input, drop) => {
   ran.push({ action, row, drop, confirmed });
-  return { result: null, command_run_id: 1, event_id: null, inverse: null };
+  return { result: null, command_run_id: ran.length, event_id: null, inverse: undoable ? { name: "acme.issue.transition", input: {} } : null };
 };
 const wrapper = ({ children }: { children: ReactNode }) => <VizActionRunnerContext.Provider value={press}>{children}</VizActionRunnerContext.Provider>;
 const render = (ui: ReactElement) => rtlRender(ui, { wrapper });
@@ -30,6 +34,8 @@ const render = (ui: ReactElement) => rtlRender(ui, { wrapper });
 afterEach(() => {
   cleanup();
   ran.length = 0;
+  undone.length = 0;
+  undoable = false;
 });
 
 const action = (over: Partial<PageAction>): PageAction =>
@@ -169,6 +175,20 @@ test("Cmd+click and Shift+click mark rows; the marks bar runs a bulk action once
   fireEvent.click(view.getByTestId("viz-marks-clear"));
   expect(view.queryByTestId("viz-marks")).toBeNull();
   expect(view.getByTestId("viz-row-0").getAttribute("data-marked")).toBeNull();
+});
+
+test("a bulk action's one toast undoes every run, the last first", async () => {
+  undoable = true;
+  const view = render(<VizView run={runOf({ actions: [finish] })} onOpenPage={() => {}} />);
+  fireEvent.click(view.getByTestId("viz-row-0"), { metaKey: true });
+  fireEvent.click(view.getByTestId("viz-row-2"), { shiftKey: true });
+  const before = new Set(getToastStore().getSnapshot().map((t) => t.id));
+  fireEvent.click(view.getByTestId("viz-bulk-finish"));
+  const said = () => getToastStore().getSnapshot().filter((t) => !before.has(t.id));
+  await waitFor(() => expect(said()).toHaveLength(1));
+  expect(said()[0]!.message).toBe("✓ Finish (3)");
+  getToastStore().undo(said()[0]!.id);
+  await waitFor(() => expect(undone).toEqual([3, 2, 1]));
 });
 
 test("dragging a marked row carries every marked row, and they land in order", async () => {

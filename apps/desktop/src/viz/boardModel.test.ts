@@ -80,16 +80,25 @@ test("a card's menu offers what its gates allow, each as the command it runs", (
 test("the agent's live card has no menu and doesn't move", () => {
   const live = item({ uri: null, title: "Agent is working: x" });
   expect(cardMenu(live, { fields: [], assignees, stages })).toEqual([]);
-  expect(dropAct(live, "done", null)).toBeNull();
+  expect(dropAct(live, "done", null, [])).toBeNull();
 });
 
 test("a drop on another column moves the item to its stage; within its column it reorders in its queue", () => {
   const card = item({});
-  expect(dropAct(card, "in_progress", null)).toEqual({ point: "oxplow/task.move", context: { uri: card.uri, stage: "in_progress" } });
+  expect(dropAct(card, "in_progress", null, [])).toEqual({ point: "oxplow/task.move", context: { uri: card.uri, stage: "in_progress" } });
   const other = item({ uri: "oxplow:oxplow/task?id=tsk2&provider=oxtask" });
-  expect(dropAct(card, "ready", other)).toEqual({ command: "oxplow.tasks.reorder", input: { uri: card.uri, before: other.uri } });
-  expect(dropAct(card, "ready", null)).toEqual({ command: "oxplow.tasks.reorder", input: { uri: card.uri } });
-  expect(dropAct(card, "ready", card)).toBeNull();
+  expect(dropAct(card, "ready", other, [card, other])).toEqual({ command: "oxplow.tasks.reorder", input: { uri: card.uri, before: other.uri } });
+  expect(dropAct(card, "ready", card, [card, other])).toBeNull();
+});
+
+test("a drop at its column's end goes after the last card of its queue; already there, nothing runs", () => {
+  const card = item({});
+  const last = item({ uri: "oxplow:oxplow/task?id=tsk2&provider=oxtask" });
+  const elsewhere = item({ uri: "oxplow:oxplow/task?id=tsk3&provider=oxtask", assignee: "oxplow:oxplow/person" });
+  expect(dropAct(card, "ready", null, [card, last, elsewhere])).toEqual({ command: "oxplow.tasks.reorder", input: { uri: card.uri, after: last.uri } });
+  expect(dropAct(card, "ready", null, [last, card])).toBeNull();
+  expect(dropAct(card, "ready", null, [card, elsewhere])).toBeNull();
+  expect(dropAct(card, "ready", null, [card])).toBeNull();
 });
 
 test("the filters are the tab's view, else what the page ran with, else the defaults", () => {

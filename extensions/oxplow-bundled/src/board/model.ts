@@ -212,13 +212,17 @@ export function cardMenu(card: Rec, { assignees, stages }: MenuContext): MenuEnt
 
 /** What dropping `card` on the column of stage `to`, ahead of `before`
  *  (null: at the end), runs: a move to that stage, or within its own
- *  column a reorder in its assignee's queue. Null: nothing to do. */
-export function dropAct(card: Rec, to: string, before: Rec | null): Act | null {
+ *  column (`cards`, in the order drawn) a reorder in its assignee's queue:
+ *  at the end, after the last card of that queue. Null: nothing to do. */
+export function dropAct(card: Rec, to: string, before: Rec | null, cards: Rec[]): Act | null {
   if (card.uri == null) return null;
   const uri = String(card.uri);
   if (to !== card.stage) return { point: "oxplow/task.move", context: { uri, stage: to } };
   if (before && before.uri === card.uri) return null;
-  return { command: "oxplow.tasks.reorder", input: before?.uri ? { uri, before: String(before.uri) } : { uri } };
+  if (before?.uri) return { command: "oxplow.tasks.reorder", input: { uri, before: String(before.uri) } };
+  const last = cards.filter((c) => c.uri != null && (c.assignee ?? null) === (card.assignee ?? null)).at(-1);
+  if (!last || last.uri === card.uri) return null;
+  return { command: "oxplow.tasks.reorder", input: { uri, after: String(last.uri) } };
 }
 
 export interface Filters {

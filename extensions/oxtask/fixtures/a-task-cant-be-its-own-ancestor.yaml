@@ -1,0 +1,14 @@
+# A parent that is the task itself, or is under it, is refused: the two
+# would be each other's epic and leave every list that reads from the top.
+requires: [oxplow-bundled, oxtask]
+given:
+  - { command: oxtask.task.create, input: { title: Epic } }
+  - { command: oxtask.task.create, input: { title: Step, parent: tsk1 } }
+  - { command: oxtask.task.create, input: { title: Part, parent: tsk2 } }
+when: { command: oxtask.task.update, input: { id: tsk1, parent: tsk1 } }
+expect: { ok: false, refused: "tsk1 can't be its own parent" }
+steps:
+  - when: { command: oxtask.task.update, input: { id: tsk1, parent: tsk3 } }
+    expect: { ok: false, refused: "tsk3 is under tsk1: it can't be its parent too" }
+  - when: { command: oxtask.task.update, input: { id: tsk3, parent: tsk1 } }
+    expect: { ok: true }

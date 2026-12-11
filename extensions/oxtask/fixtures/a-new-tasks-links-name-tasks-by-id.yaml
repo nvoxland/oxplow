@@ -1,0 +1,15 @@
+# A link given to create names another task by its id, as link's does: it is
+# stored as that task's URI, so it can be read, followed and taken off.
+requires: [oxplow-bundled, oxtask]
+given:
+  - { command: oxtask.task.create, input: { title: A } }
+when: { command: oxtask.task.create, input: { title: B, links: [{ to: tsk1, type: discovered_from }, { to: "oxplow:oxplow/file?path=src/a.rs", type: about }] } }
+expect: { ok: true }
+steps:
+  - when: { sql: "SELECT \"to\", type FROM v_oxplow_task_record_links ORDER BY type" }
+    expect:
+      rows:
+        - { to: "oxplow:oxplow/file?path=src/a.rs", type: about }
+        - { to: "oxplow:oxplow/task?id=tsk1&provider=oxtask", type: discovered_from }
+  - when: { command: oxtask.task.unlink, input: { id: tsk2, to: tsk1, type: discovered_from } }
+    expect: { ok: true }
