@@ -68,6 +68,10 @@ export interface SchemaFormProps {
   /** `edit`: it edits what is saved — Save only when changed, and a
    *  Discard. Default `create`. */
   mode?: "create" | "edit";
+  /** What is submitted is laid over `initial` (an action's or a form
+   *  node's start), so a field the person emptied says it is empty. An
+   *  `edit` form always does. */
+  overInitial?: boolean;
   /** The person's edits, kept by the host (a tab's history state): only the
    *  fields that differ from `initial`, null when none does. Without it the form keeps
    *  its own. A secret is never in it. */
@@ -111,6 +115,7 @@ export function SchemaForm({
   openChoices,
   again,
   mode = "create",
+  overInitial = mode === "edit",
   draft,
   onDraft,
 }: SchemaFormProps) {
@@ -159,9 +164,9 @@ export function SchemaForm({
     setStartedFrom(startKey);
     setOwn({});
   }
-  // What an emptied field clears: an edit form's saved value. A secret's
+  // What an emptied field clears: the value it started from. A secret's
   // is never known here, and blank keeps it.
-  const saved = mode === "edit" ? initialDrafts : {};
+  const saved = overInitial ? initialDrafts : {};
   // What is submitted: every field but those hidden by their conditions;
   // a secret is never required (blank keeps the saved one).
   const submitted = (d: Drafts) => {

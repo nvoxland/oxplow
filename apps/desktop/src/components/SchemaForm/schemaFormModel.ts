@@ -245,8 +245,8 @@ function emptied(f: Field): unknown {
 }
 
 /** The value `drafts` make, and each field's error (none when valid). An
- *  empty optional field is left out; with `saved` (an edit form's), one that
- *  had a value says so, or the command would keep it. */
+ *  empty optional field is left out; with `saved` (what the form started
+ *  from), one that had a value says so, or the command would keep it. */
 export function valueOf(fields: Field[], drafts: Drafts, saved: Drafts = {}): { value: Record<string, unknown>; errors: Record<string, string> } {
   const errors: Record<string, string> = {};
   const build = (fs: Field[]): Record<string, unknown> => {

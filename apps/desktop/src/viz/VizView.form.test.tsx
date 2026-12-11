@@ -186,6 +186,27 @@ test("a form action opens its form in a slideover and runs what the person fille
   await waitFor(() => expect(view.queryByTestId("viz-action-form") === null).toBe(true));
 });
 
+test("a field the person empties is submitted empty, so it doesn't keep its old value", async () => {
+  actionCommand = {
+    id: "acme.issue.update",
+    input_schema: {
+      type: "object",
+      required: ["uri"],
+      properties: { uri: { type: "string" }, title: { type: "string" }, notes: { type: ["string", "null"] }, link: { type: "string" } },
+    },
+  } as unknown as CommandSpec;
+  actionExtras = { values: { uri: "u", title: "Old", notes: "said" } };
+  const view = render(<VizView run={run} onOpenPage={() => {}} />);
+  fireEvent.click(view.getByTestId("viz-row-menu-0"));
+  fireEvent.click(view.getByTestId("menu-item-viz-action-retitle"));
+  const notes = await waitFor(() => view.getByTestId("viz-action-form-fields-notes"));
+  fireEvent.change(notes, { target: { value: "" } });
+  fireEvent.submit(view.getByTestId("viz-action-form-fields"));
+  await waitFor(() => expect(runs).toHaveLength(1));
+  // One that was empty from the start is still left out.
+  expect(runs[0].input).toEqual({ uri: "u", title: "Old", notes: null });
+});
+
 test("an invalid field's message shows under it, and the form stays open", async () => {
   invalidField = "/title";
   actionCommand = UPDATE_WIDE;
@@ -297,8 +318,9 @@ test("a form viz shows only its fields, keeps its fixed ones, and puts errors un
   expect(view.queryByTestId("viz-form-fields-ref")).toBeNull();
   fireEvent.change(title, { target: { value: "" } });
   fireEvent.submit(view.getByTestId("viz-form-fields"));
-  // An emptied text field is left out; the fixed ref is always sent.
-  await waitFor(() => expect(submits).toEqual([{ uri: "oxplow:oxplow/task?id=tsk1&provider=oxtask" }]));
+  // A text field emptied of what it started from is sent empty; the fixed
+  // ref is always sent.
+  await waitFor(() => expect(submits).toEqual([{ uri: "oxplow:oxplow/task?id=tsk1&provider=oxtask", title: "" }]));
   const error = await waitFor(() => view.getByTestId("viz-form-fields-title-error"));
   expect(error.textContent).toContain("can't be empty");
 });

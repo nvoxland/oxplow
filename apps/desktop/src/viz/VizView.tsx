@@ -1700,6 +1700,7 @@ function FormViz({ run, streamId }: { run: VizRun; streamId: string | null }) {
         serverErrors={form.serverErrors}
         schemaHelp={false}
         mode={mode}
+        overInitial
         submitLabel={mode === "edit" ? undefined : (run.config.form?.submit ?? run.config.title)}
         draft={draft}
         onDraft={setDraft}
@@ -1942,6 +1943,7 @@ export function FormModal({
         <SchemaForm
           schema={start.command.input_schema as Record<string, unknown>}
           initial={start.values}
+          overInitial
           fixed={start.fixed}
           choices={start.choices}
           openChoices={start.open_choices}
