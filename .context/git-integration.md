@@ -389,8 +389,10 @@ still mutates the in-memory config directly; this covers every other edit path.
 `StreamWatchRegistry::register_all` checks `worktree_path.exists()` before
 starting a stream's watch. If a non-primary stream's worktree was deleted out from
 under us while oxplow was offline (e.g. external `rm -rf`, `git worktree remove`),
-it calls `StreamService::archive_stream(id, true)` (nothing left to remove but git's record of the worktree) to take the row out of the
-rail and emits `OxplowEvent::StreamOrphaned { stream_id, title }` so the renderer
+it archives it through the routine the archive command uses
+(`commands::stream::archive_gone`, set as the registry's `on_orphan` at boot): its
+agent sessions and terminals close, their processes end, and `stream.archived` is
+logged, so its tasks go back to nobody. Then it emits `OxplowEvent::StreamOrphaned { stream_id, title }` so the renderer
 can toast ("Stream X was closed: its worktree directory was deleted."). Primary
 streams are exempt — a missing project root is a different failure mode (the
 daemon shouldn't have booted).
@@ -400,7 +402,7 @@ re-checks `worktree_path.exists()`. If the root is gone, it runs the same archiv
 + emit path and the watch ends. The check is on every batch, not just a removal,
 because macOS FSEvents surfaces a directory's own deletion as an `Updated` event
 of its parent. An archive ends the stream's watch before its worktree is
-deleted, so it toasts nothing. An orphan is archived with its worktree removed (`archive_stream(id, true)`), which for a directory already gone only runs `git worktree prune`; `ensure_worktree` prunes first too, so a branch held by a vanished worktree can be checked out again.
+deleted, so it toasts nothing. An agent that still runs doesn't hold the archive back: its folder is gone. An orphan is archived with its worktree removed, which for a directory already gone only runs `git worktree prune`; `ensure_worktree` prunes first too, so a branch held by a vanished worktree can be checked out again.
 
 A path given to a history read (`get_git_log`'s `path`, `list_file_commits`) is a file or folder name, matched literally (`disable_pathspec_match`): `[id].tsx` is that file, not a pattern.
 
@@ -638,7 +640,8 @@ invoked as a separate binary, never linked as a library.
   the git CLI, not libgit2, whose status can't read a split index): it
   refuses (`VcsError::Refused`, with why) a tree with changed or untracked
   files, a merge, rebase, cherry-pick or revert in progress, a detached HEAD
-  whose commits no branch holds, or ignored files that are not
+  whose commits no branch holds, edits git was told not to look at
+  (`skip-worktree`, `assume-unchanged`), or ignored files that are not
   build output (which `git worktree remove` would delete unasked: `.env`,
   `ideas/`; it names three and counts the rest), and anything git can't
   answer. An ignored file of the `build-output` file kind (the project's

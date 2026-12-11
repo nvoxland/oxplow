@@ -46,7 +46,13 @@ struct Inner {
     vcs: Arc<dyn Vcs>,
     events: EventBus,
     ref_moves: crate::ref_moves::RefMoves,
+    archive: std::sync::OnceLock<ArchiveHook>,
 }
+
+/// How a stream whose folder is gone is archived (see
+/// [`StreamWatchRegistry::on_orphan`]).
+pub type ArchiveHook =
+    Arc<dyn Fn(StreamId) -> futures::future::BoxFuture<'static, Result<(), String>> + Send + Sync>;
 
 /// One stream's watch and what hangs off it. Dropping it ends them all.
 struct StreamWatch {
@@ -80,8 +86,15 @@ impl StreamWatchRegistry {
                 vcs,
                 events,
                 ref_moves,
+                archive: Default::default(),
             }),
         }
+    }
+
+    /// What archives a stream whose folder was deleted ([`archive_orphans`]).
+    /// Set once; a second call is ignored.
+    pub fn on_orphan(&self, archive: ArchiveHook) {
+        let _ = self.inner.archive.set(archive);
     }
 
     /// Watch every existing stream. One whose worktree no longer exists
@@ -94,7 +107,7 @@ impl StreamWatchRegistry {
         for stream in streams {
             if !Path::new(&stream.worktree_path).exists() {
                 if matches!(stream.kind, StreamKind::Worktree) {
-                    auto_archive_orphan(&self.inner.streams, &self.inner.events, &stream).await;
+                    auto_archive_orphan(&self.inner, &stream).await;
                 }
                 continue;
             }
@@ -191,9 +204,15 @@ impl StreamWatchRegistry {
             let inner = &this.inner;
             while let Some(batch) = changes.next_batch_after(ANNOUNCE_AFTER).await {
                 if matches!(stream.kind, StreamKind::Worktree) && !root.exists() {
-                    auto_archive_orphan(&inner.streams, &inner.events, &stream).await;
-                    inner.captures.unregister(&stream.id);
-                    this.unregister(&stream.id);
+                    // On a task of its own: archiving ends this watch, and
+                    // this task with it.
+                    let gone = this.clone();
+                    let archived = tokio::spawn(async move {
+                        auto_archive_orphan(&gone.inner, &stream).await;
+                        gone.inner.captures.unregister(&stream.id);
+                        gone.unregister(&stream.id);
+                    });
+                    let _ = archived.await;
                     return;
                 }
                 announce(&inner.events, &inner.ref_moves, stream.id, &root, batch);
@@ -202,23 +221,45 @@ impl StreamWatchRegistry {
     }
 }
 
+/// Archive a stream whose folder was deleted as a person's archive does: its
+/// sessions and terminals close, and what reacts to a stream's end hears of
+/// it.
+pub fn archive_orphans(svc: &Arc<crate::Services>) {
+    let services = Arc::downgrade(svc);
+    svc.stream_watches.on_orphan(Arc::new(move |id| {
+        let services = services.clone();
+        Box::pin(async move {
+            let Some(svc) = services.upgrade() else {
+                return Ok(());
+            };
+            crate::commands::stream::archive_gone(&svc, id)
+                .await
+                .map_err(|e| e.to_string())
+        })
+    }));
+}
+
 /// Archive a stream whose worktree directory has been deleted out
 /// from under us. Best-effort: archive failures are logged and the
 /// orphan event is still emitted (so the user at least sees the
 /// notification) — the alternative is silently leaving a dead row in
 /// the rail. Its directory is gone, so archiving only prunes git's record
 /// of the worktree.
-async fn auto_archive_orphan(streams: &StreamService, events: &EventBus, stream: &Stream) {
+async fn auto_archive_orphan(inner: &Inner, stream: &Stream) {
     warn!(
         stream_id = %stream.id,
         title = %stream.title,
         worktree = %stream.worktree_path,
         "stream worktree missing on disk; auto-archiving",
     );
-    if let Err(e) = streams.archive_stream(&stream.id, true).await {
+    let archived = match inner.archive.get() {
+        Some(archive) => archive(stream.id).await,
+        None => Err("nothing archives streams yet".into()),
+    };
+    if let Err(e) = archived {
         warn!(error = %e, stream_id = %stream.id, "failed to archive orphaned stream");
     }
-    events.emit(OxplowEvent::StreamOrphaned {
+    inner.events.emit(OxplowEvent::StreamOrphaned {
         stream_id: stream.id,
         title: stream.title.clone(),
     });
@@ -365,6 +406,14 @@ mod tests {
             bus.clone(),
             crate::ref_moves::RefMoves::new(bus.clone()),
         );
+        let streams = svc.clone();
+        registry.on_orphan(Arc::new(move |id| {
+            let streams = streams.clone();
+            Box::pin(async move {
+                let archived = streams.archive_stream(&id, true).await;
+                archived.map_err(|e| e.to_string())
+            })
+        }));
         Rig {
             _parent: parent,
             project,
@@ -401,7 +450,7 @@ mod tests {
             .create_worktree("orphan", "Orphan", "orphan", "main")
             .await
             .unwrap();
-        auto_archive_orphan(&rig.svc, &rig.bus, &later).await;
+        auto_archive_orphan(&rig.registry.inner, &later).await;
         assert_eq!(*ended.lock().unwrap(), vec![later.id]);
     }
 

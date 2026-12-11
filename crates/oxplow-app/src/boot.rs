@@ -145,6 +145,7 @@ pub async fn run_boot_orchestration(
     // a change is either in what it read or heard after.
     let (watching_tx, watching) = tokio::sync::watch::channel(false);
     {
+        crate::stream_watch::archive_orphans(state);
         let watches = state.stream_watches.clone();
         let bts = state.background_tasks.clone();
         let task = bts.start(StartInput {

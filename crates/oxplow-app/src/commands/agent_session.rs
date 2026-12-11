@@ -203,10 +203,7 @@ pub fn open_op(config: super::config_commands::ConfigTarget, harnesses: HarnessR
             let session = match input.resume.as_deref() {
                 None => session,
                 Some(conversation) => {
-                    free_conversation(ctx, &session, conversation).map_err(|e| match e {
-                        CommandError::Invalid { message, .. } => invalid("/resume", message),
-                        other => other,
-                    })?;
+                    free_conversation(ctx, &session, conversation).map_err(at_field("/resume"))?;
                     bind_tx(
                         ctx.conn,
                         session.id,
@@ -338,7 +335,8 @@ pub fn close_op(processes: crate::agent_sessions::SessionProcesses) -> Op {
 /// `agent_session.reopen { session }`: a slot a person closed opens again,
 /// its tab with it; its process resumes the saved conversation when the
 /// tab mounts. One its thread's or stream's close took is refused (reopen
-/// that instead), as is one on a closed thread. Undone by `close`.
+/// that instead), as is one on a closed thread, and one whose conversation
+/// another open session has. Undone by `close`.
 pub fn reopen_op() -> Op {
     Op::new(
         "agent_sessions.write",
@@ -358,22 +356,12 @@ pub fn reopen_op() -> Op {
                     "its thread or stream closed it: reopen that instead",
                 ));
             }
-            let thread_open: bool = ctx
-                .conn
-                .query_row(
-                    "SELECT closed_at IS NULL FROM threads WHERE id = ?1",
-                    [session.thread_id.value()],
-                    |r| r.get(0),
-                )
-                .map_err(sql)?;
-            if !thread_open {
-                return Err(invalid(
-                    "/session",
-                    format!(
-                        "`{}` is closed; reopen it first",
-                        thread_uri(session.thread_id)
-                    ),
-                ));
+            open_thread(ctx, session.thread_id).map_err(at_field("/session"))?;
+            // Another session may have resumed its conversation since. A
+            // fork yet to launch only copies the one it names.
+            if !session.fork_next && !session.resume_session_id.is_empty() {
+                free_conversation(ctx, &session, &session.resume_session_id)
+                    .map_err(at_field("/session"))?;
             }
             reopen_tx(ctx.conn, session.id, Timestamp::now())?;
             let after = get_tx(ctx.conn, session.id)?
@@ -422,6 +410,14 @@ fn named(session: &AgentSession) -> String {
         .find(|t| !t.is_empty())
         .map(str::to_string)
         .unwrap_or_else(|| session.harness.clone())
+}
+
+/// What a check says, about the input's `field`.
+fn at_field(field: &'static str) -> impl Fn(CommandError) -> CommandError {
+    move |e| match e {
+        CommandError::Invalid { message, .. } => invalid(field, message),
+        other => other,
+    }
 }
 
 /// `conversation` checked as one the slot may take: not empty, and not
@@ -709,6 +705,50 @@ mod tests {
         )
         .await
         .unwrap_or_else(|e| panic!("{e:?}"));
+    }
+
+    /// A closed session reopens on its conversation only while no other one
+    /// has it (one conversation runs in one slot), and only in a thread that
+    /// is still there.
+    #[tokio::test]
+    async fn a_session_whose_conversation_moved_on_isnt_reopened() {
+        let fx = services_with_thread().await;
+        let thread = fx.thread.to_string();
+        let resume = json!({ "thread": thread, "harness": "claude", "resume": "c9" });
+        let first = open(&fx, &Actor::Human, resume.clone()).await;
+        let close = |id: AgentSessionId| json!({ "session": id.to_string() });
+        run(&fx, &Actor::Human, CLOSE, close(first.id), false)
+            .await
+            .unwrap();
+        let second = open(&fx, &Actor::Human, resume).await;
+        let err = run(&fx, &Actor::Human, REOPEN, close(first.id), false)
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(&err, CommandError::Invalid { field: Some(f), message } if f == "/session" && message.contains(&oxplow_domain::uri::build::agent_session_uri(second.id))),
+            "{err:?}"
+        );
+        assert!(!get(&fx, first.id).await.is_open());
+
+        run(&fx, &Actor::Human, CLOSE, close(second.id), false)
+            .await
+            .unwrap();
+        let id = fx.thread;
+        fx.svc
+            .db
+            .transaction(move |tx| {
+                tx.execute(
+                    "UPDATE threads SET archived_at = '2026-01-01T00:00:00Z' WHERE id = ?1",
+                    [id.value()],
+                )
+                .map_err(oxplow_db::map_sql_err)
+            })
+            .await
+            .unwrap();
+        run(&fx, &Actor::Human, REOPEN, close(first.id), false)
+            .await
+            .unwrap_err();
+        assert!(!get(&fx, first.id).await.is_open());
     }
 
     /// A person opens a session on a saved conversation: it is bound

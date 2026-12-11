@@ -111,6 +111,20 @@ pub async fn recent_activity(
         .collect())
 }
 
+/// What agent session `session` on `thread` is doing at `now`: its logged
+/// activity, with what its terminal last wrote.
+pub async fn session_status(
+    log: &oxplow_db::SqliteEventLogStore,
+    output: &crate::output_activity::OutputActivity,
+    thread: ThreadId,
+    session: Option<oxplow_domain::AgentSessionId>,
+    now: Timestamp,
+) -> Result<AgentStatusState, oxplow_domain::DomainError> {
+    let events = recent_activity(log, thread, session).await?;
+    let last_output = session.and_then(|s| output.last(&s));
+    Ok(derive_session_status(&events, last_output, now))
+}
+
 /// How long a `Running` thread may go without emitting any hook event
 /// before the derivation declares it `Stalled`. Claude Code emits no
 /// hook when a turn dies on an API error (socket closed, etc.) and the
@@ -148,19 +162,8 @@ pub const AGENT_DEAD_AFTER_MS: i64 = 5 * 60 * 1000;
 /// promptly). `AwaitingUser` is exempt: waiting on the user
 /// indefinitely is legitimate.
 ///
-/// This is the hook-only entry point — it has no view of PTY output,
-/// so a single long turn that emits no hooks between tool calls (just
-/// streaming tokens) would wrongly degrade to `Stalled`. Callers that
-/// can observe terminal liveness should prefer
-/// [`derive_session_status_with_activity`].
-pub fn derive_session_status(events: &[Activity], now: Timestamp) -> AgentStatusState {
-    derive_session_status_with_activity(events, None, now)
-}
-
-/// Like [`derive_session_status`], but folds in the thread's most recent
-/// PTY output timestamp (`last_output_at`) when deciding whether a
-/// `Running` turn has gone silent.
-///
+/// `last_output_at` is when the session's PTY last wrote, for deciding
+/// whether a `Running` turn has gone silent ([`session_status`] reads it).
 /// Hooks are sparse *within* a turn: a single long turn streams tokens
 /// to the terminal for many minutes while emitting no Pre/PostToolUse
 /// between tool calls, so a frozen hook log alone reads as death even
@@ -173,9 +176,9 @@ pub fn derive_session_status(events: &[Activity], now: Timestamp) -> AgentStatus
 /// detected because a dead turn stops emitting output too: once both
 /// signals are quiet past the threshold (short or long per the
 /// open-tool rule), the turn degrades to `Stalled` exactly as before
-/// (intact). `last_output_at = None` reproduces the old
-/// hook-only behavior.
-pub fn derive_session_status_with_activity(
+/// (intact). `None` is for a session whose output nothing saw: its hooks
+/// alone decide.
+pub fn derive_session_status(
     events: &[Activity],
     last_output_at: Option<Timestamp>,
     now: Timestamp,
@@ -350,7 +353,10 @@ mod tests {
 
     #[test]
     fn empty_log_is_idle() {
-        assert_eq!(derive_session_status(&[], at(10)), AgentStatusState::Idle);
+        assert_eq!(
+            derive_session_status(&[], None, at(10)),
+            AgentStatusState::Idle
+        );
     }
 
     #[test]
@@ -360,7 +366,7 @@ mod tests {
             ev(HookKind::Stop, 2, "{}"),
         ];
         assert_eq!(
-            derive_session_status(&events, at(10)),
+            derive_session_status(&events, None, at(10)),
             AgentStatusState::Idle
         );
     }
@@ -372,7 +378,7 @@ mod tests {
             ev(HookKind::PreToolUse, 2, r#"{"kind":"edit"}"#),
         ];
         assert_eq!(
-            derive_session_status(&events, at(10)),
+            derive_session_status(&events, None, at(10)),
             AgentStatusState::Running
         );
     }
@@ -387,7 +393,7 @@ mod tests {
             ev(HookKind::Stop, 3, "{}"),
         ];
         assert_eq!(
-            derive_session_status(&events, at(10)),
+            derive_session_status(&events, None, at(10)),
             AgentStatusState::Running
         );
     }
@@ -401,7 +407,7 @@ mod tests {
             ev(HookKind::Stop, 4, "{}"),
         ];
         assert_eq!(
-            derive_session_status(&events, at(10)),
+            derive_session_status(&events, None, at(10)),
             AgentStatusState::Idle
         );
     }
@@ -416,7 +422,7 @@ mod tests {
             ev(HookKind::UserPromptSubmit, 1, "{}"),
         ];
         assert_eq!(
-            derive_session_status(&events, at(10)),
+            derive_session_status(&events, None, at(10)),
             AgentStatusState::Idle
         );
     }
@@ -429,7 +435,7 @@ mod tests {
             ev(HookKind::Interrupt, 3, "{}"),
         ];
         assert_eq!(
-            derive_session_status(&events, at(10)),
+            derive_session_status(&events, None, at(10)),
             AgentStatusState::Idle
         );
     }
@@ -445,7 +451,7 @@ mod tests {
             ev(HookKind::PreToolUse, 2, r#"{"kind":"plan"}"#),
         ];
         assert_eq!(
-            derive_session_status(&events, at(10)),
+            derive_session_status(&events, None, at(10)),
             AgentStatusState::AwaitingUser
         );
     }
@@ -460,7 +466,7 @@ mod tests {
             ev(HookKind::PostToolUse, 3, r#"{"kind":"plan"}"#),
         ];
         assert_eq!(
-            derive_session_status(&events, at(10)),
+            derive_session_status(&events, None, at(10)),
             AgentStatusState::Running
         );
     }
@@ -475,7 +481,7 @@ mod tests {
             ev(HookKind::PreToolUse, 2, r#"{"kind":"edit"}"#),
         ];
         assert_eq!(
-            derive_session_status(&events, at(2 + AGENT_STALL_AFTER_MS + 1)),
+            derive_session_status(&events, None, at(2 + AGENT_STALL_AFTER_MS + 1)),
             AgentStatusState::Stalled
         );
     }
@@ -487,7 +493,7 @@ mod tests {
             ev(HookKind::PreToolUse, 2, r#"{"kind":"edit"}"#),
         ];
         assert_eq!(
-            derive_session_status(&events, at(2 + AGENT_STALL_AFTER_MS)),
+            derive_session_status(&events, None, at(2 + AGENT_STALL_AFTER_MS)),
             AgentStatusState::Running
         );
     }
@@ -501,7 +507,7 @@ mod tests {
         // window — the user once watched this sit "Working" for ~1h.
         let events = [ev(HookKind::UserPromptSubmit, 1, "{}")];
         assert_eq!(
-            derive_session_status(&events, at(1 + AGENT_DEAD_AFTER_MS + 1)),
+            derive_session_status(&events, None, at(1 + AGENT_DEAD_AFTER_MS + 1)),
             AgentStatusState::Stalled
         );
     }
@@ -517,7 +523,7 @@ mod tests {
             ev(HookKind::PostToolUse, 3, r#"{"kind":"edit"}"#),
         ];
         assert_eq!(
-            derive_session_status(&events, at(3 + AGENT_DEAD_AFTER_MS + 1)),
+            derive_session_status(&events, None, at(3 + AGENT_DEAD_AFTER_MS + 1)),
             AgentStatusState::Stalled
         );
     }
@@ -528,7 +534,7 @@ mod tests {
         // (the model is composing the next step).
         let events = [ev(HookKind::UserPromptSubmit, 1, "{}")];
         assert_eq!(
-            derive_session_status(&events, at(1 + AGENT_DEAD_AFTER_MS)),
+            derive_session_status(&events, None, at(1 + AGENT_DEAD_AFTER_MS)),
             AgentStatusState::Running
         );
     }
@@ -546,12 +552,12 @@ mod tests {
         ];
         // Past the short death threshold, but under the long stall one.
         assert_eq!(
-            derive_session_status(&events, at(2 + AGENT_DEAD_AFTER_MS + 1)),
+            derive_session_status(&events, None, at(2 + AGENT_DEAD_AFTER_MS + 1)),
             AgentStatusState::Running
         );
         // Past the long stall threshold it finally degrades.
         assert_eq!(
-            derive_session_status(&events, at(2 + AGENT_STALL_AFTER_MS + 1)),
+            derive_session_status(&events, None, at(2 + AGENT_STALL_AFTER_MS + 1)),
             AgentStatusState::Stalled
         );
     }
@@ -565,7 +571,7 @@ mod tests {
             ev(HookKind::Stop, 2, "{}"),
         ];
         assert_eq!(
-            derive_session_status(&events, at(2 + AGENT_STALL_AFTER_MS * 10)),
+            derive_session_status(&events, None, at(2 + AGENT_STALL_AFTER_MS * 10)),
             AgentStatusState::Idle
         );
     }
@@ -579,7 +585,7 @@ mod tests {
             ev(HookKind::PreToolUse, 2, r#"{"kind":"plan"}"#),
         ];
         assert_eq!(
-            derive_session_status(&events, at(2 + AGENT_STALL_AFTER_MS * 10)),
+            derive_session_status(&events, None, at(2 + AGENT_STALL_AFTER_MS * 10)),
             AgentStatusState::AwaitingUser
         );
     }
@@ -596,7 +602,7 @@ mod tests {
             ev(HookKind::PreToolUse, 2, r#"{"kind":"ask"}"#),
         ];
         assert_eq!(
-            derive_session_status(&events, at(10)),
+            derive_session_status(&events, None, at(10)),
             AgentStatusState::AwaitingUser
         );
     }
@@ -612,7 +618,7 @@ mod tests {
             ev(HookKind::PreToolUse, 2, r#"{"kind":"ask"}"#),
         ];
         assert_eq!(
-            derive_session_status(&events, at(2 + AGENT_STALL_AFTER_MS * 10)),
+            derive_session_status(&events, None, at(2 + AGENT_STALL_AFTER_MS * 10)),
             AgentStatusState::AwaitingUser
         );
     }
@@ -627,7 +633,7 @@ mod tests {
             ev(HookKind::PostToolUse, 3, r#"{"kind":"ask"}"#),
         ];
         assert_eq!(
-            derive_session_status(&events, at(10)),
+            derive_session_status(&events, None, at(10)),
             AgentStatusState::Running
         );
     }
@@ -647,13 +653,13 @@ mod tests {
         let now = at(3 + AGENT_STALL_AFTER_MS + 1);
         // Hook-only view (no output): would wrongly read as Stalled.
         assert_eq!(
-            derive_session_status(&events, now),
+            derive_session_status(&events, None, now),
             AgentStatusState::Stalled
         );
         // With output advancing right up to `now`, it stays Running.
         let last_output = at(now.unix_ms() - 1000);
         assert_eq!(
-            derive_session_status_with_activity(&events, Some(last_output), now),
+            derive_session_status(&events, Some(last_output), now),
             AgentStatusState::Running
         );
     }
@@ -671,7 +677,7 @@ mod tests {
         let last_output = at(100);
         let now = at(last_output.unix_ms() + AGENT_DEAD_AFTER_MS + 1);
         assert_eq!(
-            derive_session_status_with_activity(&events, Some(last_output), now),
+            derive_session_status(&events, Some(last_output), now),
             AgentStatusState::Stalled
         );
     }
@@ -684,7 +690,7 @@ mod tests {
         let last_output = at(1 + AGENT_DEAD_AFTER_MS); // hook is stale by now
         let now = at(last_output.unix_ms() + AGENT_DEAD_AFTER_MS); // exactly at threshold
         assert_eq!(
-            derive_session_status_with_activity(&events, Some(last_output), now),
+            derive_session_status(&events, Some(last_output), now),
             AgentStatusState::Running
         );
     }
@@ -698,7 +704,7 @@ mod tests {
         let stale_output = at(50);
         let now = at(stale_output.unix_ms() + AGENT_DEAD_AFTER_MS + 1);
         assert_eq!(
-            derive_session_status_with_activity(&events, Some(stale_output), now),
+            derive_session_status(&events, Some(stale_output), now),
             AgentStatusState::Stalled
         );
     }
@@ -718,7 +724,7 @@ mod tests {
             ev(HookKind::PreToolUse, 4, r#"{"kind":"edit"}"#),
         ];
         assert_eq!(
-            derive_session_status(&events, at(10)),
+            derive_session_status(&events, None, at(10)),
             AgentStatusState::Running
         );
     }
@@ -745,20 +751,20 @@ mod tests {
             ev(HookKind::Stop, 5, "{}"),
         ];
         assert_eq!(
-            derive_session_status(&events, at(6)),
+            derive_session_status(&events, None, at(6)),
             AgentStatusState::Running
         );
         events.push(ev(HookKind::UserPromptSubmit, 7, "{}"));
         events.push(ev(HookKind::Stop, 8, "{}"));
         assert_eq!(
-            derive_session_status(&events, at(9)),
+            derive_session_status(&events, None, at(9)),
             AgentStatusState::Running,
             "a prompt doesn't end it"
         );
         events.push(activity(ActivityKind::SubagentFinished, 10));
         events.push(ev(HookKind::Stop, 11, "{}"));
         assert_eq!(
-            derive_session_status(&events, at(12)),
+            derive_session_status(&events, None, at(12)),
             AgentStatusState::Idle
         );
     }
@@ -773,14 +779,14 @@ mod tests {
             ev(HookKind::Stop, 3, "{}"),
         ];
         assert_eq!(
-            derive_session_status(&parked, at(10_000_000)),
+            derive_session_status(&parked, None, at(10_000_000)),
             AgentStatusState::AwaitingUser,
             "never stalls while waiting on the person"
         );
         let mut answered = parked.to_vec();
         answered.push(ev(HookKind::UserPromptSubmit, 4, "{}"));
         assert_eq!(
-            derive_session_status(&answered, at(5)),
+            derive_session_status(&answered, None, at(5)),
             AgentStatusState::Running
         );
     }

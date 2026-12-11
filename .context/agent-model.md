@@ -2125,17 +2125,18 @@ documented hooks, not recorded).
   (`prompt_id`), which the hook route reads for Stops as well as prompts.
 - **Stalls.** A turn can still die with no hook (a crash, a hung request)
   and Claude drops back to its prompt.
-  `derive_session_status(events, now)` degrades a derived Running whose
+  `derive_session_status(events, last_output_at, now)` degrades a derived Running whose
   newest event is older than a threshold to `Stalled` (derived only, never
   logged): `AGENT_STALL_AFTER_MS` (15 min) while a tool call is open (a
   Bash may run silently up to 10 min), `AGENT_DEAD_AFTER_MS` (5 min) when
   none is. **PTY output is a second liveness signal:** one long turn can
-  stream tokens for many minutes with no hook, so
-  `derive_session_status_with_activity(events, last_output_at, now)`
+  stream tokens for many minutes with no hook, so it
   measures silence from the later of the newest event and the session's
   last PTY output (`output_activity::OutputActivity`, per agent session,
   in memory, stamped by the terminal forwarder for agent panes and by the
-  Codex observer); both must go quiet. Since no hook arrives to re-derive,
+  Codex observer); both must go quiet. `session_status` reads both, for
+  everything that asks: the watch below, a window's list of statuses, and
+  the archive's check for a running agent. Since no hook arrives to re-derive,
   `AgentStallWatch` (`agent_stall_watch.rs`, spawned at boot) re-derives
   every open session once a minute and pushes `Stalled`. It raises
   nothing about in-progress tasks: one left in progress while its agent

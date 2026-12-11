@@ -746,6 +746,8 @@ pub struct Services {
     pub snapshot_captures: snapshot_capture_registry::SnapshotCaptureRegistry,
     /// Each stream's one file watch.
     pub stream_watches: stream_watch::StreamWatchRegistry,
+    /// What archiving a stream ends.
+    pub(crate) stream_deps: commands::stream::StreamDeps,
     pub agent_status_store: Arc<dyn AgentStatusStore>,
     pub agent_turn_store: Arc<SqliteAgentTurnStore>,
     /// What the person's windows show: their tabs per thread (`client_reports`).
@@ -1668,6 +1670,22 @@ impl Services {
             terminal_sessions.clone(),
             session_auth.clone(),
         );
+        let stream_deps = commands::stream::StreamDeps {
+            streams: streams.clone(),
+            snapshot_captures: snapshot_captures.clone(),
+            stream_watches: stream_watches.clone(),
+            ref_moves: ref_moves.clone(),
+            threads: thread_store.clone(),
+            sessions: agent_session_store.clone(),
+            processes: session_processes.clone(),
+            log: event_log_store.clone(),
+            output: output_activity.clone(),
+            search: search_store.clone(),
+            worktrees: worktrees.clone(),
+            db: db.clone(),
+            terminals: terminal_store.clone(),
+            terminal_sessions: terminal_sessions.clone(),
+        };
         for command in commands::thread::ops(session_processes.clone())
             .into_iter()
             .chain(commands::agent_session::ops(
@@ -1685,21 +1703,7 @@ impl Services {
             ))
             .chain(commands::ui::ops())
             .chain(commands::op_error::ops())
-            .chain(commands::stream::ops(commands::stream::StreamDeps {
-                streams: streams.clone(),
-                snapshot_captures: snapshot_captures.clone(),
-                stream_watches: stream_watches.clone(),
-                ref_moves: ref_moves.clone(),
-                threads: thread_store.clone(),
-                sessions: agent_session_store.clone(),
-                processes: session_processes.clone(),
-                log: event_log_store.clone(),
-                search: search_store.clone(),
-                worktrees: worktrees.clone(),
-                db: db.clone(),
-                terminals: terminal_store.clone(),
-                terminal_sessions: terminal_sessions.clone(),
-            }))
+            .chain(commands::stream::ops(stream_deps.clone()))
         {
             commands.add_op(command).expect("core ops register");
         }
@@ -2005,6 +2009,7 @@ impl Services {
             threads,
             snapshot_captures,
             stream_watches,
+            stream_deps,
             stream_store,
             thread_store,
             agent_session_store,

@@ -459,29 +459,30 @@ impl StreamService {
             .await?
             .ok_or(SessionError::PrimaryMissing)?;
 
-        // Idempotent: if a stream already tracks this path, return
-        // it. Path comparison is string-based (matches what gets
-        // persisted in stream_store).
-        let path_str = worktree_path.to_string_lossy().into_owned();
+        // A folder has many spellings (a link, a slash at its end): what is
+        // compared is the folder itself.
+        let canon = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+        let wanted = canon(&worktree_path);
+        // Idempotent: if a stream already tracks this folder, return it.
         for existing in self.streams.list().await? {
-            if existing.worktree_path == path_str {
+            if canon(Path::new(&existing.worktree_path)) == wanted {
                 return Ok(existing);
             }
         }
 
         // Only one of this repository's own working copies (not its
         // primary) is adopted: a path anyone names is checked, not trusted.
-        let canon = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
-        let wanted = canon(&worktree_path);
+        // It is kept as the VCS names it.
         let known = self
             .vcs
             .list_workspaces(&self.layout.project_dir)
             .await?
             .into_iter()
-            .any(|w| !w.is_main && canon(Path::new(&w.path)) == wanted);
-        if !known {
+            .find(|w| !w.is_main && canon(Path::new(&w.path)) == wanted);
+        let Some(known) = known else {
             return Err(SessionError::NotAWorktree(worktree_path));
-        }
+        };
+        let worktree_path = PathBuf::from(&known.path);
 
         // Read the branch from the worktree's HEAD. If the worktree
         // is detached we still record it so the user can fix that on
@@ -497,7 +498,7 @@ impl StreamService {
             branch: branch.clone(),
             branch_ref: format!("refs/heads/{branch}"),
             branch_source: branch,
-            worktree_path: path_str,
+            worktree_path: known.path,
             working_pane: String::new(),
             talking_pane: String::new(),
             working_session_id: String::new(),
@@ -580,13 +581,6 @@ impl StreamService {
         Ok(s)
     }
 
-    /// Archive a stream and every thread under it. Soft-delete via
-    /// `archived_at` — the rows stay in the DB so turns,
-    /// snapshots, and page_visit attribution don't dangle, but the
-    /// rail and thread queries filter them out. If `delete_worktree`
-    /// is true and the stream is a worktree (not primary), the
-    /// on-disk working copy is removed too (`Vcs::remove_workspace`).
-    /// Primary streams cannot be archived.
     /// Stream `id`, when it may be archived: it exists and isn't the
     /// primary. Asked before archiving changes anything.
     pub async fn archivable(&self, id: &StreamId) -> Result<Stream, SessionError> {
@@ -603,7 +597,6 @@ impl StreamService {
         if stream.archived_at.is_some() {
             return Err(SessionError::AlreadyArchived(*id));
         }
-        self.ended(id).await;
         Ok(stream)
     }
 
@@ -620,6 +613,13 @@ impl StreamService {
         Ok(self.vcs.removable(path).await?)
     }
 
+    /// Archive a stream and every thread under it. Soft-delete via
+    /// `archived_at` — the rows stay in the DB so turns,
+    /// snapshots, and page_visit attribution don't dangle, but the
+    /// rail and thread queries filter them out. If `delete_worktree`
+    /// is true and the stream is a worktree (not primary), the
+    /// on-disk working copy is removed too (`Vcs::remove_workspace`).
+    /// Primary streams cannot be archived.
     pub async fn archive_stream(
         &self,
         id: &StreamId,
@@ -640,6 +640,7 @@ impl StreamService {
         if !self.streams.archive(id).await? {
             return Err(SessionError::AlreadyArchived(*id));
         }
+        self.ended(id).await;
         // Optional on-disk teardown. Best-effort: if the VCS refuses
         // (locked, …) the row is already archived, so the rail no longer
         // shows it; the user can clean up the directory manually.

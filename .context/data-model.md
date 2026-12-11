@@ -599,7 +599,7 @@ One agent slot a person opened on a thread (V32; `ses<n>`, ref
   session and `start_fresh` unbind (`unbind_tx`, conditional on the expected
   id, so a newer one stays). `bind_tx` checks ownership with
   `bound_elsewhere_tx` in the binding transaction, keeping one conversation
-  in one open slot per host. Two exceptions: `bind_fork_tx` binds a
+  in one open slot per host (opening, choosing and reopening a slot all check). Two exceptions: `bind_fork_tx` binds a
   pending fork beside its source, which keeps the conversation until the
   fork's first launch binds the copy; and the hook ingest leaves a slot's
   binding alone when the id a hook names is held by another open slot

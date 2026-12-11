@@ -207,11 +207,64 @@ pub fn ensure_worktree(
     Ok(())
 }
 
+/// The files of `worktree` that git was told to take as unchanged
+/// (`skip-worktree`, `assume-unchanged`) and that aren't what the index has:
+/// `git status` says nothing of them. One not on disk (a sparse checkout's)
+/// holds nothing.
+fn hidden_edits(worktree: &Path) -> Result<Vec<String>, String> {
+    let out = |args: &[&str]| -> Result<String, String> {
+        let out = crate::cli::git()
+            .arg("--literal-pathspecs")
+            .arg("-C")
+            .arg(worktree)
+            .args(args)
+            .bounded_output()
+            .map_err(|e| format!("couldn't run git in {}: {e}", worktree.display()))?;
+        if !out.status.success() {
+            return Err(format!(
+                "git couldn't compare the files of {}: {}",
+                worktree.display(),
+                String::from_utf8_lossy(&out.stderr).trim()
+            ));
+        }
+        Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+    };
+    // `S` is skip-worktree; a lowercase tag is assume-unchanged.
+    let listed = out(&["ls-files", "-v", "-z"])?;
+    let flagged: Vec<&str> = listed
+        .split('\0')
+        .filter_map(|line| line.split_once(' '))
+        .filter(|(tag, path)| {
+            (*tag == "S" || tag.chars().all(|c| c.is_ascii_lowercase()))
+                && worktree.join(path).is_file()
+        })
+        .map(|(_, path)| path)
+        .collect();
+    let mut edited = Vec::new();
+    for paths in flagged.chunks(200) {
+        let staged = out(&[&["ls-files", "-s", "-z", "--"], paths].concat())?;
+        let staged: std::collections::HashMap<&str, &str> = staged
+            .split('\0')
+            .filter_map(|line| {
+                let (entry, path) = line.split_once('\t')?;
+                Some((path, entry.split(' ').nth(1)?))
+            })
+            .collect();
+        let on_disk = out(&[&["hash-object", "--"], paths].concat())?;
+        for (path, oid) in paths.iter().zip(on_disk.lines()) {
+            if staged.get(path) != Some(&oid) {
+                edited.push(path.to_string());
+            }
+        }
+    }
+    Ok(edited)
+}
+
 /// Why `worktree` may not be removed now, or `Ok` when nothing in it would
 /// be lost: no changed or untracked file, no merge, rebase, cherry-pick or
 /// revert in progress, no commits on a detached HEAD that no branch holds,
-/// and no ignored file (which `git worktree remove` would delete without
-/// asking). Decided by git itself, not libgit2 (which can't read every
+/// no ignored file (which `git worktree remove` would delete without
+/// asking), and no edit to a file git was told not to look at. Decided by git itself, not libgit2 (which can't read every
 /// index format); anything git can't answer is a refusal.
 pub fn check_removable(
     worktree: impl AsRef<Path>,
@@ -260,6 +313,18 @@ pub fn check_removable(
         return Err(format!(
             "{} has uncommitted changes: commit or discard them first",
             worktree.display()
+        ));
+    }
+    let hidden = hidden_edits(worktree)?;
+    if let Some(first) = hidden.first() {
+        return Err(format!(
+            "{} has changes to `{first}`{}, which git was told not to look at \
+             (skip-worktree or assume-unchanged): save or undo them first",
+            worktree.display(),
+            match hidden.len() {
+                1 => String::new(),
+                n => format!(" and {} more", n - 1),
+            }
         ));
     }
     if !run(&["symbolic-ref", "-q", "HEAD"])?.status.success() {
@@ -480,6 +545,35 @@ mod tests {
         ensure_worktree(repo_dir.path(), &wt_path, "feat", &main).unwrap();
         let entries = list_existing_worktrees(repo_dir.path());
         assert!(entries.iter().any(|e| e.branch.as_deref() == Some("feat")));
+    }
+
+    /// Git says nothing of an edit to a file it was told not to look at
+    /// (`skip-worktree`, `assume-unchanged`), and would delete it.
+    #[test]
+    fn a_worktree_with_edits_git_was_told_to_hide_isnt_removed() {
+        for flag in ["--skip-worktree", "--assume-unchanged"] {
+            let repo_dir = init_repo();
+            let repo = repo_dir.path();
+            let run = |at: &Path, args: &[&str]| {
+                let args: Vec<&std::ffi::OsStr> = args.iter().map(|a| a.as_ref()).collect();
+                git_in(at, &args).unwrap();
+            };
+            std::fs::write(repo.join("local.cfg"), "shared\n").unwrap();
+            run(repo, &["add", "local.cfg"]);
+            run(repo, &["commit", "-qm", "cfg"]);
+            let elsewhere = tempdir().unwrap();
+            let wt = elsewhere.path().join("wt");
+            run(
+                repo,
+                &["worktree", "add", "-qb", "side", wt.to_str().unwrap()],
+            );
+            run(&wt, &["update-index", flag, "local.cfg"]);
+            let globs = oxplow_fs_watch::BuildOutputGlobs::default();
+            check_removable(&wt, &globs).unwrap();
+            std::fs::write(wt.join("local.cfg"), "mine\n").unwrap();
+            let why = check_removable(&wt, &globs).unwrap_err();
+            assert!(why.contains("local.cfg"), "{flag}: {why}");
+        }
     }
 
     #[test]

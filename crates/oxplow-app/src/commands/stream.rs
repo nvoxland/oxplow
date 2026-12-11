@@ -107,6 +107,8 @@ pub struct StreamDeps {
     pub sessions: Arc<oxplow_db::SqliteAgentSessionStore>,
     pub processes: crate::agent_sessions::SessionProcesses,
     pub log: Arc<oxplow_db::SqliteEventLogStore>,
+    /// What each session's terminal last wrote: an agent that writes runs.
+    pub output: crate::output_activity::OutputActivity,
     pub search: Arc<oxplow_db::SqliteSearchStore>,
     pub worktrees: Arc<crate::worktrees::WorktreeRouter>,
     pub db: oxplow_db::Database,
@@ -271,6 +273,102 @@ fn source_name(source: StreamSource) -> &'static str {
     }
 }
 
+/// Archive `stream`, whose `threads` these are, whoever decided it: its
+/// sessions, their processes and its terminals end, and its rows are
+/// archived, its working copy gone with `delete_worktree`. What to log of it
+/// (`stream.archived`, from `source`).
+async fn archive(
+    deps: &StreamDeps,
+    stream: &Stream,
+    threads: &[oxplow_domain::Thread],
+    delete_worktree: bool,
+    source: String,
+) -> Result<oxplow_domain::Envelope, CommandError> {
+    let id = stream.id;
+    // Its threads' agent sessions close, and their processes stop
+    // before the working copy goes.
+    for t in threads {
+        let closed = deps
+            .sessions
+            .close_for_thread(
+                t.id,
+                oxplow_domain::agent_session::SessionCloseReason::StreamArchived,
+            )
+            .await?;
+        for session in closed {
+            deps.processes.kill(session);
+        }
+    }
+    // Its terminals' shells end with their rows, before the
+    // working copy they run in goes.
+    for terminal in deps.terminals.for_stream(id).await? {
+        deps.terminal_sessions
+            .close_key(&crate::terminal_sessions::terminal_key(terminal.id))
+            .await;
+    }
+    deps.db
+        .transaction(move |tx| {
+            for terminal in oxplow_db::terminal_store::for_stream_tx(tx, id)? {
+                oxplow_db::terminal_store::delete_tx(tx, terminal.id)?;
+            }
+            Ok(())
+        })
+        .await?;
+    // Its threads' tasks go back to nobody: bundled reacts to the
+    // `stream.archived` event below.
+    let thread_uris: Vec<String> = threads
+        .iter()
+        .map(|t| oxplow_domain::uri::build::thread_uri(t.id))
+        .collect();
+    let archived =
+        oxplow_domain::events::Envelope::typed::<oxplow_domain::events::schema::StreamArchived>(
+            source,
+            &oxplow_domain::events::schema::StreamArchivedV1 {
+                stream: id.to_string(),
+                threads: threads.iter().map(|t| t.id.to_string()).collect(),
+            },
+        )
+        .with_subject(
+            std::iter::once(oxplow_domain::uri::build::stream_uri(id))
+                .chain(thread_uris.iter().cloned())
+                .collect::<Vec<String>>(),
+        );
+    // Before the worktree goes: its deletion is no one's surprise.
+    deps.stream_watches.unregister(&id);
+    deps.streams
+        .archive_stream(&id, delete_worktree)
+        .await
+        .map_err(session)?;
+    // Its branch has no stream now: the branch list, the
+    // repository's, is read again. Said of the primary: what
+    // follows a stream's moves must never look for this one.
+    let streams = deps.streams.list_streams().await.unwrap_or_default();
+    if let Some(primary) = streams.iter().find(|s| s.kind == StreamKind::Primary) {
+        deps.ref_moves.moved(primary.id);
+    }
+    // Its files leave the search index; nothing routes to it.
+    if let Err(e) = deps.search.purge_stream_files(&id.to_string()).await {
+        tracing::warn!(error = %e, stream = %id, "purging an archived stream's search rows failed");
+    }
+    deps.worktrees.forget(&id).await;
+    deps.snapshot_captures.unregister(&id);
+    Ok(archived)
+}
+
+/// Archive a stream whose folder was deleted, unasked: there is nothing left
+/// to keep or to run in.
+pub(crate) async fn archive_gone(svc: &crate::Services, id: StreamId) -> Result<(), CommandError> {
+    use oxplow_domain::stores::ThreadStore as _;
+    let deps = &svc.stream_deps;
+    let stream = deps.streams.archivable(&id).await.map_err(session)?;
+    let threads = deps.threads.list_for_stream(&id).await?;
+    let source = oxplow_domain::Actor::System.source();
+    let archived = archive(deps, &stream, &threads, true, source).await?;
+    svc.event_log_store.append(archived).await?;
+    svc.event_pump.wake();
+    Ok(())
+}
+
 /// `stream.archive { stream, delete_worktree? }`: refused while an agent
 /// runs in one of its threads; its threads go with it — their agent
 /// sessions close
@@ -285,29 +383,33 @@ pub fn archive_op(deps: StreamDeps) -> Op {
         false,
         Handler::External(Arc::new(move |invocation: Invocation, input| {
             let deps = deps.clone();
-            let source = invocation.actor().source();
             Box::pin(async move {
-                use crate::agent_status_derive::{derive_session_status, recent_activity};
+                use crate::agent_status_derive::session_status;
                 use oxplow_domain::stores::{AgentSessionStore as _, ThreadStore as _};
                 let input: ArchiveInput = parse(input)?;
-                let id = bare_id(&input.stream, oxplow_domain::uri::resources::STREAM, "/stream")?;
+                let id = bare_id(
+                    &input.stream,
+                    oxplow_domain::uri::resources::STREAM,
+                    "/stream",
+                )?;
                 // Refused before anything changes: nothing below runs for a
                 // stream that can't be archived.
                 let stream = deps.streams.archivable(&id).await.map_err(session)?;
                 if input.delete_worktree {
                     deps.streams.removable(&stream).await.map_err(session)?;
                 }
-                // Running as the rail shows it: derived from the logged
-                // activity, so an agent that died mid-turn doesn't pin it.
+                // Running as the rail shows it: derived from what it logged
+                // and wrote, so an agent that died mid-turn doesn't pin it.
+                // One whose folder is gone has nothing left to run in.
+                let gone = !std::path::Path::new(&stream.worktree_path).exists();
                 let threads = deps.threads.list_for_stream(&id).await?;
                 let now = Timestamp::now();
-                for t in &threads {
+                for t in threads.iter().filter(|_| !gone) {
                     // Each open session, and what no session claims.
                     let sessions = deps.sessions.list_open_for_thread(&t.id).await?;
                     let slots = sessions.iter().map(|s| Some(s.id)).chain([None]);
                     for slot in slots {
-                        let activity = recent_activity(&deps.log, t.id, slot).await?;
-                        if derive_session_status(&activity, now)
+                        if session_status(&deps.log, &deps.output, t.id, slot, now).await?
                             == oxplow_domain::AgentStatusState::Running
                         {
                             return Err(invalid(
@@ -317,74 +419,9 @@ pub fn archive_op(deps: StreamDeps) -> Op {
                         }
                     }
                 }
-                // Its threads' agent sessions close, and their processes stop
-                // before the working copy goes.
-                for t in &threads {
-                    let closed = deps
-                        .sessions
-                        .close_for_thread(
-                            t.id,
-                            oxplow_domain::agent_session::SessionCloseReason::StreamArchived,
-                        )
-                        .await?;
-                    for session in closed {
-                        deps.processes.kill(session);
-                    }
-                }
-                // Its terminals' shells end with their rows, before the
-                // working copy they run in goes.
-                for terminal in deps.terminals.for_stream(id).await? {
-                    deps.terminal_sessions
-                        .close_key(&crate::terminal_sessions::terminal_key(terminal.id))
-                        .await;
-                }
-                deps.db
-                    .transaction(move |tx| {
-                        for terminal in oxplow_db::terminal_store::for_stream_tx(tx, id)? {
-                            oxplow_db::terminal_store::delete_tx(tx, terminal.id)?;
-                        }
-                        Ok(())
-                    })
-                    .await?;
-                // Its threads' tasks go back to nobody: bundled reacts to the
-                // `stream.archived` event below.
-                let thread_uris: Vec<String> = threads
-                    .iter()
-                    .map(|t| oxplow_domain::uri::build::thread_uri(t.id))
-                    .collect();
-                let archived = oxplow_domain::events::Envelope::typed::<
-                    oxplow_domain::events::schema::StreamArchived,
-                >(
-                    source.clone(),
-                    &oxplow_domain::events::schema::StreamArchivedV1 {
-                        stream: id.to_string(),
-                        threads: threads.iter().map(|t| t.id.to_string()).collect(),
-                    },
-                )
-                .with_subject(
-                    std::iter::once(oxplow_domain::uri::build::stream_uri(id))
-                        .chain(thread_uris.iter().cloned())
-                        .collect::<Vec<String>>(),
-                );
-                // Before the worktree goes: its deletion is no one's surprise.
-                deps.stream_watches.unregister(&id);
-                deps.streams
-                    .archive_stream(&id, input.delete_worktree)
-                    .await
-                    .map_err(session)?;
-                // Its branch has no stream now: the branch list, the
-                // repository's, is read again. Said of the primary: what
-                // follows a stream's moves must never look for this one.
-                let streams = deps.streams.list_streams().await.unwrap_or_default();
-                if let Some(primary) = streams.iter().find(|s| s.kind == StreamKind::Primary) {
-                    deps.ref_moves.moved(primary.id);
-                }
-                // Its files leave the search index; nothing routes to it.
-                if let Err(e) = deps.search.purge_stream_files(&id.to_string()).await {
-                    tracing::warn!(error = %e, stream = %id, "purging an archived stream's search rows failed");
-                }
-                deps.worktrees.forget(&id).await;
-                deps.snapshot_captures.unregister(&id);
+                let source = invocation.actor().source();
+                let archived =
+                    archive(&deps, &stream, &threads, input.delete_worktree, source).await?;
                 let events = vec![archived];
                 Ok(HandlerOutput {
                     result: json!({ "stream": input.stream, "archived": true }),
@@ -874,6 +911,19 @@ mod tests {
             canon(&loose)
         );
         assert_eq!(made.branch, "loose");
+        // Named another way (through a link, with a slash at its end), it is
+        // the same working copy: its stream answers, no second one is made.
+        let link = root.join("to-loose");
+        std::os::unix::fs::symlink(&loose, &link).unwrap();
+        for spelled in [format!("{}/", loose.display()), link.display().to_string()] {
+            let again = create(
+                &fx,
+                json!({ "title": "Again", "source": "worktree", "worktree": spelled }),
+            )
+            .await
+            .unwrap();
+            assert_eq!(again.id, made.id, "{spelled}");
+        }
     }
 
     /// A branch git can't put in a new working copy is refused at the
@@ -1068,9 +1118,20 @@ mod tests {
         let made = made_stream(&fx, "dirty").await;
         let file = std::path::Path::new(&made.worktree_path).join("work.txt");
         std::fs::write(&file, "mine").unwrap();
+        let id = made.id.to_string();
+        let servers = &fx.svc.lsp_sessions;
+        servers.install_for_tests(crate::lsp_fake::config("fake", &[]));
+        servers
+            .ensure(&id, "fake", std::env::temp_dir())
+            .await
+            .unwrap();
         let err = archive(&fx, &made, true).await.unwrap_err();
         assert!(err.to_string().contains("uncommitted"), "{err}");
         assert!(file.exists());
+        assert!(
+            servers.is_running(&id, "fake").await,
+            "a refused archive changes nothing"
+        );
         // Archiving without removing it is fine.
         archive(&fx, &made, false).await.unwrap();
         assert!(file.exists());
@@ -1272,6 +1333,25 @@ mod tests {
             .await
             .unwrap_err();
         assert!(err.to_string().contains("still running"), "{err}");
+
+        // Its folder deleted, there is nothing to run in: the watch archives
+        // it as a person does, so its sessions close and what reacts to a
+        // stream's end (bundled gives its tasks back) hears of it.
+        let made = fx.svc.stream_store.get(&side).await.unwrap().unwrap();
+        std::fs::remove_dir_all(&made.worktree_path).unwrap();
+        crate::stream_watch::archive_orphans(&fx.svc);
+        fx.svc.stream_watches.register_all().await;
+        let left = fx.svc.streams.list_streams().await.unwrap();
+        assert!(left.iter().all(|s| s.id != side));
+        let session = fx.svc.agent_session_store.get(&second).await.unwrap();
+        assert_eq!(
+            session.unwrap().closed_reason,
+            Some(oxplow_domain::agent_session::SessionCloseReason::StreamArchived)
+        );
+        let logged = fx.svc.event_log_store.read_after(0, 10_000).await.unwrap();
+        assert!(logged
+            .iter()
+            .any(|e| e.envelope.event_type == "stream.archived"));
     }
 
     /// Archiving a stream closes its terminals: their shells end and their

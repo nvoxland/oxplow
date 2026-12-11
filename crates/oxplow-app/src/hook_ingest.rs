@@ -469,8 +469,12 @@ impl HookIngestService {
                     crate::agent_status_derive::recent_activity(&self.log, *thread, session)
                         .await
                         .unwrap_or_default();
-                let derived =
-                    crate::agent_status_derive::derive_session_status(&recent, Timestamp::now());
+                // A hook just came: its output says no more.
+                let derived = crate::agent_status_derive::derive_session_status(
+                    &recent,
+                    None,
+                    Timestamp::now(),
+                );
                 (derived, None)
             }
         };
@@ -3533,7 +3537,7 @@ mod tests {
             crate::agent_status_derive::recent_activity(&svc.log, tid, Some(first_session()))
                 .await
                 .unwrap();
-        crate::agent_status_derive::derive_session_status(&recent, Timestamp::now())
+        crate::agent_status_derive::derive_session_status(&recent, None, Timestamp::now())
     }
 
     #[tokio::test]

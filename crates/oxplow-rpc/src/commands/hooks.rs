@@ -1,7 +1,7 @@
 //! Cores for the `hooks` command module. Populated by the
 //! oxplow-tauri-ipc -> oxplow-rpc migration; see crate docs.
 
-use oxplow_app::agent_status_derive::{derive_session_status, recent_activity};
+use oxplow_app::agent_status_derive::session_status;
 use oxplow_app::{HookEnvelope, Services};
 use oxplow_domain::AgentStatus;
 
@@ -40,8 +40,14 @@ pub async fn list_agent_statuses(svc: &Services) -> Result<Vec<AgentStatus>, Ipc
     let now = oxplow_domain::Timestamp::now();
     let mut statuses = svc.agent_status_store.list_all().await?;
     for s in &mut statuses {
-        let events = recent_activity(&svc.event_log_store, s.thread_id, s.agent_session_id).await?;
-        s.state = derive_session_status(&events, now);
+        s.state = session_status(
+            &svc.event_log_store,
+            &svc.output_activity,
+            s.thread_id,
+            s.agent_session_id,
+            now,
+        )
+        .await?;
     }
     Ok(statuses)
 }

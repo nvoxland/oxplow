@@ -15,7 +15,7 @@ use std::time::Duration;
 use oxplow_domain::stores::AgentStatusStore;
 use oxplow_domain::{AgentStatusState, Timestamp};
 
-use crate::agent_status_derive::{derive_session_status_with_activity, recent_activity};
+use crate::agent_status_derive::session_status;
 use crate::events::{EventBus, OxplowEvent};
 use crate::output_activity::OutputActivity;
 
@@ -82,9 +82,7 @@ impl AgentStallWatch {
         now: Timestamp,
     ) -> Result<(), oxplow_domain::DomainError> {
         let (thread_id, session) = (status.thread_id, status.agent_session_id);
-        let events = recent_activity(&self.log, thread_id, session).await?;
-        let last_output = session.and_then(|s| self.activity.last(&s));
-        if derive_session_status_with_activity(&events, last_output, now)
+        if session_status(&self.log, &self.activity, thread_id, session, now).await?
             == AgentStatusState::Stalled
         {
             // Push the recovered state to the renderer — no hook will
@@ -103,6 +101,21 @@ impl AgentStallWatch {
 
 #[cfg(test)]
 mod tests {
+    /// A list of statuses and an archive's check read a session as the watch
+    /// does: one long answer, with no hook but its terminal writing, runs.
+    #[tokio::test]
+    async fn a_session_still_writing_reads_as_running() {
+        use crate::agent_status_derive::AGENT_DEAD_AFTER_MS;
+        let fx = fixture().await;
+        append(&fx, HookKind::UserPromptSubmit, 1, "{}").await;
+        let now = Timestamp::from_unix_ms(AGENT_DEAD_AFTER_MS + 1_000);
+        let read = || session_status(&fx.log, &fx.activity, fx.thread, Some(fx.session), now);
+        assert_eq!(read().await.unwrap(), AgentStatusState::Stalled);
+        fx.activity
+            .record(fx.session, Timestamp::from_unix_ms(AGENT_DEAD_AFTER_MS));
+        assert_eq!(read().await.unwrap(), AgentStatusState::Running);
+    }
+
     use super::*;
     use crate::agent_status_derive::AGENT_STALL_AFTER_MS;
     use oxplow_db::{Database, SqliteStreamStore, SqliteThreadStore};
