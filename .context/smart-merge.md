@@ -73,7 +73,9 @@ path as a Tier-1.5 fallback (see "Wiring" below). Two layers:
     `defmethod`s on one multifn collapse to one key → `DuplicateKeys`
     bail — safe, not wrong.)
 
-  The byte span includes any directly-attached leading doc-comment. Parse
+  The byte span includes any directly-attached leading doc-comment, and a
+  comment at the end of the item's own last line (`use a::b; // why`): that
+  one is never the next item's. Parse
   failure (error/missing node) → `None` (never operate on an untrusted
   tree). Items on the **Generic text fallback** (Rust/TS `const`/`let`/
   `var`, Go grouped `type`/`var`/`const`, Rust `impl`, Python top-level
@@ -124,7 +126,7 @@ and trailing notes vanished from a file reported as cleanly resolved.
 
 Detached comment runs are now items in their own right, keyed by normalized
 text (like imports) so an identical header across all three sides survives
-once and an edited one lands in the conflict path instead of being rewritten.
+once and one both sides edited is a conflict instead of being kept twice.
 `reconstruct` re-emits the blank line that made the run detached.
 
 The general lesson for anything added to Tier-2: **a guard that validates
@@ -173,8 +175,9 @@ sides and either side added a text-keyed item of the same kind that the
 other side lacks, `edited_unnamed` reports a conflict: that is an edit
 against an edit (or a delete), and keeping both versions would resolve a
 true overlap (the re-parse guard can't see it: duplicate declarations
-parse). Imports (`import::`) and named keys are not text keys and still
-commute.
+parse). Imports (`import::`) and standalone comments (`#comment::`) are
+keyed by their text too, and follow the same rule (`keyed_by_text`): what
+the two sides only *add* still commutes.
 
 ## Tier 2 — AST structural merge (SCOPED)
 

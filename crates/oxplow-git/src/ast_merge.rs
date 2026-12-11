@@ -107,14 +107,27 @@ pub fn parse_top_level_items(src: &str, lang: &Language) -> Option<Vec<Item>> {
         return None;
     }
 
-    let mut items = Vec::new();
+    let mut items: Vec<Item> = Vec::new();
     let mut cursor = root.walk();
     // Track a contiguous run of leading comments to attach to the next
     // declaration (so a moved decl carries its doc comment).
     let mut comment_run: Option<(usize, usize)> = None; // (start_byte, end_byte)
 
     for child in root.children(&mut cursor) {
-        if child.is_extra() {
+        // Clojure's grammar has its comments among the forms.
+        if child.is_extra() || child.kind() == "comment" {
+            // A comment on the line the item before it ends on is that
+            // item's, never the next one's.
+            if comment_run.is_none() {
+                if let Some(prev) = items.last_mut() {
+                    let end = prev.byte_span.start + prev.text.trim_end().len();
+                    if end <= child.start_byte() && !src[end..child.start_byte()].contains('\n') {
+                        prev.byte_span.end = child.end_byte();
+                        prev.text = src[prev.byte_span.clone()].to_string();
+                        continue;
+                    }
+                }
+            }
             // Comment / whitespace at top level. Extend (or open) the run.
             let start = comment_run.map_or(child.start_byte(), |(s, _)| s);
             comment_run = Some((start, child.end_byte()));
@@ -129,8 +142,10 @@ pub fn parse_top_level_items(src: &str, lang: &Language) -> Option<Vec<Item>> {
         // outcome available.
         let mut start = child.start_byte();
         if let Some((cstart, cend)) = comment_run {
-            let gap = &src[cend..child.start_byte()];
-            if gap.contains("\n\n") {
+            // Some grammars' comments hold their line ending.
+            let end = cstart + src[cstart..cend].trim_end().len();
+            let gap = &src[end..child.start_byte()];
+            if gap.matches('\n').count() > 1 {
                 push_comment_item(&mut items, src, cstart, cend);
             } else {
                 start = cstart;
@@ -207,6 +222,20 @@ fn text_key_kind(key: &str) -> Option<&str> {
     key.strip_prefix(TEXT_KEY)?.split("::").next()
 }
 
+/// What an import's key starts with; its normalized text follows.
+const IMPORT_KEY_PREFIX: &str = "import::";
+
+/// The kind of an item whose key is its text, so that an edit reads as
+/// another item: an unnamed one's own kind, an import, a standalone comment.
+/// `None` for an item with a name.
+fn keyed_by_text(key: &str) -> Option<&str> {
+    text_key_kind(key).or_else(|| {
+        [IMPORT_KEY_PREFIX, COMMENT_KEY_PREFIX]
+            .into_iter()
+            .find(|prefix| key.starts_with(prefix))
+    })
+}
+
 /// Compute an item's identity key per the spec's rules.
 fn item_key(
     node: Node,
@@ -218,7 +247,7 @@ fn item_key(
 
     // Imports/use: identity is the normalized text (all strategies).
     if spec.import_kinds.iter().any(|k| k == kind) {
-        return format!("import::{}", normalize_ws(&node_text(node, src)));
+        return format!("{IMPORT_KEY_PREFIX}{}", normalize_ws(&node_text(node, src)));
     }
 
     match spec.key {
@@ -519,8 +548,8 @@ fn merge_with_reconstruct(
     AstMerge::Resolved(text)
 }
 
-/// The unnamed base items both sides may have edited. An item with no name
-/// is keyed by its text, so an edit reads as "drop it, add another". When
+/// The base items with no name both sides may have edited: such an item (an
+/// import and a standalone comment too) is keyed by its text, so an edit reads as "drop it, add another". When
 /// both sides dropped one and a side added another of its kind that the
 /// other side lacks, that is an edit against an edit or a delete: a true
 /// overlap, not two new items.
@@ -531,13 +560,13 @@ fn edited_unnamed(
 ) -> Vec<String> {
     let added = |side: &BTreeMap<&str, &Item>, other: &BTreeMap<&str, &Item>, kind: &str| {
         side.keys().any(|k| {
-            text_key_kind(k) == Some(kind) && !bmap.contains_key(k) && !other.contains_key(k)
+            keyed_by_text(k) == Some(kind) && !bmap.contains_key(k) && !other.contains_key(k)
         })
     };
     bmap.keys()
         .filter(|k| !omap.contains_key(*k) && !tmap.contains_key(*k))
         .filter(|k| {
-            text_key_kind(k).is_some_and(|kind| added(omap, tmap, kind) || added(tmap, omap, kind))
+            keyed_by_text(k).is_some_and(|kind| added(omap, tmap, kind) || added(tmap, omap, kind))
         })
         .map(|k| k.to_string())
         .collect()
@@ -794,6 +823,88 @@ mod tests {
             "{text}"
         );
         assert!(!text.contains("TIMEOUT = 10"), "{text}");
+    }
+
+    /// An import or a standalone comment both sides edited is one item edited
+    /// two ways, as any other item keyed by its text is.
+    #[test]
+    fn divergent_edits_of_an_import_or_a_comment_stay_a_conflict() {
+        let import =
+            |names: &str| format!("use std::fmt;\nuse app::{{{names}}};\n\nfn a() {}\n", "{}");
+        let header = |year: &str| format!("// Copyright {year}\n\nuse std::fmt;\n\nfn a() {{}}\n");
+        for (what, base, ours, theirs) in [
+            ("import", import("b"), import("b, c"), import("b, d")),
+            ("comment", header("2024"), header("2025"), header("2026")),
+            // One side edits it, the other drops it.
+            (
+                "dropped",
+                import("b"),
+                import("b, c"),
+                "use std::fmt;\n\nfn a() {}\n".to_string(),
+            ),
+        ] {
+            let merged = merge_top_level(&base, &ours, &theirs, &lang("rust"));
+            assert!(
+                matches!(merged, AstMerge::Conflict(_)),
+                "{what}: {merged:?}"
+            );
+        }
+        // Control: the same edit on both sides, or one side's next to the
+        // other's addition.
+        let edited = import("b, c");
+        let merged = merge_top_level(&import("b"), &edited, &edited, &lang("rust"));
+        assert_eq!(merged, AstMerge::Resolved(edited.clone()));
+        let added = |src: &str| src.replace("use std::fmt;", "use std::fmt;\nuse std::io;");
+        let merged = merge_top_level(&import("b"), &edited, &added(&import("b")), &lang("rust"));
+        let AstMerge::Resolved(text) = merged else {
+            panic!("control: {merged:?}")
+        };
+        assert!(text.contains("{b, c}") && text.contains("std::io") && !text.contains("{b}"));
+    }
+
+    /// A comment at the end of an item's own line is that item's: it moves,
+    /// stays and goes with it, and never with the item below.
+    #[test]
+    fn a_comment_at_a_lines_end_belongs_to_the_item_before_it() {
+        for (language, src) in [
+            ("rust", "use a::b; // why b\nuse c::d;\n\nfn f() {}\n"),
+            (
+                "python",
+                "import a  # why a\nimport b\n\ndef f():\n    pass\n",
+            ),
+            (
+                "typescript",
+                "import a from 'a'; // why a\nimport b from 'b';\n",
+            ),
+            ("go", "package p\n\nvar a = 1 // why a\nvar b = 2\n"),
+            ("java", "import a.A; // why a\nimport b.B;\n"),
+            ("c", "int a = 1; /* why a */\nint b = 2;\n"),
+            ("clojure", "(ns a) ; why a\n(def b 1)\n"),
+        ] {
+            let items = parse_top_level_items(src, &lang(language)).expect("parses");
+            assert_spans_match(src, &items);
+            let with: Vec<_> = items.iter().filter(|i| i.text.contains("why")).collect();
+            assert_eq!(with.len(), 1, "{language}: {items:?}");
+            let at = with[0].text.find("why").unwrap();
+            assert!(at > 5, "{language}: {items:?}");
+        }
+        // A blank line detaches a comment whatever its line endings are, and
+        // whether or not the grammar's comment holds its own.
+        for (language, src) in [
+            ("clojure", "; a header\n\n(ns a)\n"),
+            ("rust", "// a header\r\n\r\nuse a::b;\r\n"),
+        ] {
+            let items = parse_top_level_items(src, &lang(language)).expect("parses");
+            assert_eq!(items.len(), 2, "{language}: {items:?}");
+        }
+        // The other side's addition lands after the comment, not before it.
+        let base = "use a::b; // why b\nuse c::d;\n\nfn f() {}\n";
+        let ours = base.replace("use c::d;", "use n::o;\nuse c::d;");
+        let theirs = base.replace("use c::d;\n", "");
+        assert_eq!(
+            merge_top_level(base, &ours, &theirs, &lang("rust")),
+            AstMerge::Resolved("use a::b; // why b\nuse n::o;\n\nfn f() {}\n".into())
+        );
     }
 
     /// a comment run separated from the next declaration by a blank
