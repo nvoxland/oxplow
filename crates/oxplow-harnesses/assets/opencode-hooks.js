@@ -174,6 +174,22 @@ export const OxplowHooks = async ({ client }) => {
   const errors = new Map();
   // The tool call each pending question (by its request id) was asked by.
   const askedCalls = new Map();
+  // The tool call each pending permission (by its id) is for.
+  const permissionCalls = new Map();
+  // What oxplow asked the model to read where opencode takes nothing back
+  // (a call that failed, a permission answered), per session: it goes with
+  // the session's next result or prompt.
+  const undelivered = new Map();
+  const keep = (sessionID, res) => {
+    const context = contextOf(res);
+    if (context) undelivered.set(sessionID, [...(undelivered.get(sessionID) ?? []), context]);
+  };
+  // The context to give the model now: what was kept, then this answer's.
+  const contextNow = (sessionID, res) => {
+    const context = [...(undelivered.get(sessionID) ?? []), contextOf(res)].filter(Boolean);
+    undelivered.delete(sessionID);
+    return context.length > 0 ? context.join("\n\n") : null;
+  };
   // What started the compaction a session is in ("manual" | "auto").
   const compactions = new Map();
 
@@ -239,7 +255,8 @@ export const OxplowHooks = async ({ client }) => {
       .map((p) => p.text)
       .join("\n");
     errors.delete(sessionID);
-    const context = contextOf(
+    const context = contextNow(
+      sessionID,
       await post("UserPromptSubmit", {
         session_id: sessionID,
         prompt: text,
@@ -304,8 +321,8 @@ export const OxplowHooks = async ({ client }) => {
           ...(typeof exit === "number" ? { exit_code: exit } : {}),
         },
       });
-      const context = contextOf(res);
-      if (context && output) output.output = `${output.output ?? ""}\n\n${context}`;
+      const context = output ? contextNow(input.sessionID, res) : null;
+      if (context) output.output = `${output.output ?? ""}\n\n${context}`;
     },
 
     event: async ({ event }) => {
@@ -315,6 +332,7 @@ export const OxplowHooks = async ({ client }) => {
       // The agent waits on the person (or no longer does): reported, never
       // answered. A child session's wait is its parent's.
       if (event.type === "permission.asked") {
+        if (props.id && props.tool?.callID) permissionCalls.set(props.id, props.tool.callID);
         const patterns = Array.isArray(props.patterns) ? props.patterns.join(", ") : "";
         await post("Notification", {
           ...(await whose(props.sessionID)),
@@ -335,7 +353,11 @@ export const OxplowHooks = async ({ client }) => {
         return;
       }
       if (event.type === "permission.replied") {
-        await post("PostToolUse", await whose(props.sessionID));
+        const callID = permissionCalls.get(props.requestID);
+        permissionCalls.delete(props.requestID);
+        // A call the person rejected never ran: its part's error is no finish.
+        if (props.reply === "reject") toolStarts.delete(callID);
+        keep(props.sessionID, await post("PostToolUse", await whose(props.sessionID)));
         return;
       }
       if (event.type === "question.replied") {
@@ -347,13 +369,14 @@ export const OxplowHooks = async ({ client }) => {
         askedCalls.delete(props.requestID);
         if (asked) {
           toolStarts.delete(asked.callID);
-          await post("PostToolUse", {
+          const res = await post("PostToolUse", {
             ...(await whose(asked.sessionID)),
             tool_use_id: asked.callID,
             tool_name: "AskUserQuestion",
             tool_input: {},
             tool_response: { rejected: true },
           });
+          keep(asked.sessionID, res);
         }
         return;
       }
@@ -393,7 +416,7 @@ export const OxplowHooks = async ({ client }) => {
         if (part?.type === "tool" && part.state?.status === "error" && toolStarts.has(part.callID)) {
           const startedAt = toolStarts.get(part.callID);
           toolStarts.delete(part.callID);
-          await post("PostToolUseFailure", {
+          const res = await post("PostToolUseFailure", {
             ...(await whose(part.sessionID)),
             tool_use_id: part.callID,
             tool_name: toolName(part.tool),
@@ -401,6 +424,7 @@ export const OxplowHooks = async ({ client }) => {
             duration_ms: Date.now() - startedAt,
             error: typeof part.state.error === "string" ? part.state.error : "The tool failed",
           });
+          keep(part.sessionID, res);
         }
         return;
       }

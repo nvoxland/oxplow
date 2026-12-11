@@ -138,16 +138,16 @@ fn push_matched_segments(command: &str, pats: &[String], found: &mut Vec<String>
         if subcommand_is_read_only(&bare) {
             continue;
         }
-        if let Some(script) = shell_script_of(&words) {
-            push_matched_segments(script, pats, found);
-            continue;
-        }
         let (bare, raw) = (bare.to_ascii_lowercase(), sub.to_ascii_lowercase());
         // A pattern with a quote in it is looked for as written.
         let runs =
             |p: &String| contains_command(if p.contains(['"', '\'']) { &raw } else { &bare }, p);
         if pats.iter().any(runs) {
             found.push(sub.trim().to_string());
+            continue;
+        }
+        for script in scripts_of(&words) {
+            push_matched_segments(script, pats, found);
         }
     }
 }
@@ -173,15 +173,20 @@ fn shell_words(sub: &str) -> Vec<ShellWord> {
             c if c.is_whitespace() => words.extend(word.take()),
             '\'' | '"' => {
                 let mut quoted = String::new();
+                // Whether it runs a command: an escaped `$(` or backtick is text.
+                let mut runs = false;
                 while let Some(q) = chars.next() {
                     match q {
                         _ if q == c => break,
                         '\\' if c == '"' => quoted.extend(chars.next()),
-                        _ => quoted.push(q),
+                        _ => {
+                            runs |= c == '"'
+                                && (q == '`' || (q == '$' && chars.as_str().starts_with('(')));
+                            quoted.push(q);
+                        }
                     }
                 }
                 let word = word.get_or_insert_default();
-                let runs = c == '"' && (quoted.contains("$(") || quoted.contains('`'));
                 if runs || !quoted.contains(char::is_whitespace) {
                     word.bare.push_str(&quoted);
                 }
@@ -199,40 +204,55 @@ fn shell_words(sub: &str) -> Vec<ShellWord> {
     words
 }
 
-/// The script a sub-command gives a shell to run: what follows the `-c` of
-/// `bash -lc '…'` (after a wrapper too: `timeout 60 sh -c '…'`), or `eval`.
-fn shell_script_of(words: &[ShellWord]) -> Option<&str> {
-    let mut words = words.iter().map(|w| w.text.as_str());
-    let shell = words.find(|w| {
-        let name = w.rsplit('/').next().unwrap_or(w);
-        matches!(
-            name,
-            "sh" | "bash" | "zsh" | "dash" | "ksh" | "fish" | "eval"
-        )
-    })?;
-    if shell == "eval" {
-        return words.next();
+/// What runs a command it is given as one quoted argument, without being a
+/// shell: `ssh host '…'`, `nix-shell --run "…"`, `su -c "…"`, `watch '…'`.
+const COMMAND_RUNNERS: &[&str] = &["ssh", "su", "script", "watch", "nix-shell", "nix", "flock"];
+
+/// The commands a sub-command gives another program to run as text: what
+/// follows the `-c` of `bash -lc '…'` (after a wrapper too: `timeout 60 sh
+/// -c '…'`) or `eval`, and a `COMMAND_RUNNERS`' quoted arguments.
+fn scripts_of(words: &[ShellWord]) -> Vec<&str> {
+    let name = |w: &ShellWord| w.text.rsplit('/').next().unwrap_or_default().to_string();
+    let Some(at) = words.iter().position(|w| {
+        let name = name(w);
+        COMMAND_RUNNERS.contains(&name.as_str())
+            || matches!(
+                name.as_str(),
+                "sh" | "bash" | "zsh" | "dash" | "ksh" | "fish" | "eval"
+            )
+    }) else {
+        return Vec::new();
+    };
+    let (runner, args) = (name(&words[at]), &words[at + 1..]);
+    if COMMAND_RUNNERS.contains(&runner.as_str()) {
+        let quoted = args.iter().filter(|w| w.text.contains(char::is_whitespace));
+        return quoted.map(|w| w.text.as_str()).collect();
     }
-    while let Some(flag) = words.next() {
+    let mut args = args.iter().map(|w| w.text.as_str());
+    if runner == "eval" {
+        return args.next().into_iter().collect();
+    }
+    while let Some(flag) = args.next() {
         match flag.strip_prefix('-') {
             Some(letters) if !letters.starts_with('-') && letters.contains('c') => {
-                return words.next();
+                return args.next().into_iter().collect();
             }
             // `-o pipefail`: the option's name is its own word.
             Some(letters) if !letters.starts_with('-') && letters.ends_with('o') => {
-                words.next();
+                args.next();
             }
             Some(_) => {}
             // A script file: what comes after are its arguments.
-            None => return None,
+            None => return Vec::new(),
         }
     }
-    None
+    Vec::new()
 }
 
 /// `command` split at the shell operators `&&`, `||`, `;`, `|` and newlines,
 /// but only where they are outside single and double quotes; a backslash
-/// escapes the next character (outside single quotes).
+/// escapes the next character (outside single quotes). A comment (`#` at a
+/// word's start) is left out: a quote in it quotes nothing.
 fn split_shell_commands(command: &str) -> Vec<String> {
     let mut parts = Vec::new();
     let mut cur = String::new();
@@ -253,6 +273,9 @@ fn split_shell_commands(command: &str) -> Vec<String> {
             '"' if !single => {
                 double = !double;
                 cur.push(c);
+            }
+            '#' if !single && !double && !cur.ends_with(|c: char| !c.is_whitespace()) => {
+                while chars.next_if(|c| *c != '\n').is_some() {}
             }
             '&' if !single && !double && chars.peek() == Some(&'&') => {
                 chars.next();
@@ -4659,6 +4682,9 @@ mod tests {
             r#"python3 -c "print('cargo test')""#,
             r#"gh pr create --title="Make cargo test fast""#,
             r#"NOTE="see cargo test" ls"#,
+            r#"git commit -m "Run \`cargo test\` in CI""#,
+            r#"gh pr create --body "ran \$(cargo test): green""#,
+            "ls # then cargo test",
         ] {
             assert!(!detect_test_run(said, &[]), "{said}");
         }
@@ -4669,6 +4695,20 @@ mod tests {
             r#"out="$(cargo test 2>&1)""#,
             r#"cargo "test" -p x"#,
             r#"RUSTFLAGS="-C debuginfo=0 -C x" cargo test"#,
+            // A shell's name that is only an argument.
+            "go test ./internal/sh -count=1 -v",
+            "cargo test -p eval --lib",
+            "vitest run src/eval -c vitest.config.ts",
+            "eval cargo test -p x",
+            // A comment's apostrophe quotes nothing.
+            "# don't stop on failure\ncargo test -p x",
+            "cargo test -p x # don't stop",
+            // What runs a quoted command without being a shell.
+            r#"nix-shell --run "cargo test""#,
+            "ssh host 'cd app && pytest'",
+            r#"su ci -c "cargo test""#,
+            r#"script -qc "bun test" /dev/null"#,
+            "watch -n 5 'cargo test'",
         ] {
             assert!(detect_test_run(ran, &[]), "{ran}");
         }

@@ -443,7 +443,13 @@ notice delivery are independent of the agent's testing decisions. A report that 
 shell operators; a sub-command led by a read-only executable (`grep`,
 `echo`, `cat`, …) only mentions a pattern, a heredoc's body is data (a
 script fed to `python3 -`, a file written with `cat > f <<EOF`) and is
-left out, and a `--no-run` invocation only builds. Each of these used to
+left out, a comment is skipped (its apostrophe quotes nothing), and a
+`--no-run` invocation only builds. A quoted text is no command unless
+something runs it: a shell's `-c`, `eval`, a `"$(…)"`, or a quoted
+argument of a `COMMAND_RUNNERS` program (`ssh`, `nix-shell --run`,
+`watch`, …); the command's own words are looked at first, so a shell's
+name that is an argument (`go test ./internal/sh -count=1`) hides
+nothing. Each of these used to
 fire the nudge.
 
 **The runner itself wrote no report.** When the run was the project's

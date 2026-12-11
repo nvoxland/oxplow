@@ -1045,6 +1045,69 @@ await ev("question.rejected", { sessionID: "ses1", requestID: "que_1" });
         assert_eq!(run[3]["payload"]["tool_use_id"], "call_q");
     }
 
+    /// A call whose permission the person rejects never ran: its tool throws,
+    /// and that error is no failed call. Run under bun.
+    #[test]
+    fn its_bridge_reports_no_failure_for_a_call_the_person_rejected() {
+        let failures = |reply: &str| {
+            let run = bridge_run(&format!(
+                r#"
+await hooks["tool.execute.before"]({{ tool: "bash", sessionID: "ses1", callID: "call_1" }}, {{ args: {{ command: "bun test" }} }});
+await ev("permission.asked", {{ id: "per_1", sessionID: "ses1", permission: "bash", patterns: ["bun test"], metadata: {{}}, always: [], tool: {{ messageID: "msg_1", callID: "call_1" }} }});
+await ev("permission.replied", {{ sessionID: "ses1", requestID: "per_1", reply: "{reply}" }});
+await ev("message.part.updated", {{ part: {{ type: "tool", tool: "bash", callID: "call_1", sessionID: "ses1", state: {{ status: "error", input: {{ command: "bun test" }}, error: "It failed" }} }} }});
+"#
+            ));
+            let failed = run.iter().filter(|p| p["event"] == "PostToolUseFailure");
+            failed.count()
+        };
+        assert_eq!(failures("reject"), 0);
+        assert_eq!(failures("once"), 1);
+    }
+
+    /// opencode gives the model nothing back for a call that failed or a
+    /// permission that was answered: what oxplow says then waits for the
+    /// session's next result or prompt. Run under bun.
+    #[test]
+    fn its_bridge_keeps_context_it_cant_deliver_for_the_next_result() {
+        let run = bridge_run_with(
+            r#"
+const said = { PostToolUseFailure: "AFTER-FAILURE", UserPromptSubmit: "AT-PROMPT" };
+globalThis.fetch = async (url, init) => {
+  const event = url.split("/").pop();
+  const text = said[event];
+  return { json: async () => text ? { hookSpecificOutput: { hookEventName: event, additionalContext: text } } : {} };
+};
+"#,
+            r#"
+const fail = async (callID, sessionID) => {
+  await hooks["tool.execute.before"]({ tool: "bash", sessionID, callID }, { args: {} });
+  await ev("message.part.updated", { part: { type: "tool", tool: "bash", callID, sessionID, state: { status: "error", input: {}, error: "x" } } });
+};
+await fail("call_1", "ses1");
+const other = { output: "other", metadata: {} };
+await hooks["tool.execute.after"]({ tool: "read", sessionID: "ses2", callID: "c0", args: {} }, other);
+const first = { output: "first", metadata: {} };
+await hooks["tool.execute.after"]({ tool: "read", sessionID: "ses1", callID: "c1", args: {} }, first);
+const second = { output: "second", metadata: {} };
+await hooks["tool.execute.after"]({ tool: "read", sessionID: "ses1", callID: "c2", args: {} }, second);
+await fail("call_2", "ses1");
+const prompt = { message: { id: "msg_1", sessionID: "ses1" }, parts: [{ type: "text", text: "hello" }] };
+await hooks["chat.message"]({ sessionID: "ses1" }, prompt);
+posts.push(other.output, first.output, second.output, prompt.parts[1].text);
+"#,
+        );
+        assert_eq!(
+            run,
+            [
+                "other",
+                "first\n\nAFTER-FAILURE",
+                "second",
+                "AFTER-FAILURE\n\nAT-PROMPT"
+            ]
+        );
+    }
+
     /// The recorded question (`fixtures/opencode/question.jsonl`): opencode's
     /// question tool hooks and its `question.asked` / `question.replied`
     /// events all report the one call. Fed the recording's raw inputs, the

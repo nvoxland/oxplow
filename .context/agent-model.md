@@ -2070,7 +2070,11 @@ Codex's observer logs it from `thread/status/changed` active flags
 command, reason or first question) and clears it on the cleared flags or
 `serverRequest/resolved`. opencode's bridge forwards `permission.asked`
 (a `Notification`; `permission.replied` becomes a tool-less `PostToolUse`
-that clears the wait). Its `question` tool is posted as `AskUserQuestion`,
+that clears the wait; a rejected call never ran, so its part's error is no
+failed call). opencode hands the model nothing for a failed call, an answered
+permission or a rejected question: the bridge keeps the context oxplow
+answered those with and adds it to the session's next result or prompt. Its
+`question` tool is posted as `AskUserQuestion`,
 so the wait runs from the call's PreToolUse to its PostToolUse.
 Codex's approvals in its TUI log it through `set_status`.
 
@@ -2104,7 +2108,7 @@ documented hooks, not recorded).
   `stopped`/`interrupt` and no prompt since, a turn opens again (source
   unknown, caused by the interrupted one) and the session runs. A call's
   late finish reopens nothing (Codex's background command failing after its
-  interrupted turn), and a turn the harness itself reported interrupted (a
+  interrupted turn) and leaves the status idle, and a turn the harness itself reported interrupted (a
   Stop with that outcome: Codex, opencode) leaves the status idle, so
   nothing reopens it. A background subagent's call reopens nothing either
   (its work is anchored to the turn that spawned it). When the agent

@@ -218,7 +218,18 @@ pub fn derive_session_status(
     // Parked on the person (a question tool, a permission prompt), until a
     // prompt or another status moves it on.
     let mut awaiting = false;
+    // The turn ended and nothing began since: a call that still says it
+    // finished (Claude's failure hook of a call Escape stopped) is late, and
+    // starts nothing.
+    let mut ended = false;
     for ev in &sorted {
+        match ev.kind {
+            ActivityKind::Prompt | ActivityKind::ToolStarted | ActivityKind::SubagentStarted => {
+                ended = false;
+            }
+            ActivityKind::TurnCompleted | ActivityKind::TurnInterrupted => ended = true,
+            _ => {}
+        }
         match ev.kind {
             ActivityKind::Prompt => {
                 // A fresh user prompt begins a new turn, so any counters
@@ -247,7 +258,9 @@ pub fn derive_session_status(
                 }
             }
             ActivityKind::ToolFinished => {
-                state = AgentStatusState::Running;
+                if !ended || open_tools > 0 {
+                    state = AgentStatusState::Running;
+                }
                 if open_tools > 0 {
                     open_tools -= 1;
                 }
@@ -367,6 +380,36 @@ mod tests {
         ];
         assert_eq!(
             derive_session_status(&events, None, at(10)),
+            AgentStatusState::Idle
+        );
+    }
+
+    /// Escape ends the turn before its running call says it failed: the
+    /// late answer starts nothing.
+    #[test]
+    fn a_call_that_ends_after_its_turn_did_leaves_the_session_idle() {
+        for end in [HookKind::Interrupt, HookKind::Stop] {
+            let events = [
+                ev(HookKind::UserPromptSubmit, 1, "{}"),
+                ev(HookKind::PreToolUse, 2, r#"{"kind":"shell"}"#),
+                ev(HookKind::PostToolUse, 3, r#"{"kind":"shell"}"#),
+                ev(end, 4, "{}"),
+                ev(HookKind::PostToolUse, 5, r#"{"kind":"shell"}"#),
+            ];
+            assert_eq!(
+                derive_session_status(&events, None, at(10)),
+                AgentStatusState::Idle,
+                "{end:?}"
+            );
+        }
+        let interrupted = [
+            ev(HookKind::UserPromptSubmit, 1, "{}"),
+            ev(HookKind::PreToolUse, 2, r#"{"kind":"shell"}"#),
+            ev(HookKind::Interrupt, 3, "{}"),
+            ev(HookKind::PostToolUse, 4, r#"{"kind":"shell"}"#),
+        ];
+        assert_eq!(
+            derive_session_status(&interrupted, None, at(10)),
             AgentStatusState::Idle
         );
     }
