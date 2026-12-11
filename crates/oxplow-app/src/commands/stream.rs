@@ -18,7 +18,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use super::thread::agent_scope;
-use super::util::{bare_id, invalid, parse, schema, sql};
+use super::util::{bare_id, invalid, name_of, parse, schema, sql};
 use super::{Handler, HandlerOutput, Invocation, TxCtx};
 
 pub const CREATE: &str = "oxplow.stream.create";
@@ -460,7 +460,8 @@ pub fn rename_op() -> Op {
                 }
             }
             let mut stream = load(ctx, id)?;
-            let before = std::mem::replace(&mut stream.title, input.title);
+            let title = name_of(&input.title, "a stream")?;
+            let before = std::mem::replace(&mut stream.title, title);
             stream.updated_at = Timestamp::now();
             upsert_tx(ctx.conn, &stream).map_err(sql)?;
             Ok(HandlerOutput {
@@ -536,6 +537,17 @@ mod tests {
             thread_id: Some(fx.thread),
             stream_id: None,
         }
+    }
+
+    #[tokio::test]
+    async fn a_blank_title_is_refused() {
+        let fx = services_with_thread().await;
+        let stream = primary(&fx).await;
+        let input = json!({ "stream": stream.id.to_string(), "title": " " });
+        let run = fx.svc.commands.run(&Actor::Human, RENAME, input, false);
+        let err = run.await.unwrap_err();
+        assert!(err.to_string().contains("blank"), "{err}");
+        assert_eq!(primary(&fx).await.title, stream.title);
     }
 
     /// Renaming undoes to the old title; an agent renames and sets the

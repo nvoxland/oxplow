@@ -22,7 +22,7 @@ use serde_json::json;
 
 use super::ops::Op;
 use super::thread::agent_scope;
-use super::util::{bare_id, invalid, parse, schema, sql};
+use super::util::{bare_id, invalid, name_of, parse, schema, sql};
 use super::{Handler, HandlerOutput, Invocation, TxCtx};
 use crate::terminal_sessions::{terminal_key, TerminalSessionRegistry};
 
@@ -168,10 +168,7 @@ pub fn rename_op() -> Op {
         Handler::Tx(Arc::new(|ctx: &TxCtx<'_>, input| {
             let input: RenameInput = parse(input)?;
             let id = terminal_id(&input.terminal)?;
-            let title = input.title.trim().to_string();
-            if title.is_empty() {
-                return Err(invalid("/title", "a terminal's title can't be blank"));
-            }
+            let title = name_of(&input.title, "a terminal")?;
             let before = terminal_tx(ctx.conn, id)?
                 .ok_or_else(|| invalid("/terminal", format!("no terminal `{id}`")))?;
             own_stream(ctx, before.stream_id)?;

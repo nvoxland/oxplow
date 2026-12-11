@@ -591,8 +591,9 @@ impl<'a> Calls<'a> {
                     oxplow_db::SqlCell::Int(page.offset as i64),
                 ));
                 (
+                    // Its last line may be a `--` comment.
                     format!(
-                        "SELECT * FROM ({}) LIMIT :__page_limit OFFSET :__page_offset",
+                        "SELECT * FROM ({}\n) LIMIT :__page_limit OFFSET :__page_offset",
                         args.sql.trim().trim_end_matches(';')
                     ),
                     page.limit + 1,
@@ -822,6 +823,28 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// A query that ends in a comment is read in pages like any.
+    #[tokio::test]
+    async fn sql_read_pages_a_query_that_ends_in_a_comment() {
+        let layer = crate::sql_gateway::SqlGateway::new(oxplow_db::Database::in_memory());
+        let script = r#"def transform(x):
+    page = scope("sql.read", {"sql": "SELECT 1 AS n ORDER BY 1 -- the one", "page": {"limit": 10}})
+    return {"skip": str(page["rows"][0]["n"])}
+"#;
+        let out = crate::effects::run_over(
+            &layer,
+            &crate::run_context::for_dry_run(),
+            &needs(&["sql.read"]),
+            script,
+            json!({}),
+            None,
+            &crate::services::Sources::new(Default::default()),
+        )
+        .await
+        .unwrap();
+        assert_eq!(out, crate::effects::Reaction::Skip("1".into()));
     }
 
     /// Asking for a page reads past the cap a page at a time: each page

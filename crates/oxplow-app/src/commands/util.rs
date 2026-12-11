@@ -43,6 +43,16 @@ pub fn invalid(field: &str, message: impl Into<String>) -> CommandError {
     }
 }
 
+/// The name in an input's `title`, without the space around it; `what`
+/// ("a thread") can't have a blank one.
+pub fn name_of(title: &str, what: &str) -> Result<String, CommandError> {
+    let title = title.trim();
+    if title.is_empty() {
+        return Err(invalid("/title", format!("{what}'s title can't be blank")));
+    }
+    Ok(title.to_string())
+}
+
 /// The JSON Schema of `T`: an operation's input schema.
 pub fn schema<T: JsonSchema>() -> Value {
     serde_json::to_value(schemars::schema_for!(T)).expect("a schema serializes")

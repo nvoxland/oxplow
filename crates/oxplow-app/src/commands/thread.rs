@@ -27,7 +27,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
-use super::util::{bare_id, invalid, parse, schema, sql};
+use super::util::{bare_id, invalid, name_of, parse, schema, sql};
 use super::{Handler, HandlerOutput, TxCtx};
 
 pub const CREATE: &str = "oxplow.thread.create";
@@ -255,7 +255,7 @@ pub fn create_op() -> Op {
             let mut thread = Thread {
                 id: ThreadId::placeholder(),
                 stream_id: stream,
-                title: input.title,
+                title: name_of(&input.title, "a thread")?,
                 sort_index: next_sort,
                 summary: String::new(),
                 summary_updated_at: None,
@@ -291,7 +291,8 @@ pub fn rename_op() -> Op {
                 "/thread",
             )?;
             on_own_stream(ctx, thread.stream_id)?;
-            let before = std::mem::replace(&mut thread.title, input.title);
+            let title = name_of(&input.title, "a thread")?;
+            let before = std::mem::replace(&mut thread.title, title);
             thread.updated_at = Timestamp::now();
             save(ctx, &thread)?;
             Ok(HandlerOutput {
@@ -866,6 +867,30 @@ mod tests {
         .unwrap_err();
         assert!(matches!(err, CommandError::Denied { .. }), "{err:?}");
         assert!(!thread(&fx, second).await.is_open());
+    }
+
+    /// A thread has a name: a blank one is refused, and one is kept without
+    /// the space around it.
+    #[tokio::test]
+    async fn a_blank_title_is_refused() {
+        let fx = services_with_thread().await;
+        let (thread_id, stream) = (
+            fx.thread.to_string(),
+            thread(&fx, fx.thread).await.stream_id,
+        );
+        for (name, mut input) in [
+            (RENAME, json!({ "thread": thread_id })),
+            (CREATE, json!({ "stream": stream.to_string() })),
+        ] {
+            input["title"] = json!("  ");
+            let err = run(&fx, &Actor::Human, name, input.clone())
+                .await
+                .unwrap_err();
+            assert!(err.to_string().contains("blank"), "{name}: {err}");
+            input["title"] = json!(" Mine ");
+            let out = run(&fx, &Actor::Human, name, input).await.unwrap();
+            assert_eq!(out.result["title"], "Mine", "{name}");
+        }
     }
 
     /// Rename and prompt undo to what they were; an agent may set a prompt.
