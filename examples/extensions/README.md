@@ -9,7 +9,7 @@ and runs its fixtures; `tests/it/examples.rs` adds only what the SDK reports abo
 
 | Example | What it shows |
 |---|---|
-| [github](github/) | An outside data source: an exec collector syncing pull requests with a credential kept in the keychain, a resource kind (`[[pr:12]]`), a page and a custom component. |
+| [github](github/) | An outside data source: an exec collector syncing pull requests with a credential declared as a secret setting, a resource kind (`[[pr:12]]`), a page and a custom component. |
 | [task-views](task-views/) | Replacing core views: the Board, the Tasks list and the task editor, for any task store. |
 | [triage](triage/) | Data, AI and workflow state together: a collector that classifies TODO comments with a model, a durable per-TODO decision in private state, a custom board with forms, and a summary job. |
 | [schema-review](schema-review/) | A collector's facts about schema migrations (DDL per file, by its own dimension) and a page on a request's diff that lists the migration files it changed. |

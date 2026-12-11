@@ -256,7 +256,7 @@ backend explicitly; fixture hosts therefore use their injected directory and
 memory secrets. SQL/condition projections receive that same global directory
 and use a non-secure reader because they omit secrets before resolution. `config.read` checks the current contribution and its declared/live scope,
 then exposes core definitions plus its extension's definitions. A secret owned
-by another registry owner by another registry owner is refused; its own reads as set or not set, never its
+by another registry owner is refused; its own reads as set or not set, never its
 value ([settings.md](./settings.md) "Secrets"). A program that needs one names it in
 `credentials:`.
 There are no layer snapshots, revisions, inspect or CAS operations.

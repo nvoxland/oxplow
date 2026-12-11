@@ -40,8 +40,10 @@ const NONCE_BYTES: usize = 24;
 pub struct SealedSecrets {
     path: PathBuf,
     source: Box<dyn KeySource>,
-    /// Opened by the first use that finds, or makes, the file.
-    conn: Mutex<Option<Connection>>,
+    /// Opened by the first use that finds, or makes, the file, with which
+    /// file that was. Never held while the keychain is asked: it may wait for
+    /// the person, and whether a secret is set is answered from here.
+    conn: Mutex<Option<(FileId, Connection)>>,
     /// The keys used so far, by id: the keychain is asked once for one.
     keys: Mutex<HashMap<String, XChaCha20Poly1305>>,
 }
@@ -75,17 +77,23 @@ impl SealedSecrets {
         work: impl FnOnce(&mut Connection) -> Result<T, SecretError>,
     ) -> Result<Option<T>, SecretError> {
         let mut conn = lock(&self.conn);
-        // A file removed under an open connection is gone, its secrets too.
-        if !self.path.exists() {
+        // A file removed, or replaced, under an open connection is gone, its
+        // secrets too.
+        let there = file_id(&self.path);
+        if conn.as_ref().map(|(id, _)| id) != there.as_ref() {
             *conn = None;
-            if !make {
-                return Ok(None);
-            }
         }
         if conn.is_none() {
-            *conn = Some(open(&self.path)?);
+            if there.is_none() && !make {
+                return Ok(None);
+            }
+            let opened = open(&self.path)?;
+            let id = file_id(&self.path)
+                .ok_or_else(|| SecretError::Storage("the file was removed".into()))?;
+            *conn = Some((id, opened));
         }
-        work(conn.as_mut().expect("opened above")).map(Some)
+        let (_, conn) = conn.as_mut().expect("opened above");
+        work(conn).map(Some)
     }
 
     /// The cipher of the key `id`, asked of the source once.
@@ -109,59 +117,126 @@ impl SealedSecrets {
     /// The id of the key to seal with: the home's, or a first one. A home
     /// whose secrets are under another key never gets a new one, which would
     /// leave those unreadable for good.
-    fn key_to_save_with(&self, conn: &mut Connection) -> Result<String, SecretError> {
-        // Held by the first save of any process, so only one makes a key.
-        let tx = conn
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(storage)?;
-        let current: Option<String> = tx
-            .query_row("SELECT id FROM key", [], |row| row.get(0))
-            .optional()
-            .map_err(storage)?;
-        let in_use: bool = tx
-            .query_row("SELECT EXISTS (SELECT 1 FROM secret)", [], |row| row.get(0))
-            .map_err(storage)?;
-        let key = match self.source.provided()? {
-            Some(key) => {
-                if current.as_deref().is_some_and(|id| id != key.id()) && in_use {
-                    return Err(SecretError::OtherKey);
-                }
-                key
-            }
-            None => {
-                if let Some(id) = &current {
-                    if lock(&self.keys).contains_key(id) {
-                        return Ok(id.clone());
+    fn key_to_save_with(&self) -> Result<String, SecretError> {
+        loop {
+            let (current, in_use) = self
+                .with(true, |conn| key_in_use(conn))?
+                .expect("the file is made");
+            let provided = self.source.provided()?;
+            let given = provided.is_some();
+            let key = match provided {
+                Some(key) if current.as_deref() == Some(&key.id()) => return Ok(key.id()),
+                Some(_) if in_use => return Err(SecretError::OtherKey),
+                Some(key) => key,
+                None => {
+                    match current.as_deref().map(|id| self.cipher(id)) {
+                        Some(Ok(_)) => return Ok(current.expect("it has a cipher")),
+                        Some(Err(SecretError::OtherKey)) | None if !in_use => {}
+                        Some(Err(error)) => return Err(error),
+                        None => return Err(SecretError::OtherKey),
                     }
+                    let key = SecretKey::generate();
+                    self.source.keep(&key)?;
+                    key
                 }
-                let kept = match &current {
-                    Some(id) => self.source.kept(id)?,
-                    None => None,
-                };
-                match kept {
-                    Some(key) => key,
-                    None if in_use => return Err(SecretError::OtherKey),
-                    None => {
-                        let key = SecretKey::generate();
-                        self.source.keep(&key)?;
-                        key
-                    }
-                }
+            };
+            let id = key.id();
+            if self.claim(&id, current.as_deref())? {
+                lock(&self.keys).insert(id.clone(), XChaCha20Poly1305::new(key.bytes().into()));
+                return Ok(id);
             }
-        };
-        let id = key.id();
-        if current.as_deref() != Some(&id) {
+            // Another process's first save came before: its key is the home's.
+            if !given {
+                self.source.drop_kept(&id);
+            }
+        }
+    }
+
+    /// Make `id` the home's key, if it is still `expected` and no secret is
+    /// under it; whether it did.
+    fn claim(&self, id: &str, expected: Option<&str>) -> Result<bool, SecretError> {
+        self.with(true, |conn| {
+            let tx = conn
+                .transaction_with_behavior(TransactionBehavior::Immediate)
+                .map_err(storage)?;
+            let (current, in_use) = key_in_use(&tx)?;
+            if in_use || current.as_deref() != expected {
+                return Ok(false);
+            }
             tx.execute(
                 "INSERT INTO key (one, id) VALUES (1, ?1)
                  ON CONFLICT (one) DO UPDATE SET id = excluded.id",
-                [&id],
+                [id],
             )
             .map_err(storage)?;
             tx.commit().map_err(storage)?;
-        }
-        lock(&self.keys).insert(id.clone(), XChaCha20Poly1305::new(key.bytes().into()));
-        Ok(id)
+            Ok(true)
+        })
+        .map(|claimed| claimed.expect("the file is made"))
     }
+
+    /// Seal and save; one already there is replaced, or stays. Whether it
+    /// was saved.
+    fn save(&self, name: &str, value: &str, replace: bool) -> Result<bool, SecretError> {
+        let key_id = self.key_to_save_with()?;
+        let mut nonce = [0u8; NONCE_BYTES];
+        OsRng.fill_bytes(&mut nonce);
+        let sealed = self
+            .cipher(&key_id)?
+            .encrypt(
+                XNonce::from_slice(&nonce),
+                Payload {
+                    msg: &pad(value),
+                    aad: &place(&key_id, name),
+                },
+            )
+            .map_err(|_| SecretError::Storage("a secret could not be encrypted".into()))?;
+        let there = if replace {
+            "DO UPDATE SET key_id = excluded.key_id, nonce = excluded.nonce,
+               sealed = excluded.sealed, saved_at = excluded.saved_at"
+        } else {
+            "DO NOTHING"
+        };
+        self.with(true, |conn| {
+            conn.execute(
+                &format!(
+                    "INSERT INTO secret (name, key_id, nonce, sealed, saved_at)
+                     VALUES (?1, ?2, ?3, ?4, strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
+                     ON CONFLICT (name) {there}"
+                ),
+                params![name, key_id, nonce, sealed],
+            )
+            .map_err(storage)
+        })
+        .map(|rows| rows == Some(1))
+    }
+}
+
+/// The home's key, and whether any secret is there.
+fn key_in_use(conn: &Connection) -> Result<(Option<String>, bool), SecretError> {
+    conn.query_row(
+        "SELECT (SELECT id FROM key), EXISTS (SELECT 1 FROM secret)",
+        [],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )
+    .map_err(storage)
+}
+
+/// Which file a path names now.
+#[cfg(unix)]
+type FileId = (u64, u64);
+#[cfg(unix)]
+fn file_id(path: &Path) -> Option<FileId> {
+    use std::os::unix::fs::MetadataExt;
+    let file = std::fs::metadata(path).ok()?;
+    Some((file.dev(), file.ino()))
+}
+/// An open file can't be removed elsewhere.
+#[cfg(not(unix))]
+type FileId = ();
+#[cfg(not(unix))]
+fn file_id(path: &Path) -> Option<FileId> {
+    path.exists().then_some(())
 }
 
 impl SecretStore for SealedSecrets {
@@ -203,32 +278,11 @@ impl SecretStore for SealedSecrets {
     }
 
     fn set(&self, name: &str, value: &str) -> Result<(), SecretError> {
-        self.with(true, |conn| {
-            let key_id = self.key_to_save_with(conn)?;
-            let mut nonce = [0u8; NONCE_BYTES];
-            OsRng.fill_bytes(&mut nonce);
-            let sealed = self
-                .cipher(&key_id)?
-                .encrypt(
-                    XNonce::from_slice(&nonce),
-                    Payload {
-                        msg: &pad(value),
-                        aad: &place(&key_id, name),
-                    },
-                )
-                .map_err(|_| SecretError::Storage("a secret could not be encrypted".into()))?;
-            conn.execute(
-                "INSERT INTO secret (name, key_id, nonce, sealed, saved_at)
-                 VALUES (?1, ?2, ?3, ?4, strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
-                 ON CONFLICT (name) DO UPDATE SET key_id = excluded.key_id,
-                   nonce = excluded.nonce, sealed = excluded.sealed,
-                   saved_at = excluded.saved_at",
-                params![name, key_id, nonce, sealed],
-            )
-            .map_err(storage)?;
-            Ok(())
-        })
-        .map(|_| ())
+        self.save(name, value, true).map(|_| ())
+    }
+
+    fn set_new(&self, name: &str, value: &str) -> Result<bool, SecretError> {
+        self.save(name, value, false)
     }
 
     fn delete(&self, name: &str) -> Result<(), SecretError> {
@@ -303,14 +357,12 @@ fn open(path: &Path) -> Result<Connection, SecretError> {
     // What a removed or replaced secret leaves in the file is overwritten.
     conn.pragma_update(None, "secure_delete", "ON")
         .map_err(storage)?;
-    let tx = conn
-        .transaction_with_behavior(TransactionBehavior::Immediate)
-        .map_err(storage)?;
-    let format: i64 = tx
-        .query_row("PRAGMA user_version", [], |row| row.get(0))
-        .map_err(storage)?;
-    match format {
-        0 => {
+    // Only a file not made yet waits for another's writing.
+    if format_of(&conn)? == 0 {
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(storage)?;
+        if format_of(&tx)? == 0 {
             tx.execute_batch(
                 "CREATE TABLE key (
                    one INTEGER PRIMARY KEY CHECK (one = 1),
@@ -328,15 +380,19 @@ fn open(path: &Path) -> Result<Connection, SecretError> {
             tx.pragma_update(None, "user_version", FORMAT)
                 .map_err(storage)?;
         }
-        FORMAT => {}
-        _ => {
-            return Err(SecretError::Storage(format!(
-                "{FILE} was written by a newer oxplow"
-            )))
-        }
+        tx.commit().map_err(storage)?;
     }
-    tx.commit().map_err(storage)?;
+    if format_of(&conn)? != FORMAT {
+        return Err(SecretError::Storage(format!(
+            "{FILE} was written by a newer oxplow"
+        )));
+    }
     Ok(conn)
+}
+
+fn format_of(conn: &Connection) -> Result<i64, SecretError> {
+    conn.query_row("PRAGMA user_version", [], |row| row.get(0))
+        .map_err(storage)
 }
 
 fn storage(error: rusqlite::Error) -> SecretError {
@@ -367,6 +423,8 @@ mod tests {
         kept: Arc<Mutex<HashMap<String, SecretKey>>>,
         asked: Arc<std::sync::atomic::AtomicUsize>,
         locked: bool,
+        /// How long the person takes to answer.
+        slow: Duration,
     }
 
     impl KeySource for Keys {
@@ -375,6 +433,7 @@ mod tests {
         }
         fn kept(&self, id: &str) -> Result<Option<SecretKey>, SecretError> {
             self.asked.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            std::thread::sleep(self.slow);
             if self.locked {
                 return Err(SecretError::NoKey("locked".into()));
             }
@@ -386,6 +445,9 @@ mod tests {
             }
             lock(&self.kept).insert(key.id(), key.clone());
             Ok(())
+        }
+        fn drop_kept(&self, id: &str) {
+            lock(&self.kept).remove(id);
         }
     }
 
@@ -572,6 +634,59 @@ mod tests {
         for i in 0..6 {
             assert_eq!(reader.get(&format!("s{i}")).unwrap(), Some(i.to_string()));
         }
+    }
+
+    /// While the keychain waits for the person, whether a secret is set is
+    /// still answered, here and in another process.
+    #[test]
+    fn presence_does_not_wait_for_the_key() {
+        let home = tempfile::tempdir().unwrap();
+        let keys = Keys::default();
+        store(home.path(), &keys).set("token", "s3cret").unwrap();
+        let slow = Keys {
+            slow: Duration::from_secs(3),
+            asked: Default::default(),
+            ..keys
+        };
+        let here = store(home.path(), &slow);
+        std::thread::scope(|s| {
+            s.spawn(|| here.set("other", "x").unwrap());
+            while slow.asked.load(std::sync::atomic::Ordering::SeqCst) == 0 {
+                std::thread::yield_now();
+            }
+            let asked = std::time::Instant::now();
+            assert!(here.exists("token").unwrap());
+            assert!(store(home.path(), &slow).exists("token").unwrap());
+            assert!(asked.elapsed() < Duration::from_secs(2));
+        });
+        assert!(here.exists("other").unwrap());
+    }
+
+    #[test]
+    fn a_new_secret_never_replaces_one() {
+        let home = tempfile::tempdir().unwrap();
+        let secrets = store(home.path(), &Keys::default());
+        assert!(secrets.set_new("token", "first").unwrap());
+        assert!(!secrets.set_new("token", "second").unwrap());
+        assert_eq!(secrets.get("token").unwrap().as_deref(), Some("first"));
+    }
+
+    /// The file removed while oxplow runs, as a person without the key is
+    /// told to do: every process goes on with the one made next.
+    #[cfg(unix)]
+    #[test]
+    fn a_removed_file_is_gone_for_every_process() {
+        let home = tempfile::tempdir().unwrap();
+        let keys = Keys::default();
+        let (a, b) = (store(home.path(), &keys), store(home.path(), &keys));
+        a.set("token", "old").unwrap();
+        assert!(b.exists("token").unwrap());
+        // Held, so the next file can't get its number.
+        let _old = std::fs::File::open(home.path().join(FILE)).unwrap();
+        std::fs::remove_file(home.path().join(FILE)).unwrap();
+        a.set("other", "new").unwrap();
+        assert!(!b.exists("token").unwrap());
+        assert_eq!(b.get("other").unwrap().as_deref(), Some("new"));
     }
 
     #[cfg(unix)]

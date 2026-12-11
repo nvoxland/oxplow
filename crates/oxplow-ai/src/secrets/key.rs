@@ -53,6 +53,8 @@ pub(super) trait KeySource: Send + Sync {
     fn kept(&self, id: &str) -> Result<Option<SecretKey>, SecretError>;
     /// Keep a key oxplow made.
     fn keep(&self, key: &SecretKey) -> Result<(), SecretError>;
+    /// Drop a kept key no secret is under.
+    fn drop_kept(&self, id: &str);
 }
 
 /// This machine's: the two variables, else the OS keychain.
@@ -117,6 +119,13 @@ impl KeySource for MachineKeys {
         entry(&key.id())?
             .set_password(&key.text())
             .map_err(no_keychain)
+    }
+
+    fn drop_kept(&self, id: &str) {
+        // Left behind, it is an item nothing names.
+        if let Err(error) = entry(id).and_then(|e| e.delete_credential().map_err(no_keychain)) {
+            tracing::warn!(%error, "an unused key stays in the keychain");
+        }
     }
 }
 

@@ -39,6 +39,14 @@ pub trait SecretStore: Send + Sync {
     /// The secret stored under `name`, if any.
     fn get(&self, name: &str) -> Result<Option<String>, SecretError>;
     fn set(&self, name: &str, value: &str) -> Result<(), SecretError>;
+    /// [`Self::set`], unless one is there already, which stays; whether it
+    /// was set.
+    fn set_new(&self, name: &str, value: &str) -> Result<bool, SecretError> {
+        if self.exists(name)? {
+            return Ok(false);
+        }
+        self.set(name, value).map(|()| true)
+    }
     /// Remove it; removing a missing secret is fine.
     fn delete(&self, name: &str) -> Result<(), SecretError>;
     /// Whether a secret is stored under `name`, without opening it where the

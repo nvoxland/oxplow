@@ -206,8 +206,10 @@ hosts are all in it.
   never passed over.
 - A home whose secrets are under a key oxplow doesn't have never gets a second one
   (`OtherKey`): the person gives the key back, or removes the file.
-- The first save of any process makes the key inside the file's write
-  transaction, so two make one. A process remembers the key and no value: every
+- The first save makes the key, keeps it, then claims it as the home's in a write
+  transaction; a process that comes second drops its own and uses the first's. The
+  keychain, which may wait for the person, is never asked with the file's lock or
+  the connection held, so presence never waits for it. A process remembers the key and no value: every
   process reads what another saved at once.
 - The shell and the host leave the two variables in place, since the daemons
   they start need them; the daemon's first act takes them out of its

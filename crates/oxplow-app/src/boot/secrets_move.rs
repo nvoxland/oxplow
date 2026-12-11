@@ -18,12 +18,14 @@ pub fn of_the_home(svc: &Arc<crate::Services>) {
     let svc = svc.clone();
     tokio::spawn(async move {
         let (home, secrets) = (svc.global_config_dir.clone(), svc.secrets.clone());
-        let moved =
-            tokio::task::spawn_blocking(move || move_home(&home, &OldKeychain, &*secrets)).await;
-        if matches!(moved, Ok(moved) if moved > 0) {
-            svc.events.emit(crate::events::OxplowEvent::ConfigChanged);
-            svc.providers.reconcile().await;
+        let move_them = move || move_home(&home, &OldKeychain, &*secrets);
+        if let Err(error) = tokio::task::spawn_blocking(move_them).await {
+            tracing::warn!(%error, "moving secrets out of the keychain stopped");
         }
+        // Also when none was left: another project's daemon moves this one's
+        // too, perhaps after this one's providers looked for theirs.
+        svc.events.emit(crate::events::OxplowEvent::ConfigChanged);
+        svc.providers.reconcile().await;
     });
 }
 
@@ -87,8 +89,10 @@ fn move_one(
         let Some(value) = old.get(from)? else {
             return Ok(());
         };
-        new.set(to, &value)?;
-        if new.get(to)?.as_deref() != Some(&value) {
+        // The keychain may have waited for the person, who may have set one
+        // meanwhile: that one stays.
+        new.set_new(to, &value)?;
+        if new.get(to)?.is_none() {
             return Err(oxplow_ai::secrets::SecretError::Damaged);
         }
     }
@@ -300,6 +304,30 @@ mod tests {
         assert_eq!(old.left(), ["stuck"]);
         assert_eq!(new.get("changed").unwrap().as_deref(), Some("new"));
         assert_eq!(new.get("plain").unwrap().as_deref(), Some("c"));
+    }
+
+    /// The person saves a new value while the keychain waits for their
+    /// answer about the old one.
+    #[test]
+    fn a_value_set_while_the_old_one_is_read_wins() {
+        struct Waiting<'a>(Old, &'a MemorySecrets);
+        impl OldSecrets for Waiting<'_> {
+            fn names(&self) -> Result<Vec<String>, SecretError> {
+                self.0.names()
+            }
+            fn get(&self, name: &str) -> Result<Option<String>, SecretError> {
+                self.1.set(name, "new")?;
+                self.0.get(name)
+            }
+            fn delete(&self, name: &str) -> Result<(), SecretError> {
+                self.0.delete(name)
+            }
+        }
+        let new = MemorySecrets::default();
+        let old = Waiting(Old::with(&[("token", "old")]), &new);
+        assert_eq!(move_all(&old, &new, |name| Some(name.to_string())), 1);
+        assert_eq!(new.get("token").unwrap().as_deref(), Some("new"));
+        assert!(old.0.left().is_empty());
     }
 
     /// A store that keeps nothing costs no secret.

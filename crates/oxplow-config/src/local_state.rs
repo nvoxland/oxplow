@@ -619,7 +619,8 @@ fn adopt_cache(staging: &Path, dir: &Path) -> std::io::Result<()> {
     }
 }
 
-/// Every checkout's state folder under `home`.
+/// Every checkout's state folder under `home`; one let go of is no
+/// checkout's.
 pub fn list(home: &Path) -> std::io::Result<Vec<LocalState>> {
     let projects = home.join(PROJECTS_DIR);
     let entries = match std::fs::read_dir(&projects) {
@@ -635,6 +636,9 @@ pub fn list(home: &Path) -> std::io::Result<Vec<LocalState>> {
             continue;
         }
         if let Ok(Some(record)) = read_record_or_skip(&entry.path())? {
+            if record.unlinked {
+                continue;
+            }
             states.push(LocalState {
                 id,
                 dir: entry.path(),
@@ -1108,6 +1112,7 @@ mod tests {
             "p-1's"
         );
         assert_eq!(resolve(&home, &dir).unwrap(), back);
+        assert_eq!(list(&home).unwrap(), vec![back], "one folder a checkout");
         assert!(
             fresh.dir.join(RECORD_FILE).is_file(),
             "the fresh one is kept"

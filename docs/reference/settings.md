@@ -78,8 +78,9 @@ does not find secrets that were moved.
 
 Keep the key, or a copy of it, in a safe place. Without it the secrets can't be
 read: oxplow says so and does not start a second key. If the key is gone, remove
-`secrets.sqlite` and set the secrets again. To move them to another computer, copy
-`secrets.sqlite` and give oxplow the same key there.
+`secrets.sqlite` and set the secrets again. The same file with the same key gives the
+global secrets on another computer too; one set at the local or project level belongs
+to that project on that computer, so set it again there.
 
 The encryption protects the file: a backup, a copy or a synced folder shows no
 secret. It does not protect them from a program that runs as you and can read the
