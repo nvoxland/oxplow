@@ -712,8 +712,8 @@ aws-lc-rs).
   features), run `cargo hakari generate` (and `cargo hakari manage-deps`
   for a new crate). A new crate the providers are built from goes in
   `traversal-excludes`; a new crate only Tauri pulls in, in
-  `final-excludes`. CI fails when the unified-deps crate is stale (`cargo hakari
-  generate --diff`). Install with `cargo install cargo-hakari --locked`.
+  `final-excludes`. A stale unified-deps crate fails CI, and `bun run
+  lint:collect` before its build (`scripts/check-unified-deps.sh`). Install with `cargo install cargo-hakari --locked`.
 - **A workspace crate never takes a feature only tests turn on**: hakari
   covers third-party crates only, so a `test-support`-style feature on
   one of ours splits every crate above it. A test double is its own

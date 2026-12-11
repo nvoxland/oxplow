@@ -137,9 +137,7 @@ jobs:
           tool: cargo-hakari
 
       - name: The unified-deps crate is current
-        run: |
-          cargo hakari generate --diff
-          cargo hakari manage-deps --dry-run
+        run: sh scripts/check-unified-deps.sh
 
       # The daemon and the providers never build Tauri, WebKit or AppKit,
       # through the unified-deps crate or otherwise.
