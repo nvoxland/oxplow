@@ -103,6 +103,8 @@ struct SessionEntry {
 struct RingBuffer {
     chunks: VecDeque<Bytes>,
     bytes: usize,
+    /// The modes that what it dropped left.
+    dropped: Modes,
 }
 
 impl RingBuffer {
@@ -110,6 +112,7 @@ impl RingBuffer {
         Self {
             chunks: VecDeque::new(),
             bytes: 0,
+            dropped: Modes::default(),
         }
     }
 
@@ -119,12 +122,14 @@ impl RingBuffer {
         while self.bytes > MAX_RING_BYTES && self.chunks.len() > 1 {
             if let Some(old) = self.chunks.pop_front() {
                 self.bytes -= old.len();
+                self.dropped.read(&old);
             }
         }
         if self.bytes > MAX_RING_BYTES && self.chunks.len() == 1 {
             // Single chunk over cap: trim from the left.
             if let Some(only) = self.chunks.pop_front() {
                 let keep_from = only.len().saturating_sub(MAX_RING_BYTES);
+                self.dropped.read(&only[..keep_from]);
                 let trimmed = only.slice(keep_from..);
                 self.bytes = trimmed.len();
                 self.chunks.push_back(trimmed);
@@ -133,8 +138,8 @@ impl RingBuffer {
     }
 
     /// What a re-attaching pane is sent: the ring's last [`REPLAY_LINES`]
-    /// lines, behind a preamble that sets the terminal modes the dropped
-    /// head had left on (bracketed paste, mouse reporting, …), so the
+    /// lines, behind a preamble that sets the terminal modes everything
+    /// before them had left on (bracketed paste, mouse reporting, …), so the
     /// pane ends in the state a whole replay would leave. A full-screen
     /// program's alternate screen can't be rebuilt from a tail, so while
     /// one is up the whole ring goes.
@@ -151,12 +156,19 @@ impl RingBuffer {
                 }
             }
         }
-        let Some(cut) = cut else { return all };
-        let Some(preamble) = modes_left_by(&all[..cut]) else {
-            return all;
-        };
-        let mut out = preamble;
-        out.extend_from_slice(&all[cut..]);
+        let mut modes = self.dropped.clone();
+        if let Some(cut) = cut {
+            modes.read(&all[..cut]);
+            if !modes.alt_screen() {
+                let mut out = modes.preamble();
+                out.extend_from_slice(&all[cut..]);
+                return out;
+            }
+        }
+        let mut out = self.dropped.preamble();
+        // The start of a sequence the ring has the rest of.
+        out.extend_from_slice(&self.dropped.open);
+        out.extend_from_slice(&all);
         out
     }
 
@@ -169,55 +181,59 @@ impl RingBuffer {
     }
 }
 
-/// The `CSI ? n h` / `CSI ? n l` settings a stream of output left behind,
-/// as the sequences that set them again on a fresh terminal (the last word
-/// on each mode; a mode at its default is left out). `None` while an
-/// alternate screen is up: its contents live in what was cut.
-fn modes_left_by(head: &[u8]) -> Option<Vec<u8>> {
-    use std::collections::BTreeMap;
-    let mut modes: BTreeMap<u32, bool> = BTreeMap::new();
-    let mut i = 0;
-    while i + 3 < head.len() {
-        if head[i] == 0x1b && head[i + 1] == b'[' && head[i + 2] == b'?' {
-            let mut j = i + 3;
-            let mut params = Vec::new();
-            let mut n: Option<u32> = None;
-            while j < head.len() {
-                match head[j] {
-                    b'0'..=b'9' => {
-                        n = Some(
-                            n.unwrap_or(0)
-                                .saturating_mul(10)
-                                .saturating_add(u32::from(head[j] - b'0')),
-                        )
+/// The `CSI ? n h` / `CSI ? n l` settings a stream of output left behind (the
+/// last word on each mode), read as it comes: a sequence may run over two
+/// reads.
+#[derive(Clone, Default)]
+struct Modes {
+    set: std::collections::BTreeMap<u32, bool>,
+    /// The sequence the output so far stops in.
+    open: Vec<u8>,
+}
+
+/// What shows an alternate screen.
+const ALT_SCREEN: [u32; 3] = [47, 1047, 1049];
+
+impl Modes {
+    fn read(&mut self, output: &[u8]) {
+        for &byte in output {
+            match (self.open.len(), byte) {
+                (_, 0x1b) => {
+                    self.open.clear();
+                    self.open.push(byte);
+                }
+                (0, _) => {}
+                (1, b'[') | (2, b'?') => self.open.push(byte),
+                (3..=64, b'0'..=b'9' | b';') => self.open.push(byte),
+                (3.., b'h' | b'l') => {
+                    let modes = String::from_utf8_lossy(&self.open[3..]).into_owned();
+                    for mode in modes.split(';').filter_map(|n| n.parse().ok()) {
+                        self.set.insert(mode, byte == b'h');
                     }
-                    b';' => params.extend(n.take()),
-                    _ => break,
+                    self.open.clear();
                 }
-                j += 1;
-            }
-            params.extend(n);
-            if j < head.len() && (head[j] == b'h' || head[j] == b'l') {
-                for mode in params {
-                    modes.insert(mode, head[j] == b'h');
-                }
-                i = j;
+                _ => self.open.clear(),
             }
         }
-        i += 1;
     }
-    if [47, 1047, 1049].iter().any(|m| modes.get(m) == Some(&true)) {
-        return None;
+
+    fn alt_screen(&self) -> bool {
+        ALT_SCREEN.iter().any(|m| self.set.get(m) == Some(&true))
     }
-    let mut out = Vec::new();
-    for (mode, on) in modes {
-        // Autowrap (7) and a shown cursor (25) are on in a fresh terminal.
-        let default_on = mode == 7 || mode == 25;
-        if on != default_on && ![47, 1047, 1049].contains(&mode) {
-            out.extend_from_slice(format!("\x1b[?{mode}{}", if on { 'h' } else { 'l' }).as_bytes());
+
+    /// The sequences that set them again on a fresh terminal; a mode at its
+    /// default is left out.
+    fn preamble(&self) -> Vec<u8> {
+        let mut out = Vec::new();
+        for (&mode, &on) in &self.set {
+            // Autowrap (7) and a shown cursor (25) are on in a fresh terminal.
+            if on != (mode == 7 || mode == 25) {
+                let end = if on { 'h' } else { 'l' };
+                out.extend_from_slice(format!("\x1b[?{mode}{end}").as_bytes());
+            }
         }
+        out
     }
-    Some(out)
 }
 
 /// The registry key of agent session `session`'s PTY: one per session, so
@@ -1124,6 +1140,39 @@ mod tests {
         out.extend(lines(10_000));
         let text = String::from_utf8(ring_of(&[&out]).replay()).unwrap();
         assert!(text.starts_with("line "), "{:?}", &text[..20]);
+    }
+
+    /// A program sets its modes once, at its start. Output past the cap drops
+    /// that start, and a re-attached pane still gets the modes.
+    #[test]
+    fn modes_set_before_what_the_ring_kept_are_replayed() {
+        let filler = "x".repeat(64 * 1024);
+        let fill = |ring: &mut RingBuffer| {
+            for _ in 0..100 {
+                ring.push(Bytes::from(filler.clone()));
+            }
+        };
+        // Cut between two chunks, as a read may cut it.
+        let mut ring = ring_of(&[b"\x1b[?1049h\x1b[?20", b"04h\x1b[?25l\x1b[?1006h"]);
+        fill(&mut ring);
+        let replay = String::from_utf8(ring.replay()).unwrap();
+        let (modes, rest) = replay.split_at(replay.find('x').unwrap());
+        assert_eq!(modes, "\x1b[?25l\x1b[?1006h\x1b[?1049h\x1b[?2004h");
+        assert_eq!(rest.len(), ring.bytes);
+
+        // What turned them off again is heard too.
+        ring.push(Bytes::from_static(b"\x1b[?1049l\x1b[?2004l"));
+        fill(&mut ring);
+        let replay = String::from_utf8(ring.replay()).unwrap();
+        assert!(
+            replay.starts_with("\x1b[?25l\x1b[?1006hx"),
+            "{:?}",
+            &replay[..40]
+        );
+
+        // A chunk over the cap loses its own start.
+        let ring = ring_of(&[format!("\x1b[?2004h{}", "y".repeat(MAX_RING_BYTES)).as_bytes()]);
+        assert!(ring.replay().starts_with(b"\x1b[?2004hy"));
     }
 
     #[test]

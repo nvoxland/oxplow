@@ -102,6 +102,8 @@ impl PtyManager {
         reply_rx.await.map_err(|_| PtyError::Shutdown)?
     }
 
+    /// Queue `bytes` as the pane's next input: what a pane is sent arrives in
+    /// order, as fast as its program reads, and waits for no one else's.
     pub async fn write(&self, id: &PaneId, bytes: Bytes) -> Result<(), PtyError> {
         let (reply_tx, reply_rx) = oneshot::channel();
         self.cmd_tx
@@ -196,7 +198,9 @@ struct PaneEntry {
     /// MasterPty triggers a native assertion (see `portable-pty`
     /// teardown race).
     master: Option<Box<dyn MasterPty + Send>>,
-    writer: Box<dyn std::io::Write + Send>,
+    /// Its input, written by a thread of its own ([`write_input`]); dropped
+    /// with the pane, which ends the thread.
+    input: std::sync::mpsc::Sender<Bytes>,
     /// Kept around so subscribers added after spawn still get events.
     /// Dead-code-warning suppressed: it's load-bearing via clones.
     #[allow(dead_code)]
@@ -235,12 +239,13 @@ async fn owner_loop(mut cmd_rx: mpsc::Receiver<Cmd>) {
                 let _ = reply.send(spawn_one(&mut panes, req).await);
             }
             Cmd::Write { id, bytes, reply } => {
-                let result = match panes.get_mut(&id) {
+                // Off the owner loop: the write waits for as long as the
+                // program doesn't read, and no other pane may.
+                let result = match panes.get(&id) {
                     Some(entry) => entry
-                        .writer
-                        .write_all(&bytes)
-                        .map_err(PtyError::from)
-                        .and_then(|_| entry.writer.flush().map_err(PtyError::from)),
+                        .input
+                        .send(bytes)
+                        .map_err(|_| PtyError::Io(std::io::ErrorKind::BrokenPipe.into())),
                     None => Err(PtyError::NotFound(id.0.clone())),
                 };
                 let _ = reply.send(result);
@@ -299,6 +304,29 @@ async fn owner_loop(mut cmd_rx: mpsc::Receiver<Cmd>) {
 
     debug!("pty manager shutting down; releasing {} panes", panes.len());
     panes.clear();
+}
+
+/// Write a pane's input to its terminal until the pane goes or the terminal
+/// refuses it (its program is gone, and [`PtyManager::write`] says so from
+/// then on). A thread, not a runtime task: one that is stuck on a program
+/// that never reads must not hold the runtime's shutdown.
+fn write_input(
+    id: &PaneId,
+    mut writer: Box<dyn std::io::Write + Send>,
+    input: std::sync::mpsc::Receiver<Bytes>,
+) -> std::io::Result<()> {
+    let id = id.clone();
+    std::thread::Builder::new()
+        .name("pty-input".into())
+        .spawn(move || {
+            for bytes in input {
+                if let Err(e) = writer.write_all(&bytes).and_then(|()| writer.flush()) {
+                    debug!(pane = %id.0, "pty write ended: {e}");
+                    break;
+                }
+            }
+        })
+        .map(drop)
 }
 
 /// How long a pane's processes get to exit on a hangup before they're
@@ -415,6 +443,8 @@ async fn spawn_one(
 
     let (sender, _) = broadcast::channel::<PaneEvent>(1024);
     let id = PaneId::new();
+    let (input, queued) = std::sync::mpsc::channel();
+    write_input(&id, writer, queued)?;
 
     // Shared child handle: lives in the entry (so Kill can call
     // `child.kill()`) AND in the wait task (so it can call `wait()`
@@ -480,7 +510,7 @@ async fn spawn_one(
         id.clone(),
         PaneEntry {
             master: Some(pair.master),
-            writer,
+            input,
             sender,
             child: child_handle,
             pid,
@@ -734,6 +764,47 @@ mod tests {
             unsafe { libc::kill(sleeper, libc::SIGKILL) };
         }
         assert!(gone, "the pane's grandchild outlived the kill");
+    }
+
+    /// A program that doesn't read its input stops the terminal's input
+    /// buffer at about a thousand bytes: what is pasted after waits, and
+    /// nothing else does. Every other pane takes its input, and the stuck
+    /// one can still be closed.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_pane_that_reads_no_input_holds_up_no_other() {
+        let mgr = PtyManager::spawn();
+        let mut deaf = cat_command();
+        (deaf.command, deaf.args) = ("sleep".into(), vec!["30".into()]);
+        let deaf = mgr.spawn_pane(deaf).await.unwrap();
+        let mut other = mgr.spawn_pane(cat_command()).await.unwrap();
+
+        let paste = Bytes::from("a line of a long paste\n".repeat(4000));
+        let pasting = tokio::spawn({
+            let (mgr, id) = (mgr.clone(), deaf.id.clone());
+            async move { mgr.write(&id, paste).await }
+        });
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let heard = timeout(Duration::from_secs(5), async {
+            mgr.write(&other.id, Bytes::from_static(b"hello\n"))
+                .await
+                .unwrap();
+            loop {
+                if let Ok(PaneEvent::Output(b)) = other.events.recv().await {
+                    if String::from_utf8_lossy(&b).contains("hello") {
+                        break;
+                    }
+                }
+            }
+        })
+        .await;
+        let closed = timeout(Duration::from_secs(5), mgr.kill(&deaf.id)).await;
+        pasting.abort();
+        if let Some(pid) = deaf.pid {
+            unsafe { libc::kill(pid as i32, libc::SIGKILL) };
+        }
+        assert!(heard.is_ok(), "the other pane waited for the stuck one");
+        assert!(closed.is_ok(), "the stuck pane couldn't be closed");
     }
 
     #[tokio::test]

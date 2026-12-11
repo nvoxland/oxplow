@@ -191,11 +191,12 @@ rows.
 keeps 5000 rows of scrollback, so older lines were never there to scroll
 to. A 4 MB ring made the answer 5.6 MB of base64 JSON and the pane parsed
 all of it, so switching streams (which rebuilds the terminal) took 300 ms
-and more. The dropped head's terminal modes are not lost: the replay
-starts with the `CSI ? n h/l` sequences that put the last-set modes back
-(bracketed paste, mouse reporting, a hidden cursor; `modes_left_by`). A
-full-screen program's alternate screen (47, 1047, 1049) can't be rebuilt
-from a tail, so while one is up the whole ring is sent. What a person
+and more. The terminal modes set before that tail are not lost, also not
+those set before what the ring still holds (a program sets its modes once,
+at its start): the replay starts with the `CSI ? n h/l` sequences that put
+the last-set modes back (bracketed paste, mouse reporting, a hidden cursor;
+`Modes`). A full-screen program's alternate screen (47, 1047, 1049) can't be
+rebuilt from a tail, so while one is up the whole ring is sent. What a person
 loses: only a line that wrapped over fewer rows than its count suggests
 can leave the oldest few rows of scrollback short; nothing else.
 
@@ -393,7 +394,9 @@ The surface's `onData` (through the session's `input`) ships that as a single
 `terminalInput(uri, {type:"input", bytes:base64})`: one frame on the
 daemon's socket. The terminal's input queue writes it with a single
 `TerminalSessionRegistry::send` → one `pty.write` → one `write_all` on the
-PTY owner task's FIFO mpsc.
+pane's own input thread (`write_input`), in order. A program that doesn't
+read its input stops that thread only: the owner task, every other pane and
+the stuck pane's close go on.
 
 **A single paste is therefore one contiguous, in-order write to the PTY
 child — there is no oxplow-side chunking or reordering.** This is
