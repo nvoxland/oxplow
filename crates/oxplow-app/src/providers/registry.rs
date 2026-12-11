@@ -1059,14 +1059,6 @@ impl Instance {
         });
     }
 
-    /// Forget the process `peer` talks to when it died under a call, so
-    /// the next call restarts it.
-    pub(super) async fn forget_if_closed(&self, peer: &oxplow_provider_protocol::Peer) {
-        if peer.is_closed() {
-            self.live.lock().await.take();
-        }
-    }
-
     /// Run one of its declared commands.
     /// Run `command`. `idempotency_key` is the write's key (an effect's
     /// step's); without one a key is minted here. Either way the same key
@@ -1144,8 +1136,6 @@ impl Instance {
                 self.deps.call_timeout,
             )
             .await;
-            // It died under the call: the next one restarts it.
-            self.forget_if_closed(&peer).await;
             if let Err(ProtocolError::RateLimited {
                 message,
                 retry_after_ms,

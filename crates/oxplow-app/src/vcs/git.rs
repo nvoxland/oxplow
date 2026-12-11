@@ -302,25 +302,34 @@ impl ObjectStore for GitObjects {
 }
 
 /// HEAD's blobs, vouched for by the git index's cached stat.
-struct GitBaseline(oxplow_git::GitCleanBaseline);
+struct GitBaseline {
+    ws: PathBuf,
+    git: oxplow_git::GitCleanBaseline,
+}
 
 impl CleanBaseline for GitBaseline {
     fn clean_object(&self, path: &str, size: u64, mtime: (i64, u32)) -> Option<ObjectId> {
-        self.0
+        self.git
             .clean_head_oid(path, size, mtime)
             .map(|oid| ObjectId(oid.to_string()))
     }
 
     fn unmodified(&self, path: &str, size: u64, mtime: (i64, u32)) -> bool {
-        self.0.is_unmodified(path, size, mtime)
+        self.git.is_unmodified(path, size, mtime)
     }
 
     fn head_object(&self, path: &str) -> Option<ObjectId> {
-        self.0.head_oid(path).map(|oid| ObjectId(oid.to_string()))
+        self.git.head_oid(path).map(|oid| ObjectId(oid.to_string()))
+    }
+
+    fn stores_as_head(&self, path: &str) -> bool {
+        self.git.head_oid(path).is_some_and(|head| {
+            oxplow_git::stored_blob_oid(&self.ws, path).is_some_and(|oid| oid == head)
+        })
     }
 
     fn candidates(&self) -> usize {
-        self.0.candidate_count()
+        self.git.candidate_count()
     }
 }
 
@@ -644,7 +653,10 @@ impl Vcs for GitProvider {
     }
 
     fn clean_baseline(&self, ws: &Path) -> Box<dyn CleanBaseline> {
-        Box::new(GitBaseline(oxplow_git::GitCleanBaseline::build(ws)))
+        Box::new(GitBaseline {
+            ws: ws.to_path_buf(),
+            git: oxplow_git::GitCleanBaseline::build(ws),
+        })
     }
 
     fn revision_graph(&self, ws: &Path) -> Box<dyn RevisionGraph> {

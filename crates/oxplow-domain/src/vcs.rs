@@ -334,6 +334,9 @@ pub trait CleanBaseline: Send + Sync {
     /// The object `path` is in the head, whatever is on disk now; `None`
     /// when it isn't in the head, or is staged differently.
     fn head_object(&self, path: &str) -> Option<ObjectId>;
+    /// Whether what the VCS would store of `path`, as it is on disk now, is
+    /// its head object. It reads the file, for one the stat can't vouch for.
+    fn stores_as_head(&self, path: &str) -> bool;
     /// How many files it can vouch for at most.
     fn candidates(&self) -> usize;
 }

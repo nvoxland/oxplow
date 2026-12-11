@@ -553,7 +553,9 @@ fn merge_with_reconstruct(
 /// reads as "drop it, add another". When both sides dropped one and a side
 /// added another of its kind that the other side lacks, that is an edit
 /// against an edit or a delete: a true overlap, not two new items. Unless
-/// the added item most like it is on both sides: they made the same edit.
+/// the added item most like it is on both sides, and only one side has
+/// another: they made the same edit, and that one is an addition. With
+/// others on both, the one they share may be the addition.
 fn edited_unnamed(
     bmap: &BTreeMap<&str, &Item>,
     omap: &BTreeMap<&str, &Item>,
@@ -570,7 +572,9 @@ fn edited_unnamed(
         let edit = added
             .iter()
             .max_by_key(|k| (shared_ends(dropped, k), !both(k)));
-        added.iter().any(|k| !both(k)) && !edit.is_some_and(|k| both(k))
+        let only = |side: &BTreeMap<&str, &Item>| added.iter().any(|k| !side.contains_key(k));
+        let same_edit = edit.is_some_and(|k| both(k)) && !(only(omap) && only(tmap));
+        added.iter().any(|k| !both(k)) && !same_edit
     };
     bmap.keys()
         .filter(|k| !omap.contains_key(*k) && !tmap.contains_key(*k))
@@ -864,6 +868,15 @@ mod tests {
             base,
             &added(&base.replace("{b}", "{b, c}")),
             &added(&base.replace("{b}", "{b, d}")),
+            &lang("rust"),
+        );
+        assert!(matches!(merged, AstMerge::Conflict(_)), "{merged:?}");
+        // Nor when the addition is more like the import than either edit is.
+        let edited = |to: &str| added(base).replace("use std::fmt;", to);
+        let merged = merge_top_level(
+            base,
+            &edited("use core::fmt::Write;"),
+            &edited("use alloc::fmt::Write;"),
             &lang("rust"),
         );
         assert!(matches!(merged, AstMerge::Conflict(_)), "{merged:?}");

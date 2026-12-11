@@ -1059,10 +1059,14 @@ await ev("message.part.updated", {{ part: {{ type: "tool", tool: "bash", callID:
 "#
             ));
             let failed = run.iter().filter(|p| p["event"] == "PostToolUseFailure");
-            failed.count()
+            // The reject ends the call; an allowed one goes on.
+            let ended = run
+                .iter()
+                .filter(|p| p["event"] == "PostToolUse" && p["payload"]["tool_use_id"] == "call_1");
+            (failed.count(), ended.count())
         };
-        assert_eq!(failures("reject"), 0);
-        assert_eq!(failures("once"), 1);
+        assert_eq!(failures("reject"), (0, 1));
+        assert_eq!(failures("once"), (1, 0));
     }
 
     /// opencode gives the model nothing back for a call that failed or a

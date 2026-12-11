@@ -3570,6 +3570,39 @@ async fn a_process_that_exits_is_restarted_and_counted() {
     assert!(restarted, "{:?}", fx.svc.providers.health(INSTANCE));
 }
 
+/// One that dies in a call is started again the same way, with no call more.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_process_that_dies_in_a_call_is_restarted() {
+    let (fx, _ext) = deployed("").await;
+    configure(&fx, true, json!({ "team": "core" }));
+    crate::test_fixtures::activate(&fx.svc).await;
+    first_read(&fx).await;
+    let instance = fx.svc.providers.get(INSTANCE).await.unwrap();
+    let (peer, _) = instance.connection().await.unwrap();
+    set_hooks(&fx, "crash").await;
+    mark_on_fake(&fx).await.unwrap_err();
+    let mut restarted = false;
+    for _ in 0..200 {
+        let live = instance.connection_if_running().await;
+        if live.is_some_and(|(p, _)| !p.is_closed() && !p.same_connection(&peer)) {
+            restarted = true;
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+    assert!(restarted, "{:?}", fx.svc.providers.health(INSTANCE));
+    assert_eq!(
+        fx.svc
+            .providers
+            .health(INSTANCE)
+            .unwrap()
+            .consecutive_failures,
+        1,
+        "the call counted it"
+    );
+}
+
 /// Leaving (the daemon exits) shuts every running instance's process down
 /// the orderly way, all at once.
 #[cfg(unix)]

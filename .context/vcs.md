@@ -22,7 +22,9 @@ provider stays testable against a tempdir.
   `id_of(bytes)`: the id without writing it) — and
   `clean_baseline(ws)`, a synchronous `CleanBaseline` that vouches, by
   file stat, for files still byte-for-byte their head object (git: the
-  index's cached stat). Both are sync because snapshot capture and
+  index's cached stat), and says whether a file is stored there as it is
+  on disk (`stores_as_head`: one that git converts, line ends or LFS, is
+  captured by its bytes on disk). Both are sync because snapshot capture and
   content hashing use them from blocking threads.
 - **Status, branches, blame:** `status` (sorted entries plus the
   in-progress op; conflicted paths show as `Conflicted`), `branches`,

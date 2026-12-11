@@ -11,6 +11,8 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
+use crate::cli::Bounded;
+
 /// The content tree of `rev` (any revspec libgit2 resolves — sha,
 /// branch, tag): `path -> blob oid`. Walks the commit's tree
 /// recursively; files only (sub-trees are traversed, submodules and
@@ -69,6 +71,20 @@ pub fn git_blob_oid(bytes: &[u8]) -> Option<String> {
     git2::Oid::hash_object(git2::ObjectType::Blob, bytes)
         .ok()
         .map(|oid| oid.to_string())
+}
+
+/// The id git would store `path`'s file (from the worktree `ws`) under, its
+/// filters and line-ending conversion applied (not written). git itself is
+/// asked: libgit2 runs no filter such as LFS's.
+pub fn stored_blob_oid(ws: &Path, path: &str) -> Option<String> {
+    let out = crate::cli::git()
+        .arg("-C")
+        .arg(ws)
+        .args(["hash-object", "--", path])
+        .bounded_output()
+        .ok()?;
+    let oid = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    (out.status.success() && !oid.is_empty()).then_some(oid)
 }
 
 #[cfg(test)]

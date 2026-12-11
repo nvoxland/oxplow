@@ -139,7 +139,6 @@ impl Instance {
                             failure.retry = Some(Retry::Refused(Refusal::RenewedUnder));
                         }
                     }
-                    self.forget_if_closed(&peer).await;
                     outcome
                 }
                 // A start that failed was counted as it failed.

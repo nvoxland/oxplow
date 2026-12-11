@@ -1684,7 +1684,9 @@ impl SnapshotCaptureService {
                         // bytes as HEAD are no change either.
                         if sparse && prior_storage.is_none() {
                             let head = clean_baseline.head_object(&rel);
-                            if head.is_some_and(|head| head == objects.id_of(&bytes)) {
+                            if head.is_some_and(|head| {
+                                head == objects.id_of(&bytes) || clean_baseline.stores_as_head(&rel)
+                            }) {
                                 return None;
                             }
                         }
@@ -2514,6 +2516,22 @@ mod tests {
             .await
             .unwrap();
         assert!(store.list_for_path("a.win").await.unwrap().is_empty());
+
+        // Written again as it was, its stat says nothing: what git would
+        // store of it still does. Edited, it is a change.
+        std::fs::write(project.path().join("a.win"), "one\r\ntwo\r\n").unwrap();
+        let (svc, store) = sparse_svc_for(project.path()).await;
+        svc.enqueue_startup_diff().await.unwrap();
+        svc.request_snapshot(SnapshotTrigger::Startup)
+            .await
+            .unwrap();
+        assert!(store.list_for_path("a.win").await.unwrap().is_empty());
+        std::fs::write(project.path().join("a.win"), "one\r\nthree\r\n").unwrap();
+        svc.enqueue_startup_diff().await.unwrap();
+        svc.request_snapshot(SnapshotTrigger::Startup)
+            .await
+            .unwrap();
+        assert_eq!(store.list_for_path("a.win").await.unwrap().len(), 1);
     }
 
     #[tokio::test]

@@ -68,7 +68,7 @@ pub use sync::{
     pull_remote_into_current, push, push_current_to, rebase, revert, take_conflict_side, uncommit,
     GitOpResult,
 };
-pub use tree::{blob_at, git_blob_oid, tree_at_commit};
+pub use tree::{blob_at, git_blob_oid, stored_blob_oid, tree_at_commit};
 pub use worktree::{
     check_removable, ensure_worktree, list_adoptable_worktrees, list_existing_worktrees,
     prune_worktrees, remove_worktree, EnsureWorktreeError, GitWorktreeEntry,

@@ -355,9 +355,12 @@ export const OxplowHooks = async ({ client }) => {
       if (event.type === "permission.replied") {
         const callID = permissionCalls.get(props.requestID);
         permissionCalls.delete(props.requestID);
-        // A call the person rejected never ran: its part's error is no finish.
-        if (props.reply === "reject") toolStarts.delete(callID);
-        keep(props.sessionID, await post("PostToolUse", await whose(props.sessionID)));
+        // A call the person rejected never ran: this ends it, and its part's
+        // error is no finish.
+        const rejected = props.reply === "reject" && callID !== undefined;
+        if (rejected) toolStarts.delete(callID);
+        const ended = rejected ? { tool_use_id: callID, tool_response: { rejected: true } } : {};
+        keep(props.sessionID, await post("PostToolUse", { ...(await whose(props.sessionID)), ...ended }));
         return;
       }
       if (event.type === "question.replied") {
