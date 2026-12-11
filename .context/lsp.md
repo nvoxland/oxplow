@@ -128,7 +128,8 @@ registrations). Install/remove emit `OxplowEvent::LspServersChanged`.
   subscribes to the session broadcast and stores every
   `publishDiagnostics` in `lsp_diagnostic`, read as `v_diagnostic`
   (see `.context/semantic-layer.md`). Cleared at boot and per server on
-  restart/crash/stop; a view of `v_diagnostic` re-runs on
+  crash/stop (a restart says `Stopped` for the old server before the new
+  one starts, so the clear never takes what the new one reports); a view of `v_diagnostic` re-runs on
   `DatasetsChanged`. Debounced per stream, it logs **`code.diagnostics.changed@2 { stream, path, counts }`** once
   per changed file with its counts after the burst (a crash logs the
   files it cleared, at zero, and so does the boot clear, `clear_at_boot`;) — the durable record, on the event log.

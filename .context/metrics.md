@@ -258,7 +258,9 @@ welded to collection.
 > stays producer-scoped so the ~10s `otel-tokens` captures don't evict a complexity
 > series they cannot affect. An empty producer set (the `oxplow.lint_hit`
 > clean-analyzer seed, whose capture axis comes from elsewhere) is **not memoized at
-> all** rather than risk a stale read.
+> all** rather than risk a stale read. Nor is a series filtered or grouped by a
+> spine or derived dimension (`is_spine_dim`): what those say changes with no new
+> capture (a request linked to a task after its tests ran).
 >
 > Still open: this makes repeated reads free but the FIRST read per generation still
 > folds. Eliminating that needs per-capture points materialized during the cube

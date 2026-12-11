@@ -955,6 +955,14 @@ impl LspSessionManager {
                 tokio::time::sleep(RESTART_GRACE).await;
                 proxy.kill();
             });
+            // Said before the new one starts: what the old one reported is
+            // cleared on this, and the new one's reports come after it.
+            let _ = self.events.send(LspSessionEvent::SessionStatus {
+                stream_id: stream_id.to_string(),
+                language: language.to_string(),
+                status: LspSessionStatus::Stopped,
+                message: None,
+            });
         }
         self.ensure(stream_id, language, cwd).await?;
         let _ = self.events.send(LspSessionEvent::SessionStatus {
@@ -1571,6 +1579,32 @@ mod tests {
         )
         .await;
         assert!(extra.is_err(), "late respond must not reach the server");
+    }
+
+    /// A restart says the old server stopped before the new one can say
+    /// anything, so whoever clears the old one's diagnostics on it never
+    /// clears the new one's.
+    #[tokio::test]
+    async fn a_restart_stops_the_old_server_before_the_new_one_is_ready() {
+        let mgr = manager_with_fake("fake");
+        let cwd = std::env::temp_dir();
+        mgr.ensure("s-1", "fake", cwd.clone()).await.unwrap();
+        let mut rx = mgr.subscribe();
+        mgr.restart("s-1", "fake", cwd).await.unwrap();
+        let mut said = Vec::new();
+        while let Ok(event) = rx.try_recv() {
+            if let LspSessionEvent::SessionStatus { status, .. } = event {
+                said.push(status);
+            }
+        }
+        assert_eq!(
+            said,
+            [
+                LspSessionStatus::Stopped,
+                LspSessionStatus::Ready,
+                LspSessionStatus::Restarted
+            ]
+        );
     }
 
     #[tokio::test]

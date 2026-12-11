@@ -115,9 +115,14 @@ pub async fn apply(svc: &Services, event: LspSessionEvent) -> Option<(i64, Vec<S
             language,
             status,
             ..
-        } if !matches!(status, LspSessionStatus::Ready) => {
-            // Restarted / Crashed / Stopped: what it said no longer holds
-            // (a restarted server republishes as files reopen).
+        } if matches!(
+            status,
+            LspSessionStatus::Crashed | LspSessionStatus::Stopped
+        ) =>
+        {
+            // What it said no longer holds. A restart stops the old server
+            // first (`Stopped`), so `Restarted` comes after the new one may
+            // have reported.
             let (id, _) = stream_of(svc, &stream_id).await?;
             let paths = svc.diagnostic_store.clear_server(id, language).await.ok()?;
             Some((id, paths))
@@ -448,7 +453,7 @@ mod tests {
             .emit_event_for_tests(LspSessionEvent::SessionStatus {
                 stream_id: stream.id.to_string(),
                 language: "rust".into(),
-                status: LspSessionStatus::Restarted,
+                status: LspSessionStatus::Stopped,
                 message: None,
             });
         wait.await;

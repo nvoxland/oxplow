@@ -1487,8 +1487,15 @@ impl MetricEngine {
         // An EMPTY producer set means the fold derives its capture axis some other
         // way (the `oxplow.lint_hit` clean-analyzer seed), which this token can't
         // track — so don't memoize at all rather than risk serving a stale series.
+        // Nor can it track what a spine or derived dimension reads (a request
+        // linked to a task after its capture), so a read by one isn't either.
         let producers = self.facts.producers_for_measure(measure.id).await?;
-        let memo_key = if producers.is_empty() {
+        let db = self.facts.database();
+        let by_spine = group_by
+            .into_iter()
+            .chain(filter.dim_eq.as_ref().map(|(k, _)| k.as_str()))
+            .any(|key| is_spine_dim(&db, key));
+        let memo_key = if producers.is_empty() || by_spine {
             None
         } else {
             let shape = format!("{agg:?}|{filter:?}|{group_by:?}|{stream:?}");
@@ -3098,6 +3105,61 @@ mod tests {
             "the new capture must be visible immediately"
         );
         assert_eq!(after[1].value, 2.0, "two facts ≥ 10 in the new capture");
+    }
+
+    /// What a fact's derived dimension says can change with no new capture
+    /// (a request linked to a task after its tests ran): a series read by one
+    /// is never served from the memo.
+    #[tokio::test]
+    async fn a_series_by_a_derived_dimension_follows_its_dataset() {
+        let (engine, facts, complexity) = engine_fixture().await;
+        facts
+            .record_facts(
+                cap_at("2026-06-30T10:00:00Z"),
+                vec![NewFact::new(complexity, 14.0)],
+            )
+            .await
+            .unwrap();
+        facts
+            .database()
+            .set_derived_dimensions(vec![DerivedDimension {
+                key: "acme.title".into(),
+                dataset: "v_thread".into(),
+                by: "stream_id".into(),
+                value: "title".into(),
+                order: Some("id DESC".into()),
+            }]);
+        let filter = FactFilter::default();
+        let groups = || async {
+            let points = engine
+                .series_in_stream(
+                    "acme.complexity",
+                    Aggregation::Count,
+                    &filter,
+                    Some("acme.title"),
+                    None,
+                    None,
+                )
+                .await
+                .unwrap();
+            points.into_iter().map(|p| p.group).collect::<Vec<_>>()
+        };
+        let db = facts.database();
+        let thread = |id: i64, title: &'static str| {
+            db.transaction(move |tx| {
+                tx.execute(
+                    "INSERT INTO threads (id, stream_id, title, created_at, updated_at)
+                     VALUES (?1, 1, ?2, 'x', 'x')",
+                    rusqlite::params![id, title],
+                )
+                .map(|_| ())
+                .map_err(oxplow_db::map_sql_err)
+            })
+        };
+        thread(10, "first").await.unwrap();
+        assert_eq!(groups().await, [Some("first".to_string())]);
+        thread(11, "second").await.unwrap();
+        assert_eq!(groups().await, [Some("second".to_string())]);
     }
 
     #[tokio::test]
