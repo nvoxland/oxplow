@@ -6,10 +6,9 @@
 //! `complexityDelta` / `lengthDelta`, but not "function `foo` had
 //! 8 lines added and 3 deleted." This module fills that gap.
 //!
-//! Implementation: feed both side contents through
-//! `similar::TextDiff::from_lines` and translate the resulting
-//! Insert / Delete ops into 1-indexed line numbers in the new /
-//! old sides respectively. Then attribute each added line to the
+//! Implementation: [`diff_hunks`] diffs the two sides once; its
+//! ranges are the 1-indexed added lines of the new side and deleted
+//! lines of the old. Then attribute each added line to the
 //! head-side function whose `[start_line, end_line]` interval
 //! contains it; each deleted line to the base-side function, then
 //! map to the head-side row by symbol id (`Parser::parse(String)`),
@@ -22,7 +21,7 @@
 //! cost.
 
 use oxplow_code_metrics::FunctionMetrics;
-use similar::{ChangeTag, TextDiff};
+use similar::TextDiff;
 
 /// Per-function churn for one file.
 #[derive(Debug, Clone)]
@@ -46,9 +45,8 @@ pub struct FileChurn {
     pub functions: Vec<FunctionChurn>,
 }
 
-/// Build per-function churn for one file given the base and head
-/// content. Either side may be empty (added file → empty base;
-/// deleted file → empty head).
+/// Build per-function churn for one file from its changed ranges
+/// ([`diff_hunks`] of its two sides).
 ///
 /// `base_metrics` and `head_metrics` are the function lists already
 /// produced by `analyze_file` on each side; we re-use them for
@@ -57,10 +55,11 @@ pub fn compute_file_churn(
     path: &str,
     base_metrics: &[FunctionMetrics],
     head_metrics: &[FunctionMetrics],
-    base_content: &str,
-    head_content: &str,
+    hunks: &[Hunk],
 ) -> FileChurn {
-    let (added_in_head, deleted_in_base) = diff_line_numbers(base_content, head_content);
+    let lines = |ranges: Vec<(u32, u32)>| ranges.into_iter().flat_map(|(a, b)| a..=b).collect();
+    let added_in_head: Vec<u32> = lines(hunks.iter().filter_map(|h| h.head).collect());
+    let deleted_in_base: Vec<u32> = lines(hunks.iter().filter_map(|h| h.base).collect());
     let file_added = added_in_head.len() as u32;
     let file_deleted = deleted_in_base.len() as u32;
 
@@ -148,30 +147,6 @@ pub fn compute_file_churn(
         file_deleted,
         functions,
     }
-}
-
-/// Diff `base` vs `head` as line streams; return `(added_lines_in_head, deleted_lines_in_base)`
-/// — vectors of 1-indexed line numbers.
-fn diff_line_numbers(base: &str, head: &str) -> (Vec<u32>, Vec<u32>) {
-    let diff = TextDiff::from_lines(base, head);
-    let mut added: Vec<u32> = Vec::new();
-    let mut deleted: Vec<u32> = Vec::new();
-    for change in diff.iter_all_changes() {
-        match change.tag() {
-            ChangeTag::Insert => {
-                if let Some(idx) = change.new_index() {
-                    added.push(idx as u32 + 1);
-                }
-            }
-            ChangeTag::Delete => {
-                if let Some(idx) = change.old_index() {
-                    deleted.push(idx as u32 + 1);
-                }
-            }
-            ChangeTag::Equal => {}
-        }
-    }
-    (added, deleted)
 }
 
 /// One contiguous changed range of a file. Lines are 1-indexed and
@@ -314,33 +289,6 @@ mod tests {
     }
 
     #[test]
-    fn diffs_simple_change() {
-        let base = "a\nb\nc\n";
-        let head = "a\nB\nc\n";
-        let (added, deleted) = diff_line_numbers(base, head);
-        assert_eq!(added, vec![2]);
-        assert_eq!(deleted, vec![2]);
-    }
-
-    #[test]
-    fn diffs_pure_addition() {
-        let base = "a\nc\n";
-        let head = "a\nb\nc\n";
-        let (added, deleted) = diff_line_numbers(base, head);
-        assert_eq!(added, vec![2]);
-        assert!(deleted.is_empty());
-    }
-
-    #[test]
-    fn diffs_pure_deletion() {
-        let base = "a\nb\nc\n";
-        let head = "a\nc\n";
-        let (added, deleted) = diff_line_numbers(base, head);
-        assert!(added.is_empty());
-        assert_eq!(deleted, vec![2]);
-    }
-
-    #[test]
     fn attributes_added_lines_to_containing_head_function() {
         // Head: foo lives at lines 1..=5, bar lives at 6..=10.
         // Add a line inside foo (becomes line 4) and one inside bar
@@ -349,7 +297,12 @@ mod tests {
         let head = "fn foo() {\n    let a = 1;\n    let c = 3;\n}\nfn bar() {\n    let b = 2;\n    let d = 4;\n}\n";
         let head_metrics = vec![fm("foo", 1, 4), fm("bar", 5, 8)];
         let base_metrics = vec![fm("foo", 1, 3), fm("bar", 4, 6)];
-        let churn = compute_file_churn("src/lib.rs", &base_metrics, &head_metrics, base, head);
+        let churn = compute_file_churn(
+            "src/lib.rs",
+            &base_metrics,
+            &head_metrics,
+            &diff_hunks(base, head),
+        );
         let foo = churn.functions.iter().find(|f| f.name == "foo").unwrap();
         let bar = churn.functions.iter().find(|f| f.name == "bar").unwrap();
         assert_eq!(foo.added_lines, 1);
@@ -363,7 +316,12 @@ mod tests {
         let head = "fn foo() {\n    let a = 1;\n}\n";
         let base_metrics = vec![fm("foo", 1, 5)];
         let head_metrics = vec![fm("foo", 1, 3)];
-        let churn = compute_file_churn("src/lib.rs", &base_metrics, &head_metrics, base, head);
+        let churn = compute_file_churn(
+            "src/lib.rs",
+            &base_metrics,
+            &head_metrics,
+            &diff_hunks(base, head),
+        );
         let foo = churn.functions.iter().find(|f| f.name == "foo").unwrap();
         assert_eq!(foo.deleted_lines, 2);
         assert_eq!(churn.file_deleted, 2);
@@ -375,7 +333,12 @@ mod tests {
         let head = "fn foo() {\n    a;\n    B;\n    C;\n}\n";
         let base_metrics = vec![fm("foo", 1, 4)];
         let head_metrics = vec![fm("foo", 1, 5)];
-        let churn = compute_file_churn("src/lib.rs", &base_metrics, &head_metrics, base, head);
+        let churn = compute_file_churn(
+            "src/lib.rs",
+            &base_metrics,
+            &head_metrics,
+            &diff_hunks(base, head),
+        );
         let foo = &churn.functions[0];
         assert!(foo.added_lines >= 1);
         assert!(foo.deleted_lines >= 1);
@@ -388,7 +351,12 @@ mod tests {
         let head = "";
         let base_metrics = vec![fm("gone", 1, 4)];
         let head_metrics: Vec<FunctionMetrics> = Vec::new();
-        let churn = compute_file_churn("src/x.rs", &base_metrics, &head_metrics, base, head);
+        let churn = compute_file_churn(
+            "src/x.rs",
+            &base_metrics,
+            &head_metrics,
+            &diff_hunks(base, head),
+        );
         assert!(churn.file_deleted > 0);
         assert!(churn.functions.is_empty());
     }
@@ -396,7 +364,7 @@ mod tests {
     #[test]
     fn empty_diff_produces_zero_churn() {
         let base = "fn foo() {\n    a;\n}\n";
-        let churn = compute_file_churn("src/x.rs", &[], &[], base, base);
+        let churn = compute_file_churn("src/x.rs", &[], &[], &diff_hunks(base, base));
         assert_eq!(churn.file_added, 0);
         assert_eq!(churn.file_deleted, 0);
         assert!(churn.functions.is_empty());

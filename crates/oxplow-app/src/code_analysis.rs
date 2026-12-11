@@ -149,38 +149,33 @@ pub fn analyze_files(
             });
         }
 
-        if spec.base_content.is_some() || spec.head_content.is_some() {
-            let found = crate::churn::diff_hunks(
-                spec.base_content.as_deref().unwrap_or(""),
-                spec.head_content.as_deref().unwrap_or(""),
-            );
-            if !found.is_empty() {
-                hunks.push(AnalyzedFileHunks {
-                    path: spec.path.clone(),
-                    hunks: found
-                        .into_iter()
-                        .map(|h| AnalyzedHunk {
-                            head_start: h.head.map(|r| r.0),
-                            head_end: h.head.map(|r| r.1),
-                            base_start: h.base.map(|r| r.0),
-                            base_end: h.base.map(|r| r.1),
-                            head_after: h.head_after,
-                        })
-                        .collect(),
-                });
-            }
+        // The file's one diff: its hunks, and the churn read from them. A
+        // side that isn't there (or isn't text) is empty.
+        let found = crate::churn::diff_hunks(
+            spec.base_content.as_deref().unwrap_or(""),
+            spec.head_content.as_deref().unwrap_or(""),
+        );
+        if !found.is_empty() {
+            hunks.push(AnalyzedFileHunks {
+                path: spec.path.clone(),
+                hunks: found
+                    .iter()
+                    .map(|h| AnalyzedHunk {
+                        head_start: h.head.map(|r| r.0),
+                        head_end: h.head.map(|r| r.1),
+                        base_start: h.base.map(|r| r.0),
+                        base_end: h.base.map(|r| r.1),
+                        head_after: h.head_after,
+                    })
+                    .collect(),
+            });
         }
 
         if let (Some(base), Some(head)) =
             (spec.base_content.as_deref(), spec.head_content.as_deref())
         {
-            let fc = crate::churn::compute_file_churn(
-                &spec.path,
-                &base_metrics,
-                &head_metrics,
-                base,
-                head,
-            );
+            let fc =
+                crate::churn::compute_file_churn(&spec.path, &base_metrics, &head_metrics, &found);
             churn.push(AnalyzedFileChurn {
                 path: fc.path,
                 file_added: fc.file_added,
