@@ -527,11 +527,22 @@ fn user_prompt(msg: &serde_json::Value) -> Option<String> {
     (!parts.is_empty()).then(|| parts.join("\n"))
 }
 
+/// How the lines of a command Claude Code runs itself start. A command that
+/// is a prompt (a skill, a custom one) starts with `<command-message>`.
+const LOCAL_COMMAND: [&str; 4] = [
+    "<command-name>",
+    "<local-command-",
+    "<bash-input>",
+    "<bash-stdout>",
+];
+
 /// A transcript chunk split into turns: each prompt opens one; assistant
 /// `usage` blocks accumulate into the current one; tool-result messages
 /// fold in. Assistant lines before any prompt form a leading prompt-less
 /// turn. Blank and malformed lines are skipped, so a partly written tail
-/// line never poisons the sum; so are the lines `/branch` copied.
+/// line never poisons the sum; so are the lines `/branch` copied. A command
+/// Claude Code ran itself (`/model`, `!ls`) opens a turn only when the agent
+/// answers it.
 ///
 /// `after` is the id of the message the read before ended on: its lines
 /// at the head of this chunk are already counted. Returns the turns and
@@ -540,6 +551,7 @@ fn transcript_turns(content: &str, after: Option<&str>) -> (Vec<Turn>, Option<St
     let mut turns: Vec<Turn> = Vec::new();
     let mut seen = std::collections::HashSet::new();
     let mut last = after.map(str::to_string);
+    let mut unanswered: Option<Turn> = None;
     seen.extend(after.map(str::to_string));
     for line in content.lines().map(str::trim).filter(|l| !l.is_empty()) {
         let Ok(v) = serde_json::from_str::<serde_json::Value>(line) else {
@@ -558,17 +570,29 @@ fn transcript_turns(content: &str, after: Option<&str>) -> (Vec<Turn>, Option<St
         match v.get("type").and_then(|t| t.as_str()) {
             Some("user") => {
                 // A meta line (a command's echo, a caveat) isn't typed by the
-                // person; nor is the marker Claude writes after an escape.
-                let meta = v.get("isMeta").and_then(|m| m.as_bool()) == Some(true);
-                let prompt = user_prompt(msg)
-                    .filter(|p| !meta && !p.starts_with("[Request interrupted by user"));
+                // person; nor is a compaction's summary, in whose turn the
+                // agent goes on, or the marker Claude writes after an escape.
+                let is = |key: &str| v.get(key).and_then(|m| m.as_bool()) == Some(true);
+                let prompt = user_prompt(msg).filter(|p| {
+                    !is("isMeta")
+                        && !is("isCompactSummary")
+                        && !p.starts_with("[Request interrupted by user")
+                });
                 if let Some(prompt) = prompt {
-                    turns.push(Turn {
+                    let local = LOCAL_COMMAND.iter().any(|tag| prompt.starts_with(tag));
+                    let turn = Turn {
                         prompt: Some(prompt),
                         first_at: at,
                         last_at: at,
                         ..Turn::default()
-                    });
+                    };
+                    if local {
+                        // Its output follows as a line of its own.
+                        unanswered.get_or_insert(turn);
+                    } else {
+                        unanswered = None;
+                        turns.push(turn);
+                    }
                 }
             }
             Some("assistant") => {
@@ -585,6 +609,7 @@ fn transcript_turns(content: &str, after: Option<&str>) -> (Vec<Turn>, Option<St
                         continue;
                     }
                 }
+                turns.extend(unanswered.take());
                 if turns.is_empty() {
                     turns.push(Turn::default());
                 }
@@ -2177,6 +2202,69 @@ mod tests {
         assert_eq!(turns.len(), 1, "{turns:?}");
         assert_eq!(turns[0].prompt.as_deref(), Some("real prompt"));
         assert_eq!(turns[0].usage.message_count, 2);
+    }
+
+    /// A compaction in a turn writes its summary as a `user` line, and the
+    /// turn goes on: what follows is still that prompt's. A command Claude
+    /// Code runs itself (`/model`, `!ls`) writes its echo and its output so
+    /// too: no turn, unless the agent answers it.
+    #[test]
+    fn a_compaction_and_a_local_command_open_no_turn() {
+        let summary = serde_json::json!({
+            "type": "user",
+            "isCompactSummary": true,
+            "message": {"content": "This session is being continued from …"}
+        })
+        .to_string();
+        let model = [
+            user_line(
+                "<command-name>/model</command-name>\n<command-message>model</command-message>",
+            ),
+            user_line("<local-command-stdout>Set model to opus</local-command-stdout>"),
+        ]
+        .join("\n");
+        let shell = [
+            user_line("<bash-input>ls</bash-input>"),
+            user_line("<bash-stdout>a.txt</bash-stdout><bash-stderr></bash-stderr>"),
+        ]
+        .join("\n");
+        let custom = user_line(
+            "<command-message>deploy</command-message>\n<command-name>/deploy</command-name>",
+        );
+        let line = |id: &str| {
+            ASSISTANT_LINE.replace("\"message\":{", &format!("\"message\":{{\"id\":\"{id}\","))
+        };
+        let content = [
+            user_line("real prompt"),
+            line("m1"),
+            summary,
+            line("m2"),
+            model.clone(),
+            user_line("second"),
+            line("m3"),
+            shell.clone(),
+            line("m4"),
+            custom,
+            line("m5"),
+            model,
+            shell,
+        ]
+        .join("\n");
+        let turns = transcript_turns(&content, None).0;
+        let read: Vec<(&str, i64)> = turns
+            .iter()
+            .map(|t| (t.prompt.as_deref().unwrap_or(""), t.usage.message_count))
+            .map(|(p, n)| (p.lines().next().unwrap_or(""), n))
+            .collect();
+        assert_eq!(
+            read,
+            [
+                ("real prompt", 2),
+                ("second", 1),
+                ("<bash-input>ls</bash-input>", 1),
+                ("<command-message>deploy</command-message>", 1),
+            ]
+        );
     }
 
     #[test]

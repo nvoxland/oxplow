@@ -60,12 +60,20 @@ const SCRIPT_EXTENSIONS: [&str; 4] = [".ts", ".tsx", ".js", ".jsx"];
 const INDEX_FILES: [&str; 3] = ["/index.ts", "/index.tsx", "/index.js"];
 
 fn relative_file(importer: &str, module: &str) -> Candidates {
-    if !(module.starts_with("./") || module.starts_with("../")) {
+    if !matches!(module.split('/').next(), Some("." | "..")) {
         return Candidates::external();
     }
     let Some(base) = join(folder(importer), module) else {
         return Candidates::external();
     };
+    // `.`, `..` and `./x/` are a folder: its index, never `x.ts`.
+    if matches!(module.rsplit('/').next(), Some("" | "." | "..")) {
+        let index = |i: &&str| format!("{base}{i}").trim_start_matches('/').to_string();
+        return Candidates {
+            exact: INDEX_FILES.iter().map(index).collect(),
+            suffix: None,
+        };
+    }
     let mut exact = vec![base.clone()];
     exact.extend(SCRIPT_EXTENSIONS.iter().map(|e| format!("{base}{e}")));
     exact.extend(INDEX_FILES.iter().map(|i| format!("{base}{i}")));
@@ -115,7 +123,12 @@ fn rust_module(importer: &str, module: &str) -> Candidates {
     let (base, segs) = match head {
         "crate" => (root.trim_end_matches('/').to_string(), rest),
         "self" => (own, rest),
-        "super" => (folder(&own).to_string(), rest),
+        "super" => {
+            // Each one more is one module up.
+            let more = rest.iter().take_while(|s| **s == "super").count();
+            let base = (0..=more).fold(own.as_str(), |at, _| folder(at));
+            (base.to_string(), &rest[more..])
+        }
         name if RUST_OUTSIDE.contains(&name) => return Candidates::external(),
         // A child module of the importer's own module by that name first
         // (the only one in scope since the 2018 edition), then another

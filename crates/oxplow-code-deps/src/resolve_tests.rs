@@ -175,3 +175,42 @@ fn a_dotted_import_is_a_module_file_or_package() {
     assert_eq!(abs.exact, exact(&["pkg/store.py", "pkg/store/__init__.py"]));
     assert_eq!(abs.suffix, None);
 }
+
+/// Each `super` is one module up.
+#[test]
+fn two_supers_are_two_modules_up() {
+    let c = candidates(
+        ImportResolve::RustModule,
+        "crates/app/src/commands/agent_reads/refs.rs",
+        "super::super::ops::Op",
+    );
+    assert_eq!(
+        c.exact,
+        exact(&[
+            "crates/app/src/commands/ops/Op.rs",
+            "crates/app/src/commands/ops/Op/mod.rs",
+            "crates/app/src/commands/ops.rs",
+            "crates/app/src/commands/ops/mod.rs",
+            "crates/app/src/commands.rs",
+            "crates/app/src/commands/mod.rs",
+        ])
+    );
+}
+
+/// A module that names a folder (`.`, `..`, a `/` at the end) is that
+/// folder's index, never a file named like the folder.
+#[test]
+fn a_relative_import_of_a_folder_is_its_index() {
+    let of = |importer: &str, module: &str| {
+        candidates(ImportResolve::RelativeFile, importer, module).exact
+    };
+    let index = exact(&["src/a/index.ts", "src/a/index.tsx", "src/a/index.js"]);
+    assert_eq!(of("src/a/b.ts", "."), index);
+    assert_eq!(of("src/a/b.ts", "./"), index);
+    assert_eq!(of("src/a/c/d.ts", ".."), index);
+    assert_eq!(of("src/c/d.ts", "../a/"), index);
+    assert_eq!(
+        of("b.ts", "."),
+        exact(&["index.ts", "index.tsx", "index.js"])
+    );
+}

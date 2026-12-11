@@ -337,8 +337,12 @@ strategy), each attributed to the innermost definition whose lines hold
 it (`from_symbol`, NULL at file level). A pack whose `imports` says
 `resolve:` gets each import's candidate files stored with it
 (`resolve::candidates`): `relative_file` for `./x` beside the importer
-with the script extensions and `index` files; `rust_module` for
-`crate::`/`self::`/`super::` module files under the crate's `src/`, and
+with the script extensions and `index` files (`.`, `..` and `./x/` are a
+folder: its `index` only); `rust_module` for
+`crate::`/`self::`/`super::` module files under the crate's `src/` (each
+`super` one module up; a `self` or `super` in an inline `mod x { … }` is read
+from the file's own module first, so `mod tests`'s `use super::*` is the file
+itself), and
 for another name first a module of the importer's own crate, then a crate
 folder of exactly that name (`candidate_suffix` `/<name>/src/lib.rs`, a
 whole folder name: `time` is never `oxplow-runtime`; the first by path

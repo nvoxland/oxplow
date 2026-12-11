@@ -18,7 +18,7 @@ pub(crate) fn walk(
     out: &mut Vec<ImportEdge>,
 ) {
     match strategy {
-        ImportStrategy::RustUse => walk_rust(root, src, path, out),
+        ImportStrategy::RustUse => walk_rust(root, src, path, &mut Vec::new(), out),
         ImportStrategy::EsImport => walk_js_like(root, src, path, out),
         ImportStrategy::PythonImport => walk_python(root, src, path, out),
         ImportStrategy::GoImport => walk_go(root, src, path, out),
@@ -64,7 +64,15 @@ fn walk_csharp(node: Node<'_>, src: &[u8], path: &str, out: &mut Vec<ImportEdge>
 
 // ---- Rust ----
 
-fn walk_rust(node: Node<'_>, src: &[u8], path: &str, out: &mut Vec<ImportEdge>) {
+/// `inline`: the modules written inside the file that hold `node`,
+/// outermost first.
+fn walk_rust(
+    node: Node<'_>,
+    src: &[u8],
+    path: &str,
+    inline: &mut Vec<String>,
+    out: &mut Vec<ImportEdge>,
+) {
     let kind = node.kind();
     match kind {
         "use_declaration" => {
@@ -80,7 +88,7 @@ fn walk_rust(node: Node<'_>, src: &[u8], path: &str, out: &mut Vec<ImportEdge>) 
                 out.push(ImportEdge {
                     from_path: path.into(),
                     raw: raw.clone(),
-                    module,
+                    module: from_file_module(&module, inline),
                     kind: ImportKind::Use,
                     start_line: start,
                     end_line: end,
@@ -107,10 +115,41 @@ fn walk_rust(node: Node<'_>, src: &[u8], path: &str, out: &mut Vec<ImportEdge>) 
         _ => {}
     }
     // Descend so nested modules (`mod foo { use ... }`) are covered.
+    let module = (kind == "mod_item")
+        .then(|| node.child_by_field_name("name"))
+        .flatten()
+        .and_then(|name| name.utf8_text(src).ok());
+    inline.extend(module.map(str::to_string));
     let mut cursor = node.walk();
     for child in node.children(&mut cursor) {
-        walk_rust(child, src, path, out);
+        walk_rust(child, src, path, inline, out);
     }
+    if module.is_some() {
+        inline.pop();
+    }
+}
+
+/// `module`, written inside the file's modules `inline`, as the file's own
+/// module says it: `super::x` in `mod tests { … }` is `self::x`. A name with
+/// no `self` or `super` before it stays as it is.
+fn from_file_module(module: &str, inline: &[String]) -> String {
+    let mut segs = module.split("::").peekable();
+    let from_here = segs.next_if_eq(&"self").is_some();
+    let mut up = 0;
+    while segs.next_if_eq(&"super").is_some() {
+        up += 1;
+    }
+    if inline.is_empty() || (up == 0 && !from_here) {
+        return module.to_string();
+    }
+    let holds = &inline[..inline.len().saturating_sub(up)];
+    let above = up.saturating_sub(inline.len());
+    let start = if above > 0 { "super" } else { "self" };
+    std::iter::repeat_n(start, above.max(1))
+        .chain(holds.iter().map(String::as_str))
+        .chain(segs)
+        .collect::<Vec<_>>()
+        .join("::")
 }
 
 /// Decompose a `use_declaration` into top-level module references.

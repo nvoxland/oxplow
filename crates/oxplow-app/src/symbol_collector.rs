@@ -224,7 +224,7 @@ async fn parse_unknown(
 
 /// What one pass reads from a file: part of each version's fingerprint, so
 /// a pass that reads more restates every version once.
-const INDEX_READS: &str = "definitions+imports+module-items";
+const INDEX_READS: &str = "definitions+imports+module-items+inline-modules";
 
 /// What a version of `language`'s files is parsed with: the language's own
 /// fingerprint (its pack's declaration and files) and what a pass reads. A
