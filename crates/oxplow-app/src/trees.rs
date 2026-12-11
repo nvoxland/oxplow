@@ -352,12 +352,7 @@ impl Trees {
         status: &WorkspaceStatus,
     ) -> Result<Vec<DiffEntry>, DomainError> {
         let at_head = self.vcs.head(ws).await.ok().and_then(|h| h.revision);
-        let paths: BTreeSet<&String> = status
-            .entries
-            .iter()
-            .map(|e| &e.path)
-            .chain(&status.moved)
-            .collect();
+        let paths: BTreeSet<&String> = status.entries.iter().map(|e| &e.path).collect();
         match from {
             Some(Revision::Vcs { rev, .. })
                 if at_head.as_ref() == Some(rev) && paths.len() <= MAX_PATHS_ASKED =>

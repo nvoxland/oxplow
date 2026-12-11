@@ -131,7 +131,10 @@ it has one rule: every file of the project is tracked except
 
 `append_to_gitignore` works on bytes: a `.gitignore` that is not UTF-8 keeps
 every rule, and only a missing file counts as empty (any other read error is
-returned, the file is not replaced).
+returned, the file is not replaced). `oxplow.git.ignore { entry }` takes a
+pattern, as git reads it; Git ▸ Add to .gitignore makes the one that names
+only the picked path (`ignorePattern`: from the root, special characters
+escaped).
 
 **`.gitignore` does not count.** Not the root one, nested ones,
 `.git/info/exclude` or git's global excludes: a `.gitignore` says what git
@@ -298,8 +301,8 @@ list can't see what no watch reports, such as `git add` from a terminal, which c
 only `.git/index`. So such a staged flag can be up to a minute behind. A whole list's
 `Trees::diff_from_status` still costs the status. The two are pinned equal, change by
 change (`a_relist_of_some_paths_gives_what_a_full_relist_gives`). A rename is a
-deletion and an addition in both: `status` hides that its new end is untracked, so
-a whole list asks about the ends apart (`status_with_renames_apart`).
+deletion and an addition everywhere a working tree is described: `vcs.status` looks
+for no renames, so Rollback, the commit list and the menus have both ends.
 
 ### Version control appearing
 
@@ -560,7 +563,9 @@ invoked as a separate binary, never linked as a library.
 - `oxplow.vcs.commit` runs `git add -u` (or `git add -A` with
   `include_untracked`) then `git commit -m`. An empty message is refused
   before anything is staged, and a commit that fails (a hook, no identity)
-  puts the index back as it was (`write-tree` before, `read-tree` after).
+  puts the index file back as it was, byte for byte (`IndexCopy`): a tree of
+  it would lose its flags, and with `skip-worktree` gone the next commit would
+  take a private edit.
   Only the Files panel and the
   uncommitted-changes page run it; no MCP tool commits. Its result carries an
   inverse, `oxplow.vcs.uncommit` (soft reset to the prior head, changes stay
@@ -614,7 +619,9 @@ invoked as a separate binary, never linked as a library.
   branch to `<remote>/<branch>` (`git push <remote> HEAD:refs/heads/<branch>`,
   a refspec push that never touches another working dir) and pull
   `<remote>/<branch>` into it (fetch, then merge; a failed fetch
-  short-circuits the merge). The Remote Branches row menu offers Pull when the
+  short-circuits the merge). A branch that went its own way is merged, unless
+  the person's git config says how to pull (`pull.rebase`, `pull.ff`,
+  `branch.<name>.rebase`). The Remote Branches row menu offers Pull when the
   remote has incoming commits and Push when only the local branch has commits
   to send. Git checks the refs again when it runs the command. A push that
   names `branch` asks a person first, as a merge does (the push op's

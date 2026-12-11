@@ -480,8 +480,36 @@ impl CodeIntelligence for LspProvider {
         let (v, ws) = self
             .at(at, "textDocument/rename", json!({ "newName": new_name }))
             .await?;
-        Ok(workspace_edit(&ws, &v))
+        let edit = workspace_edit(&ws, &v);
+        // The server reads what an editor holds, and the caller edits what
+        // the disk does: its positions fit only where the two are the same.
+        let language = self.language_of(&at.path)?;
+        for path in std::iter::once(&at.path).chain(edit.files.iter().map(|f| &f.path)) {
+            let Some(held) =
+                self.sessions
+                    .mirrored(&at.stream.to_string(), &language, &uri_of(&ws, path))
+            else {
+                continue;
+            };
+            let disk = tokio::fs::read(ws.join(path)).await.unwrap_or_default();
+            if !same_lines(&held, &String::from_utf8_lossy(&disk)) {
+                return Err(CodeIntelError::Failed(format!(
+                    "`{path}` has unsaved edits in an editor, so a rename would change the \
+                     wrong text: nothing was changed. Save it first (or ask the person to)"
+                )));
+            }
+        }
+        Ok(edit)
     }
+}
+
+/// Whether two texts hold the same lines: an editor keeps no byte order mark
+/// and one kind of line ending, and neither moves a position.
+fn same_lines(a: &str, b: &str) -> bool {
+    fn lines(text: &str) -> impl Iterator<Item = &str> {
+        text.strip_prefix('\u{feff}').unwrap_or(text).lines()
+    }
+    lines(a).eq(lines(b))
 }
 
 /// An LSP `WorkspaceEdit` as ours: `documentChanges` when the server
@@ -631,6 +659,48 @@ mod tests {
                 }]
             }]
         );
+    }
+
+    /// The server answers about what an editor holds: while that isn't what
+    /// the disk has, its positions don't fit and a rename is refused. Line
+    /// endings and a byte order mark don't count.
+    #[tokio::test]
+    async fn a_rename_is_refused_while_an_editor_holds_unsaved_edits() {
+        let (svc, dir, stream) = fixture().await;
+        let text = "\n\nclass Widget:\n    def spin(self): pass\n";
+        let uri = uri_of(dir.path(), "w.py");
+        let say = |method: &'static str, params: Value| {
+            let (sessions, cwd) = (svc.lsp_sessions.clone(), dir.path().to_path_buf());
+            async move {
+                sessions
+                    .notify_session(&stream.to_string(), "python", cwd, method, params)
+                    .await
+                    .unwrap()
+            }
+        };
+        say(
+            "textDocument/didOpen",
+            json!({ "textDocument": { "uri": uri, "languageId": "python", "version": 1, "text": text } }),
+        )
+        .await;
+        std::fs::write(
+            dir.path().join("w.py"),
+            format!("\u{feff}{}", text.replace('\n', "\r\n")),
+        )
+        .unwrap();
+        let at = at(stream, 3, 7);
+        let rename = || svc.code_intel.rename(&at, "Gadget");
+        assert_eq!(rename().await.unwrap().files.len(), 1);
+        say(
+            "textDocument/didChange",
+            json!({
+                "textDocument": { "uri": uri, "version": 2 },
+                "contentChanges": [{ "text": format!("# mine\n{text}") }],
+            }),
+        )
+        .await;
+        let why = rename().await.unwrap_err().to_string();
+        assert!(why.contains("`w.py` has unsaved edits"), "{why}");
     }
 
     /// a rename answer's `documentChanges` wins over `changes`,

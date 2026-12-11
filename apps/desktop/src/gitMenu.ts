@@ -27,8 +27,8 @@ export interface GitMenuEnv {
   compareWith(path: string): void;
   /** The Rollback… dialog over `paths` (the changed ones), `checked` checked. */
   rollback(paths: string[], checked: string[]): void;
-  /** Add the path to `.gitignore`. */
-  ignore(path: string): void;
+  /** Add a pattern to `.gitignore`. */
+  ignore(pattern: string): void;
 }
 
 /** The view param that opens a file's editor with its blame shown. */
@@ -48,6 +48,14 @@ export function gitTargetOf(ref: string): GitTarget | null {
 
 const under = (dir: string, path: string) => path === dir || path.startsWith(`${dir}/`);
 const clean = (path: string) => path.replace(/\/+$/, "");
+
+/** The `.gitignore` pattern that names `target` and nothing else: from the
+ *  root (`notes.txt` alone would be that name in every folder), what git
+ *  reads as a pattern escaped (`[id]`), a folder as one. */
+export function ignorePattern({ kind, path }: GitTarget): string {
+  const name = path.replace(/[\\*?[\]]/g, "\\$&").replace(/ +$/, (spaces) => "\\ ".repeat(spaces.length));
+  return `/${name}${kind === "dir" ? "/" : ""}`;
+}
 
 /** The Git ▸ item for `target` given the stream's changes (`status`), with
  *  `extra` (an extension's) after oxplow's items. Null when none applies. */
@@ -78,7 +86,7 @@ export function gitMenu(target: GitTarget, status: GitStatusEntry[], env: GitMen
     if (target.kind === "file") items.push(item("compare", "Compare with…", () => env.compareWith(path)));
   }
   if (changed) items.push(item("rollback", "Rollback…", () => env.rollback(all, mine.map((e) => clean(e.path)))));
-  if (untracked) items.push(item("ignore", "Add to .gitignore", () => env.ignore(path)));
+  if (untracked) items.push(item("ignore", "Add to .gitignore", () => env.ignore(ignorePattern(target))));
   const submenu = [...items, ...extra];
   return submenu.length > 0 ? { id: "git", label: "Git", enabled: true, submenu } : null;
 }

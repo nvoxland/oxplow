@@ -13,7 +13,6 @@ pub enum GitFileStatus {
     Modified,
     Added,
     Deleted,
-    Renamed,
     Untracked,
 }
 
@@ -26,26 +25,17 @@ pub struct WorktreeStatus {
     pub staged: std::collections::HashSet<String>,
     /// Every path left unmerged, sorted.
     pub conflicted: Vec<String>,
-    /// Both ends of every rename. An entry names only one.
-    pub renamed: std::collections::HashSet<String>,
 }
 
 /// The statuses, the staged paths and the unmerged paths of `repo_path` in
 /// one scan of its tree (a scan is the cost: the three were once three
-/// scans, 30 ms apiece here). Empty when not a git repo.
+/// scans, 30 ms apiece here). Renames are not looked for: one is a deletion
+/// and an addition, each by its own path, so whoever shows or undoes a change
+/// has both. Empty when not a git repo.
 pub fn worktree_status(repo_path: &Path) -> WorktreeStatus {
-    let mut opts = scan_options();
-    opts.renames_head_to_index(true)
-        .renames_index_to_workdir(true);
-    scan(repo_path, &mut opts)
+    scan(repo_path, &mut scan_options())
 }
 
-/// [`worktree_status`] of only `paths` (from the root, as git names them):
-/// what the scan says of each, and of nothing else. Renames are not looked
-/// for, since a rename needs both of its ends in view: a renamed file shows
-/// as a deletion and an addition. Costs what the paths ask, not the size of
-/// the tree: git is told which files to look at, and looks at those. A
-/// folder named as a path brings what changed under it.
 /// Of `paths` (from the worktree's root), those git ignores (`.gitignore`s,
 /// `.git/info/exclude`, the global excludes file) and doesn't track: what
 /// git's view of the worktree leaves out.
@@ -67,6 +57,10 @@ pub fn ignored_untracked(repo_path: &Path, paths: &[String]) -> Vec<String> {
         .collect()
 }
 
+/// [`worktree_status`] of only `paths` (from the root, as git names them):
+/// what the scan says of each, and of nothing else. Costs what the paths
+/// ask, not the size of the tree: git is told which files to look at, and
+/// looks at those. A folder named as a path brings what changed under it.
 pub fn worktree_status_of(repo_path: &Path, paths: &[String]) -> WorktreeStatus {
     if paths.is_empty() {
         return WorktreeStatus::default();
@@ -104,7 +98,6 @@ fn scan(repo_path: &Path, opts: &mut git2::StatusOptions) -> WorktreeStatus {
     let in_index = git2::Status::INDEX_NEW
         | git2::Status::INDEX_MODIFIED
         | git2::Status::INDEX_DELETED
-        | git2::Status::INDEX_RENAMED
         | git2::Status::INDEX_TYPECHANGE;
     for entry in statuses.iter() {
         let Ok(path) = entry.path().map(|s| s.to_string()) else {
@@ -118,31 +111,16 @@ fn scan(repo_path: &Path, opts: &mut git2::StatusOptions) -> WorktreeStatus {
         if s.intersects(in_index) {
             out.staged.insert(path.clone());
         }
-        if s.intersects(git2::Status::INDEX_RENAMED | git2::Status::WT_RENAMED) {
-            for delta in [entry.head_to_index(), entry.index_to_workdir()]
-                .into_iter()
-                .flatten()
-            {
-                for file in [delta.old_file(), delta.new_file()] {
-                    if let Some(end) = file.path().and_then(Path::to_str) {
-                        out.renamed.insert(end.to_string());
-                    }
-                }
-            }
-        }
         // Classify in priority order matching the TS contract.
         // Untracked vs Added: Untracked = worktree-only-new (no index
         // entry). Added = staged-new (INDEX_NEW set). Modified covers
-        // both index-modified and worktree-modified cases. Deleted
-        // and Renamed surface their own flags.
+        // both index-modified and worktree-modified cases.
         let classification = if s.contains(git2::Status::INDEX_NEW) {
             GitFileStatus::Added
         } else if s.contains(git2::Status::WT_NEW) {
             GitFileStatus::Untracked
         } else if s.contains(git2::Status::WT_DELETED) || s.contains(git2::Status::INDEX_DELETED) {
             GitFileStatus::Deleted
-        } else if s.contains(git2::Status::WT_RENAMED) || s.contains(git2::Status::INDEX_RENAMED) {
-            GitFileStatus::Renamed
         } else if s.contains(git2::Status::WT_MODIFIED) || s.contains(git2::Status::INDEX_MODIFIED)
         {
             GitFileStatus::Modified
@@ -398,6 +376,26 @@ mod tests {
             .is_empty());
     }
 
+    /// A rename is said as its two ends, each with what it is: one entry
+    /// under one name would hide the other from whoever undoes or shows it.
+    #[test]
+    fn a_rename_is_a_deletion_and_an_addition() {
+        let dir = varied_repo();
+        let git = |args: &[&str]| {
+            let out = std::process::Command::new("git")
+                .args(args)
+                .current_dir(dir.path())
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{out:?}");
+        };
+        git(&["mv", "clean.txt", "moved.txt"]);
+        let s = worktree_status(dir.path());
+        assert_eq!(s.statuses.get("clean.txt"), Some(&GitFileStatus::Deleted));
+        assert_eq!(s.statuses.get("moved.txt"), Some(&GitFileStatus::Added));
+        assert!(s.staged.contains("clean.txt") && s.staged.contains("moved.txt"));
+    }
+
     #[test]
     fn untracked_file_classified_as_untracked() {
         let dir = init_repo();
@@ -564,7 +562,7 @@ mod tests {
                 "untracked.txt"
             ]
         );
-        assert!(some.conflicted.is_empty() && some.renamed.is_empty());
+        assert!(some.conflicted.is_empty());
     }
 
     /// A file a `.gitignore` in its own folder ignores (`*`, as oxplow's

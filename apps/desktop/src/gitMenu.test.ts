@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 
-import { gitMenu, gitTargetOf, type GitMenuEnv, type GitStatusEntry } from "./gitMenu.js";
+import { gitMenu, ignorePattern, gitTargetOf, type GitMenuEnv, type GitStatusEntry } from "./gitMenu.js";
 import type { MenuItem } from "./menu.js";
 
 // A file's (or folder's) Git ▸: only that path's actions — never the
@@ -14,7 +14,7 @@ function env(): { env: GitMenuEnv; did: string[] } {
       openRef: (ref) => did.push(`open:${ref}`),
       compareWith: (path) => did.push(`compare:${path}`),
       rollback: (paths, checked) => did.push(`rollback:${paths.join(",")}|${checked.join(",")}`),
-      ignore: (path) => did.push(`ignore:${path}`),
+      ignore: (pattern) => did.push(`ignore:${pattern}`),
     },
   };
 }
@@ -56,7 +56,7 @@ test("an untracked file: only Add to .gitignore, and Rollback (which deletes it)
   const menu = gitMenu({ kind: "file", path: "notes.txt" }, status(["notes.txt", "untracked"]), e);
   expect(labels(menu)).toEqual(["Rollback…", "Add to .gitignore"]);
   pick(menu, "Add to .gitignore").run!();
-  expect(did).toEqual(["ignore:notes.txt"]);
+  expect(did).toEqual(["ignore:/notes.txt"]);
 });
 
 test("a folder: history, and its changes' diff and rollback, those under it checked", () => {
@@ -73,6 +73,15 @@ test("a folder: history, and its changes' diff and rollback, those under it chec
 test("an untracked folder can be ignored", () => {
   const menu = gitMenu({ kind: "dir", path: "out" }, status(["out/", "untracked"]), env().env);
   expect(labels(menu)).toEqual(["Rollback…", "Add to .gitignore"]);
+});
+
+test("an ignored path is written as the pattern that names it alone", () => {
+  const of = (path: string, kind: "file" | "dir" = "file") => ignorePattern({ kind, path });
+  expect(of("app/[id]/p.tsx")).toBe("/app/\\[id\\]/p.tsx");
+  expect(of("#x#")).toBe("/#x#");
+  expect(of("a*b?\\c")).toBe("/a\\*b\\?\\\\c");
+  expect(of("odd  ")).toBe("/odd\\ \\ ");
+  expect(of("out", "dir")).toBe("/out/");
 });
 
 test("an extension's Git commands join after oxplow's", () => {

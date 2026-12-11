@@ -343,16 +343,10 @@ async fn blocking<R: Send + 'static>(
 }
 
 /// A scan of the working tree as the VCS capability states it: entries
-/// sorted by path, conflicts apart from the rest, the other ends of renames,
-/// and the operation in progress. Shared by `status` and `status_of`.
+/// sorted by path, conflicts apart from the rest, and the operation in
+/// progress. Shared by `status` and `status_of`.
 fn workspace_status(ws: &Path, scan: oxplow_git::WorktreeStatus) -> WorkspaceStatus {
     let (conflicted, staged) = (scan.conflicted, scan.staged);
-    let mut moved: Vec<String> = scan
-        .renamed
-        .into_iter()
-        .filter(|path| !scan.statuses.contains_key(path) && !conflicted.contains(path))
-        .collect();
-    moved.sort();
     let mut entries: Vec<StatusEntry> = scan
         .statuses
         .into_iter()
@@ -364,7 +358,6 @@ fn workspace_status(ws: &Path, scan: oxplow_git::WorktreeStatus) -> WorkspaceSta
                 oxplow_git::GitFileStatus::Added => FileStatus::Added,
                 oxplow_git::GitFileStatus::Modified => FileStatus::Modified,
                 oxplow_git::GitFileStatus::Deleted => FileStatus::Deleted,
-                oxplow_git::GitFileStatus::Renamed => FileStatus::Renamed,
                 oxplow_git::GitFileStatus::Untracked => FileStatus::Untracked,
             },
         })
@@ -385,7 +378,6 @@ fn workspace_status(ws: &Path, scan: oxplow_git::WorktreeStatus) -> WorkspaceSta
     });
     WorkspaceStatus {
         entries,
-        moved,
         in_progress,
     }
 }
@@ -839,10 +831,7 @@ impl Vcs for GitProvider {
         let (ws, paths) = (ws.to_path_buf(), paths.to_vec());
         blocking(move || {
             repo_check(&ws)?;
-            for p in &paths {
-                oxplow_git::restore_path(&ws, p).map_err(|e| VcsError::Failed(e.to_string()))?;
-            }
-            Ok(())
+            oxplow_git::restore_paths(&ws, &paths).map_err(|e| VcsError::Failed(e.to_string()))
         })
         .await
     }

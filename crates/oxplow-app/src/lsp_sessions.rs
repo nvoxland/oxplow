@@ -822,6 +822,17 @@ impl LspSessionManager {
         }
     }
 
+    /// The text an editor holds for the document `uri`, which is what the
+    /// server for `language` answers about; `None` when none has it open.
+    pub fn mirrored(&self, stream_id: &str, language: &str, uri: &str) -> Option<String> {
+        let key = SessionKey {
+            stream_id: stream_id.to_string(),
+            language: language.to_string(),
+        };
+        let docs = self.docs.lock().expect("docs mutex");
+        Some(docs.get(&key)?.get(uri)?.text.clone())
+    }
+
     /// Keep the mirror current and say what the server is to be sent: the
     /// call as it came, or `None` for one the server can't take. A change
     /// or close for a file it was never sent is dropped; opening a file it

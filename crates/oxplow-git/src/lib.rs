@@ -35,7 +35,7 @@ pub use branch::{list_branches, BranchRef, BranchRefKind};
 pub use branch_changes::{get_change_scopes, BranchChangeEntry, ChangeKind, ChangeScopes};
 pub use branch_ops::{
     append_to_gitignore, delete_branch, detect_default_branch, get_commits_ahead_of, rename_branch,
-    restore_path, BranchOpError,
+    restore_paths, BranchOpError,
 };
 pub use conflict::{
     detect_git_operation, get_repo_conflict_state, list_conflicted_paths, GitOperationKind,

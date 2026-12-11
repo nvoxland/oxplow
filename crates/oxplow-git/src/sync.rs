@@ -72,7 +72,25 @@ pub fn pull_remote_into_current(
     remote: &str,
     branch: &str,
 ) -> std::io::Result<GitOpResult> {
-    run(&["pull", remote, branch], repo)
+    // With no preference set, git refuses to pull a branch that went its own
+    // way until it is told how: merge, as this app's other merges do.
+    let mut args = vec!["pull", "--no-edit"];
+    if !says_how_to_pull(repo) {
+        args.push("--no-rebase");
+    }
+    args.extend([remote, branch]);
+    run(&args, repo)
+}
+
+/// Whether the person's git config says what a pull does with a branch that
+/// went its own way.
+fn says_how_to_pull(repo: &Path) -> bool {
+    let Ok(config) = git2::Repository::open(repo).and_then(|r| r.config()) else {
+        return false;
+    };
+    let here = crate::detect_current_branch(repo).map(|b| format!("branch.{b}.rebase"));
+    let set = |key: &str| config.get_entry(key).is_ok();
+    set("pull.rebase") || set("pull.ff") || here.is_some_and(|key| set(&key))
 }
 
 /// Push the current branch to `remote` under its own name and make that its
@@ -128,31 +146,72 @@ pub fn commit(repo: &Path, message: &str, include_untracked: bool) -> std::io::R
     if message.trim().is_empty() {
         return Ok(refused("a commit needs a message"));
     }
-    // What was staged before: put back if the commit doesn't happen, so
-    // what the person staged and what they didn't stay apart.
-    let before = run(&["write-tree"], repo)?;
-    if !before.success {
-        return Ok(before);
-    }
+    // The index before: put back if the commit doesn't happen, so what the
+    // person staged and what they didn't stay apart.
+    let before = IndexCopy::take(repo)?;
     let staged = run(&["add", if include_untracked { "-A" } else { "-u" }], repo)?;
     if !staged.success {
-        restore_index(repo, before.stdout.trim());
+        before.put_back();
         return Ok(staged);
     }
     let committed = run(&["commit", "-m", message], repo)?;
     if !committed.success {
-        restore_index(repo, before.stdout.trim());
+        before.put_back();
     }
     Ok(committed)
 }
 
-/// Make the index `tree` again (the working tree is untouched). Best
-/// effort: the commit's own failure is what the caller is told.
-fn restore_index(repo: &Path, tree: &str) {
-    if let Ok(r) = run(&["read-tree", tree], repo) {
-        if !r.success {
-            tracing::warn!(stderr = %r.stderr, "couldn't put the index back after a refused commit");
+/// The repository's index as it was: the file itself, since a tree of it
+/// loses its flags (`skip-worktree`, which keeps a private edit out of every
+/// commit, `assume-unchanged`, intent to add).
+struct IndexCopy {
+    path: std::path::PathBuf,
+    /// Its bytes and when it was written; none when there was no index yet.
+    held: Option<(Vec<u8>, std::time::SystemTime)>,
+}
+
+impl IndexCopy {
+    fn take(repo: &Path) -> std::io::Result<Self> {
+        // Git says where it is: a linked worktree has its own.
+        let said = run(&["rev-parse", "--git-path", "index"], repo)?;
+        if !said.success {
+            return Err(std::io::Error::other(said.stderr));
         }
+        let path = repo.join(said.stdout.trim_end_matches(['\n', '\r']));
+        let held = match std::fs::read(&path) {
+            Ok(bytes) => Some((bytes, std::fs::metadata(&path)?.modified()?)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            Err(e) => return Err(e),
+        };
+        Ok(Self { path, held })
+    }
+
+    /// Best effort: the commit's own failure is what the caller is told.
+    fn put_back(&self) {
+        if let Err(error) = self.try_put_back() {
+            tracing::warn!(%error, "couldn't put the index back after a refused commit");
+        }
+    }
+
+    fn try_put_back(&self) -> std::io::Result<()> {
+        // As git replaces it: under its lock, whole, or not at all.
+        let lock = self.path.with_extension("lock");
+        let mut file = std::fs::File::create_new(&lock)?;
+        let done = match &self.held {
+            // With its own time: git trusts an entry by comparing the two.
+            Some((bytes, modified)) => std::io::Write::write_all(&mut file, bytes)
+                .and_then(|()| file.set_modified(*modified))
+                .and_then(|()| std::fs::rename(&lock, &self.path)),
+            None => match std::fs::remove_file(&self.path) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+                _ => Ok(()),
+            },
+        };
+        // Renamed away when an index went back: a lock there now is another's.
+        if done.is_err() || self.held.is_none() {
+            let _ = std::fs::remove_file(&lock);
+        }
+        done
     }
 }
 
@@ -289,6 +348,95 @@ mod tests {
             .output()
             .unwrap();
         String::from_utf8_lossy(&out.stdout).into_owned()
+    }
+
+    /// A commit that a hook refuses leaves the index as it was: what was
+    /// staged, and the flags that keep a private edit out of every commit.
+    #[cfg(unix)]
+    #[test]
+    fn a_refused_commit_leaves_the_index_as_it_was() {
+        let dir = tempdir().unwrap();
+        let d = dir.path();
+        init_repo(d);
+        std::fs::write(d.join("cfg"), "public").unwrap();
+        std::fs::write(d.join("a.txt"), "one").unwrap();
+        assert!(commit(d, "first", true).unwrap().success);
+        git(d, &["update-index", "--skip-worktree", "cfg"]);
+        std::fs::write(d.join("cfg"), "secret").unwrap();
+        std::fs::write(d.join("staged.txt"), "s").unwrap();
+        git(d, &["add", "staged.txt"]);
+        std::fs::write(d.join("later.txt"), "l").unwrap();
+        git(d, &["add", "--intent-to-add", "later.txt"]);
+        std::fs::write(d.join("a.txt"), "two").unwrap();
+        let hook = refuse_commits(d);
+        let said = || {
+            (
+                git(d, &["ls-files", "-v"]),
+                git(d, &["status", "--porcelain"]),
+            )
+        };
+        let before = said();
+        assert!(before.0.contains("S cfg"), "{before:?}");
+
+        assert!(!commit(d, "refused", true).unwrap().success);
+        assert_eq!(said(), before);
+
+        std::fs::remove_file(&hook).unwrap();
+        assert!(commit(d, "taken", true).unwrap().success);
+        assert_eq!(git(d, &["show", "HEAD:cfg"]), "public");
+    }
+
+    /// A hook that refuses every commit of `d`; the file to remove to stop.
+    #[cfg(unix)]
+    fn refuse_commits(d: &Path) -> std::path::PathBuf {
+        use std::os::unix::fs::PermissionsExt as _;
+        let hook = d.join(".git/hooks/pre-commit");
+        std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
+        std::fs::write(&hook, "#!/bin/sh\nexit 1\n").unwrap();
+        std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+        hook
+    }
+
+    /// The first commit refused: there was no index, so there is none.
+    #[cfg(unix)]
+    #[test]
+    fn a_refused_first_commit_leaves_nothing_staged() {
+        let dir = tempdir().unwrap();
+        let d = dir.path();
+        init_repo(d);
+        std::fs::write(d.join("a.txt"), "one").unwrap();
+        refuse_commits(d);
+        assert!(!commit(d, "refused", true).unwrap().success);
+        assert_eq!(git(d, &["status", "--porcelain"]), "?? a.txt\n");
+    }
+
+    /// Pulling a branch that went its own way merges it when the person
+    /// set no preference, and follows the preference when they did.
+    #[test]
+    fn pulling_a_diverged_branch_merges_unless_git_is_told_otherwise() {
+        for (key, value, parents) in [("", "", 2), ("pull.rebase", "true", 1)] {
+            let dir = tempdir().unwrap();
+            let (theirs, ours) = (dir.path().join("theirs"), dir.path().join("ours"));
+            std::fs::create_dir(&theirs).unwrap();
+            init_repo(&theirs);
+            std::fs::write(theirs.join("a.txt"), "one").unwrap();
+            assert!(commit(&theirs, "first", true).unwrap().success);
+            git(dir.path(), &["clone", "-q", "theirs", "ours"]);
+            git(&ours, &["config", "user.email", "t@example.com"]);
+            git(&ours, &["config", "user.name", "t"]);
+            if !key.is_empty() {
+                git(&ours, &["config", key, value]);
+            }
+            std::fs::write(theirs.join("b.txt"), "b").unwrap();
+            assert!(commit(&theirs, "theirs", true).unwrap().success);
+            std::fs::write(ours.join("c.txt"), "c").unwrap();
+            assert!(commit(&ours, "ours", true).unwrap().success);
+            let r = pull_remote_into_current(&ours, "origin", "main").unwrap();
+            assert!(r.success, "{key}: {}", r.stderr);
+            assert!(ours.join("b.txt").exists() && ours.join("c.txt").exists());
+            let said = git(&ours, &["log", "-1", "--format=%P"]);
+            assert_eq!(said.split_whitespace().count(), parents, "{key}");
+        }
     }
 
     /// A name that is a path is no branch: switching to it fails and the

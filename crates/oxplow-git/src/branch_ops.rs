@@ -64,19 +64,13 @@ pub fn delete_branch(repo_path: &Path, branch: &str, force: bool) -> Result<(), 
 /// Best-effort default-branch detection.
 ///
 /// Order:
-///   1. `init.defaultBranch` config (if present)
-///   2. `origin/HEAD` symbolic ref
+///   1. `origin/HEAD` symbolic ref
+///   2. `init.defaultBranch` config, when the repository has that branch (it
+///      names the branch of *new* repositories, often for the whole machine)
 ///   3. `main` if it exists, else `master`
 ///   4. None when nothing matches
 pub fn detect_default_branch(repo_path: &Path) -> Option<String> {
     let repo = git2::Repository::open(repo_path).ok()?;
-    if let Ok(config) = repo.config() {
-        if let Ok(val) = config.get_string("init.defaultBranch") {
-            if !val.trim().is_empty() {
-                return Some(val);
-            }
-        }
-    }
     if let Ok(reference) = repo.find_reference("refs/remotes/origin/HEAD") {
         if let Ok(Some(target)) = reference.symbolic_target() {
             if let Some(name) = target.strip_prefix("refs/remotes/origin/") {
@@ -84,12 +78,14 @@ pub fn detect_default_branch(repo_path: &Path) -> Option<String> {
             }
         }
     }
-    for candidate in &["main", "master"] {
-        if repo.find_branch(candidate, git2::BranchType::Local).is_ok() {
-            return Some((*candidate).to_string());
-        }
-    }
-    None
+    let configured = repo
+        .config()
+        .and_then(|c| c.get_string("init.defaultBranch"))
+        .ok();
+    configured
+        .into_iter()
+        .chain(["main", "master"].map(String::from))
+        .find(|name| repo.find_branch(name, git2::BranchType::Local).is_ok())
 }
 
 /// First N commits `head` has that aren't on `base`. Equivalent to
@@ -143,7 +139,8 @@ pub fn get_commits_ahead_of(
 /// Append a line to `.gitignore`, creating it if needed. Idempotent —
 /// duplicate entries are skipped. The file is bytes (a comment in another
 /// encoding is still a comment): only a missing file is empty, and one that
-/// can't be read is an error, never replaced.
+/// can't be read is an error, never replaced. The entry is one pattern as
+/// git reads it: spaces around it go, but for a space escaped at its end.
 pub fn append_to_gitignore(repo_path: &Path, entry: &str) -> std::io::Result<()> {
     let path = repo_path.join(".gitignore");
     let existing = match std::fs::read(&path) {
@@ -151,10 +148,20 @@ pub fn append_to_gitignore(repo_path: &Path, entry: &str) -> std::io::Result<()>
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
         Err(e) => return Err(e),
     };
-    let trimmed = entry.trim().as_bytes();
+    let mut trimmed = entry.trim();
+    let escapes = trimmed.len() - trimmed.trim_end_matches('\\').len();
+    if escapes % 2 == 1 && entry.trim_start()[trimmed.len()..].starts_with(' ') {
+        trimmed = &entry.trim_start()[..trimmed.len() + 1];
+    }
+    if trimmed.contains(['\n', '\r']) {
+        return Err(std::io::Error::other(
+            "a .gitignore entry is one line; this one has a line break",
+        ));
+    }
+    let same = |line: &[u8]| line.strip_suffix(b"\r").unwrap_or(line) == trimmed.as_bytes();
     if existing
         .split(|b| *b == b'\n')
-        .any(|line| line.trim_ascii() == trimmed)
+        .any(|line| same(line) || line.trim_ascii() == trimmed.as_bytes())
     {
         return Ok(());
     }
@@ -162,27 +169,109 @@ pub fn append_to_gitignore(repo_path: &Path, entry: &str) -> std::io::Result<()>
     if !next.is_empty() && !next.ends_with(b"\n") {
         next.push(b'\n');
     }
-    next.extend_from_slice(trimmed);
+    next.extend_from_slice(trimmed.as_bytes());
     next.push(b'\n');
     std::fs::write(path, next)
 }
 
-/// Take a path back to its HEAD state, its index entry included: a file
+/// Take paths back to their HEAD state, their index entries included: a file
 /// HEAD has gets HEAD's content, one only git's index or the disk has
-/// (added, untracked) goes. The path is a name, never a pattern; what
-/// git ignores, git's own folder, and what lies past a symlink stay.
-pub fn restore_path(repo_path: &Path, path: &str) -> std::io::Result<()> {
-    let parts: Vec<_> = Path::new(path).components().collect();
-    let inside = !parts.is_empty()
-        && parts.iter().all(|c| match c {
-            std::path::Component::Normal(name) => !name.eq_ignore_ascii_case(".git"),
-            _ => false,
-        });
-    if !inside {
-        return Err(std::io::Error::other(format!(
-            "`{path}` is not a path in the repository"
-        )));
+/// (added, untracked) goes. A path is a name, never a pattern; what git
+/// ignores, git's own folder, and what lies past a symlink stay. A file or a
+/// folder standing where HEAD has another thing is not deleted to make room:
+/// unless it is one of `paths` too, nothing is changed and the error names it.
+pub fn restore_paths(repo_path: &Path, paths: &[String]) -> std::io::Result<()> {
+    for path in paths {
+        let mut parts = Path::new(path).components().peekable();
+        let inside = parts.peek().is_some()
+            && parts.all(|c| match c {
+                std::path::Component::Normal(name) => !name.eq_ignore_ascii_case(".git"),
+                _ => false,
+            });
+        if !inside {
+            return Err(std::io::Error::other(format!(
+                "`{path}` is not a path in the repository"
+            )));
+        }
     }
+    let mut at_head = Vec::new();
+    let mut elsewhere = Vec::new();
+    for path in paths {
+        let files = files_at_head(repo_path, path)?;
+        for file in &files {
+            if let Some(there) = in_the_way(repo_path, file, paths) {
+                return Err(std::io::Error::other(format!(
+                    "`{there}` is where `{file}` was, and would be deleted: move or discard it first"
+                )));
+            }
+        }
+        if files.is_empty() {
+            elsewhere.push(path);
+        } else {
+            at_head.push(path);
+        }
+    }
+    // What HEAD doesn't have goes first: it may stand where the rest return.
+    elsewhere
+        .into_iter()
+        .chain(at_head)
+        .try_for_each(|path| restore_path(repo_path, path))
+}
+
+/// The files HEAD has at `path` or under it, from the repository's root
+/// (submodules, which are folders of their own, left out).
+fn files_at_head(repo_path: &Path, path: &str) -> std::io::Result<Vec<String>> {
+    let out = crate::cli::git()
+        .arg("-C")
+        .arg(repo_path)
+        .args(["ls-tree", "-r", "-z", "HEAD", "--", path])
+        .bounded_output()?;
+    // No HEAD yet: it has no files.
+    Ok(String::from_utf8_lossy(&out.stdout)
+        .split('\0')
+        .filter_map(|line| line.split_once('\t'))
+        .filter(|(what, _)| what.contains(" blob "))
+        .map(|(_, file)| file.to_string())
+        .collect())
+}
+
+/// What on disk would be deleted to put the file `file` back, and isn't one
+/// of `paths`: a file where one of its folders was, or a file in a folder that
+/// stands at its place. Empty folders are nothing.
+fn in_the_way(repo_path: &Path, file: &str, paths: &[String]) -> Option<String> {
+    let picked = |p: &Path| paths.iter().any(|path| Path::new(path) == p);
+    let folder = |p: &Path| std::fs::symlink_metadata(repo_path.join(p)).map(|m| m.is_dir());
+    let file = Path::new(file);
+    for parent in file.ancestors().skip(1) {
+        if !parent.as_os_str().is_empty() && matches!(folder(parent), Ok(false)) && !picked(parent)
+        {
+            return Some(parent.to_string_lossy().into_owned());
+        }
+    }
+    let mut folders = vec![file.to_path_buf()];
+    while let Some(dir) = folders.pop() {
+        if !matches!(folder(&dir), Ok(true)) {
+            continue;
+        }
+        let mut names: Vec<_> = std::fs::read_dir(repo_path.join(&dir))
+            .ok()?
+            .filter_map(Result::ok)
+            .map(|e| dir.join(e.file_name()))
+            .collect();
+        names.sort();
+        for path in names {
+            if matches!(folder(&path), Ok(true)) {
+                folders.push(path);
+            } else if !picked(&path) {
+                return Some(path.to_string_lossy().into_owned());
+            }
+        }
+    }
+    None
+}
+
+/// [`restore_paths`] for one path, with nothing in its way.
+fn restore_path(repo_path: &Path, path: &str) -> std::io::Result<()> {
     let git = |args: &[&str]| -> std::io::Result<std::process::Output> {
         crate::cli::git()
             .arg("--literal-pathspecs")
@@ -325,7 +414,7 @@ mod tests {
         git(&["add", "new"]);
         std::fs::write(d.join("-u"), "untracked").unwrap();
         for path in ["a", "new", "-u"] {
-            restore_path(d, path).unwrap();
+            restore_paths(d, &[path.to_string()]).unwrap();
         }
         assert_eq!(std::fs::read_to_string(d.join("a")).unwrap(), "x");
         assert!(!d.join("new").exists());
@@ -336,8 +425,8 @@ mod tests {
             "{}",
             String::from_utf8_lossy(&status.stdout)
         );
-        assert!(restore_path(d, "../outside").is_err());
-        assert!(restore_path(d, "/etc/hosts").is_err());
+        assert!(restore_paths(d, &["../outside".to_string()]).is_err());
+        assert!(restore_paths(d, &["/etc/hosts".to_string()]).is_err());
     }
 
     /// Discard deletes only what git lists as an untracked change, and
@@ -366,7 +455,7 @@ mod tests {
         git(&["commit", "-qm", "link"]);
 
         for path in ["", ".git", ".git/config", ".env", "docs/notes.md"] {
-            let _ = restore_path(d, path);
+            let _ = restore_paths(d, &[path.to_string()]);
         }
         assert!(d.join(".git/config").exists(), "the repository stays");
         assert_eq!(std::fs::read_to_string(d.join(".env")).unwrap(), "secret");
@@ -376,7 +465,7 @@ mod tests {
         );
         assert!(d.join("a").exists());
 
-        restore_path(d, "a?.txt").unwrap();
+        restore_paths(d, &["a?.txt".to_string()]).unwrap();
         assert_eq!(
             std::fs::read_to_string(d.join("ab.txt")).unwrap(),
             "edited",
@@ -395,9 +484,105 @@ mod tests {
         std::fs::write(d.join("vendor/z.txt"), "z").unwrap();
         git2::Repository::init(d.join("vendor/lib")).unwrap();
         std::fs::write(d.join("vendor/lib/work.txt"), "mine").unwrap();
-        assert!(restore_path(d, "vendor").is_err());
+        assert!(restore_paths(d, &["vendor".to_string()]).is_err());
         assert!(d.join("vendor/a.txt").exists() && d.join("vendor/z.txt").exists());
         assert!(d.join("vendor/lib/work.txt").exists());
+    }
+
+    fn git_in(d: &Path, args: &[&str]) {
+        let out = std::process::Command::new("git")
+            .args(args)
+            .current_dir(d)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "git {args:?}: {out:?}");
+    }
+
+    /// A file and a folder that swapped places: discarding the one the
+    /// person picked would delete what stands in its way, so it is refused
+    /// and said; picking both is fine, in either order.
+    #[test]
+    fn discarding_never_deletes_what_stands_where_the_file_was() {
+        let dir = init_repo();
+        let d = dir.path();
+        std::fs::write(d.join(".gitignore"), "*.log\n").unwrap();
+        std::fs::write(d.join("config"), "old").unwrap();
+        std::fs::create_dir(d.join("d")).unwrap();
+        std::fs::write(d.join("d/x"), "x").unwrap();
+        git_in(d, &["add", "-A"]);
+        git_in(d, &["commit", "-qm", "more"]);
+        std::fs::remove_file(d.join("config")).unwrap();
+        std::fs::create_dir(d.join("config")).unwrap();
+        std::fs::write(d.join("config/a.log"), "ignored").unwrap();
+        std::fs::write(d.join("config/new.txt"), "mine").unwrap();
+        std::fs::remove_dir_all(d.join("d")).unwrap();
+        std::fs::write(d.join("d"), "mine too").unwrap();
+
+        let paths = |p: &[&str]| p.iter().map(|p| p.to_string()).collect::<Vec<_>>();
+        let why = restore_paths(d, &paths(&["config"]))
+            .unwrap_err()
+            .to_string();
+        assert!(why.contains("config/a.log"), "{why}");
+        let why = restore_paths(d, &paths(&["d/x"])).unwrap_err().to_string();
+        assert!(why.contains("`d`"), "{why}");
+        assert_eq!(std::fs::read(d.join("config/new.txt")).unwrap(), b"mine");
+        assert_eq!(std::fs::read(d.join("d")).unwrap(), b"mine too");
+
+        // The ignored file isn't a change: only the person can remove it.
+        std::fs::remove_file(d.join("config/a.log")).unwrap();
+        restore_paths(d, &paths(&["config", "config/new.txt"])).unwrap();
+        assert_eq!(std::fs::read(d.join("config")).unwrap(), b"old");
+        restore_paths(d, &paths(&["d/x", "d"])).unwrap();
+        assert_eq!(std::fs::read(d.join("d/x")).unwrap(), b"x");
+    }
+
+    /// An empty folder where the file was holds nothing to lose.
+    #[test]
+    fn discarding_replaces_an_empty_folder() {
+        let dir = init_repo();
+        let d = dir.path();
+        std::fs::remove_file(d.join("a")).unwrap();
+        std::fs::create_dir_all(d.join("a/b")).unwrap();
+        restore_paths(d, &["a".to_string()]).unwrap();
+        assert_eq!(std::fs::read(d.join("a")).unwrap(), b"x");
+    }
+
+    /// The default branch is one that exists: the remote's own word first,
+    /// then the name new repositories get here, then the usual two.
+    #[test]
+    fn the_default_branch_exists() {
+        let dir = init_repo();
+        let d = dir.path();
+        git_in(d, &["branch", "-m", "main", "master"]);
+        assert_eq!(detect_default_branch(d), Some("master".into()));
+        git_in(d, &["branch", "trunk"]);
+        git_in(d, &["config", "init.defaultBranch", "trunk"]);
+        assert_eq!(detect_default_branch(d), Some("trunk".into()));
+        git_in(d, &["update-ref", "refs/remotes/origin/develop", "HEAD"]);
+        git_in(
+            d,
+            &[
+                "symbolic-ref",
+                "refs/remotes/origin/HEAD",
+                "refs/remotes/origin/develop",
+            ],
+        );
+        assert_eq!(detect_default_branch(d), Some("develop".into()));
+    }
+
+    /// An entry is one line, and an escaped space at its end is part of it.
+    #[test]
+    fn a_gitignore_entry_is_one_line_and_keeps_an_escaped_space() {
+        let dir = init_repo();
+        let d = dir.path();
+        append_to_gitignore(d, "/odd\\ ").unwrap();
+        append_to_gitignore(d, " target/ \n").unwrap();
+        append_to_gitignore(d, "/odd\\ ").unwrap();
+        assert_eq!(
+            std::fs::read_to_string(d.join(".gitignore")).unwrap(),
+            "/odd\\ \ntarget/\n"
+        );
+        assert!(append_to_gitignore(d, "a\nb").is_err());
     }
 
     #[test]

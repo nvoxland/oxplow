@@ -513,7 +513,7 @@ pub async fn refresh_files(
     // are staged or untracked, how many conflict, what is in progress. That
     // also says which files to look at.
     let status = if kind == "working" {
-        Some(status_with_renames_apart(svc, &root).await?)
+        Some(svc.vcs.status(&root).await?)
     } else {
         None
     };
@@ -551,32 +551,6 @@ pub async fn refresh_files(
         .get(row.id)
         .await?
         .ok_or(DomainError::NotFound)
-}
-
-/// What git says of the working tree, with each end of a rename said on its
-/// own: a rename hides that its new end is untracked, or which end is staged, and
-/// the list shows a rename as a deletion and an addition.
-async fn status_with_renames_apart(
-    svc: &crate::Services,
-    root: &std::path::Path,
-) -> Result<oxplow_domain::vcs::WorkspaceStatus, oxplow_domain::DomainError> {
-    use oxplow_domain::vcs::FileStatus;
-    let mut status = svc.vcs.status(root).await?;
-    let ends: Vec<String> = status
-        .entries
-        .iter()
-        .filter(|e| e.status == FileStatus::Renamed)
-        .map(|e| e.path.clone())
-        .chain(status.moved.iter().cloned())
-        .collect();
-    if ends.is_empty() {
-        return Ok(status);
-    }
-    let apart = svc.vcs.status_of(root, &ends).await?;
-    status.entries.retain(|e| !ends.contains(&e.path));
-    status.entries.extend(apart.entries);
-    status.entries.sort_by(|a, b| a.path.cmp(&b.path));
-    Ok(status)
 }
 
 /// `entries` as rows of `v_change_file`, with what `status` says of each.
