@@ -45,8 +45,21 @@ def written_at(slug):
         return None
     return listed[0]["modified_at"]
 
+# Whether the body has a title of its own: a `# ` heading outside code (what
+# the collector reads the page's title from).
+def has_title(body):
+    fenced = False
+    for line in body.split("\n"):
+        t = line.lstrip()
+        if t.startswith("```") or t.startswith("~~~"):
+            fenced = not fenced
+        elif not fenced and t.startswith("# ") and t[2:].strip() != "":
+            return True
+    return False
+
 def transform(x):
     i = x["input"]
+    body = i["body"]
     slug = i.get("id")
     if slug == None:
         title = i.get("title")
@@ -55,6 +68,8 @@ def transform(x):
         slug = slugify(title)
         if slug == None:
             return {"refuse": "`" + title + "` makes no page id: give an `id` (kebab-case)"}
+        if not has_title(body):
+            body = "# " + " ".join(title.split()) + "\n\n" + body.lstrip("\n")
     elif not valid(slug):
         return {"refuse": "`" + slug + "` isn't an oxwiki page id (kebab-case: `some-page`)"}
     before = current(slug)
@@ -70,14 +85,14 @@ def transform(x):
     # A page whose file is there but whose row isn't yet (the collector follows
     # the folder a moment after a write) is no dangling link.
     warnings = [
-        w for w in scope("links.check", {"body": i["body"], "self": "oxplow:oxplow/knowledge?id=" + slug + "&store=oxwiki"})["warnings"]
+        w for w in scope("links.check", {"body": body, "self": "oxplow:oxplow/knowledge?id=" + slug + "&store=oxwiki"})["warnings"]
         if not (valid(page_of(w["target"])) and current(page_of(w["target"])) != None)
     ]
     if len(warnings) > 0:
         return {"refuse": "a link doesn't resolve: " + "; ".join(["[[" + w["target"] + "]]: " + w["reason"] for w in warnings])}
     path = FOLDER + "/" + slug + ".md"
     return {
-        "commands": [{"name": "oxplow.extension_files.write", "input": {"root": ROOT, "path": path, "body": i["body"]}}],
+        "commands": [{"name": "oxplow.extension_files.write", "input": {"root": ROOT, "path": path, "body": body}}],
         "result": {"id": slug, "page": "oxplow:oxplow/knowledge?id=" + slug + "&store=oxwiki"},
         "inverse": {"commands": [{"name": "oxwiki.page.restore", "input": {"id": slug, "body": before}}]},
     }

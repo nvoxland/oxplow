@@ -228,6 +228,7 @@ commands:
       properties:
         id: { type: string, pattern: "^tsk[0-9]+$" }
         stage: { type: string, enum: [backlog, ready, in_progress, blocked, done, canceled] }
+        closed_at: { type: string, description: "When it was closed, for a closed stage. Undo gives it; omit it, and a task closed now is closed now." }
       additionalProperties: false
     entry: handlers/move.star
     needs: [store.sql]

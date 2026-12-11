@@ -14,7 +14,8 @@ write:
 
 - `id`: kebab-case and topic-shaped (`stop-hook-pipeline`), never dated.
   Give it to replace a page or add to one. Omit it on a new page and give a
-  `title`: the id is made from it, and a title naming an existing page is
+  `title`: the id is made from it, a body with no `# ` heading starts with
+  it, and a title naming an existing page is
   refused (pass its `id`).
 - `body`: markdown; start it with a `# ` heading (the page's title is its
   first heading). To add to a page, `oxplow_read` it first and merge a

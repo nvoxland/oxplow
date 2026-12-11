@@ -1,0 +1,22 @@
+# Closing sets closed_at and updated_at to one moment; a closed task put in a
+# closed stage again, or reopened by mistake and put back by undo, keeps it.
+requires: [oxplow-bundled, oxtask]
+given:
+  - { command: oxtask.task.create, input: { title: Fix it } }
+when: { command: oxtask.task.move, input: { id: tsk1, stage: done } }
+expect: { ok: true }
+steps:
+  - when: { sql: "SELECT closed_at = updated_at AS just_now FROM v_oxplow_task_record" }
+    expect: { rows: [{ just_now: 1 }] }
+  - when: { command: oxtask.task.move, input: { id: tsk1, stage: done } }
+    expect: { ok: true }
+  - when: { sql: "SELECT closed_at < updated_at AS earlier FROM v_oxplow_task_record" }
+    expect: { rows: [{ earlier: 1 }] }
+  - when: { command: oxtask.task.move, input: { id: tsk1, stage: ready } }
+    expect: { ok: true }
+  - when: { sql: "SELECT closed_at IS NULL AS open FROM v_oxplow_task_record" }
+    expect: { rows: [{ open: 1 }] }
+  - when: { undo: oxtask.task.move }
+    expect: { ok: true }
+  - when: { sql: "SELECT stage, closed_at < updated_at AS earlier FROM v_oxplow_task_record" }
+    expect: { rows: [{ stage: done, earlier: 1 }] }

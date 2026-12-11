@@ -1,0 +1,11 @@
+# The page's title is its first heading: one written with a title and a body
+# that has none starts with it. A `#` in code is no heading.
+requires: [oxplow-bundled]
+when:
+  command: oxwiki.page.write
+  input: { title: Auth flow, body: "The callback.\n\n```sh\n# a comment\n```\n" }
+expect: { ok: true, result: { id: auth-flow } }
+steps:
+  - when: { sql: "SELECT title, body FROM v_oxplow_knowledge_record" }
+    expect:
+      rows: [{ title: Auth flow, body: "# Auth flow\n\nThe callback.\n\n```sh\n# a comment\n```\n" }]
