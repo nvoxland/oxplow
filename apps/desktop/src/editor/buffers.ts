@@ -102,6 +102,8 @@ export interface BufferStore {
    *  same read). */
   open(stream: Stream, path: string): Promise<Buffer>;
   get(stream: string, path: string): Buffer | undefined;
+  /** How many files, of every stream, hold unsaved edits. */
+  unsaved(): number;
   /** The stream's buffers, in the order they opened. */
   list(stream: string): Buffer[];
   /** The model holding the buffer's draft; undefined until it's ready. */
@@ -272,6 +274,7 @@ export function createBufferStore(io: BufferIO): BufferStore {
       return p;
     },
     get: (stream, path) => held.get(keyOf(stream, path))?.buffer,
+    unsaved: () => [...held.values()].filter((h) => isDirty(h.buffer)).length,
     list: (stream) => [...held.values()].map((h) => h.buffer).filter((b) => b.stream === stream),
     model: (stream, path) => held.get(keyOf(stream, path))?.model,
     streamOf: (stream) => streams.get(stream)?.stream,

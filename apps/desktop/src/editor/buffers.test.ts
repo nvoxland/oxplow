@@ -109,6 +109,18 @@ test("typing into the model is the draft; saving writes it and the buffer is cle
   expect(isDirty(store.get("str1", "a.rs")!)).toBe(false);
 });
 
+test("the unsaved count is of every stream's files with edits", async () => {
+  const { store, models } = fixture({ "a.rs": "a", "b.rs": "b" });
+  await store.open(stream, "a.rs");
+  expect(store.unsaved()).toBe(0);
+  models.get("a.rs")!.type("a2");
+  await store.open({ ...stream, id: "str2" }, "b.rs");
+  models.get("b.rs")!.type("b2");
+  expect(store.unsaved()).toBe(2);
+  await store.save("str1", "a.rs");
+  expect(store.unsaved()).toBe(1);
+});
+
 test("an agent's save is written for its call", async () => {
   const { store, models, saves } = fixture();
   await store.open(stream, "a.rs");

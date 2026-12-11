@@ -21,13 +21,23 @@ const { ReplacedScreen } = await import("./ReplacedScreen.js");
 
 afterEach(() => cleanup());
 
+let unsaved = 0;
+
 test("the window shows nothing until it is replaced, then says so and can take the device back", () => {
-  const view = render(<ReplacedScreen reload={() => (reloads += 1)} />);
+  const view = render(<ReplacedScreen unsaved={() => unsaved} reload={() => (reloads += 1)} />);
   expect(view.queryByTestId("replaced-screen")).toBeNull();
   act(() => tell!("down"));
   expect(view.queryByTestId("replaced-screen")).toBeNull();
   act(() => tell!("replaced"));
   expect(view.getByTestId("replaced-screen").textContent).toContain("open in another tab");
+  expect(view.queryByTestId("replaced-unsaved")).toBeNull();
   act(() => view.getByTestId("replaced-use-here").click());
   expect(reloads).toBe(1);
+});
+
+test("a taken-over window says which unsaved edits loading it again drops", () => {
+  unsaved = 1;
+  const view = render(<ReplacedScreen unsaved={() => unsaved} />);
+  act(() => tell!("replaced"));
+  expect(view.getByTestId("replaced-unsaved").textContent).toContain("1 file has unsaved edits");
 });

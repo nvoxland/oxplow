@@ -61,9 +61,9 @@ the tablet can watch an agent's thread while the Mac edits in another.
   has less room, with a **Sized for another device** chip; **Fit to this
   device** takes the size over.
 - **One window per device.** A device has one window for each project.
-  Opening the project in a second browser tab moves it there: the first
-  tab says Oxplow is open in another tab, and **Use it here** takes it
-  back. Two browsers, or two addresses of the same Mac, count as two
+  A second browser tab asks before it takes the project from the first, and
+  says how many files have unsaved edits there. Then the first tab says
+  Oxplow is open in another tab, and **Use it here** takes it back. Two browsers, or two addresses of the same Mac, count as two
   devices.
 - **Continue from another device.** On the tablet layout, the ☰ menu's
   **Continue from** lists the other devices' tabs of the thread you show,

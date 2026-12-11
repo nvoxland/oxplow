@@ -460,11 +460,22 @@ upgrade replaces nothing; `client_reports::SocketLease::open`):
   (`IpcError::replaced`) and a new socket closes at once with 4001. A
   replaced id never comes back.
 
+A tab asks before it takes the project over. The tab that holds the project
+answers on a `BroadcastChannel` this browser's tabs share (`window/oneTab.ts`:
+one per device and daemon), with how many files have unsaved edits; a
+replaced tab doesn't answer. `window/TakeOverGate.tsx` (in `Root.tsx`) draws the
+app, whose first socket takes over, only once nobody answered in 200 ms or the
+person chose Use it here. A tab loaded again (Use it here, the browser's reload)
+asks only when the other would lose unsaved edits. This is for the person: the
+daemon takes over whoever connects, so a tab too slow to answer is replaced
+with no question, and the Mac app never asks.
+
 The page stops reconnecting on either (`transport.ts`: the `replaced`
 connection state, `socketCloseMeaning`, `isReplacedError`) and shows "oxplow is
 open in another tab" over everything (`components/ReplacedScreen.tsx`, in
 `window/WindowProviders.tsx`). Use it here loads the page again: a new
-connection, which takes the device back. A reconnect of the same page load is
+connection, which takes the device back; the screen says which unsaved edits that
+drops. A reconnect of the same page load is
 the same connection and replaces nothing. The Mac app is one device, with one
 window per project, so it never meets this. Two browsers, two profiles or two
 addresses of the host are separate devices.

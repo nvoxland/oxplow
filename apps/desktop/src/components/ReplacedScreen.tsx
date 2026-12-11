@@ -1,11 +1,20 @@
 import { useEffect, useState } from "react";
 import { isReplaced, onRemoteConnectionState } from "../tauri-bridge/transport.js";
+import { unsavedFiles } from "../window/oneTab.js";
+import { OtherTabScreen } from "./OtherTabScreen.js";
 
 /** Over everything once another page load of this device took over (the
  *  daemon keeps one per device and project): this window asks nothing more.
  *  Use it here loads the window again, and the new load takes the device
- *  back. `reload` is the page's own; a test passes its stand-in. */
-export function ReplacedScreen({ reload = () => window.location.reload() }: { reload?: () => void }) {
+ *  back; `unsaved` counts the files whose edits that drops. `reload` is the
+ *  page's own; a test passes its stand-in. */
+export function ReplacedScreen({
+  unsaved,
+  reload = () => window.location.reload(),
+}: {
+  unsaved: () => number;
+  reload?: () => void;
+}) {
   const [shown, setShown] = useState(isReplaced);
   useEffect(
     () =>
@@ -15,33 +24,14 @@ export function ReplacedScreen({ reload = () => window.location.reload() }: { re
     [],
   );
   if (!shown) return null;
+  const lost = unsaved();
   return (
-    <div
-      data-testid="replaced-screen"
-      role="alertdialog"
-      aria-label="oxplow is open in another tab"
-      style={{
-        position: "fixed",
-        inset: 0,
-        zIndex: 10_000,
-        background: "var(--bg-1)",
-        color: "var(--fg)",
-        display: "flex",
-        flexDirection: "column",
-        alignItems: "center",
-        justifyContent: "center",
-        gap: 12,
-        padding: 24,
-        textAlign: "center",
-      }}
-    >
-      <div style={{ fontSize: "var(--text-lg)" }}>oxplow is open in another tab</div>
-      <div style={{ color: "var(--text-muted)", maxWidth: 420 }}>
-        This project is open in another tab or window of this browser. Only one of them can be used at a time.
-      </div>
-      <button type="button" data-testid="replaced-use-here" onClick={reload} autoFocus>
-        Use it here
-      </button>
-    </div>
+    <OtherTabScreen testId="replaced" onUseHere={reload}>
+      {lost > 0 ? (
+        <div data-testid="replaced-unsaved" style={{ maxWidth: 420 }}>
+          {unsavedFiles(lost)} here. Use it here loads this tab again, without those edits.
+        </div>
+      ) : null}
+    </OtherTabScreen>
   );
 }

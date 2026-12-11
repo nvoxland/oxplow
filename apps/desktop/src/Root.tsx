@@ -4,6 +4,7 @@ import { OpeningProject } from "./launcher/OpeningProject.js";
 import { ProjectSetup } from "./launcher/ProjectSetup.js";
 import { HostHome } from "./host/HostHome.js";
 import { PairScreen } from "./host/PairScreen.js";
+import { TakeOverGate } from "./window/TakeOverGate.js";
 import { needsPairing, windowKind, windowProjectDir } from "./tauri-bridge/transport.js";
 
 /// Top-level gate: which screen this window is.
@@ -18,6 +19,9 @@ import { needsPairing, windowKind, windowProjectDir } from "./tauri-bridge/trans
 /// pairs first, before the app mounts (the transport reads its token once,
 /// at load).
 ///
+/// A browser's tab draws the app only once it may take the project over from
+/// another tab of that browser (`TakeOverGate`).
+///
 /// A window the shell didn't create — a plain browser driving a daemon
 /// over a tunnel — has no context and gets the app shell, the only
 /// screen that means anything there.
@@ -28,5 +32,9 @@ export function Root() {
   if (kind === "opening") return <OpeningProject dir={windowProjectDir() ?? ""} />;
   if (kind === "hostHome") return <HostHome />;
   if (needsPairing()) return <PairScreen />;
-  return <App />;
+  return (
+    <TakeOverGate>
+      <App />
+    </TakeOverGate>
+  );
 }

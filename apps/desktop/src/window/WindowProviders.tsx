@@ -1,11 +1,14 @@
-import type { ReactNode } from "react";
+import { useEffect, type ReactNode } from "react";
 import { useAlerts } from "../components/Alerts/useAlerts.js";
 import { useAlertToasts } from "../components/Alerts/useAlertToasts.js";
 import { PanelLayoutProvider } from "../components/Panels/PanelLayoutContext.js";
 import { PanelRunsProvider } from "../components/Panels/PanelRunsContext.js";
 import { ReplacedScreen } from "../components/ReplacedScreen.js";
+import { buffers } from "../editor/openFiles.js";
+import { isReplaced } from "../tauri-bridge/transport.js";
 import { LiveOriginResolver } from "../tabs/liveOrigin.js";
 import { current as currentEntry, type OriginItem, type Session } from "../tabs/session.js";
+import { answerOtherTabs } from "./oneTab.js";
 import { useReportUse } from "./useReportUse.js";
 
 export interface WindowProvidersProps {
@@ -29,6 +32,8 @@ export interface WindowProvidersProps {
 export function WindowProviders({ streamId, threadId, session, onLiveItems, onReviewAlerts, children }: WindowProvidersProps) {
   // The daemon sends an agent's call to the device used last.
   useReportUse();
+  // Another tab of this browser asks before it takes the project over.
+  useEffect(() => answerOtherTabs(() => (isReplaced() ? null : { unsaved: buffers.unsaved() })), []);
   return (
     <PanelRunsProvider streamId={streamId} threadId={threadId}>
       <PanelLayoutProvider streamId={streamId} threadId={threadId}>
@@ -45,7 +50,7 @@ export function WindowProviders({ streamId, threadId, session, onLiveItems, onRe
         })}
         <AlertToasts onReview={onReviewAlerts} />
         {children}
-        <ReplacedScreen />
+        <ReplacedScreen unsaved={buffers.unsaved} />
       </PanelLayoutProvider>
     </PanelRunsProvider>
   );
