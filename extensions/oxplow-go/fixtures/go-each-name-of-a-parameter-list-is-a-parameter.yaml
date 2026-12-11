@@ -1,0 +1,15 @@
+# `a, b, c int` is three parameters, and an unnamed one is one.
+when:
+  language: go
+  path: a.go
+  body: |
+    package p
+
+    func several(a, b, c int, s string) {}
+    func unnamed(int, string) {}
+    func rest(a, b int, more ...string) {}
+expect:
+  functions:
+    - { name: several, parameter_count: 4 }
+    - { name: unnamed, parameter_count: 2 }
+    - { name: rest, parameter_count: 3 }

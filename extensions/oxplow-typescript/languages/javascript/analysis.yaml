@@ -1,7 +1,7 @@
 # JavaScript: what oxplow's code analysis knows about its syntax.
 functions:
   kinds: [function_declaration, function_expression, arrow_function, method_definition, generator_function, generator_function_declaration]
-  param_list_fields: [parameters]
+  param_list_fields: [parameters, parameter]
   # A rest parameter (`...args`) is a `rest_pattern` in this grammar.
   parameter_kinds: [identifier, assignment_pattern, object_pattern, array_pattern, rest_pattern]
 decisions:

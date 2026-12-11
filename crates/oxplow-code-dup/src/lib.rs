@@ -123,7 +123,7 @@ where
             &mut subtrees,
         );
     }
-    pair_up(subtrees, opts)
+    pair_up(subtrees, None)
 }
 
 #[cfg(test)]
@@ -267,7 +267,7 @@ where
             &mut subtrees,
         );
     }
-    scope_blocks(pair_up(subtrees, opts), scope_paths)
+    scope_blocks(pair_up(subtrees, Some(scope_paths)), scope_paths)
 }
 
 /// `raw` blocks as a scoped scan reports them: same-path matches dropped,
@@ -346,7 +346,8 @@ where
             );
         }
     }
-    (scope_blocks(pair_up(subtrees, opts), scope_paths), stats)
+    let raw = pair_up(subtrees, Some(scope_paths));
+    (scope_blocks(raw, scope_paths), stats)
 }
 
 fn subtree_of(path: &Arc<str>, r: &Record) -> SubtreeRef {
@@ -568,7 +569,7 @@ fn collect_subtrees_recursive(
 /// the same function" as a duplicate; if those are actually
 /// duplicates inside one function, that's a refactor concern but
 /// not what the change-analysis flow surfaces).
-fn pair_up(subtrees: Vec<SubtreeRef>, _opts: DupOptions) -> Vec<DuplicateBlock> {
+fn pair_up(subtrees: Vec<SubtreeRef>, scope: Option<&BTreeSet<String>>) -> Vec<DuplicateBlock> {
     #[cfg(test)]
     LAST_RECORDS.store(subtrees.len(), std::sync::atomic::Ordering::SeqCst);
     let mut by_hash: HashMap<u64, Vec<usize>> = HashMap::new();
@@ -591,7 +592,9 @@ fn pair_up(subtrees: Vec<SubtreeRef>, _opts: DupOptions) -> Vec<DuplicateBlock> 
         // caller). The peer is the family's first member (in a fixed
         // order), or, for a member in the first's own function, the first
         // member of another function; a family inside one function pairs
-        // with nothing.
+        // with nothing. A scoped scan reports no match within a file, so a
+        // member in scope whose peer is in its own file takes the first in
+        // another.
         idxs.sort_by_key(|&i| {
             let s = &subtrees[i];
             (fn_of(s), s.start_line)
@@ -604,11 +607,29 @@ fn pair_up(subtrees: Vec<SubtreeRef>, _opts: DupOptions) -> Vec<DuplicateBlock> 
         else {
             continue;
         };
+        let elsewhere = scope.and_then(|_| {
+            let mut members = idxs.iter().copied();
+            members.find(|&i| subtrees[i].path != subtrees[first].path)
+        });
         for &m in idxs.iter() {
             let peer = if fn_of(&subtrees[m]) == fn_of(&subtrees[first]) {
                 other
             } else {
                 first
+            };
+            let within = subtrees[m].path == subtrees[peer].path;
+            let peer = match (scope, elsewhere) {
+                (Some(scope), Some(elsewhere))
+                    if within && scope.contains(subtrees[m].path.as_ref()) =>
+                {
+                    // `within` the first's file, or in the other's with it.
+                    if subtrees[m].path == subtrees[first].path {
+                        elsewhere
+                    } else {
+                        first
+                    }
+                }
+                _ => peer,
             };
             let (a, b) = (&subtrees[m], &subtrees[peer]);
             let (lo, hi) = order(a, b, m, peer);

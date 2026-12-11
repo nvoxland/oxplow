@@ -1347,3 +1347,28 @@ fn a_copy_inside_a_closure_is_one_block() {
         assert!(seen.insert(key), "reported twice: {b:?}");
     }
 }
+
+/// Two copies in the changed file of a function an unchanged file has are
+/// two regions, wherever the unchanged file sorts.
+#[test]
+fn a_scoped_scan_finds_each_copy_in_one_file() {
+    let copy = |name: &str| {
+        format!(
+            "fn {name}(items: Vec<i32>) -> Vec<i32> {{\n    let mut out = Vec::new();\n    for item in items {{\n        if item > 0 {{\n            out.push(item * 2);\n        }} else if item < 0 {{\n            out.push(item * -1);\n        }} else {{\n            out.push(0);\n        }}\n    }}\n    out\n}}\n"
+        )
+    };
+    let scope: BTreeSet<String> = ["src/m.rs".to_string()].into();
+    for other in ["src/a.rs", "src/z.rs"] {
+        let blocks = detect_duplicates_scoped(
+            &oxplow_code_metrics::for_tests::shipped(),
+            vec![
+                ("src/m.rs".to_string(), copy("one") + &copy("two")),
+                (other.to_string(), copy("three")),
+            ],
+            &scope,
+            detect_opts(),
+        );
+        let starts: BTreeSet<u32> = blocks.iter().map(|b| b.a_start_line).collect();
+        assert_eq!(starts.len(), 2, "{other}: {blocks:?}");
+    }
+}

@@ -1,0 +1,13 @@
+# `(void)` says there are no parameters; `void *` is one.
+when:
+  language: c
+  path: a.c
+  body: |
+    int none(void) { return 0; }
+    int one(void *p) { return 0; }
+    int two(int a, char *b) { return 0; }
+expect:
+  functions:
+    - { name: none, parameter_count: 0 }
+    - { name: one, parameter_count: 1 }
+    - { name: two, parameter_count: 2 }

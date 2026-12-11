@@ -247,8 +247,8 @@ fn next_bucket(at: Timestamp, bucket: TimeBucket) -> Timestamp {
 }
 
 /// An event metric's series: one point per bucket (and group). An ungrouped
-/// additive series (count / sum) is zero-filled across the window, or across
-/// the span it covers when unwindowed, so a quiet day reads 0 rather than
+/// additive series (count / sum) is zero-filled across the window (one with no
+/// end runs to now), or across the span it covers when unwindowed, so a quiet day reads 0 rather than
 /// vanishing.
 pub async fn series(
     layer: &crate::sql_gateway::SqlGateway,
@@ -269,13 +269,8 @@ pub async fn series(
     .await?;
     let mut points: Vec<SeriesPoint> = rows
         .into_iter()
-        .filter_map(|r| {
-            Some(point(
-                day_start(r.bucket.as_deref()?)?,
-                r.value.unwrap_or(0.0),
-                r.group,
-            ))
-        })
+        // Rows with nothing to average (or order) make no point, never a 0.
+        .filter_map(|r| Some(point(day_start(r.bucket.as_deref()?)?, r.value?, r.group)))
         .collect();
     if dim.is_none() && additive(&spec.aggregation) {
         let first = window
@@ -283,7 +278,7 @@ pub async fn series(
             .map(|f| bucket.start_of(f))
             .or_else(|| points.first().map(|p| p.captured_at));
         let last = window
-            .and_then(|w| w.to)
+            .and_then(|w| w.to.or_else(|| w.from.map(|_| Timestamp::now())))
             .map(|t| bucket.start_of(t))
             .or_else(|| points.last().map(|p| p.captured_at));
         if let (Some(mut at), Some(last)) = (first, last) {
@@ -426,6 +421,25 @@ mod tests {
             .to_string()
     }
 
+    /// Rows with no value to average are no data, never 0.
+    #[tokio::test]
+    async fn a_bucket_whose_rows_have_no_value_has_no_point() {
+        let l = layer().await;
+        for aggregation in ["avg", "min", "max", "median"] {
+            let spec = EntitySpec {
+                value: Some("CASE WHEN title = 'c' THEN NULL ELSE 5 END".into()),
+                aggregation: aggregation.into(),
+                ..done()
+            };
+            let s = series(&l, &spec, None, TimeBucket::Day, None)
+                .await
+                .unwrap();
+            let got: Vec<_> = s.iter().map(|p| (day(p), p.value)).collect();
+            assert_eq!(got, vec![("2026-09-21".to_string(), 5.0)], "{aggregation}");
+            assert_eq!(headline(&l, &spec, &s).await.unwrap(), Some(5.0));
+        }
+    }
+
     #[tokio::test]
     async fn an_event_metric_counts_per_day_and_zero_fills_quiet_days() {
         let l = layer().await;
@@ -467,6 +481,23 @@ mod tests {
                 ("2026-09-24".to_string(), 0.0)
             ]
         );
+    }
+
+    /// "Since …" runs to now: what went quiet reads 0 up to today.
+    #[tokio::test]
+    async fn a_window_with_no_end_is_filled_to_today() {
+        let l = layer().await;
+        let w = TimeWindow {
+            from: Some(serde_json::from_str("\"2026-09-22T00:00:00Z\"").unwrap()),
+            to: None,
+        };
+        let s = series(&l, &done(), None, TimeBucket::Day, Some(w))
+            .await
+            .unwrap();
+        assert_eq!(day(&s[0]), "2026-09-22");
+        let last = s.last().unwrap();
+        let today = TimeBucket::Day.start_of(Timestamp::now());
+        assert_eq!((last.captured_at, last.value), (today, 0.0));
     }
 
     #[tokio::test]

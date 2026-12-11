@@ -36,6 +36,10 @@ pub use spec::{
 pub use symbols::{extract, extract_with_language, Definition, SymbolKind};
 pub use tree_sitter::Tree;
 
+/// What the metrics of a file are computed by: raised when the same file and
+/// language give other numbers, so what was stored of them is taken again.
+pub const METRICS_VERSION: u32 = 2;
+
 /// Coarse public/private classification. Heuristic per language —
 /// see the comment on `LanguageSpec::visibility` for the strategy
 /// table. The frontend uses this to drive a "Show private" filter.
@@ -736,14 +740,31 @@ fn count_parameters(node: Node<'_>, src: &[u8], spec: &LanguageSpec) -> u32 {
     let Some(params_node) = params_node else {
         return 0;
     };
+    let is_one = |n: &Node<'_>| spec.parameter_kinds.iter().any(|k| k == n.kind());
+    // A lone parameter with no list around it (`x => …`).
+    if is_one(&params_node) {
+        return 1;
+    }
     let mut cursor = params_node.walk();
-    let mut count = 0u32;
-    for child in params_node.named_children(&mut cursor) {
-        if spec.parameter_kinds.iter().any(|k| k == child.kind()) {
-            count += 1;
+    let params: Vec<_> = params_node
+        .named_children(&mut cursor)
+        .filter(is_one)
+        .collect();
+    // C's `(void)` says there are none.
+    if let [only] = params.as_slice() {
+        if only.kind() == "parameter_declaration" && only.utf8_text(src) == Ok("void") {
+            return 0;
         }
     }
-    count
+    // One declaration may name several (Go's `a, b int`).
+    let names = |n: &Node<'_>| {
+        let mut cursor = n.walk();
+        n.children_by_field_name("name", &mut cursor)
+            .filter(Node::is_named)
+            .count()
+            .max(1) as u32
+    };
+    params.iter().map(names).sum()
 }
 
 fn clojure_count_parameters(node: Node<'_>, _src: &[u8]) -> u32 {

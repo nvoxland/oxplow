@@ -294,7 +294,8 @@ welded to collection.
 > *does this collector have a completed `scan_kind='full'` capture at its current logic
 > fingerprint?* (`SqliteFactStore::has_full_capture`; fingerprint =
 > `collector_fingerprint` — a hash of script text + runtime/report + `facts` (+ the
-> `input:` query when set), stamped on every capture as
+> `input:` query when set, and `oxplow_code_metrics::METRICS_VERSION` for a script
+> that calls `code_metrics()`: raise it when the native metrics change), stamped on every capture as
 > `metric_capture.producer_version`, V56; its `v1` material is exactly what the
 > pre-P7.B3 gauges hashed, so a migrated gauge keeps its baseline). That single check
 > covers BOTH a fresh/never-baselined collector (incl. one stuck on deltas because its
@@ -1053,6 +1054,8 @@ The UI shows the entity aggregation (`specAggregation`).
   (bucket, group) comes back. A read with more than 10k of those (e.g.
   daily buckets × a high-cardinality dimension) is an **error**, never a
   silently short series missing its newest buckets.
+  - A bucket or group whose rows have no value (an average of nothing) is
+    no data: it has no point, and a state capture records no fact for it.
   - The metric's `where`/`time`/`value` are evaluated in an inner query
     over the view alone. Only a dimension's `expr` sees its `join`, so a
     bare column in `where` can't turn ambiguous.

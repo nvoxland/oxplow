@@ -1,0 +1,13 @@
+# `x => …` has one parameter, as `(x) => …` has.
+when:
+  language: typescript
+  path: a.ts
+  body: |
+    const bare = x => x + 1;
+    const wrapped = (x: number) => x + 1;
+    const none = () => 1;
+expect:
+  functions:
+    - { name: bare, parameter_count: 1 }
+    - { name: wrapped, parameter_count: 1 }
+    - { name: none, parameter_count: 0 }

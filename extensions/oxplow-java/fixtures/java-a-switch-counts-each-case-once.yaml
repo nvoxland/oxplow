@@ -1,0 +1,25 @@
+# A `switch` adds one for each case, in its old form and with arrows.
+when:
+  language: java
+  path: Foo.java
+  body: |
+    class Foo {
+        int old(int x) {
+            switch (x) {
+                case 1: return 1;
+                case 2: return 2;
+                default: return 0;
+            }
+        }
+        int arrows(int x) {
+            return switch (x) {
+                case 1 -> 1;
+                case 2 -> 2;
+                default -> 0;
+            };
+        }
+    }
+expect:
+  functions:
+    - { name: old, complexity: 4 }
+    - { name: arrows, complexity: 4 }

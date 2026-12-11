@@ -2,9 +2,9 @@
 functions:
   kinds: [method_declaration, constructor_declaration, lambda_expression]
   param_list_fields: [parameters]
-  parameter_kinds: [formal_parameter, spread_parameter]
+  parameter_kinds: [formal_parameter, spread_parameter, identifier]
 decisions:
-  kinds: [if_statement, switch_label, switch_block_statement_group, for_statement, enhanced_for_statement, while_statement, do_statement, catch_clause, ternary_expression]
+  kinds: [if_statement, switch_label, for_statement, enhanced_for_statement, while_statement, do_statement, catch_clause, ternary_expression]
 visibility:
   strategy: modifiers_keyword
 doc:

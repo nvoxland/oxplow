@@ -1727,28 +1727,35 @@ impl MetricEngine {
             if keys.is_empty() {
                 continue;
             }
-            let list = keys
-                .iter()
-                .map(i64::to_string)
-                .collect::<Vec<_>>()
-                .join(", ");
             let order = dim
                 .order
                 .as_deref()
-                .map(|o| format!(", {o}"))
+                .map(|o| format!(" ORDER BY {o}"))
                 .unwrap_or_default();
-            let sql = format!(
-                "SELECT {by}, {value} FROM {dataset} WHERE {by} IN ({list}) ORDER BY {by}{order}",
-                by = dim.by,
-                value = dim.value,
-                dataset = dim.dataset,
-            );
-            let Ok(rows) = self.layer.query_sql(&sql, Vec::new(), None).await else {
-                continue;
-            };
-            // The first row of each key, in the dimension's order.
+            // The first value of each key, in the dimension's order: a row a
+            // key, so as many keys at once as a query gives rows.
+            let cap = oxplow_db::semantic_layer::MAX_ROW_LIMIT;
+            let keys: Vec<i64> = keys.into_iter().collect();
+            let mut rows = Vec::new();
+            for keys in keys.chunks(cap) {
+                let list = keys.iter().map(i64::to_string).collect::<Vec<_>>();
+                let sql = format!(
+                    "SELECT k, v FROM (
+                       SELECT {by} AS k, {value} AS v,
+                              row_number() OVER (PARTITION BY {by}{order}) AS n
+                         FROM {dataset} WHERE {by} IN ({list}) AND {value} IS NOT NULL)
+                      WHERE n = 1",
+                    by = dim.by,
+                    value = dim.value,
+                    dataset = dim.dataset,
+                    list = list.join(", "),
+                );
+                if let Ok(read) = self.layer.query_sql(&sql, Vec::new(), Some(cap)).await {
+                    rows.extend(read.rows);
+                }
+            }
             let mut values: HashMap<i64, String> = HashMap::new();
-            for row in rows.rows {
+            for row in rows {
                 let [oxplow_db::SqlCell::Int(k), v] = &row[..] else {
                     continue;
                 };
@@ -2110,17 +2117,20 @@ impl MetricEngine {
             crate::entity_metrics::current(&self.layer, entity, dim.as_ref())
                 .await?
                 .into_iter()
-                .map(|r| SeriesPoint {
-                    capture_id: 0,
-                    captured_at: now,
-                    value: r.value.unwrap_or(0.0),
-                    numerator: None,
-                    denominator: None,
-                    group: r.group,
-                    branch: None,
-                    provenance: Some("observed".into()),
-                    vcs_rev: None,
-                    source: Some("entity".into()),
+                // No value is no data, never 0.
+                .filter_map(|r| {
+                    Some(SeriesPoint {
+                        capture_id: 0,
+                        captured_at: now,
+                        value: r.value?,
+                        numerator: None,
+                        denominator: None,
+                        group: r.group,
+                        branch: None,
+                        provenance: Some("observed".into()),
+                        vcs_rev: None,
+                        source: Some("entity".into()),
+                    })
                 })
                 .collect(),
         )
@@ -2822,6 +2832,51 @@ mod tests {
         assert_eq!(dim_value(&rows[0], "acme.title"), None);
         facts.database().set_derived_dimensions(Vec::new());
         assert!(!is_spine_dim(&facts.database(), "acme.title"));
+    }
+
+    /// Every key has its value, however many rows the keys before it have.
+    #[tokio::test]
+    async fn a_derived_dimension_reaches_the_last_key() {
+        let (engine, facts, _) = engine_fixture().await;
+        facts
+            .database()
+            .transaction(|tx| {
+                for id in 10..610 {
+                    tx.execute(
+                        "INSERT INTO threads (id, stream_id, title, created_at, updated_at)
+                         VALUES (?1, iif(?1 = 609, 2, 1), 'thread ' || ?1, 'x', 'x')",
+                        [id],
+                    )
+                    .map_err(oxplow_db::map_sql_err)?;
+                }
+                Ok(())
+            })
+            .await
+            .unwrap();
+        facts
+            .database()
+            .set_derived_dimensions(vec![DerivedDimension {
+                key: "acme.title".into(),
+                dataset: "v_thread".into(),
+                by: "stream_id".into(),
+                value: "title".into(),
+                order: Some("id".into()),
+            }]);
+        let mut rows: Vec<FactRow> = [1, 2]
+            .map(|stream_id| FactRow {
+                stream_id,
+                ..fact(1, "2026-06-30T00:00:00Z", 1.0)
+            })
+            .into();
+        engine.stamp_derived(&mut rows).await;
+        let titles: Vec<_> = rows.iter().map(|r| dim_value(r, "acme.title")).collect();
+        assert_eq!(
+            titles,
+            [
+                Some("thread 10".to_string()),
+                Some("thread 609".to_string())
+            ]
+        );
     }
 
     /// Two apps in one process (the extension tests' throwaways, run side

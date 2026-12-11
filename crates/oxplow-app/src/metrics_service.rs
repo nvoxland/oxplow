@@ -1185,7 +1185,11 @@ impl MetricsService {
                 continue;
             }
             let value = match crate::entity_metrics::current(&layer, &entity, None).await {
-                Ok(rows) => rows.first().and_then(|r| r.value).unwrap_or(0.0),
+                // No row has a value: no data, so the level stays what it was.
+                Ok(rows) => match rows.first().and_then(|r| r.value) {
+                    Some(value) => value,
+                    None => continue,
+                },
                 Err(e) => {
                     tracing::warn!(key = %spec.key, error = %e, "entity metric: read failed");
                     continue;
@@ -2892,7 +2896,16 @@ fn collector_fingerprint(collector: &FactCollector, root: &Path) -> Option<Strin
             material.push_str(&format!("\u{0}limit:{limit}"));
         }
     }
+    // Its facts are core's too, when the script asks for a file's metrics.
+    if script_reads_metrics(&script) {
+        let version = oxplow_code_metrics::METRICS_VERSION;
+        material.push_str(&format!("\u{0}code_metrics:{version}"));
+    }
     Some(crate::blob_store::BlobStore::hash(material.as_bytes()))
+}
+
+fn script_reads_metrics(script: &str) -> bool {
+    script.contains("code_metrics(")
 }
 
 /// Trust label: in-process tiers are `observed` under a `oxplow:oxplow/metric?metric=<key>` source;
