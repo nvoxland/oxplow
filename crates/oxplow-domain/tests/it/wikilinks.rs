@@ -71,19 +71,22 @@ fn wikilink_sugar_translates_to_uris() {
         ),
         ("src/a.rs", "oxplow:oxplow/file?path=src/a.rs"),
         ("file:src/a.rs", "oxplow:oxplow/file?path=src/a.rs"),
-        ("src/a.rs:42", "oxplow:oxplow/file?path=src/a.rs#lines=42"),
+        (
+            "src/a.rs:42",
+            "oxplow:oxplow/file?path=src/a.rs#lines=42-42",
+        ),
         (
             "src/a.rs@HEAD",
             "oxplow:oxplow/file?path=src/a.rs&rev=git:HEAD",
         ),
         (
             "src/a.rs@HEAD:42",
-            "oxplow:oxplow/file?path=src/a.rs&rev=git:HEAD#lines=42",
+            "oxplow:oxplow/file?path=src/a.rs&rev=git:HEAD#lines=42-42",
         ),
         ("src/a.rs@disk", "oxplow:oxplow/file?path=src/a.rs"),
         (
             "src/a.rs@local:7",
-            "oxplow:oxplow/file?path=src/a.rs#lines=7",
+            "oxplow:oxplow/file?path=src/a.rs#lines=7-7",
         ),
         // A URI itself, of a declared resource.
         (
@@ -104,7 +107,6 @@ fn wikilink_sugar_translates_to_uris() {
         "",
         "#13",
         "not a ref!",
-        "tskfoo/x",
         "Unknown_Kind:1",
         "oxplow:acme/pr?id=1",
         "request:3",

@@ -147,7 +147,7 @@ fn named(resource: &str, params: &[(&str, &str)], view: &[(&str, &str)]) -> Opti
 /// - a declared `<prefix>:<value>` (`git:<sha>`, `oxplow:oxplow/dir?path=<path>`,
 ///   `oxplow:oxplow/finding?id=<id>`, an extension's `pr:12`)
 /// - one of a store's loose ids (`tsk42`), as its fill declares them
-/// - `path/file.ext[@version][:line]` → a file (`@disk` / `@local` mean
+/// - `path/file.ext[@version][:line[-line]]` → a file (`@disk` / `@local` mean
 ///   the working tree and add no revision)
 /// - `<store>:<id>` for a store of a shared model → that store's record
 /// - a bare 7–40 hex sha → a commit; a bare id a store's fill says is its
@@ -210,31 +210,26 @@ pub fn canonical_wikilink(resources: &ResourceRegistry, interior: &str) -> Optio
     if let Some(uri) = resources.record_uri_of(interior, true) {
         return OxplowUri::parse(&uri).ok();
     }
-    // path/file.ext[@version][:line]
-    if let Some(detail) = parse_file_ref(interior) {
-        let rev = match &detail.version {
-            RefVersion::Disk => None,
-            RefVersion::Ref(v) => Some(format!("git:{v}")),
-        };
-        let line = detail.line.map(|l| l.to_string());
-        let mut params = vec![("path", detail.path.as_str())];
-        params.extend(rev.as_deref().map(|r| ("rev", r)));
-        let view: Vec<(&str, &str)> = line.as_deref().map(|l| ("lines", l)).into_iter().collect();
-        return named(resources::FILE, &params, &view);
-    }
-    // A bare commit sha or a store's own id. `word:tail` is an attempted
-    // `prefix:value` with an unknown prefix, not a slug named `word`.
-    if interior.contains(':') {
-        return None;
-    }
     if looks_like_commit_sha(interior) {
         return named(resources::COMMIT, &[("sha", interior)], &[]);
     }
-    // One of a store's bracket-only ids, as its fill declares them.
-    if let Some(uri) = resources.record_uri_of(interior, false) {
+    // One of a store's bracket-only ids, as its fill declares them (its
+    // file's name too).
+    let id = interior.strip_suffix(".md").unwrap_or(interior);
+    if let Some(uri) = resources.record_uri_of(id, false) {
         return OxplowUri::parse(&uri).ok();
     }
-    None
+    // path/file.ext[@version][:line[-line]]
+    let (detail, lines) = parse_file_ref(interior)?;
+    let rev = match &detail.version {
+        RefVersion::Disk => None,
+        RefVersion::Ref(v) => Some(format!("git:{v}")),
+    };
+    let lines = lines.map(|(from, to)| format!("{from}-{to}"));
+    let mut params = vec![("path", detail.path.as_str())];
+    params.extend(rev.as_deref().map(|r| ("rev", r)));
+    let view: Vec<(&str, &str)> = lines.as_deref().map(|l| ("lines", l)).into_iter().collect();
+    named(resources::FILE, &params, &view)
 }
 
 /// The first line of a `lines` view (`10` or `10-20`).
@@ -291,7 +286,7 @@ pub fn classify_wikilinks(resources: &ResourceRegistry, body: &str) -> Vec<Class
     let masked = mask_code_regions(body);
     let mut out = Vec::new();
     for cap in find_wikilinks(masked.as_str()) {
-        let interior = cap.split('|').next().unwrap_or(cap).trim();
+        let interior = link_target(cap);
         if interior.is_empty() {
             continue;
         }
@@ -324,7 +319,7 @@ pub fn extract(resources: &ResourceRegistry, body: &str) -> ExtractedRefs {
     let mut files_seen: BTreeSet<(String, String, Option<u32>)> = BTreeSet::new();
 
     for cap in find_wikilinks(body) {
-        let interior = cap.split('|').next().unwrap_or(cap).trim();
+        let interior = link_target(cap);
         let canonical = canonical_wikilink(resources, interior);
         let reference = canonical.as_ref().and_then(|c| Reference::of(resources, c));
         match reference {
@@ -406,46 +401,65 @@ fn strip_prefix_ci<'a>(s: &'a str, prefix: &str) -> Option<&'a str> {
     }
 }
 
-fn parse_file_ref(interior: &str) -> Option<FileRefDetail> {
-    let trimmed = interior.trim();
-    if trimmed.is_empty() {
+/// A `path[@version][:line[-line]]` interior in its parts, with the lines
+/// it names, or `None` when it names no file: a path has a `/`, or a name
+/// with an extension, and no `:`. An `@` that starts a folder's name is the
+/// path's (`packages/@acme/x`). `fileTarget` in the desktop's
+/// `markdownLinks.ts` is the same rule.
+fn parse_file_ref(interior: &str) -> Option<(FileRefDetail, Option<(u32, u32)>)> {
+    let interior = interior.trim();
+    let (named, lines) = match interior.rsplit_once(':') {
+        Some((named, tail)) => match line_range(tail) {
+            Some(lines) => (named, Some(lines)),
+            None => (interior, None),
+        },
+        None => (interior, None),
+    };
+    let at = named
+        .match_indices('@')
+        .map(|(i, _)| i)
+        .find(|&i| i > 0 && named.as_bytes()[i - 1] != b'/');
+    let (path, version) = match at {
+        Some(i) => (&named[..i], named[i + 1..].trim()),
+        None => (named, ""),
+    };
+    if path.contains([':', '\n']) || !(path.contains('/') || has_extension(path)) {
         return None;
     }
-    let (path_and_line, version) = match trimmed.split_once('@') {
-        Some((path_part, version_part)) => {
-            let (v, line_part) = match version_part.split_once(':') {
-                Some((v, l)) => (v, Some(l)),
-                None => (version_part, None),
-            };
-            let v = v.trim();
-            let parsed = if v.eq_ignore_ascii_case("disk") || v.eq_ignore_ascii_case("local") {
-                RefVersion::Disk
-            } else if !v.is_empty() {
-                RefVersion::Ref(v.to_string())
-            } else {
-                RefVersion::Disk
-            };
-            let pl = match line_part {
-                Some(l) => format!("{path_part}:{l}"),
-                None => path_part.to_string(),
-            };
-            (pl, parsed)
-        }
-        None => (trimmed.to_string(), RefVersion::Disk),
+    let disk = version.is_empty()
+        || version.eq_ignore_ascii_case("disk")
+        || version.eq_ignore_ascii_case("local");
+    let detail = FileRefDetail {
+        path: path.to_string(),
+        version: if disk {
+            RefVersion::Disk
+        } else {
+            RefVersion::Ref(version.to_string())
+        },
+        line: lines.map(|(from, _)| from),
     };
-    let (bare, line) = match path_and_line.rsplit_once(':') {
-        Some((p, l)) if !l.is_empty() && l.chars().all(|c| c.is_ascii_digit()) => {
-            (p.to_string(), l.parse::<u32>().ok())
-        }
-        _ => (path_and_line.clone(), None),
+    Some((detail, lines))
+}
+
+/// `42` or `42-50`.
+fn line_range(text: &str) -> Option<(u32, u32)> {
+    let number = |s: &str| {
+        let digits = !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+        digits.then(|| s.parse().ok()).flatten()
     };
-    if !looks_like_file(&bare) {
-        return None;
+    match text.split_once('-') {
+        Some((from, to)) => Some((number(from)?, number(to)?)),
+        None => number(text).map(|line| (line, line)),
     }
-    Some(FileRefDetail {
-        path: bare,
-        version,
-        line,
+}
+
+/// A file's name with an extension that has a letter (`Cargo.toml`, not
+/// `v1.5`).
+fn has_extension(name: &str) -> bool {
+    name.rsplit_once('.').is_some_and(|(stem, ext)| {
+        !stem.is_empty()
+            && ext.bytes().all(|b| b.is_ascii_alphanumeric())
+            && ext.bytes().any(|b| b.is_ascii_alphabetic())
     })
 }
 
@@ -465,6 +479,7 @@ fn clean_finding(raw: &str) -> Option<String> {
     Some(bare.to_string())
 }
 
+/// A path written in prose, outside `[[…]]`: a `/` and a short extension.
 fn looks_like_file(s: &str) -> bool {
     if !s.contains('/') {
         return false;
@@ -482,30 +497,33 @@ fn looks_like_commit_sha(s: &str) -> bool {
     matches!(s.len(), 7..=40) && s.chars().all(|c| c.is_ascii_hexdigit())
 }
 
+/// The target of a `[[target|label]]` interior. In a table's cell the `|`
+/// is `\|`.
+fn link_target(interior: &str) -> &str {
+    match interior.split_once('|') {
+        Some((target, _)) => target.strip_suffix('\\').unwrap_or(target).trim(),
+        None => interior.trim(),
+    }
+}
+
+/// The interior of every `[[…]]` on one line. A target may hold brackets
+/// of its own (`[[src/[id]]]`).
 fn find_wikilinks(body: &str) -> Vec<&str> {
     let mut out = Vec::new();
-    let bytes = body.as_bytes();
-    let mut i = 0;
-    while i + 1 < bytes.len() {
-        if bytes[i] == b'[' && bytes[i + 1] == b'[' {
-            let start = i + 2;
-            let mut j = start;
-            while j + 1 < bytes.len() {
-                if bytes[j] == b']' && bytes[j + 1] == b']' {
-                    if let Ok(interior) = std::str::from_utf8(&bytes[start..j]) {
-                        out.push(interior);
-                    }
-                    i = j + 2;
-                    break;
-                }
-                j += 1;
-            }
-            if j + 1 >= bytes.len() {
-                break;
-            }
+    let mut rest = body;
+    while let Some(open) = rest.find("[[") {
+        let inner = &rest[open + 2..];
+        let line = &inner[..inner.find('\n').unwrap_or(inner.len())];
+        let Some(mut end) = line.find("]]") else {
+            rest = inner;
             continue;
+        };
+        let brackets = |c: char| line[..end].matches(c).count();
+        if brackets('[') > brackets(']') && line[end + 2..].starts_with(']') {
+            end += 1;
         }
-        i += 1;
+        out.push(&line[..end]);
+        rest = &inner[end + 2..];
     }
     out
 }
@@ -644,115 +662,141 @@ fn is_id_boundary_char(c: u8) -> bool {
     c.is_ascii_alphanumeric() || c == b'_' || c == b'-'
 }
 
-/// Replace the contents of fenced code blocks and inline code spans
-/// with spaces so ref extraction never treats illustrative code — e.g.
-/// `` `[[path]]` `` written in prose — as a real link or file path.
-/// Backticks/fences are ASCII, so every replaced byte becomes one
-/// single-byte space and the output length equals the input length.
+/// Replace code — fenced blocks (``` and ~~~, closed by a run at least as
+/// long as the one that opened them), indented blocks and inline spans —
+/// with spaces, so ref extraction never treats illustrative code, e.g.
+/// `` `[[path]]` `` written in prose, as a real link or file path. Every
+/// replaced byte becomes one space and line breaks stay, so offsets hold.
+/// `mapProse` in the desktop's `markdownCode.ts` is the same rule.
 pub fn mask_code_regions(body: &str) -> String {
     let mut out = String::with_capacity(body.len());
-    // (fence byte, run length) while inside a fenced block.
+    // A paragraph's worth of lines: a span doesn't cross a blank one.
+    let mut prose = String::new();
     let mut in_fence: Option<(u8, usize)> = None;
+    let (mut in_list, mut after_blank, mut indented_code) = (false, true, false);
     for line in body.split_inclusive('\n') {
-        let fence = leading_fence(line);
-        match in_fence {
-            Some((fc, flen)) => {
-                blank_line(&mut out, line);
-                // A closing fence is a run of the same char, length ≥ opener.
-                if let Some((c, len)) = fence {
-                    if c == fc && len >= flen {
-                        in_fence = None;
-                    }
-                }
+        let text = line.trim_end_matches(['\n', '\r']);
+        let fence = leading_fence(text);
+        if let Some((opened, len)) = in_fence {
+            blank(&mut out, line);
+            if fence.is_some_and(|(c, n, info)| c == opened && n >= len && info.trim().is_empty()) {
+                in_fence = None;
             }
-            None => match fence {
-                Some((c, len)) => {
-                    blank_line(&mut out, line);
-                    in_fence = Some((c, len));
-                }
-                None => mask_inline_code(&mut out, line),
-            },
+            after_blank = false;
+            continue;
+        }
+        if let Some((c, n, info)) = fence {
+            if c == b'~' || !info.contains('`') {
+                mask_spans(&mut out, &std::mem::take(&mut prose));
+                blank(&mut out, line);
+                in_fence = Some((c, n));
+                continue;
+            }
+        }
+        if text.trim().is_empty() {
+            mask_spans(&mut out, &std::mem::take(&mut prose));
+            out.push_str(line);
+            after_blank = true;
+            continue;
+        }
+        let indent = text.len() - text.trim_start_matches(' ').len();
+        if indent < 4 && list_marker(&text[indent..]).is_some() {
+            in_list = true;
+        } else if after_blank && !text.starts_with([' ', '\t']) {
+            in_list = false;
+        }
+        let deep = indent >= 4 || text[indent..].starts_with('\t');
+        indented_code = !in_list && deep && (after_blank || indented_code);
+        after_blank = false;
+        if indented_code {
+            mask_spans(&mut out, &std::mem::take(&mut prose));
+            blank(&mut out, line);
+        } else {
+            prose.push_str(line);
         }
     }
+    mask_spans(&mut out, &prose);
     out
 }
 
-/// A leading code fence on a line: 3+ backticks or 3+ tildes after
-/// optional leading whitespace. Returns `(fence_byte, run_len)`.
-fn leading_fence(line: &str) -> Option<(u8, usize)> {
-    let t = line.trim_start();
-    let bytes = t.as_bytes();
-    let c = *bytes.first()?;
-    if c != b'`' && c != b'~' {
-        return None;
-    }
-    let run = bytes.iter().take_while(|&&b| b == c).count();
-    (run >= 3).then_some((c, run))
+/// The length of a list item's marker (`-`, `12.`) at the start of `text`,
+/// with a blank or the line's end after it.
+fn list_marker(text: &str) -> Option<usize> {
+    let digits = text.bytes().take_while(u8::is_ascii_digit).count();
+    let len = match text.as_bytes().get(digits)? {
+        b'-' | b'*' | b'+' if digits == 0 => 1,
+        b'.' | b')' if (1..=9).contains(&digits) => digits + 1,
+        _ => return None,
+    };
+    let rest = &text[len..];
+    (rest.is_empty() || rest.starts_with([' ', '\t'])).then_some(len)
 }
 
-/// Push `line` with every byte except line terminators replaced by a
-/// space.
-fn blank_line(out: &mut String, line: &str) {
-    for &b in line.as_bytes() {
-        out.push(if b == b'\n' || b == b'\r' {
-            b as char
-        } else {
-            ' '
-        });
+/// A line's code fence: 3 or more backticks or tildes after its quote and
+/// list markers, as `(byte, length, what is after it)`.
+fn leading_fence(line: &str) -> Option<(u8, usize, &str)> {
+    let mut text = line.trim_start();
+    loop {
+        let skipped = match text.strip_prefix('>') {
+            Some(rest) => rest,
+            None => match list_marker(text) {
+                Some(len) if len < text.len() => &text[len..],
+                _ => break,
+            },
+        };
+        text = skipped.trim_start();
     }
+    let c = *text
+        .as_bytes()
+        .first()
+        .filter(|c| matches!(c, b'`' | b'~'))?;
+    let run = text.bytes().take_while(|&b| b == c).count();
+    (run >= 3).then(|| (c, run, &text[run..]))
 }
 
-/// Mask inline code spans within a single (non-fenced) line. A span
-/// opens on a run of N backticks and closes on the next run of exactly
-/// N backticks (CommonMark). Spans (backticks + contents) become
-/// spaces; text outside spans is copied verbatim. An unterminated run
-/// is not a span — the rest of the line is copied as-is.
-fn mask_inline_code(out: &mut String, line: &str) {
-    let bytes = line.as_bytes();
-    let mut i = 0;
-    let mut copy_from = 0;
-    while i < bytes.len() {
-        if bytes[i] != b'`' {
-            i += 1;
-            continue;
-        }
-        let open = i;
-        let mut n = 0;
-        while i < bytes.len() && bytes[i] == b'`' {
-            i += 1;
-            n += 1;
-        }
-        // Scan for a closing run of exactly n backticks.
-        let mut j = i;
-        let mut end = None;
-        while j < bytes.len() {
-            if bytes[j] == b'`' {
-                let mut m = 0;
-                while j < bytes.len() && bytes[j] == b'`' {
-                    j += 1;
-                    m += 1;
-                }
-                if m == n {
-                    end = Some(j);
-                    break;
-                }
-            } else {
-                j += 1;
+/// Push `text` with every byte but its line breaks replaced by a space.
+fn blank(out: &mut String, text: &str) {
+    out.extend(text.bytes().map(|b| match b {
+        b'\n' | b'\r' => b as char,
+        _ => ' ',
+    }));
+}
+
+/// Push `text`, a paragraph's worth of lines, with its inline code blanked.
+/// A run of N backticks opens a span only when a run of exactly N closes
+/// it; an escaped one doesn't.
+fn mask_spans(out: &mut String, text: &str) {
+    let bytes = text.as_bytes();
+    let run_at = |at: usize| bytes[at..].iter().take_while(|&&b| b == b'`').count();
+    let (mut from, mut at) = (0, 0);
+    while at < bytes.len() {
+        match bytes[at] {
+            b'\\' => at += 2,
+            b'`' => {
+                let n = run_at(at);
+                let mut close = at + n;
+                let end = loop {
+                    let Some(next) = text[close..].find('`') else {
+                        break None;
+                    };
+                    let run = run_at(close + next);
+                    close += next + run;
+                    if run == n {
+                        break Some(close);
+                    }
+                };
+                let Some(end) = end else {
+                    at += n;
+                    continue;
+                };
+                out.push_str(&text[from..at]);
+                blank(out, &text[at..end]);
+                (from, at) = (end, end);
             }
-        }
-        match end {
-            Some(end) => {
-                out.push_str(&line[copy_from..open]);
-                for _ in open..end {
-                    out.push(' ');
-                }
-                copy_from = end;
-                i = end;
-            }
-            None => break, // unterminated — copy the remainder verbatim
+            _ => at += 1,
         }
     }
-    out.push_str(&line[copy_from..]);
+    out.push_str(&text[from..]);
 }
 
 #[cfg(test)]
@@ -1260,5 +1304,33 @@ mod tests {
         assert_eq!(kinds.record_uri_of("TK-1", false), None);
         assert!(kinds.is_record_store("second"));
         assert!(!kinds.is_record_store("nowhere"));
+    }
+
+    /// The desktop reads the same links (`markdownLinks.ts`,
+    /// `markdownCode.ts`): one list of cases for both.
+    #[test]
+    fn a_link_names_the_file_the_desktop_says_and_code_is_one_rule() {
+        let cases: serde_json::Value =
+            serde_json::from_str(include_str!("../../tests/fixtures/wikilinks.json")).unwrap();
+        let kinds = tasks_kinds();
+        let named = |link: &str| {
+            let got = classify_wikilinks(&kinds, link);
+            assert_eq!(got.len(), 1, "{link}: {got:?}");
+            got[0].canonical.as_ref().map(|u| u.to_string())
+        };
+        for case in cases["files"].as_array().unwrap() {
+            let link = case["link"].as_str().unwrap();
+            assert_eq!(named(link).as_deref(), case["uri"].as_str(), "{link}");
+        }
+        for link in cases["nothing"].as_array().unwrap() {
+            assert_eq!(named(link.as_str().unwrap()), None, "{link}");
+        }
+        for case in cases["prose"].as_array().unwrap() {
+            let text = case["text"].as_str().unwrap();
+            let masked = mask_code_regions(text);
+            assert_eq!(masked.len(), text.len(), "{text:?}");
+            let prose: String = masked.split_whitespace().collect();
+            assert_eq!(Some(prose.as_str()), case["prose"].as_str(), "{text:?}");
+        }
     }
 }

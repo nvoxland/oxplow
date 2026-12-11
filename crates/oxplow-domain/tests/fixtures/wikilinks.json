@@ -1,0 +1,35 @@
+{
+  "note": "What a [[…]] target names, and what of a text is code. Read by the tests of uri (Rust) and markdownLinks / markdownCode (TypeScript): the two follow one rule.",
+  "files": [
+    { "link": "[[src/a.ts]]", "uri": "oxplow:oxplow/file?path=src/a.ts" },
+    { "link": "[[src/Makefile]]", "uri": "oxplow:oxplow/file?path=src/Makefile" },
+    { "link": "[[api/schema.graphql]]", "uri": "oxplow:oxplow/file?path=api/schema.graphql" },
+    { "link": "[[Cargo.toml]]", "uri": "oxplow:oxplow/file?path=Cargo.toml" },
+    { "link": "[[README.md]]", "uri": "oxplow:oxplow/file?path=README.md" },
+    { "link": "[[src/a.ts:42]]", "uri": "oxplow:oxplow/file?path=src/a.ts#lines=42-42" },
+    { "link": "[[src/a.ts:42-50]]", "uri": "oxplow:oxplow/file?path=src/a.ts#lines=42-50" },
+    { "link": "[[src/a.ts@main:42-50|the loop]]", "uri": "oxplow:oxplow/file?path=src/a.ts&rev=git:main#lines=42-50" },
+    { "link": "[[packages/@acme/x/a.ts]]", "uri": "oxplow:oxplow/file?path=packages/@acme/x/a.ts" },
+    { "link": "[[packages/@acme/x/a.ts@main]]", "uri": "oxplow:oxplow/file?path=packages/@acme/x/a.ts&rev=git:main" },
+    { "link": "[[src/[id]/page.tsx]]", "uri": "oxplow:oxplow/file?path=src/%5Bid%5D/page.tsx" },
+    { "link": "[[src/[id]]]", "uri": "oxplow:oxplow/file?path=src/%5Bid%5D" },
+    { "link": "[[src/a.ts\\|the file]]", "uri": "oxplow:oxplow/file?path=src/a.ts" }
+  ],
+  "nothing": ["[[#13]]", "[[v1.5]]", "[[https://example.com/a.html]]", "[[nope:a/b]]", "[[Some Words]]"],
+  "prose": [
+    { "text": "a\n```ts\nb\n```\nc", "prose": "ac" },
+    { "text": "~~~\na\n```\nb\n~~~\nc", "prose": "c" },
+    { "text": "````\na\n```\nb\n````\nc", "prose": "c" },
+    { "text": "```\na\n```ts\nb\n```\nc", "prose": "c" },
+    { "text": "- a\n  ```\n  b\n  ```\n- c", "prose": "-a-c" },
+    { "text": "> ```\n> b\n> ```\nc", "prose": "c" },
+    { "text": "a\n```\nb\n\nc", "prose": "a" },
+    { "text": "a ``b ` c`` d", "prose": "ad" },
+    { "text": "a `b\nc` d", "prose": "ad" },
+    { "text": "a ` b\n\nc ` d", "prose": "a`bc`d" },
+    { "text": "a \\` b ` c", "prose": "a\\`b`c" },
+    { "text": "a\n\n    b\n\n    c\n\nd", "prose": "ad" },
+    { "text": "a\n    b", "prose": "ab" },
+    { "text": "- a\n\n    b", "prose": "-ab" }
+  ]
+}

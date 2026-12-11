@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import wikilinks from "../../../../../crates/oxplow-domain/tests/fixtures/wikilinks.json";
 import { linkRef, parseMarkdownLink, postprocessWikilinks, preprocessWikilinks, refLinkOf, refLinkTitle, relativeFilePath } from "./markdownLinks.js";
 import {
   directoryRef,
@@ -7,7 +8,7 @@ import {
 } from "../../tabs/pageRefs.js";
 import { WORKING } from "../../revision.js";
 import { recordStores, setRecordStores, type RecordStore } from "../../recordStores.js";
-import { commitUri, dirUri, fileLinesUri, fileUri, resourceUri, knowledgeUri, taskUri } from "../../uri/uri.js";
+import { commitUri, dirUri, fileLinesUri, fileUri, linkTarget, resourceUri, knowledgeUri, taskUri } from "../../uri/uri.js";
 
 // parseMarkdownLink is shared by the knowledge page viewer and TaskDetail. The viewer needs
 // to distinguish knowledge links (`./foo`, `bar.md`) from external
@@ -559,4 +560,20 @@ test("refLinkTitle: a bare record link takes the title, a labelled one keeps its
     expect(refLinkTitle(pr, "pr", { title: null, status: "missing" })).toEqual({ title: null, brokenReason: null });
     expect(refLinkTitle(null, "x", found)).toEqual({ title: null, brokenReason: null });
   });
+});
+
+// The index reads the same links (`canonical_wikilink`, `oxplow-domain`):
+// one list of cases for both.
+test("a [[…]] names the file the index says it does", () => {
+  const target = (link: string) => /\]\((\S+)\)$/.exec(preprocessWikilinks(link))?.[1];
+  for (const { link, uri } of wikilinks.files) {
+    expect({ link, uri: target(link) }).toEqual({ link, uri: linkTarget(uri) });
+  }
+  for (const link of wikilinks.nothing) expect({ link, uri: target(link) }).toEqual({ link, uri: expect.stringContaining("oxplow-invalid:") });
+});
+
+test("a file's link is written back as it was", () => {
+  for (const { link } of wikilinks.files) {
+    expect(postprocessWikilinks(preprocessWikilinks(link))).toBe(link.replace("\\|", "|"));
+  }
 });

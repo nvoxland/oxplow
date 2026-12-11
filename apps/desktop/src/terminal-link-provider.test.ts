@@ -1,5 +1,12 @@
-import { describe, expect, it } from "bun:test";
-import { createMemoizedScanner, findFilePathMatches, findUrlMatches } from "./terminal-link-provider.js";
+import type { ILink, ILinkProvider, Terminal } from "@xterm/xterm";
+import { describe, expect, it, test } from "bun:test";
+import {
+  createMemoizedScanner,
+  findFilePathMatches,
+  findUrlMatches,
+  installFilePathLinkProvider,
+  installUrlLinkProvider,
+} from "./terminal-link-provider.js";
 
 describe("findFilePathMatches", () => {
   it("finds a relative path with extension", () => {
@@ -200,4 +207,52 @@ describe("findUrlMatches", () => {
   it("no scheme, no URL", () => {
     expect(findUrlMatches("example.com and ftp://x")).toEqual([]);
   });
+});
+
+/** A terminal of `cols` columns that shows `lines`, each wrapped. */
+function wrapped(cols: number, lines: string[]) {
+  const rows = lines.flatMap((line) =>
+    Array.from({ length: Math.max(1, Math.ceil(line.length / cols)) }, (_, i) => ({
+      isWrapped: i > 0,
+      translateToString: (trim?: boolean) => {
+        const cells = line.slice(i * cols, (i + 1) * cols).padEnd(cols);
+        return trim ? cells.trimEnd() : cells;
+      },
+    })),
+  );
+  let provider: ILinkProvider | null = null;
+  const term = {
+    cols,
+    buffer: { active: { length: rows.length, getLine: (i: number) => rows[i] } },
+    registerLinkProvider: (p: ILinkProvider) => {
+      provider = p;
+      return { dispose() {} };
+    },
+  } as unknown as Terminal;
+  const linksAt = (row: number) => {
+    let found: ILink[] = [];
+    provider!.provideLinks(row, (links) => void (found = links ?? []));
+    return found.map((l) => ({ text: l.text, start: l.range.start, end: l.range.end }));
+  };
+  return { term, linksAt };
+}
+
+test("a link on any row of a wrapped line is found from each of its rows", () => {
+  const url = "https://example.com/a";
+  const { term, linksAt } = wrapped(20, ["before", `${"x".repeat(24)} src/a.ts then`, "after src/b.ts"]);
+  installFilePathLinkProvider(term, { onActivate: () => {} });
+  const link = { text: "src/a.ts", start: { x: 6, y: 3 }, end: { x: 13, y: 3 } };
+  expect(linksAt(2)).toEqual([link]);
+  expect(linksAt(3)).toEqual([link]);
+  expect(linksAt(4)).toEqual([{ text: "src/b.ts", start: { x: 7, y: 4 }, end: { x: 14, y: 4 } }]);
+  const web = wrapped(20, [`${"x".repeat(30)} ${url}`]);
+  installUrlLinkProvider(web.term, { onActivate: () => {} });
+  const at = { text: url, start: { x: 12, y: 2 }, end: { x: 12, y: 3 } };
+  for (const row of [1, 2, 3]) expect(web.linksAt(row)).toEqual([at]);
+});
+
+test("a wrapped row that ends in blanks keeps its columns", () => {
+  const { term, linksAt } = wrapped(10, ["ab        src/a.ts"]);
+  installFilePathLinkProvider(term, { onActivate: () => {} });
+  expect(linksAt(1)).toEqual([{ text: "src/a.ts", start: { x: 1, y: 2 }, end: { x: 8, y: 2 } }]);
 });

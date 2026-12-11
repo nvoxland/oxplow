@@ -276,7 +276,13 @@ commit; `dir:src/` → `dir?path=src`; `finding:fnd-1`; a declared
 → `file?path=src/a.rs&rev=git:HEAD#lines=42`; a kebab slug → an oxwiki page; `<store>:<id>` with an enabled store's id → that store's page.
 `word:tail` with no declared prefix is not a slug; it names nothing.
 `ClassifiedWikilink` carries `canonical` and the typed `Reference`, so the
-graph writer and the link checker never drift. The desktop's
+graph writer and the link checker never drift. An interior is read in
+that order (a declared URI, a record's bare id, a commit, a store's page,
+then a file: a path with a `/` or an extension, with `:42`, `:42-50` or
+`@rev`); text in code (a span, a fence, an indented block) links nothing.
+The desktop reads the same files and prose as the backend:
+`crates/oxplow-domain/tests/fixtures/wikilinks.json` holds the cases both
+are tested on. The desktop's
 `postprocessWikilinks` collapses URIs back to the sugar.
 
 ## Where URIs are stored

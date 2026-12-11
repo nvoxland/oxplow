@@ -254,11 +254,12 @@ export function installFilePathLinkProvider(
   const scanLine = createMemoizedScanner((text) => findFilePathMatches(text));
   const provider: ILinkProvider = {
     provideLinks(bufferLineNumber, callback) {
-      const text = readWrappedLine(term, bufferLineNumber);
-      if (!text) {
+      const line = readWrappedLine(term, bufferLineNumber);
+      if (!line) {
         callback(undefined);
         return;
       }
+      const { text, row } = line;
       const shapeMatches = scanLine(text);
       const matches = opts.validatePath
         ? shapeMatches.filter((m) => opts.validatePath!(m.text))
@@ -278,7 +279,7 @@ export function installFilePathLinkProvider(
           column: m.column,
         };
         links.push({
-          range: cellRange(cols, bufferLineNumber, m.start, m.end),
+          range: cellRange(cols, row, m.start, m.end),
           text: text.slice(m.start, m.end),
           // A left click: xterm calls it on any button's mouseup.
           activate: (event) => {
@@ -295,11 +296,11 @@ export function installFilePathLinkProvider(
 }
 
 /** The cells a `[start, end)` offset range of a wrapped line covers. */
-function cellRange(cols: number, bufferLineNumber: number, startAt: number, endAt: number): ILink["range"] {
+function cellRange(cols: number, row: number, startAt: number, endAt: number): ILink["range"] {
   const endCell = endAt - 1;
   return {
-    start: { x: (startAt % cols) + 1, y: bufferLineNumber + Math.floor(startAt / cols) },
-    end: { x: (endCell % cols) + 1, y: bufferLineNumber + Math.floor(endCell / cols) },
+    start: { x: (startAt % cols) + 1, y: row + Math.floor(startAt / cols) },
+    end: { x: (endCell % cols) + 1, y: row + Math.floor(endCell / cols) },
   };
 }
 
@@ -323,15 +324,15 @@ export function installUrlLinkProvider(
   };
   return term.registerLinkProvider({
     provideLinks(bufferLineNumber, callback) {
-      const text = readWrappedLine(term, bufferLineNumber);
-      const matches = text ? scanLine(text) : [];
-      if (matches.length === 0) {
+      const line = readWrappedLine(term, bufferLineNumber);
+      const matches = line ? scanLine(line.text) : [];
+      if (!line || matches.length === 0) {
         callback(undefined);
         return;
       }
       callback(
         matches.map((m) => ({
-          range: cellRange(term.cols, bufferLineNumber, m.start, m.end),
+          range: cellRange(term.cols, line.row, m.start, m.end),
           text: m.url,
           activate: (event) => {
             if (event.button === 0) opts.onActivate(m.url);
@@ -355,15 +356,15 @@ export function installRuleLinkProvider(
   return term.registerLinkProvider({
     provideLinks(bufferLineNumber, callback) {
       const rules = opts.rules();
-      const text = rules.length > 0 ? readWrappedLine(term, bufferLineNumber) : null;
-      const matches = text ? findRuleLinks(text, rules) : [];
-      if (matches.length === 0) {
+      const line = rules.length > 0 ? readWrappedLine(term, bufferLineNumber) : null;
+      const matches = line ? findRuleLinks(line.text, rules) : [];
+      if (!line || matches.length === 0) {
         callback(undefined);
         return;
       }
       callback(
         matches.map((m) => ({
-          range: cellRange(term.cols, bufferLineNumber, m.start, m.end),
+          range: cellRange(term.cols, line.row, m.start, m.end),
           text: m.text,
           activate: (event) => {
             if (event.button === 0) opts.onActivate(m.uri);
@@ -376,31 +377,27 @@ export function installRuleLinkProvider(
   });
 }
 
+/** Rows read either side of the one asked about: a line longer than that
+ *  is data, and xterm asks again for every row the pointer crosses. */
+const WRAP_ROWS = 40;
+
 /**
- * Read the full text of an xterm buffer line including subsequent
- * wrapped continuations. xterm calls `provideLinks` for every visual
- * row, but a path may straddle a wrap boundary; we coalesce so the
- * match offsets are computed against the contiguous string.
- *
- * Returns null if the line is not a wrap-start (i.e. the previous
- * line was wrapped into this one) — the host is the wrap-start row,
- * and the link ranges are computed from there.
+ * The whole line the buffer row `bufferLineNumber` (1-based, as xterm asks)
+ * is in: a long line wraps over several rows, and a link may be on any of
+ * them or cross from one to the next. `row` is the line's first row, where
+ * its text's offsets count from.
  */
-function readWrappedLine(term: Terminal, bufferLineNumber: number): string | null {
+function readWrappedLine(term: Terminal, bufferLineNumber: number): { text: string; row: number } | null {
   const buffer = term.buffer.active;
-  // xterm's bufferLineNumber is 1-based; getLine() is 0-based.
-  const idx0 = bufferLineNumber - 1;
-  const line = buffer.getLine(idx0);
-  if (!line) return null;
-  // If THIS line is a wrap-continuation of the previous line, skip —
-  // the link will be discovered when xterm asks about the wrap-start
-  // row. (`isWrapped` is true on continuation rows.)
-  if (line.isWrapped) return null;
-  let text = line.translateToString(true);
-  for (let i = idx0 + 1; i < buffer.length; i++) {
-    const next = buffer.getLine(i);
-    if (!next || !next.isWrapped) break;
-    text += next.translateToString(true);
-  }
-  return text;
+  // getLine() is 0-based. `isWrapped` is true on a continuation row.
+  const asked = bufferLineNumber - 1;
+  if (!buffer.getLine(asked)) return null;
+  let first = asked;
+  while (first > 0 && asked - first < WRAP_ROWS && buffer.getLine(first)?.isWrapped) first -= 1;
+  let last = asked;
+  while (last - asked < WRAP_ROWS && buffer.getLine(last + 1)?.isWrapped) last += 1;
+  let text = "";
+  // Only the last row's end is blank: one before it fills its columns.
+  for (let i = first; i <= last; i += 1) text += buffer.getLine(i)?.translateToString(i === last) ?? "";
+  return text ? { text, row: first + 1 } : null;
 }

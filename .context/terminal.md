@@ -635,9 +635,10 @@ now passes the hook's `guard`, which suppresses the passive closes
     out version strings like `1.5`).
 - **`installFilePathLinkProvider(term, { onActivate })`** — registers
   an xterm `ILinkProvider` that scans each visual line, calls
-  `findFilePathMatches`, and yields ILink ranges. Wrapped lines are
-  coalesced (only the wrap-start row is scanned; continuation rows
-  return `undefined`). On click, `onActivate(match)` fires with the
+  `findFilePathMatches`, and yields ILink ranges. A wrapped line is
+  one line whichever of its rows xterm asks about (`readWrappedLine` walks
+  to its first row, 40 rows at most either way), so a link on any row, or
+  across two, is found. On click, `onActivate(match)` fires with the
   raw path text plus optional line/column. **The shape scan is memoized
   per row text** (`createMemoizedScanner`, a bounded LRU — a hit refreshes
   recency)

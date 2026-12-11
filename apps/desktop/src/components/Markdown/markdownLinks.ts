@@ -294,9 +294,7 @@ export function refLinkOf(uri: string, title: string): { href: string; text: str
   switch (typeOf(uri)) {
     case "oxplow/file": {
       if (!p.path) break;
-      const line = /^(\d+)-\d+$/.exec(parsed?.view.lines ?? "")?.[1];
-      const rev = p.rev ? `@${p.rev.startsWith("git:") ? p.rev.slice(4) : p.rev}` : "";
-      return { href, text: `${p.path}${rev}${line ? `:${line}` : ""}` };
+      return { href, text: fileSpelling(p, parsed?.view.lines) };
     }
     case "oxplow/dir":
       if (p.path) return { href, text: p.path };
@@ -330,10 +328,7 @@ function collapseInternalLink(text: string, url: string): string | null {
     switch (typeOf(url)) {
       case "oxplow/file": {
         if (!p.path) return null;
-        const line = /^(\d+)-\d+$/.exec(uri.view.lines ?? "")?.[1];
-        // The authoring form: `path[@rev][:line]`, a git revision as its
-        // bare token.
-        const target = `${p.path}${p.rev ? `@${p.rev.startsWith("git:") ? p.rev.slice(4) : p.rev}` : ""}${line ? `:${line}` : ""}`;
+        const target = fileSpelling(p, uri.view.lines);
         return link(target, label === target);
       }
       case "oxplow/dir": {
@@ -364,54 +359,31 @@ function collapseInternalLink(text: string, url: string): string | null {
   return null;
 }
 
-/**
- * Heuristic: does a wikilink target look like a repo file path rather
- * than a store's record id? File paths contain a slash or end in a recognizable
- * extension; bare slugs like `architecture` are routed to a store's record.
- */
-/** The file URI a `[[path[@version][:line]]]` interior names. A `@disk` /
- *  `@local` version is the working tree (no `rev`); anything else is a git
- *  revision (the wikilink authoring syntax — `.context/vcs.md`). */
-function fileTargetUri(target: string): string {
-  let body = target;
-  let rev: string | null = null;
-  let line: number | null = null;
-  const atIdx = body.indexOf("@");
-  if (atIdx > 0) {
-    const versionPart = body.slice(atIdx + 1);
-    body = body.slice(0, atIdx);
-    // The version may have a trailing `:<line>` anchor.
-    let token = versionPart;
-    const colonIdx = versionPart.lastIndexOf(":");
-    if (colonIdx >= 0 && /^\d+$/.test(versionPart.slice(colonIdx + 1))) {
-      token = versionPart.slice(0, colonIdx);
-      line = Number(versionPart.slice(colonIdx + 1));
-    }
-    const lower = token.toLowerCase();
-    if (lower !== "disk" && lower !== "local" && token) rev = revisionSlot(gitRevision(token));
-  }
-  if (line === null) {
-    const m = body.match(/^(.+?):(\d+)$/);
-    if (m) {
-      body = m[1]!;
-      line = Number(m[2]);
-    }
-  }
-  return line === null ? fileUri(body, rev) : fileLinesUri(body, line, line, rev);
+/** A `[[path[@version][:line[-line]]]]` target in its parts, or null when it
+ *  names no file: a path has a `/`, or a name with an extension, and no `:`.
+ *  An `@` that starts a folder's name is the path's (`packages/@acme/x`). A
+ *  `@disk` / `@local` version is the working tree (no `rev`); anything else
+ *  is a git revision (`.context/vcs.md`). `parse_file_ref` in
+ *  `oxplow-domain` is the same rule. */
+function fileTarget(target: string): { path: string; rev: string | null; lines: [number, number] | null } | null {
+  const [, named = "", from, to] = /^(.*?)(?::(\d+)(?:-(\d+))?)?$/.exec(target) ?? [];
+  const lines: [number, number] | null = from === undefined ? null : [Number(from), Number(to ?? from)];
+  const at = named.search(/(?<=[^/])@/);
+  const path = at === -1 ? named : named.slice(0, at);
+  const version = at === -1 ? "" : named.slice(at + 1).trim();
+  if (path.includes(":")) return null;
+  if (!path.includes("/") && !/^.+\.(?=[a-z0-9]*[a-z])[a-z0-9]+$/i.test(path)) return null;
+  const rev = version === "" || /^(disk|local)$/i.test(version) ? null : revisionSlot(gitRevision(version));
+  return { path, rev, lines };
 }
 
-function looksLikeFilePath(target: string): boolean {
-  // Strip a trailing `@<version>` segment before the heuristic
-  // checks; the version isn't part of the path's slash/extension
-  // shape but does sit on the same token.
-  const atIdx = target.indexOf("@");
-  const path = atIdx > 0 ? target.slice(0, atIdx) : target;
-  if (path.includes("/")) return true;
-  // Tail extension other than .md → file. .md → a record.
-  const dot = path.lastIndexOf(".");
-  if (dot <= 0) return false;
-  const ext = path.slice(dot + 1).toLowerCase();
-  return ext.length > 0 && ext !== "md" && /^[a-z0-9]+$/i.test(ext);
+/** A file URI's params and lines in the `[[…]]` spelling: `path[@rev][:line]`,
+ *  a git revision as its bare token. */
+function fileSpelling(params: Record<string, string | undefined>, lines: string | undefined): string {
+  const rev = params.rev ? `@${params.rev.startsWith("git:") ? params.rev.slice(4) : params.rev}` : "";
+  const [, from, to] = /^(\d+)(?:-(\d+))?$/.exec(lines ?? "") ?? [];
+  const range = from === undefined ? "" : to === undefined || to === from ? `:${from}` : `:${from}-${to}`;
+  return `${params.path}${rev}${range}`;
 }
 
 /**
@@ -420,7 +392,7 @@ function looksLikeFilePath(target: string): boolean {
  *
  * Supported target shapes:
  * - `[[path/to/file.ts]]`         → file link
- * - `[[path/to/file.ts:42]]`      → file link with line
+ * - `[[path/to/file.ts:42]]`      → file link with line (`:42-50`: lines)
  * - `[[path/to/file.ts|label]]`   → file link with custom display text
  * - `[[some-slug]]`               → the record a store's id pattern names; `[[store:id]]` one of any store's
  *
@@ -483,20 +455,20 @@ function expandWikilinks(text: string): string {
       const named = recordOfStoreId(target.slice(0, colon), target.slice(colon + 1));
       if (named) return `[${display}](${linkTarget(named)})`;
     }
-    if (looksLikeFilePath(target)) {
-      // The target may carry `@<version>` and `:<line>`; the file URI
-      // names them (`rev`, `#lines`) and parseMarkdownLink reads them
-      // back at click time.
-      return `[${display}](${linkTarget(fileTargetUri(target))})`;
-    }
-    // A bare id another store's id pattern matches (a slug) →
-    // that store's record, as its URI like every other ref: the editor
-    // keeps it as a link and `postprocessWikilinks` gives the `[[id]]`
-    // back. Anything else matches no known ref shape (e.g. the GitHub
-    // `[[#13]]` form) → a broken link the renderer shows as non-clickable.
-    // Encode the target so an odd interior can't break the markdown link.
+    // A bare id another store's id pattern matches (a slug) → that store's
+    // record, as its URI like every other ref: the editor keeps it as a
+    // link and `postprocessWikilinks` gives the `[[id]]` back.
     const bare = recordOfBareId(target.endsWith(".md") ? target.slice(0, -3) : target, false);
     if (bare) return `[${display}](${linkTarget(bare)})`;
+    // A file, with the revision and lines it names.
+    const file = fileTarget(target);
+    if (file) {
+      const uri = file.lines ? fileLinesUri(file.path, file.lines[0], file.lines[1], file.rev) : fileUri(file.path, file.rev);
+      return `[${display}](${linkTarget(uri)})`;
+    }
+    // Anything else matches no known ref shape (e.g. the GitHub `[[#13]]`
+    // form) → a broken link the renderer shows as non-clickable. The target
+    // is encoded so an odd interior can't break the markdown link.
     return `[${display}](${INVALID_LINK}${encodeURIComponent(target)})`;
   });
 }

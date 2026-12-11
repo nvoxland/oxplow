@@ -1,0 +1,8 @@
+# Search reads a page's text again when its version differs. A store may give
+# a page another title or text and the time it had (a file put back with its
+# old time), so the version has to say more than the time.
+requires: [oxwiki]
+given:
+  - { command: oxwiki.page.write, input: { id: first, title: Alpha, body: "one" } }
+when: { sql: "SELECT instr(version, title) > 0 AS names_title, version LIKE '%' || length(body) AS sizes_text FROM v_oxplow_search_knowledge" }
+expect: { rows: [{ names_title: 1, sizes_text: 1 }] }
