@@ -14,10 +14,15 @@ import { compareChoices, rollbackRows, type CompareData, type RollbackRow } from
 
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
-/** The open dialog, if any. `openRef` opens a ref in a tab. */
+/** The open dialog, if any. `openRef` opens a ref in a tab. Another stream
+ *  in the window closes it: what it asks is about the one it was opened in. */
 export function GitDialogs({ streamId, openRef }: { streamId: string; openRef(ref: string): void }) {
   const open = useGitDialog();
-  if (!open) return null;
+  const elsewhere = open !== null && open.stream !== streamId;
+  useEffect(() => {
+    if (elsewhere) closeGitDialog();
+  }, [elsewhere]);
+  if (!open || elsewhere) return null;
   if (open.kind === "compare") {
     return (
       <CompareWithDialog
@@ -34,6 +39,7 @@ export function GitDialogs({ streamId, openRef }: { streamId: string; openRef(re
   }
   return (
     <RollbackDialog
+      key={JSON.stringify([open.paths, open.checked])}
       streamId={streamId}
       paths={open.paths}
       checked={open.checked}

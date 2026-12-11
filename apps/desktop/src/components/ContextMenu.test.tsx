@@ -112,3 +112,20 @@ test("an item's highlight is the stylesheet's, and an open submenu's item stays 
   expect(getByTestId("menu-item-more").getAttribute("data-open")).toBe("true");
   expect(plain.getAttribute("data-open")).toBeNull();
 });
+
+// The menu is drawn inside the row it acts on: a key on an item is the
+// item's, never the row's Enter.
+test("a key pressed in a menu doesn't reach the row under it, and Escape still closes", () => {
+  const keys: string[] = [];
+  let closed = 0;
+  const view = render(
+    <div onKeyDown={(e) => keys.push(e.key)}>
+      <ContextMenu items={[{ id: "a", label: "A", enabled: true, run: () => {} }]} position={{ x: 0, y: 0 }} onClose={() => (closed += 1)} />
+    </div>,
+  );
+  const item = view.getByTestId("menu-item-a");
+  for (const key of ["Enter", " ", "Delete"]) expect(fireEvent.keyDown(item, { key })).toBe(true);
+  expect(keys).toEqual([]);
+  fireEvent.keyDown(item, { key: "Escape" });
+  expect(closed).toBe(1);
+});

@@ -131,6 +131,10 @@ export function App() {
   } = useWindowStreams({ setError, setDaemonUnavailable });
   const [quickOpenVisible, setQuickOpenVisible] = useState(false);
   const [quickOpenQuery, setQuickOpenQuery] = useState("");
+  const openQuickOpen = (query: string) => {
+    setQuickOpenQuery(query);
+    setQuickOpenVisible(true);
+  };
   const daemonDownLogged = useRef(false);
   const daemonProbeState = useRef(INITIAL_DAEMON_PROBE_STATE);
   // The Mac app uses the native top-of-screen menu bar (driven by the
@@ -397,8 +401,8 @@ export function App() {
         const tab = refFromTabId(ref);
         if (tab) handleOpenPageRef.current?.(tab);
       },
-      compareWith: openCompareWith,
-      rollback: openRollback,
+      compareWith: (path) => openCompareWith(streamId, path),
+      rollback: (paths, checked) => openRollback(streamId, paths, checked),
       ignore: (pattern) =>
         void runCommand("oxplow.git.ignore", { stream: streamId, entry: pattern }).catch((e: unknown) =>
           recordOpError({ label: "Add to .gitignore", message: e instanceof Error ? e.message : String(e) }),
@@ -472,10 +476,7 @@ export function App() {
     switchStream: handleSwitch,
     selectThread: handleSelectThread,
     view: { effectiveCenterActive, visitContextRef },
-    openQuickOpen: (query) => {
-      setQuickOpenQuery(query);
-      setQuickOpenVisible(true);
-    },
+    openQuickOpen,
   });
   useEffect(() => visitTimerRef.current?.setVisible(windowVisible), [windowVisible]);
   // The window's commands: what their `when` reads, the person's offers,
@@ -659,7 +660,7 @@ export function App() {
     closeTab,
     reorderTabs: handleReorderCenterTabs,
     openPage: handleOpenPage,
-    openSearch: () => setQuickOpenVisible(true),
+    openSearch: () => openQuickOpen(""),
     // View is the rail's panels; a shell with no rail draws its own.
     menu: [
       // View is the panels' on and off: the tray shows the ones turned on.
@@ -738,7 +739,7 @@ export function App() {
         thread={selectedThread ? { id: selectedThread.id, title: selectedThread.title } : null}
         vcsEnabled={workspaceContext.vcsEnabled}
         leftInset={nativeMenu ? 78 : 10}
-        onOpenSearch={() => setQuickOpenVisible(true)}
+        onOpenSearch={() => openQuickOpen("")}
       />
       {errorBar}
       <div style={{ flex: 1, display: "flex", flexDirection: "row", minHeight: 0, minWidth: 0 }}>

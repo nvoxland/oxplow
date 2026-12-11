@@ -255,9 +255,10 @@ export function BranchPicker({
     setOpen(true);
     setError(null);
     setFilter("");
-    if (grouped) return;
+    // Read at each open: a commit, a fetch or another stream may have moved
+    // them. What the last read gave shows meanwhile.
     try {
-      setLoading(true);
+      setLoading(grouped === null);
       const next = await readRefGroups();
       setGrouped(next);
     } catch (e) {
@@ -276,7 +277,7 @@ export function BranchPicker({
       recent: grouped.recent.filter(match),
       local: grouped.local.filter((b) => match(b.name)),
       remotes: grouped.remotes
-        .map((g) => ({ remote: g.remote, branches: g.branches.filter((b) => match(b.name)) }))
+        .map((g) => ({ remote: g.remote, branches: g.branches.filter((b) => match(`${g.remote}/${b.name}`)) }))
         .filter((g) => g.branches.length > 0 || match(g.remote)),
       tags: grouped.tags.filter((t) => match(t.name)),
     };
@@ -718,7 +719,8 @@ function BranchRow({ testId, onPick, menuItems, clickOpensMenu = false, disabled
         else onPick();
       }}
       onKeyDown={(e) => {
-        if (disabled) return;
+        // A key on the row's › is that button's.
+        if (disabled || e.target !== e.currentTarget) return;
         if (e.key === "Enter") {
           if (clickOpensMenu && menuItems) openBeside(e.currentTarget);
           else onPick();

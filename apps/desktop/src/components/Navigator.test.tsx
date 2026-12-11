@@ -674,3 +674,12 @@ test("a drag from outside the navigator shows no line and moves nothing", async 
   expect(queryByTestId("navigator-thread-drop-line-thr1-before")).toBeNull();
   expect(moves).toEqual([]);
 });
+
+test("Enter in a strip icon's menu is the item's: the icon under it switches nothing", async () => {
+  const selected: unknown[] = [];
+  const { getByTestId } = renderNavigator({ onSelectThread: (...a: unknown[]) => void selected.push(a) });
+  fireEvent.contextMenu(getByTestId("navigator-strip-thread-thr2"));
+  const item = await waitFor(() => getByTestId("menu-item-thread.rename"));
+  expect(fireEvent.keyDown(item, { key: "Enter" })).toBe(true);
+  expect(selected).toEqual([]);
+});

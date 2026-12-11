@@ -96,6 +96,11 @@ export function ContextMenu({ items, header, position, onClose, minWidth = 220, 
       // menu-item click would otherwise bubble to the row's onClick —
       // selecting the row / closing the navigator slideout.
       onClick={(event) => event.stopPropagation()}
+      // Nor is a key on an item the row's. Escape goes on to the window,
+      // which closes the menu, and a shortcut to what takes it.
+      onKeyDown={(event) => {
+        if (event.key !== "Escape" && !event.metaKey && !event.ctrlKey && !event.altKey) event.stopPropagation();
+      }}
     >
       {header ? (
         <div data-testid="context-menu-header" style={headerStyle} title={header}>

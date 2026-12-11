@@ -36,7 +36,7 @@ const realHistory = { ...(await import("../vcsHistory.js")) }; // a copy: `mock.
 const realOpenRef = { ...(await import("../tabs/openRef.js")) };
 const realApi = { ...(await import("../api.js")) };
 const realClipboard = { ...(await import("../clipboard.js")) };
-mock.module("../vcsHistory.js", () => ({ ...realHistory, readRefGroups: async () => REFS }));
+mock.module("../vcsHistory.js", () => ({ ...realHistory, readRefGroups: async () => ({ ...REFS }) }));
 mock.module("../tabs/openRef.js", () => ({ ...realOpenRef, openRefInWindow: (ref: string) => opened.push(ref) }));
 mock.module("../api.js", () => ({
   ...realApi,
@@ -179,4 +179,33 @@ test("the current branch pulls and pushes; another branch doesn't", async () => 
   ]));
   const view = await menuOf("old");
   expect(view.queryByTestId("menu-item-branch.pull")).toBeNull();
+});
+
+test("a key on a row's › or in its menu doesn't check the branch out", async () => {
+  const picked: string[] = [];
+  const view = await openPicker((n) => picked.push(n));
+  fireEvent.click(view.getByTestId("branch-section-local"));
+  const more = view.getByTestId("branch-row-menu-old");
+  expect(fireEvent.keyDown(more, { key: "Enter" })).toBe(true);
+  fireEvent.click(more);
+  expect(fireEvent.keyDown(view.getByTestId("menu-item-branch.delete"), { key: "Enter" })).toBe(true);
+  await new Promise((r) => setTimeout(r, 10));
+  expect(picked).toEqual([]);
+});
+
+test("a remote branch is found by the name git gives it", async () => {
+  const view = await openPicker();
+  fireEvent.change(view.getByPlaceholderText(/Search branches/), { target: { value: "origin/main" } });
+  await waitFor(() => expect(rowNames(view)).toContain("branch-row-remote-origin/main"));
+});
+
+test("opened again, the picker has the branches there are now", async () => {
+  const view = await openPicker();
+  const chip = view.container.querySelector("button")!;
+  fireEvent.click(chip);
+  REFS.local.push(local("brand-new"));
+  fireEvent.click(chip);
+  fireEvent.click(view.getByTestId("branch-section-local"));
+  await waitFor(() => expect(rowNames(view)).toContain("branch-row-local-brand-new"));
+  REFS.local.pop();
 });

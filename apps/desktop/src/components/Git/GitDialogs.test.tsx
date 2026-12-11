@@ -42,7 +42,7 @@ afterAll(() => {
 test("Compare with… lists branches, tags and the file's commits; Enter diffs against the one picked", async () => {
   const opened: string[] = [];
   const view = render(<GitDialogs streamId="str1" openRef={(r) => opened.push(r)} />);
-  act(() => openCompareWith("src/a.ts"));
+  act(() => openCompareWith("str1", "src/a.ts"));
   await waitFor(() => view.getByTestId("git-compare-choice-v1.0"), patient);
   expect(view.getByTestId("git-compare-choice-abc1234def").textContent).toContain("Fix it");
   const search = view.getByTestId("git-compare-search");
@@ -57,7 +57,7 @@ test("Compare with… lists branches, tags and the file's commits; Enter diffs a
 
 test("Rollback… checks what was asked, and throws away what is checked, confirmed by the dialog", async () => {
   const view = render(<GitDialogs streamId="str1" openRef={() => {}} />);
-  act(() => openRollback(["src/a.ts", "src/b.ts", "c.md"], ["src/a.ts", "src/b.ts"]));
+  act(() => openRollback("str1", ["src/a.ts", "src/b.ts", "c.md"], ["src/a.ts", "src/b.ts"]));
   await waitFor(() => view.getByTestId("git-rollback-check-src/a.ts"), patient);
   expect((view.getByTestId("git-rollback-check-c.md") as HTMLInputElement).checked).toBe(false);
   expect(view.getByTestId("git-rollback-files").textContent).toContain("deleted: it is untracked");
@@ -70,4 +70,26 @@ test("Rollback… checks what was asked, and throws away what is checked, confir
     input: { stream: "str1", paths: ["src/a.ts"] },
     confirmed: true,
   });
+}, SLOW_TEST);
+
+// A dialog is over the stream it was opened in: another stream's changes are
+// not what was asked about.
+test("switching streams closes a dialog: nothing of the other stream is thrown away", async () => {
+  const view = render(<GitDialogs streamId="str1" openRef={() => {}} />);
+  act(() => openRollback("str1", ["src/a.ts", "c.md"], ["src/a.ts"]));
+  await waitFor(() => view.getByTestId("git-rollback-check-src/a.ts"), patient);
+  view.rerender(<GitDialogs streamId="str2" openRef={() => {}} />);
+  expect(view.queryByTestId("git-rollback-dialog")).toBeNull();
+  expect(ran.filter((r) => JSON.stringify(r.input).includes("str2"))).toEqual([]);
+  view.rerender(<GitDialogs streamId="str1" openRef={() => {}} />);
+  expect(view.queryByTestId("git-rollback-dialog")).toBeNull();
+}, SLOW_TEST);
+
+test("Rollback… asked for another file while it is open checks that one", async () => {
+  const view = render(<GitDialogs streamId="str1" openRef={() => {}} />);
+  act(() => openRollback("str1", ["src/a.ts", "c.md"], ["src/a.ts"]));
+  await waitFor(() => view.getByTestId("git-rollback-check-src/a.ts"), patient);
+  act(() => openRollback("str1", ["src/a.ts", "c.md"], ["c.md"]));
+  const checked = (path: string) => (view.queryByTestId(`git-rollback-check-${path}`) as HTMLInputElement | null)?.checked;
+  await waitFor(() => expect([checked("src/a.ts"), checked("c.md")]).toEqual([false, true]), patient);
 }, SLOW_TEST);

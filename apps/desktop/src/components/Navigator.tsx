@@ -524,7 +524,8 @@ function StripRow({
         interactive
           ? (e) => {
               cm.onKeyDown(e);
-              if (e.key === "Enter" || e.key === " ") {
+              // A key on a control in the row, or in its menu, is that one's.
+              if (e.target === e.currentTarget && (e.key === "Enter" || e.key === " ")) {
                 e.preventDefault();
                 e.stopPropagation();
                 onClick!();
@@ -620,7 +621,8 @@ function OverlayRow({
         interactive
           ? (e) => {
               cm.onKeyDown(e);
-              if (e.key === "Enter" || e.key === " ") {
+              // A key on a control in the row, or in its menu, is that one's.
+              if (e.target === e.currentTarget && (e.key === "Enter" || e.key === " ")) {
                 e.preventDefault();
                 onClick!();
               }
