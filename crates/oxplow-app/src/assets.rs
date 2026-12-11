@@ -712,83 +712,62 @@ impl SqlDatasetMaterializer {
 
     /// Refill the table whole; report what it now holds. The query and the
     /// comparison run on a read snapshot, outside the write lock, so a slow
-    /// dataset keeps no writer waiting. The answer is written only when it
-    /// differs from the rows the table holds (as a multiset: a repeated row
-    /// counts), so a recompute that finds the same answer takes no write
-    /// lock and its readers hear nothing: an `on_change` dataset over a busy
-    /// input (the event log) re-announces only when its answer moved.
+    /// dataset keeps no writer waiting. Only the rows that differ are
+    /// written (as a multiset: a repeated row counts), so a large table whose
+    /// answer moved by a row holds the lock for a row, and a recompute that
+    /// finds the same answer takes no write lock and its readers hear
+    /// nothing: an `on_change` dataset over a busy input (the event log)
+    /// re-announces only when its answer moved. A table another recompute
+    /// wrote between the read and the write is compared again.
     async fn refill(&self) -> Result<Recomputed, DomainError> {
+        for _ in 0..REFILL_TRIES {
+            if let Some(held) = self.refill_once().await? {
+                return Ok(held);
+            }
+        }
+        Err(DomainError::Busy(format!(
+            "`{}` was written by another recompute each time this one compared it",
+            self.view
+        )))
+    }
+
+    /// One [`refill`](Self::refill); `None` when the table moved under it.
+    async fn refill_once(&self) -> Result<Option<Recomputed>, DomainError> {
         let table = oxplow_db::datasets::materialized_table(&self.view);
         let sql = self.sql.clone();
         let watermark = self.incremental.clone();
         let (t, w) = (table.clone(), watermark.clone());
-        let answer = self
+        let found = self
             .db
             .read(move |tx| {
-                let quoted = t.replace('"', "\"\"");
-                let scratch = format!("refill_{quoted}");
-                // The scratch table takes the table's own columns, so the
-                // answer is held with the values the table would store.
-                tx.execute_batch(&format!(
-                    "DROP TABLE IF EXISTS temp.\"{scratch}\";
-                     CREATE TEMP TABLE \"{scratch}\" AS SELECT * FROM main.\"{quoted}\" WHERE 0;
-                     INSERT INTO temp.\"{scratch}\" SELECT * FROM ({sql});"
-                ))
-                .map_err(oxplow_db::map_sql_err)?;
-                let columns = tx
-                    .prepare(&format!(
-                        "SELECT name FROM pragma_table_info('{}')",
-                        quoted.replace('\'', "''")
-                    ))
-                    .and_then(|mut st| {
-                        st.query_map([], |r| r.get::<_, String>(0))?
-                            .collect::<rusqlite::Result<Vec<_>>>()
-                    })
-                    .map_err(oxplow_db::map_sql_err)?
-                    .iter()
-                    .map(|c| format!("\"{}\"", c.replace('"', "\"\"")))
-                    .collect::<Vec<_>>()
-                    .join(", ");
-                let counted =
-                    |t: &str| format!("SELECT {columns}, count(*) FROM {t} GROUP BY {columns}");
-                let (held_now, answer) = (
-                    counted(&format!("main.\"{quoted}\"")),
-                    counted(&format!("temp.\"{scratch}\"")),
-                );
-                let same: bool = tx
-                    .query_row(
-                        &format!(
-                            "SELECT NOT EXISTS ({answer} EXCEPT {held_now})
-                                AND NOT EXISTS ({held_now} EXCEPT {answer})"
-                        ),
-                        [],
-                        |r| r.get(0),
-                    )
-                    .map_err(oxplow_db::map_sql_err)?;
-                let answer = if same {
-                    Answer::Same(held(tx, &t, w.as_deref(), "full")?)
+                let diff = Diff::of(tx, &t, &sql)?;
+                Ok(if diff.gone.is_empty() && diff.new.is_empty() {
+                    Err(held(tx, &t, w.as_deref(), "full")?)
                 } else {
-                    Answer::Rows(all_rows(
-                        tx,
-                        &format!("SELECT * FROM temp.\"{scratch}\""),
-                        [],
-                    )?)
-                };
-                tx.execute_batch(&format!("DROP TABLE temp.\"{scratch}\";"))
-                    .map_err(oxplow_db::map_sql_err)?;
-                Ok(answer)
+                    Ok(diff)
+                })
             })
             .await?;
-        let rows = match answer {
-            Answer::Same(held) => return Ok(held),
-            Answer::Rows(rows) => rows,
+        let diff = match found {
+            Err(held) => return Ok(Some(held)),
+            Ok(diff) => diff,
         };
         self.db
             .transaction_labeled(format!("refill {}", self.view), move |tx| {
-                tx.execute(&format!("DELETE FROM main.\"{table}\""), [])
+                if print_of(tx, &table, diff.rowid)? != diff.print {
+                    return Ok(None);
+                }
+                let mut st = tx
+                    .prepare(&format!(
+                        "DELETE FROM main.\"{table}\" WHERE {} = ?1",
+                        diff.rowid
+                    ))
                     .map_err(oxplow_db::map_sql_err)?;
-                insert_rows(tx, &table, &rows)?;
-                held(tx, &table, watermark.as_deref(), "full")
+                for row in &diff.gone {
+                    st.execute([row]).map_err(oxplow_db::map_sql_err)?;
+                }
+                insert_rows(tx, &table, &diff.new)?;
+                held(tx, &table, watermark.as_deref(), "full").map(Some)
             })
             .await
     }
@@ -835,7 +814,113 @@ impl SqlDatasetMaterializer {
     }
 }
 
-/// What a read of a recompute found: nothing to write, or the rows to write.
+/// How often a refill compares again after the table moved under it.
+const REFILL_TRIES: usize = 3;
+
+/// How a table's rows differ from what its query answers now.
+struct Diff {
+    /// The name the table's rowid answers to.
+    rowid: &'static str,
+    /// The rows the answer no longer has, by rowid.
+    gone: Vec<i64>,
+    /// The rows it has that the table doesn't.
+    new: Vec<Vec<rusqlite::types::Value>>,
+    /// The table's rows as compared ([`print_of`]).
+    print: (i64, i64, i64),
+}
+
+impl Diff {
+    /// Compare `table` with what `sql` answers, on one read snapshot.
+    fn of(tx: &rusqlite::Connection, table: &str, sql: &str) -> Result<Self, DomainError> {
+        let quoted = table.replace('"', "\"\"");
+        let scratch = format!("refill_{quoted}");
+        // The scratch table takes the table's own columns, so the answer is
+        // held with the values the table would store.
+        tx.execute_batch(&format!(
+            "DROP TABLE IF EXISTS temp.\"{scratch}\";
+             CREATE TEMP TABLE \"{scratch}\" AS SELECT * FROM main.\"{quoted}\" WHERE 0;
+             INSERT INTO temp.\"{scratch}\" SELECT * FROM ({sql});"
+        ))
+        .map_err(oxplow_db::map_sql_err)?;
+        let names = tx
+            .prepare(&format!(
+                "SELECT name FROM pragma_table_info('{}')",
+                quoted.replace('\'', "''")
+            ))
+            .and_then(|mut st| {
+                st.query_map([], |r| r.get::<_, String>(0))?
+                    .collect::<rusqlite::Result<Vec<_>>>()
+            })
+            .map_err(oxplow_db::map_sql_err)?;
+        // A dataset's own column of one of these names hides the rowid.
+        let rowid = ["rowid", "_rowid_", "oid"]
+            .into_iter()
+            .find(|r| !names.iter().any(|n| n.eq_ignore_ascii_case(r)))
+            .ok_or_else(|| {
+                DomainError::Invalid(format!(
+                    "`{table}` has columns named rowid, _rowid_ and oid: rename one"
+                ))
+            })?;
+        let columns = names
+            .iter()
+            .map(|c| format!("\"{}\"", c.replace('"', "\"\"")))
+            .collect::<Vec<_>>()
+            .join(", ");
+        // Each row with which copy of itself it is: one that only one side
+        // has is the difference. Its rowid says which side.
+        let copies = |from: &str, row: &str| {
+            format!(
+                "SELECT {columns}, row_number() OVER (PARTITION BY {columns}) AS \"#copy\",
+                        {row} AS \"#row\" FROM {from}"
+            )
+        };
+        let differing = all_rows(
+            tx,
+            &format!(
+                "SELECT max(\"#row\"), {columns} FROM (
+                    {} UNION ALL {}
+                 ) GROUP BY {columns}, \"#copy\" HAVING count(*) = 1",
+                copies(&format!("main.\"{quoted}\""), rowid),
+                copies(&format!("temp.\"{scratch}\""), "NULL"),
+            ),
+            [],
+        )?;
+        let (mut gone, mut new) = (Vec::new(), Vec::new());
+        for mut row in differing {
+            match row.remove(0) {
+                rusqlite::types::Value::Integer(id) => gone.push(id),
+                _ => new.push(row),
+            }
+        }
+        let print = print_of(tx, table, rowid)?;
+        tx.execute_batch(&format!("DROP TABLE temp.\"{scratch}\";"))
+            .map_err(oxplow_db::map_sql_err)?;
+        Ok(Self {
+            rowid,
+            gone,
+            new,
+            print,
+        })
+    }
+}
+
+/// Which rows `table` holds, by rowid: how many, the last and their sum.
+fn print_of(
+    tx: &rusqlite::Connection,
+    table: &str,
+    rowid: &str,
+) -> Result<(i64, i64, i64), DomainError> {
+    tx.query_row(
+        &format!(
+            "SELECT count(*), ifnull(max({rowid}), 0), ifnull(sum({rowid}), 0) FROM main.\"{table}\""
+        ),
+        [],
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+    )
+    .map_err(oxplow_db::map_sql_err)
+}
+
+/// What a read of an append found: nothing to write, or the rows to write.
 enum Answer {
     Same(Recomputed),
     Rows(Vec<Vec<rusqlite::types::Value>>),
@@ -1714,6 +1799,71 @@ mod tests {
             )
             .await,
             vec![(1, 1), (2, 2)]
+        );
+    }
+
+    /// A refill writes the rows that differ and leaves the others: a large
+    /// table whose answer moved by a row holds the write lock for a row.
+    /// Repeated rows count, and a NULL equals a NULL.
+    #[tokio::test]
+    async fn a_refill_writes_only_the_rows_that_differ() {
+        let db = Database::in_memory();
+        write(
+            &db,
+            "CREATE TABLE src (id INTEGER PRIMARY KEY, k TEXT, v INTEGER);
+             CREATE TABLE m_v_some (k TEXT, v INTEGER);
+             CREATE TABLE written (op TEXT, k TEXT, v INTEGER);
+             CREATE TRIGGER w_i AFTER INSERT ON m_v_some
+               BEGIN INSERT INTO written VALUES ('+', NEW.k, NEW.v); END;
+             CREATE TRIGGER w_d AFTER DELETE ON m_v_some
+               BEGIN INSERT INTO written VALUES ('-', OLD.k, OLD.v); END;
+             INSERT INTO src (k, v) VALUES ('a', 1), ('twice', 2), ('twice', 2), (NULL, NULL);"
+                .into(),
+        )
+        .await;
+        let m = SqlDatasetMaterializer::new(
+            db.clone(),
+            "v_some",
+            "SELECT k, v FROM src",
+            None,
+            vec!["src".into()],
+            &oxplow_db::datasets::Materialize::Named(
+                oxplow_db::datasets::MaterializePolicy::OnChange,
+            ),
+        );
+        m.recompute(true).await.unwrap();
+        write(
+            &db,
+            "DELETE FROM written;
+             UPDATE src SET v = 9 WHERE k = 'a';
+             DELETE FROM src WHERE id = 3;
+             INSERT INTO src (k, v) VALUES (NULL, NULL);"
+                .into(),
+        )
+        .await;
+        assert_eq!(m.recompute(true).await.unwrap().row_count, Some(4));
+        let text = |sql: &'static str| {
+            let db = db.clone();
+            async move {
+                db.read(move |c| {
+                    c.prepare(sql)
+                        .and_then(|mut st| {
+                            st.query_map([], |r| r.get::<_, String>(0))?
+                                .collect::<rusqlite::Result<Vec<_>>>()
+                        })
+                        .map_err(oxplow_db::map_sql_err)
+                })
+                .await
+                .unwrap()
+            }
+        };
+        assert_eq!(
+            text("SELECT op || ifnull(k, '~') || ifnull(v, '~') FROM written ORDER BY 1").await,
+            ["+a9", "+~~", "-a1", "-twice2"]
+        );
+        assert_eq!(
+            text("SELECT ifnull(k, '~') || ifnull(v, '~') FROM m_v_some ORDER BY 1").await,
+            ["a9", "twice2", "~~", "~~"]
         );
     }
 
