@@ -3714,6 +3714,7 @@ mod tests {
             "model_store_decl",
             "model_quarantine",
             "page_ref",
+            "page_ref_removed",
             // V43 — the durable atomic fact layer (the sole metric substrate
             // since T-E3 dropped the V38 cluster, V49). The `subject` hierarchy
             // table was dropped in V52 — never read/written.

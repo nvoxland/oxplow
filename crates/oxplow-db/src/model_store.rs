@@ -831,7 +831,7 @@ pub fn verify_pins_tx(
 /// (or its stated refs), its edge columns, its children's edges — from
 /// what is stored, by diff: the repair after a change to how edges are
 /// projected (a migration, a fixed projection). Pins already there are
-/// kept. How many rows it went over.
+/// kept, and a removed row has none to restate. How many rows it went over.
 pub fn repair_edges_tx(
     conn: &rusqlite::Connection,
     decl: &ModelDecl,
@@ -842,7 +842,7 @@ pub fn repair_edges_tx(
     let n = decl.columns.len();
     let rows: Vec<(String, Vec<rusqlite::types::Value>, Option<String>)> = conn
         .prepare(&format!(
-            "SELECT uri, {}, refs FROM {}",
+            "SELECT uri, {}, refs FROM {} WHERE removed_at IS NULL",
             cols.join(", "),
             quote(&decl.table())
         ))
@@ -1882,8 +1882,8 @@ fn note_fields(change: &mut ModelChange, moved: Vec<(String, Value, Value)>) {
     }
 }
 
-/// Tombstone `uri`: the row is hidden, its fields and edges kept for
-/// revival (`.context/models.md` "Removal"). Whether a live row went.
+/// Tombstone `uri`: the row is hidden, its fields kept and its edges put
+/// aside for revival (`.context/models.md` "Removal"). Whether a live row went.
 fn remove_tx(
     conn: &rusqlite::Connection,
     decl: &ModelDecl,
@@ -1902,10 +1902,29 @@ fn remove_tx(
     if n > 0 {
         // What the row mentioned is no longer mentioned: its page isn't a
         // backlink while it waits as a tombstone to be swept.
-        conn.execute("DELETE FROM page_ref WHERE source_uri = ?1", [uri])
-            .map_err(map_sql_err)?;
+        move_edges_tx(conn, "page_ref", "page_ref_removed", uri)?;
     }
     Ok(n > 0)
+}
+
+/// Move the edges out of `uri` between `page_ref` and where a tombstone's
+/// wait (`page_ref_removed`), in place of any it had there.
+fn move_edges_tx(
+    conn: &rusqlite::Connection,
+    from: &str,
+    to: &str,
+    uri: &str,
+) -> Result<(), DomainError> {
+    const COLUMNS: &str = "source_uri, target_uri, source_resource, target_resource, ref_type,
+        source_extra, local_snapshot_id, closest_vcs_rev, vcs_rev_exact";
+    for sql in [
+        format!("DELETE FROM {to} WHERE source_uri = ?1"),
+        format!("INSERT INTO {to} ({COLUMNS}) SELECT {COLUMNS} FROM {from} WHERE source_uri = ?1"),
+        format!("DELETE FROM {from} WHERE source_uri = ?1"),
+    ] {
+        conn.execute(&sql, [uri]).map_err(map_sql_err)?;
+    }
+    Ok(())
 }
 
 /// Delete the rows removed before `before`, with their fields.
@@ -1938,7 +1957,7 @@ pub fn sweep_tombstones_tx(
     .map_err(map_sql_err)?;
     conn.execute(
         &format!(
-            "DELETE FROM page_ref WHERE source_uri IN
+            "DELETE FROM page_ref_removed WHERE source_uri IN
                (SELECT uri FROM {} WHERE removed_at IS NOT NULL AND removed_at < ?1)",
             quote(&decl.table())
         ),
@@ -2545,6 +2564,10 @@ pub fn write_tx(
         clear_quarantine_tx(conn, &model, store, &row.id)?;
         let before = stored_tx(conn, decl, &uri)?;
         let mut change = ModelChange::new(uri.clone(), store, row.id.clone(), ChangeOp::Upserted);
+        let revived = matches!(before, Some((_, true)));
+        if revived {
+            move_edges_tx(conn, "page_ref_removed", "page_ref", &uri)?;
+        }
         match &before {
             // New, or back from removal: every column.
             None | Some((_, true)) => {
@@ -2599,7 +2622,7 @@ pub fn write_tx(
                 children_moved = true;
             }
         }
-        if children_moved {
+        if children_moved || (revived && !decl.children.is_empty()) {
             restate_child_edges_tx(conn, decl, kinds, &uri)?;
         }
         let moved = put_fields_tx(conn, &model, &uri, store, &row.fields)?;
@@ -3598,6 +3621,101 @@ mod tests {
             1,
             "a revived row lost its edges"
         );
+    }
+
+    /// Remove `b1` as a store's delete does.
+    async fn remove_b1(db: &Database, decl: ModelDecl) {
+        db.transaction(move |tx| {
+            write_tx(
+                tx,
+                &decl,
+                &kinds(),
+                "test",
+                "s",
+                &[],
+                &ModelWrite::Upsert {
+                    rows: vec![],
+                    delete: vec!["b1".into()],
+                    rename: vec![],
+                },
+            )
+        })
+        .await
+        .unwrap();
+    }
+
+    /// Undoing a delete gives a page back as it was: its pins still say
+    /// which version of each file it was written about.
+    #[tokio::test]
+    async fn a_row_back_from_removal_keeps_its_pins() {
+        let db = Database::in_memory();
+        let first = snapshot(&db).await;
+        let page = row(json!({"id": "b1", "title": "t", "body": "see [[file:src/a.rs]]"}));
+        write_decl(&db, pinned_book(), vec![page.clone()]).await;
+        remove_b1(&db, pinned_book()).await;
+        assert!(edges(&db, B1).await.is_empty(), "a stale backlink");
+        assert_ne!(snapshot(&db).await, first);
+        write_decl(&db, pinned_book(), vec![page]).await;
+        assert_eq!(
+            edges(&db, B1).await,
+            vec![(A_RS.to_string(), "file_pin".to_string(), Some(first))]
+        );
+    }
+
+    /// Its links and its comments' mentions come back with it, also when the
+    /// store's write doesn't state them again.
+    #[tokio::test]
+    async fn a_row_back_from_removal_keeps_its_childrens_edges() {
+        let db = Database::in_memory();
+        write_decl(
+            &db,
+            linked_book(),
+            vec![row(json!({"id": "b1", "title": "t",
+                "links": [{"to": B_RS, "kind": "blocks"}],
+                "notes": [{"id": "n1", "text": "see [[file:src/a.rs]]"}]}))],
+        )
+        .await;
+        let before = edges(&db, B1).await;
+        assert_eq!(before.len(), 2);
+        remove_b1(&db, linked_book()).await;
+        write_decl(
+            &db,
+            linked_book(),
+            vec![row(json!({"id": "b1", "title": "t",
+                "links": [{"to": B_RS, "kind": "blocks"}],
+                "notes": [{"id": "n1", "text": "see [[file:src/a.rs]]"}]}))],
+        )
+        .await;
+        assert_eq!(edges(&db, B1).await, before);
+        remove_b1(&db, linked_book()).await;
+        write_decl(
+            &db,
+            linked_book(),
+            vec![row(json!({"id": "b1", "title": "t"}))],
+        )
+        .await;
+        assert_eq!(edges(&db, B1).await, before);
+    }
+
+    /// The repair leaves a removed row without edges.
+    #[tokio::test]
+    async fn the_repair_gives_a_removed_row_no_edges() {
+        let db = Database::in_memory();
+        write_decl(
+            &db,
+            linked_book(),
+            vec![row(
+                json!({"id": "b1", "title": "t", "body": "see [[file:src/a.rs]]",
+                "links": [{"to": B_RS, "kind": "blocks"}]}),
+            )],
+        )
+        .await;
+        remove_b1(&db, linked_book()).await;
+        let n = db
+            .transaction(|tx| repair_edges_tx(tx, &linked_book(), &kinds()))
+            .await
+            .unwrap();
+        assert_eq!((n, edges(&db, B1).await), (0, vec![]));
     }
 
     /// A pinned body's file refs are pinned to the primary stream's latest
