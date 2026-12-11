@@ -432,6 +432,9 @@ the viewer, `Actor::Page { page_id, on_behalf_of }` (the page's URI is the
 source of what it records). One run keeps at most 5 MiB of results
 (`result_budget.rs`): later rows are cut whole, never half a row, and the
 loader says so. Do filtering and `LIMIT` in SQL.
+A `sql` loader gives 500 rows; one that another loader queries is read
+whole for it (up to 10,000), and past that the reader's `notes` say over how
+many rows it counted.
 
 **Open runs** (`pages/open_runs.rs`): a window's open page keeps its run
 and the request that made it. A change to a dataset one of its loaders read
@@ -448,7 +451,9 @@ one loader of `worktree-files`, and ran its every loader once per part on
 each change. `OxplowEvent::PageRunChanged` names the loaders whose rows differ (an
 embedded page's as `<embed id>/<loader>`), and the window fetches only
 those. A catalog change (a deploy) re-runs every open run
-(`page_runs.notify_everything()`).
+(`page_runs.notify_everything()`). A change that lands while a page opens or
+reads for new params is checked against what that run read before it is shown
+(`OpenWatch`), and takes it again.
 
 ### View nodes
 

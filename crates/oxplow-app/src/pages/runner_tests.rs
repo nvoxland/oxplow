@@ -900,3 +900,139 @@ async fn a_wide_view_inside_an_embed_makes_the_page_full_width() {
     assert_eq!(r.page.layout, Width::Full);
     assert_eq!(r.wide_by().as_deref(), Some("matrix, in embed inside"));
 }
+
+/// A query over a loader sees all the loader's rows, not the first ones a
+/// table of it draws; past what a query can hold it says so.
+#[tokio::test]
+async fn a_loader_reads_every_row_of_an_earlier_one() {
+    let (_dir, svc) = fixture().await;
+    let counted = |rows: usize| {
+        budget_page(
+            "counted",
+            &format!(
+                "title: Counted\nloaders:\n  runs: {{ sql: \"WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM n WHERE x < {rows}) SELECT x FROM n\" }}\n  count: {{ sql: \"SELECT count(*) AS n FROM runs\" }}\nview: {{ viz: number, from: count }}\n"
+            ),
+        )
+    };
+    for (rows, read, says) in [(1200, 1200, false), (20_000, 10_000, true)] {
+        let run = PageRunner::of(&svc)
+            .run(RunRequest {
+                target: RunTarget::Spec(std::sync::Arc::new(counted(rows))),
+                params: BTreeMap::new(),
+                ctx: ViewContext::default(),
+                viewer: Actor::Human,
+            })
+            .await
+            .unwrap();
+        assert_eq!(ints(&run, "count"), [read]);
+        let notes = &run.loaders["count"].result.notes;
+        assert_eq!(notes.len(), usize::from(says), "{notes:?}");
+        // The loader's own rows are as many as any table gets.
+        assert_eq!(run.loaders["runs"].result.rows.len(), 500);
+        assert!(run.loaders["runs"].result.truncated);
+    }
+}
+
+/// `rows` numbers, from 1.
+fn numbers(rows: usize) -> String {
+    format!("WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM n WHERE x < {rows})")
+}
+
+/// A change that reaches a loader and not the one it reads runs it again
+/// over every row of that one, not over the rows that were shown.
+#[tokio::test]
+async fn a_re_run_reads_every_row_of_a_loader_it_keeps() {
+    let (_dir, svc) = fixture().await;
+    let page = budget_page(
+        "kept",
+        &format!(
+            "title: Kept\nloaders:\n  runs: {{ sql: \"{} SELECT x FROM n\" }}\n  count: {{ sql: \"SELECT (SELECT count(*) FROM runs) AS n WHERE EXISTS (SELECT 1 FROM v_dataset)\" }}\nview: {{ viz: number, from: count }}\n",
+            numbers(1200)
+        ),
+    );
+    let request = RunRequest {
+        target: RunTarget::Spec(std::sync::Arc::new(page)),
+        params: BTreeMap::new(),
+        ctx: ViewContext::default(),
+        viewer: Actor::Human,
+    };
+    let runner = PageRunner::of(&svc);
+    let run = runner.run(request.clone()).await.unwrap();
+    assert_eq!(ints(&run, "count"), [1200]);
+    let seed = unreached(&run, &["v_dataset".to_string()], &[]);
+    assert_eq!(seed.len(), 1, "`runs` is kept");
+    let rerun = runner.run_seeded(request, seed).await.unwrap();
+    assert_eq!(ints(&rerun, "count"), [1200]);
+    assert!(rerun.loaders["count"].result.notes.is_empty());
+}
+
+/// The rows read only for another loader's query don't spend the page's
+/// budget: the loaders after it have theirs.
+#[tokio::test]
+async fn rows_read_for_a_query_leave_the_page_its_budget() {
+    let (_dir, svc) = fixture().await;
+    let page = budget_page(
+        "long-rows",
+        &format!(
+            "title: Long rows\nloaders:\n  runs: {{ sql: \"{} SELECT x, hex(zeroblob(1000)) AS text FROM n\" }}\n  count: {{ sql: \"SELECT count(*) AS n FROM runs\" }}\n  after: {{ sql: \"SELECT hex(zeroblob(20000)) AS text\" }}\nview: {{ viz: table, from: after }}\n",
+            numbers(5000)
+        ),
+    );
+    let run = PageRunner::of(&svc)
+        .run(RunRequest {
+            target: RunTarget::Spec(std::sync::Arc::new(page)),
+            params: BTreeMap::new(),
+            ctx: ViewContext::default(),
+            viewer: Actor::Human,
+        })
+        .await
+        .unwrap();
+    assert_eq!(run.loaders["after"].result.rows.len(), 1);
+    assert_eq!(run.loaders["runs"].result.rows.len(), 500);
+    // As many rows as the budget of one result holds.
+    assert!(ints(&run, "count")[0] > 2000, "{:?}", ints(&run, "count"));
+    assert_eq!(run.loaders["count"].result.notes.len(), 1);
+}
+
+/// A loader borrowed from another page is read whole for a query too, and
+/// one that isn't a query's keeps all it found.
+#[tokio::test]
+async fn a_borrowed_loader_is_read_whole_for_a_query() {
+    let (dir, svc) = fixture().await;
+    let rows = (0..600)
+        .map(|n| format!("{{ n: {n} }}"))
+        .collect::<Vec<_>>();
+    let source = budget_page(
+        "many",
+        &format!(
+            "title: Many\nloaders:\n  runs: {{ sql: \"{} SELECT x FROM n\" }}\n  given: {{ rows: [{}] }}\nview: {{ viz: table, from: runs }}\n",
+            numbers(1200),
+            rows.join(", ")
+        ),
+    );
+    let page = budget_page(
+        "borrows",
+        "title: Borrows\nloaders:\n  runs: { page: acme/many, loader: runs }\n  given: { page: acme/many, loader: given }\n  count: { sql: \"SELECT count(*) AS n FROM runs\" }\nview: { viz: number, from: count }\n",
+    );
+    let mut runner = PageRunner::of(&svc);
+    runner.draft = Some(Draft {
+        extension: "acme".into(),
+        checkout: dir.path().to_path_buf(),
+        pages: vec![source],
+        grant: Default::default(),
+        broken: Vec::new(),
+    });
+    let run = runner
+        .run(RunRequest {
+            target: RunTarget::Spec(std::sync::Arc::new(page)),
+            params: BTreeMap::new(),
+            ctx: ViewContext::default(),
+            viewer: Actor::Human,
+        })
+        .await
+        .unwrap();
+    assert_eq!(ints(&run, "count"), [1200]);
+    assert_eq!(run.loaders["runs"].result.rows.len(), 500);
+    assert_eq!(run.loaders["given"].result.rows.len(), 600);
+    assert!(!run.loaders["given"].result.truncated);
+}

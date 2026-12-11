@@ -72,17 +72,26 @@ impl ThreadCheckpointConsumer {
         let rows = self
             .sql
             .query_sql(
-                // A denied call never ran.
-                "SELECT kind, tool FROM v_tool_call WHERE turn_id = ?1 AND state <> 'denied'",
+                // A row a kind of call, however many the turn made. A denied
+                // call never ran.
+                "SELECT kind, tool, count(*) FROM v_tool_call
+                  WHERE turn_id = ?1 AND state <> 'denied' GROUP BY kind, tool",
                 vec![SqlCell::Int(turn.value())],
-                None,
+                Some(oxplow_db::semantic_layer::MAX_ROW_LIMIT),
             )
             .await?
             .rows;
-        let n = rows
+        let n: i64 = rows
             .iter()
-            .filter(|row| matches!(&row[..], [SqlCell::Text(kind), SqlCell::Text(tool)] if can_write(kind, tool)))
-            .count();
+            .filter_map(|row| match &row[..] {
+                [SqlCell::Text(kind), SqlCell::Text(tool), SqlCell::Int(n)]
+                    if can_write(kind, tool) =>
+                {
+                    Some(n)
+                }
+                _ => None,
+            })
+            .sum();
         Ok(u32::try_from(n).unwrap_or(u32::MAX))
     }
 }
@@ -254,6 +263,14 @@ pub(crate) mod tests {
         let asked = turn(&f, None, &["read", "fetch"]).await;
         assert!(!asked.changed);
         assert_eq!(asked.writing_tools, 0);
+    }
+
+    /// However many calls the turn made.
+    #[tokio::test]
+    async fn a_long_turns_writing_calls_all_count() {
+        let f = with_baseline().await;
+        let logged = turn(&f, None, &[["read"; 500], ["edit"; 500]].concat()).await;
+        assert_eq!(logged.writing_tools, 500);
     }
 
     /// A call counts as writing by its kind, whatever its harness calls

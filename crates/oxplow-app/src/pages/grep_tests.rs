@@ -540,6 +540,28 @@ async fn a_grep_row_names_the_symbol_it_is_in() {
         .contains(&"v_symbol".to_string()));
 }
 
+/// However many definitions the files hold, each hit has its own.
+#[tokio::test]
+async fn a_grep_row_names_its_symbol_among_many() {
+    let dir = tempfile::tempdir().unwrap();
+    crate::test_fixtures::init_git_repo(dir.path());
+    crate::test_fixtures::enable_language_packs(dir.path());
+    let svc = crate::Services::in_memory(dir.path()).await.unwrap();
+    crate::test_fixtures::activate(&svc).await;
+    let file = |prefix: &str| {
+        let many = (0..400).map(|i| format!("export function {prefix}{i}() {{}}\n"));
+        many.collect::<String>() + &format!("export function {prefix}Last() {{ // TODO here\n}}\n")
+    };
+    snapshot(&svc, &[("src/a.ts", &file("a")), ("src/b.ts", &file("b"))]).await;
+    crate::symbol_collector::backfill(&svc).await.unwrap();
+    let page = parse_inline_page(
+        "title: T\nloaders:\n  todos: { grep: { files: \"src/*.ts\", match: 'TODO' } }\nview: { viz: table, from: todos }\n",
+    )
+    .unwrap();
+    let r = run(&PageRunner::of(&svc), RunTarget::Spec(Arc::new(page))).await;
+    assert_eq!(texts(&r, "todos", "symbol_name"), ["aLast", "bLast"]);
+}
+
 const CONFIG: &[(&str, &str)] = &[(
     "config/app.json",
     "{\"name\": \"oxplow\", \"rules\": [1, 2]}",

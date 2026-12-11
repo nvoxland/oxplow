@@ -181,13 +181,13 @@ pub(crate) async fn grep_rows(
     }
     let found = search.finish();
     out.truncated = found.truncated;
-    let symbols = Symbols::of(svc, stream_id, &found.hits).await?;
+    let symbols = symbols_around(svc, stream_id, &found.hits).await?;
     out.rows = found
         .hits
         .into_iter()
         .map(|hit| {
-            let (symbol, symbol_name) = match symbols.around(&hit.path, hit.line) {
-                Some(s) => (SqlCell::Text(s.uri.clone()), SqlCell::Text(s.name.clone())),
+            let (symbol, symbol_name) = match symbols.get(&(hit.path.clone(), hit.line as i64)) {
+                Some((uri, name)) => (SqlCell::Text(uri.clone()), SqlCell::Text(name.clone())),
                 None => (SqlCell::Null(()), SqlCell::Null(())),
             };
             let mut row = vec![
@@ -209,63 +209,45 @@ pub(crate) async fn grep_rows(
     Ok(out)
 }
 
-/// A definition a hit may sit in.
-struct Symbol {
-    uri: String,
-    name: String,
-    start_line: i64,
-    end_line: i64,
-}
-
-/// The definitions in the files a grep hit, by path.
-struct Symbols(std::collections::HashMap<String, Vec<Symbol>>);
-
-impl Symbols {
-    /// `stream`'s definitions in the files `hits` name.
-    async fn of(
-        svc: &Services,
-        stream: StreamId,
-        hits: &[oxplow_script::grep::Hit],
-    ) -> Result<Self, String> {
-        let mut paths: Vec<&str> = hits.iter().map(|h| h.path.as_str()).collect();
-        paths.dedup();
-        if paths.is_empty() {
-            return Ok(Self(Default::default()));
-        }
-        let paths = serde_json::to_string(&paths).map_err(|e| e.to_string())?;
-        let found = crate::sql_gateway::SqlGateway::new(svc.db.clone())
+/// The narrowest definition each hit's first line is in, by path and line:
+/// its URI and name.
+async fn symbols_around(
+    svc: &Services,
+    stream: StreamId,
+    hits: &[oxplow_script::grep::Hit],
+) -> Result<std::collections::HashMap<(String, i64), (String, String)>, String> {
+    let mut found = std::collections::HashMap::new();
+    let mut at: Vec<(&str, usize)> = hits.iter().map(|h| (h.path.as_str(), h.line)).collect();
+    at.dedup();
+    let layer = crate::sql_gateway::SqlGateway::new(svc.db.clone());
+    // A row a hit at most, so as many hits at once as a query gives rows.
+    let cap = oxplow_db::semantic_layer::MAX_ROW_LIMIT;
+    for at in at.chunks(cap) {
+        let at = serde_json::to_string(at).map_err(|e| e.to_string())?;
+        let read = layer
             .query_sql(
-                "SELECT path, uri, name, start_line, end_line FROM v_symbol \
-                 WHERE stream_id = ? AND path IN (SELECT value FROM json_each(?))",
-                vec![SqlCell::Int(stream.value()), SqlCell::Text(paths)],
-                None,
+                "WITH hit AS (SELECT value ->> 0 AS path, value ->> 1 AS line FROM json_each(?2)) \
+                 SELECT path, line, uri, name FROM ( \
+                   SELECT hit.path, hit.line, s.uri, s.name, row_number() OVER ( \
+                            PARTITION BY hit.path, hit.line \
+                            ORDER BY s.end_line - s.start_line, s.start_line DESC) AS n \
+                     FROM hit CROSS JOIN v_symbol s \
+                    WHERE s.stream_id = ?1 AND s.path = hit.path \
+                      AND hit.line BETWEEN s.start_line AND s.end_line) \
+                  WHERE n = 1",
+                vec![SqlCell::Int(stream.value()), SqlCell::Text(at)],
+                Some(cap),
             )
             .await
             .map_err(|e| e.to_string())?;
-        let mut by_path: std::collections::HashMap<String, Vec<Symbol>> = Default::default();
-        for row in found.rows {
-            let [SqlCell::Text(path), SqlCell::Text(uri), SqlCell::Text(name), SqlCell::Int(start_line), SqlCell::Int(end_line)] =
-                <[SqlCell; 5]>::try_from(row).map_err(|r| format!("a v_symbol row: {r:?}"))?
+        for row in read.rows {
+            let [SqlCell::Text(path), SqlCell::Int(line), SqlCell::Text(uri), SqlCell::Text(name)] =
+                <[SqlCell; 4]>::try_from(row).map_err(|r| format!("a v_symbol row: {r:?}"))?
             else {
                 continue;
             };
-            by_path.entry(path).or_default().push(Symbol {
-                uri,
-                name,
-                start_line,
-                end_line,
-            });
+            found.insert((path, line), (uri, name));
         }
-        Ok(Self(by_path))
     }
-
-    /// The narrowest definition in `path` whose lines hold `line`.
-    fn around(&self, path: &str, line: usize) -> Option<&Symbol> {
-        let line = line as i64;
-        self.0
-            .get(path)?
-            .iter()
-            .filter(|s| s.start_line <= line && line <= s.end_line)
-            .min_by_key(|s| (s.end_line - s.start_line, std::cmp::Reverse(s.start_line)))
-    }
+    Ok(found)
 }

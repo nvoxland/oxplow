@@ -746,6 +746,10 @@ mod tests {
             "SELECT * FROM v_symbol WHERE stream_id = 1 AND uri = 'a'",
             "SELECT * FROM v_symbol WHERE stream_id = 1 AND name = 'a'",
             "SELECT * FROM v_symbol WHERE stream_id = 1",
+            // What a grep's hits are in: each hit's path, by its key.
+            "SELECT s.uri FROM json_each('[[\"a\", 1]]') hit CROSS JOIN v_symbol s
+              WHERE s.stream_id = 1 AND s.path = hit.value ->> 0
+                AND hit.value ->> 1 BETWEEN s.start_line AND s.end_line",
             "SELECT * FROM v_code_relation WHERE stream_id = 1",
             "SELECT * FROM v_code_relation WHERE stream_id = 1 AND path = 'a'",
         ] {

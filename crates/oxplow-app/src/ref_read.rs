@@ -47,6 +47,10 @@ pub struct RefRead {
     /// What sits beside it, by name (`links`, `comments`, `files`).
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub related: BTreeMap<String, Vec<Map<String, Value>>>,
+    /// The related lists that are longer than they are here
+    /// ([`MAX_RELATED`] rows): `oxplow_query_sql` reads the rest.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub related_truncated: Vec<String>,
     /// Its body, for a resource whose body no dataset holds.
     pub content: Option<String>,
     /// The content was cut at [`MAX_CONTENT`].
@@ -108,6 +112,7 @@ pub async fn read(
         resource: resource.clone(),
         row: None,
         related: BTreeMap::new(),
+        related_truncated: Vec::new(),
         content: None,
         truncated: false,
     };
@@ -161,8 +166,7 @@ pub async fn read(
                     .ok_or_else(|| ReadError::NotFound(reference.clone()))?,
             );
             for (_, name, sql) in RELATED.iter().filter(|(k, _, _)| *k == resource) {
-                out.related
-                    .insert(name.to_string(), rows(svc, sql, &reference).await?);
+                out.relate(name, rows(svc, sql, &reference).await?);
             }
             // A model's children are its items' related rows, by the child's
             // name (a name core already lists keeps core's).
@@ -180,8 +184,7 @@ pub async fn read(
                         "SELECT * FROM \"{}\" WHERE parent = ?1",
                         spec.decl.child_view(child).replace('"', "")
                     );
-                    out.related
-                        .insert(child.name.clone(), rows(svc, &sql, &reference).await?);
+                    out.relate(&child.name, rows(svc, &sql, &reference).await?);
                 }
             }
             match (resource.as_str(), part) {
@@ -204,6 +207,13 @@ pub async fn read(
 }
 
 impl RefRead {
+    fn relate(&mut self, name: &str, (rows, more): (Vec<Map<String, Value>>, bool)) {
+        self.related.insert(name.to_string(), rows);
+        if more {
+            self.related_truncated.push(name.to_string());
+        }
+    }
+
     fn set_content(&mut self, mut text: String) {
         if text.len() > MAX_CONTENT {
             let mut cut = MAX_CONTENT;
@@ -305,15 +315,16 @@ async fn owned_row(
         "SELECT * FROM \"{}\" WHERE uri = ?1 LIMIT 1",
         view.replace('"', "")
     );
-    Ok(rows(svc, &sql, reference).await?.into_iter().next())
+    Ok(rows(svc, &sql, reference).await?.0.into_iter().next())
 }
 
-/// `sql` (its `?1` the URI) as JSON objects, up to [`MAX_RELATED`].
+/// `sql` (its `?1` the URI) as JSON objects, up to [`MAX_RELATED`], and
+/// whether there are more.
 async fn rows(
     svc: &Services,
     sql: &str,
     reference: &str,
-) -> Result<Vec<Map<String, Value>>, ReadError> {
+) -> Result<(Vec<Map<String, Value>>, bool), ReadError> {
     let out = svc
         .sql
         .query_sql(
@@ -322,7 +333,7 @@ async fn rows(
             Some(MAX_RELATED),
         )
         .await?;
-    Ok(out.json_rows())
+    Ok((out.json_rows(), out.truncated))
 }
 
 /// An event's stored body (`input`, `output` or `prompt`), the caller's
@@ -576,6 +587,35 @@ mod tests {
         ));
     }
 
+    /// A related list longer than a read returns is named, so what it leaves
+    /// out isn't taken for not being there.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_related_list_that_is_cut_is_named() {
+        let (_dir, svc) = project().await;
+        svc.db
+            .transaction(|tx| {
+                tx.execute_batch(
+                    "INSERT INTO git_commit (sha, author, email, committed_at, subject, body, parents_json)
+                       VALUES ('big', 'a', 'a@x', '2026-01-01T00:00:00Z', 's', '', '[]'),
+                              ('small', 'a', 'a@x', '2026-01-01T00:00:00Z', 's', '', '[]');
+                     WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM n WHERE x <= 200)
+                     INSERT INTO git_commit_file (sha, path, status)
+                       SELECT 'big', 'src/' || x, 'M' FROM n;
+                     INSERT INTO git_commit_file (sha, path, status) VALUES ('small', 'src/1', 'M');",
+                )
+                .map_err(oxplow_db::map_sql_err)
+            })
+            .await
+            .unwrap();
+        for (sha, files, cut) in [("big", 200, "[\"files\"]"), ("small", 1, "null")] {
+            let uri = format!("oxplow:oxplow/commit?sha={sha}");
+            let out = read(&svc, &uri, &Reader::default(), None).await.unwrap();
+            let out = serde_json::to_value(&out).unwrap();
+            assert_eq!(out["related"]["files"].as_array().unwrap().len(), files);
+            assert_eq!(out["related_truncated"].to_string(), cut);
+        }
+    }
+
     /// A recorded model call reads as its row, and `#request` / `#response`
     /// as its bodies: an agent reads a collector's or job's call, and its
     /// own thread's, never another thread's.
@@ -691,6 +731,7 @@ mod tests {
             resource: oxplow_domain::uri::resources::FILE.into(),
             row: None,
             related: BTreeMap::new(),
+            related_truncated: Vec::new(),
             content: None,
             truncated: false,
         };

@@ -66,6 +66,7 @@ pub async fn dry_run(layer: &crate::sql_gateway::SqlGateway, page: &Page) -> Loa
                     decl.name.clone(),
                     LoaderRun {
                         result: result.clone(),
+                        whole: None,
                         error: None,
                         key: String::new(),
                         reads_files: decl.reads_files,

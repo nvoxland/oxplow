@@ -10,6 +10,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use futures::future::BoxFuture;
+use oxplow_db::semantic_layer::{DEFAULT_ROW_LIMIT, MAX_ROW_LIMIT};
 use oxplow_db::{SqlCell, SqlQueryResult, TempTable};
 use oxplow_domain::{Actor, DomainError};
 use serde::{Deserialize, Serialize};
@@ -135,6 +136,11 @@ impl PageRun {
 #[serde(rename_all = "camelCase")]
 pub struct LoaderRun {
     pub result: SqlQueryResult,
+    /// All it read, when that is more than `result` shows: what another
+    /// loader's query reads. Never sent, so the page's budget isn't spent
+    /// on it.
+    #[serde(skip)]
+    pub whole: Option<Arc<SqlQueryResult>>,
     /// Why it has no rows when it failed: the rest of the page still shows.
     pub error: Option<String>,
     /// Its definition and inputs, hashed: two loaders with the same key
@@ -143,6 +149,13 @@ pub struct LoaderRun {
     /// Its rows came from repo files (a `grep`, or a loader that read
     /// one, on this page or another): another extension can't read it.
     pub reads_files: bool,
+}
+
+impl LoaderRun {
+    /// What another loader reads of it.
+    fn read(&self) -> &SqlQueryResult {
+        self.whole.as_deref().unwrap_or(&self.result)
+    }
 }
 
 /// A node of a run's tree: the page's node by id, and what it resolved to.
@@ -232,6 +245,8 @@ struct RunData<'a> {
     /// Run only this loader and the loaders it reads, and no view: what a
     /// page loader borrowing it needs.
     only: Option<&'a str>,
+    /// `only` is read whole: the borrower's query reads it.
+    whole: bool,
 }
 
 impl<'a> PageRunner<'a> {
@@ -360,6 +375,7 @@ impl<'a> PageRunner<'a> {
                 memo,
                 budget: &mut budget,
                 only: None,
+                whole: false,
             },
             0,
         )
@@ -415,7 +431,12 @@ impl<'a> PageRunner<'a> {
         depth: usize,
     ) -> BoxFuture<'r, Result<PageRun, DomainError>> {
         Box::pin(async move {
-            let RunData { memo, budget, only } = data;
+            let RunData {
+                memo,
+                budget,
+                only,
+                whole,
+            } = data;
             if depth > MAX_DEPTH {
                 return Err(DomainError::Invalid(format!(
                     "page `{}` nests more than {MAX_DEPTH} pages deep",
@@ -470,8 +491,11 @@ impl<'a> PageRunner<'a> {
                     continue;
                 }
                 let started = std::time::Instant::now();
+                let whole = whole && only == Some(decl.name.as_str());
                 let mut run = self
-                    .run_loader(&page, decl, &params, &loaders, ctx, viewer, memo, depth)
+                    .run_loader(
+                        &page, decl, &params, &loaders, ctx, viewer, memo, depth, whole,
+                    )
                     .await;
                 let took = started.elapsed();
                 if took >= SLOW_LOADER {
@@ -595,6 +619,7 @@ impl<'a> PageRunner<'a> {
             let mut run = match (&decl.loader, &content) {
                 (Loader::Content { .. }, Some(result)) => LoaderRun {
                     result: result.clone(),
+                    whole: None,
                     error: None,
                     key: "content".to_string(),
                     reads_files: false,
@@ -603,8 +628,10 @@ impl<'a> PageRunner<'a> {
                     return Err("the page's content wasn't resolved".into())
                 }
                 _ => {
-                    self.run_loader(page, decl, &params, &loaders, ctx, viewer, &mut memo, 0)
-                        .await
+                    self.run_loader(
+                        page, decl, &params, &loaders, ctx, viewer, &mut memo, 0, false,
+                    )
+                    .await
                 }
             };
             if let Some(error) = run.error {
@@ -656,6 +683,7 @@ impl<'a> PageRunner<'a> {
         viewer: &Actor,
         memo: &mut Memo,
         depth: usize,
+        whole: bool,
     ) -> LoaderRun {
         let stream = stream_of(params, ctx);
         let inputs: Vec<&str> = decl
@@ -693,6 +721,16 @@ impl<'a> PageRunner<'a> {
         // don't share an answer.
         let reader = format!("reader:{:?}", page.reader());
         inputs.push(&reader);
+        // One that another loader queries is read whole, not only what a
+        // table of it draws.
+        let queried = whole
+            || page
+                .loaders
+                .iter()
+                .any(|l| l.reads_loaders.contains(&decl.name));
+        if queried {
+            inputs.push("queried");
+        }
         let key = key_of(&decl.loader, &bound, stream, &inputs);
         if let Some(hit) = memo.get(&key) {
             return hit.clone();
@@ -705,6 +743,8 @@ impl<'a> PageRunner<'a> {
                 .reads_loaders
                 .iter()
                 .any(|n| earlier.get(n).is_some_and(|r| r.reads_files));
+        // Whether it may have read more than a result shows.
+        let mut beyond = queried && matches!(decl.loader, Loader::Sql { .. });
         let outcome = match &decl.loader {
             Loader::Sql { sql, params: given } => match temp_tables(&decl.reads_loaders, earlier) {
                 Err(Unreadable::Failed(why)) => Err(why),
@@ -725,11 +765,15 @@ impl<'a> PageRunner<'a> {
                         Ok(sql) => {
                             let mut query = oxplow_db::SqlQuery::new(&sql)
                                 .named(named)
-                                .limit(None)
+                                .limit(queried.then_some(MAX_ROW_LIMIT))
                                 .stream(stream);
                             query.temp = temp;
                             query.reader = page.reader().map(str::to_string);
-                            self.sql.run(query).await.map_err(|e| e.to_string())
+                            let mut read = self.sql.run(query).await.map_err(|e| e.to_string());
+                            if let Ok(result) = &mut read {
+                                result.notes = cut_inputs(&decl.reads_loaders, earlier);
+                            }
+                            read
                         }
                     }
                 }
@@ -783,6 +827,7 @@ impl<'a> PageRunner<'a> {
                                     memo,
                                     budget: &mut transient,
                                     only: Some(loader),
+                                    whole: queried,
                                 },
                                 depth + 1,
                             )
@@ -804,7 +849,9 @@ impl<'a> PageRunner<'a> {
                                     match &r.error {
                                         Some(e) => Err(e.clone()),
                                         None => {
-                                            let mut result = r.result.clone();
+                                            beyond = queried && r.whole.is_some();
+                                            let mut result =
+                                                if beyond { r.read() } else { &r.result }.clone();
                                             result.reads = chain_reads(&run, loader);
                                             Ok(result)
                                         }
@@ -913,13 +960,20 @@ impl<'a> PageRunner<'a> {
             Ok(result)
         });
         let run = match outcome {
-            Ok(result) => LoaderRun {
+            Ok(mut result) => LoaderRun {
+                whole: (beyond && result.rows.len() > DEFAULT_ROW_LIMIT).then(|| {
+                    let whole = Arc::new(result.clone());
+                    result.rows.truncate(DEFAULT_ROW_LIMIT);
+                    result.truncated = true;
+                    whole
+                }),
                 result,
                 error: None,
                 key: key.clone(),
                 reads_files,
             },
             Err(error) => LoaderRun {
+                whole: None,
                 result: {
                     // A file loader that failed still reads its files, so a
                     // capture that fixes them runs the page again.
@@ -1058,6 +1112,7 @@ impl<'a> PageRunner<'a> {
                             memo,
                             budget,
                             only: None,
+                            whole: false,
                         },
                         depth,
                     )
@@ -1169,6 +1224,7 @@ impl<'a> PageRunner<'a> {
                                     memo,
                                     budget,
                                     only: None,
+                                    whole: false,
                                 },
                                 depth + 1,
                             )
@@ -1419,6 +1475,7 @@ impl PageRunner<'_> {
                     memo,
                     budget,
                     only: None,
+                    whole: false,
                 },
                 depth,
             )
@@ -1466,6 +1523,7 @@ impl PageRunner<'_> {
                             memo,
                             budget,
                             only: None,
+                            whole: false,
                         },
                         depth + 1,
                     )
@@ -1538,16 +1596,29 @@ pub(super) fn temp_tables(
                 "reads `{n}`, which failed: {error}"
             )));
         }
-        if run.result.columns.is_empty() {
+        let read = run.read();
+        if read.columns.is_empty() {
             return Err(Unreadable::NoColumns);
         }
         out.push(TempTable {
             name: n.clone(),
-            columns: run.result.columns.clone(),
-            rows: run.result.rows.clone(),
+            columns: read.columns.clone(),
+            rows: read.rows.clone(),
         });
     }
     Ok(out)
+}
+
+/// A line for each loader of `names` whose rows stop short of all it found:
+/// a count over them is of those it has.
+fn cut_inputs(names: &[String], earlier: &BTreeMap<String, LoaderRun>) -> Vec<String> {
+    let cut = |name: &String| {
+        let result = earlier.get(name)?.read();
+        let rows = result.rows.len();
+        let note = format!("Over the first {rows} rows of `{name}`; it has more.");
+        result.truncated.then_some(note)
+    };
+    names.iter().filter_map(cut).collect()
 }
 
 fn table(columns: Vec<String>, rows: Vec<Vec<SqlCell>>) -> SqlQueryResult {

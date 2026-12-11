@@ -616,6 +616,9 @@ impl PageRuns {
                 .snapshot(&crate::config_service::read_config(&svc.config))
         });
         let seed_was_empty = seed.is_empty();
+        // A change meanwhile is checked against the run as it is, which for
+        // new params may not read what changed.
+        let watch = asked.then(|| OpenWatch::begin(&self.revision));
         let runner = PageRunner::of(svc);
         let ran = match shared {
             None => runner.run_seeded(req.clone(), seed).await,
@@ -654,6 +657,8 @@ impl PageRuns {
                 return Err(error);
             }
         };
+        // Held until the run is published, as an open's is.
+        let changes = self.revision.lock();
         let mut runs = self.runs.lock();
         let open = runs
             .get_mut(id)
@@ -672,6 +677,9 @@ impl PageRuns {
                 },
             ));
         }
+        let missed = watch.as_ref().is_some_and(|w| {
+            changes.reaches(&fresh, w.observed) && !changes.reaches(&open.run, w.observed)
+        });
         let mut change = diff(&open.run, &fresh);
         open.seq += 1;
         change.run_id = id.to_string();
@@ -682,6 +690,13 @@ impl PageRuns {
         // A run that ran every loader catches the open one up.
         if seed_was_empty {
             open.catching_up = false;
+        }
+        if missed {
+            // The change loop passed it by: it has another look.
+            open.catching_up = true;
+            if let Some(tx) = self.signals.lock().as_ref() {
+                let _ = tx.send(Signal::Everything);
+            }
         }
         Ok((fresh, change))
     }
@@ -1023,6 +1038,7 @@ mod diff_tests {
                         rows: vec![vec![SqlCell::Int(1)]],
                         ..Default::default()
                     },
+                    whole: None,
                     error: None,
                     key: "value-key".into(),
                     reads_files: false,
@@ -1210,6 +1226,52 @@ mod rerun_tests {
         stop.store(true, std::sync::atomic::Ordering::Relaxed);
         let _ = spam.await;
         assert!(opened.is_ok(), "the open kept retrying");
+    }
+
+    /// A change that lands while a run reads for new params finds the run
+    /// as it was, which may not read what changed: the run is taken again.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_change_while_new_params_are_read_is_not_missed() {
+        let fx = crate::test_fixtures::services_with_thread().await;
+        let runs = PageRuns::default();
+        // Its loader runs only with `q` set.
+        let page = PAGE
+            .replace("title: T\n", "title: T\nparams: [{ name: q }]\n")
+            .replace("from: n }", "from: n, when: { not_empty: [q] } }");
+        let (id, _) = runs.open(&fx.svc, request(&page), "w").await.unwrap();
+        let (told, mut heard) = tokio::sync::mpsc::unbounded_channel();
+        *runs.signals.lock() = Some(told);
+        let q = |n| BTreeMap::from([("q".to_string(), n)]);
+        let (read, _) = runs
+            .set_params(&fx.svc, &id, q(SqlCell::Int(1)))
+            .await
+            .unwrap();
+        assert!(read.loaders.contains_key("n"));
+        let none = q(SqlCell::Null(()));
+        let (unread, _) = runs.set_params(&fx.svc, &id, none).await.unwrap();
+        assert!(!unread.loaders.contains_key("n"));
+        assert!(heard.try_recv().is_err(), "nothing changed meanwhile");
+
+        let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let spam = {
+            let (runs, stop) = (runs.clone(), stop.clone());
+            tokio::spawn(async move {
+                while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                    runs.notify_datasets(&["v_dataset".to_string()]);
+                    tokio::task::yield_now().await;
+                }
+            })
+        };
+        let set = runs.set_params(&fx.svc, &id, q(SqlCell::Int(2))).await;
+        stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        let _ = spam.await;
+        set.unwrap();
+        assert!(runs.runs.lock().get(&id).unwrap().catching_up);
+        let mut again = false;
+        while let Ok(signal) = heard.try_recv() {
+            again |= matches!(signal, Signal::Everything);
+        }
+        assert!(again, "the run waits for another change");
     }
 
     /// A pass tells the windows of a run's change before it re-runs the

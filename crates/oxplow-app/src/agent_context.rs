@@ -932,17 +932,17 @@ pub fn basket_block(items: &[oxplow_db::context_store::WaitingItem], here: Optio
     s
 }
 
-/// `text` in a code fence, cut at `BASKET_TEXT_IN_CONTEXT`, every line
-/// led by `indent` (under a list item).
+/// `text` in a code fence, every line led by `indent` (under a list item).
+/// Past `BASKET_TEXT_IN_CONTEXT` its middle is left out: a command's output
+/// says what ran at its start and what went wrong at its end.
 fn fenced(text: &str, indent: &str) -> String {
     let mut text = text.trim_end_matches('\n').to_string();
-    if text.len() > BASKET_TEXT_IN_CONTEXT {
-        let mut end = BASKET_TEXT_IN_CONTEXT;
-        while !text.is_char_boundary(end) {
-            end -= 1;
-        }
-        text.truncate(end);
-        text.push_str("\n… (cut; read the rest where it came from)");
+    let cut = text.chars().count().saturating_sub(BASKET_TEXT_IN_CONTEXT);
+    if cut > 0 {
+        let start = BASKET_TEXT_IN_CONTEXT / 3;
+        let head: String = text.chars().take(start).collect();
+        let tail: String = text.chars().skip(start + cut).collect();
+        text = format!("{head}\n… ({cut} characters cut here) …\n{tail}");
     }
     let fence = if text.contains("```") { "````" } else { "```" };
     let mut s = format!("{indent}{fence}\n");
@@ -1409,6 +1409,31 @@ mod tests {
             !plain.contains("notes"),
             "no note, no word about notes: {plain}"
         );
+    }
+
+    /// A long text keeps its start and its end, where a failure is told, and
+    /// says how much is cut between.
+    #[test]
+    fn a_long_texts_end_is_kept() {
+        use oxplow_db::context_store::ContextKind;
+        let log = format!(
+            "$ bun test\n{}é error: it broke",
+            "é passed\n".repeat(2_000)
+        );
+        let mut item = waiting_item(
+            1,
+            ContextKind::Text,
+            "oxplow:oxplow/commit?sha=abc",
+            None,
+            None,
+            None,
+        );
+        item.item.text = Some(log);
+        let block = basket_block(&[item], Some(1));
+        assert!(block.contains("$ bun test\n"), "{block}");
+        assert!(block.contains("error: it broke\n"), "{block}");
+        assert!(block.contains("characters cut"), "{block}");
+        assert!(block.chars().count() < BASKET_TEXT_IN_CONTEXT + 600);
     }
 
     /// A text from a place with no lines to read back (a terminal) brings

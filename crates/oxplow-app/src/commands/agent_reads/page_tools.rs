@@ -1325,6 +1325,7 @@ mod tests {
             "fns".to_string(),
             crate::pages::runner::LoaderRun {
                 result,
+                whole: None,
                 error: None,
                 key: String::new(),
                 reads_files: false,
