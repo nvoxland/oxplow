@@ -192,6 +192,11 @@ in the background. `DuplicationRecorder::record`
   filter made SQLite walk every finding edge, one scan per change being
   kept, for seconds inside the write lock). Readers only ever want a
   scope's latest; migration V19 pruned what had piled up before this;
+- **a rescan writes what changed**: a finding an older scan of the scope
+  already has (the same path, lines, kind, metric and extra) moves to the new
+  scan with its id and page ref, so a link to it stays good. Most rescans
+  find what the last one did; rewriting 2,000 of them held the write lock for
+  up to 1.7 s in a debug build;
 - **only parseable files are read** into the corpus
   (`Languages::is_supported_path`, the enabled packs' languages), not every file in the tree;
 - **no facts**: a change scan anchors only its changed files, so a capture

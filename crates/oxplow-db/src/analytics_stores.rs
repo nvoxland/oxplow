@@ -478,6 +478,21 @@ pub struct CodeQualityFinding {
     pub extra_json: Option<String>,
 }
 
+/// `SELECT id, scan_id, path, start_line, end_line, kind, metric_value,
+/// extra_json`.
+fn row_to_finding(row: &rusqlite::Row<'_>) -> rusqlite::Result<CodeQualityFinding> {
+    Ok(CodeQualityFinding {
+        id: row.get(0)?,
+        scan_id: row.get(1)?,
+        path: row.get(2)?,
+        start_line: row.get(3)?,
+        end_line: row.get(4)?,
+        kind: row.get(5)?,
+        metric_value: row.get(6)?,
+        extra_json: row.get(7)?,
+    })
+}
+
 fn row_to_scan(row: &rusqlite::Row<'_>) -> rusqlite::Result<CodeQualityScan> {
     let id: i64 = row.get(0)?;
     let tool: String = row.get(1)?;
@@ -530,6 +545,52 @@ const SUPERSEDED_FINDING_EDGES_DELETE: &str = "DELETE FROM page_ref WHERE source
                 JOIN code_quality_scan n ON n.id = ?1
                WHERE o.tool = n.tool AND o.scope = n.scope AND o.id < n.id
                  AND o.status <> 'running'))";
+
+/// What makes a finding of one scan the same as one of the next: all it
+/// says.
+#[derive(PartialEq, Eq, Hash)]
+struct FindingKey {
+    path: String,
+    lines: (i32, i32),
+    kind: String,
+    metric_bits: u64,
+    extra_json: Option<String>,
+}
+
+impl FindingKey {
+    fn of(f: &CodeQualityFinding) -> Self {
+        Self {
+            path: f.path.clone(),
+            lines: (f.start_line, f.end_line),
+            kind: f.kind.clone(),
+            metric_bits: f.metric_value.to_bits(),
+            extra_json: f.extra_json.clone(),
+        }
+    }
+}
+
+/// The ids of the findings of the scans `scan_id` replaces, by what they say.
+fn findings_of_superseded_tx(
+    tx: &rusqlite::Transaction<'_>,
+    scan_id: i64,
+) -> Result<std::collections::HashMap<FindingKey, Vec<i64>>, DomainError> {
+    let sql = crate::database::map_sql_err;
+    let mut stmt = tx
+        .prepare_cached(&format!(
+            "SELECT id, scan_id, path, start_line, end_line, kind, metric_value, extra_json
+               FROM code_quality_finding WHERE scan_id IN ({SUPERSEDED_SCANS})"
+        ))
+        .map_err(sql)?;
+    let rows = stmt
+        .query_map(params![scan_id], row_to_finding)
+        .map_err(sql)?;
+    let mut by_key = std::collections::HashMap::<_, Vec<i64>>::new();
+    for row in rows {
+        let f = row.map_err(sql)?;
+        by_key.entry(FindingKey::of(&f)).or_default().push(f.id);
+    }
+    Ok(by_key)
+}
 
 #[derive(Clone)]
 pub struct SqliteCodeQualityStore {
@@ -597,7 +658,8 @@ impl SqliteCodeQualityStore {
     /// transaction (so one commit, one `DatasetsChanged`): each finding, its
     /// file edge in `page_ref`, the scan's status — and the older finished
     /// scans of the same tool and scope it replaces, with their findings
-    /// and edges. Readers only ever want a scope's latest scan; a running
+    /// and edges. A finding an older scan already has moves to this one with
+    /// its id and edge, so a rescan writes what changed. Readers only ever want a scope's latest scan; a running
     /// one is left alone.
     pub async fn finish_scan_with_findings(
         &self,
@@ -607,7 +669,16 @@ impl SqliteCodeQualityStore {
         self.db
             .transaction(move |tx| {
                 let sql = crate::database::map_sql_err;
+                let mut kept = findings_of_superseded_tx(tx, scan_id)?;
                 for f in &findings {
+                    if let Some(id) = kept.get_mut(&FindingKey::of(f)).and_then(Vec::pop) {
+                        tx.prepare_cached(
+                            "UPDATE code_quality_finding SET scan_id = ?2 WHERE id = ?1",
+                        )
+                        .and_then(|mut stmt| stmt.execute(params![id, scan_id]))
+                        .map_err(sql)?;
+                        continue;
+                    }
                     tx.prepare_cached(
                         "INSERT INTO code_quality_finding
                            (scan_id, path, start_line, end_line, kind, metric_value, extra_json)
@@ -729,18 +800,7 @@ impl SqliteCodeQualityStore {
                     "SELECT id, scan_id, path, start_line, end_line, kind, metric_value, extra_json
                      FROM code_quality_finding WHERE scan_id = ?1 ORDER BY id ASC",
                 )?;
-                let rows = stmt.query_map(params![scan_id], |row| {
-                    Ok(CodeQualityFinding {
-                        id: row.get(0)?,
-                        scan_id: row.get(1)?,
-                        path: row.get(2)?,
-                        start_line: row.get(3)?,
-                        end_line: row.get(4)?,
-                        kind: row.get(5)?,
-                        metric_value: row.get(6)?,
-                        extra_json: row.get(7)?,
-                    })
-                })?;
+                let rows = stmt.query_map(params![scan_id], row_to_finding)?;
                 rows.collect::<rusqlite::Result<Vec<_>>>()
             })
             .await
@@ -756,18 +816,7 @@ impl SqliteCodeQualityStore {
                     "SELECT id, scan_id, path, start_line, end_line, kind, metric_value, extra_json
                      FROM code_quality_finding WHERE id = ?1",
                     params![id],
-                    |row| {
-                        Ok(CodeQualityFinding {
-                            id: row.get(0)?,
-                            scan_id: row.get(1)?,
-                            path: row.get(2)?,
-                            start_line: row.get(3)?,
-                            end_line: row.get(4)?,
-                            kind: row.get(5)?,
-                            metric_value: row.get(6)?,
-                            extra_json: row.get(7)?,
-                        })
-                    },
+                    row_to_finding,
                 )
                 .optional()
             })
@@ -6169,6 +6218,98 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(edges, 0, "the finding is gone, so is its edge");
+    }
+
+    /// A rescan writes what changed: a finding the replaced scan already had
+    /// moves to the new one, keeping its id and edge (a link to it stays
+    /// good), each copy of equal findings counting once.
+    #[tokio::test]
+    async fn a_rescan_keeps_the_findings_that_did_not_change() {
+        let db = Database::in_memory();
+        let store = SqliteCodeQualityStore::new(db.clone());
+        let finding = |path: &str, line: i32| CodeQualityFinding {
+            id: 0,
+            scan_id: 0,
+            path: path.into(),
+            start_line: line,
+            end_line: line + 11,
+            kind: "duplicate-block".into(),
+            metric_value: 12.0,
+            extra_json: None,
+        };
+        let scan = |findings: Vec<CodeQualityFinding>| {
+            let store = store.clone();
+            async move {
+                let id = store
+                    .create_scan("duplication", "w", "working", "all")
+                    .await
+                    .unwrap();
+                store.finish_scan_with_findings(id, findings).await.unwrap();
+                id
+            }
+        };
+        let rows = || async {
+            db.call(|conn| {
+                let mut stmt = conn.prepare(
+                    "SELECT f.id, f.scan_id, f.path, f.start_line,
+                            (SELECT count(*) FROM page_ref r
+                              WHERE r.source_uri = uri('oxplow/finding', 'id', f.id))
+                       FROM code_quality_finding f ORDER BY f.id",
+                )?;
+                let rows = stmt.query_map([], |r| {
+                    Ok((
+                        r.get::<_, i64>(0)?,
+                        r.get::<_, i64>(1)?,
+                        r.get::<_, String>(2)?,
+                        r.get::<_, i32>(3)?,
+                        r.get::<_, i64>(4)?,
+                    ))
+                })?;
+                rows.collect::<rusqlite::Result<Vec<_>>>()
+            })
+            .await
+            .unwrap()
+        };
+        scan(vec![
+            finding("same.rs", 1),
+            finding("twice.rs", 5),
+            finding("twice.rs", 5),
+            finding("moved.rs", 1),
+        ])
+        .await;
+        let before: Vec<i64> = rows().await.iter().map(|r| r.0).collect();
+        let newer = scan(vec![
+            finding("moved.rs", 3),
+            finding("twice.rs", 5),
+            finding("same.rs", 1),
+        ])
+        .await;
+        let after = rows().await;
+        assert_eq!(
+            after
+                .iter()
+                .map(|r| (r.1, r.2.as_str(), r.3, r.4))
+                .collect::<Vec<_>>(),
+            [
+                (newer, "same.rs", 1, 1),
+                (newer, "twice.rs", 5, 1),
+                (newer, "moved.rs", 3, 1)
+            ]
+        );
+        assert_eq!(after[0].0, before[0], "the same finding, the same id");
+        assert!(before[1..3].contains(&after[1].0), "one of the two copies");
+        assert!(!before.contains(&after[2].0), "a moved one is new");
+        let edges: i64 = db
+            .call(|c| {
+                c.query_row(
+                    "SELECT count(*) FROM page_ref WHERE source_resource = 'oxplow/finding'",
+                    [],
+                    |r| r.get(0),
+                )
+            })
+            .await
+            .unwrap();
+        assert_eq!(edges, 3, "what went took its edge");
     }
 
     /// Replacing a scope's older scans deletes their finding edges by key,
