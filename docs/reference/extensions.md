@@ -28,9 +28,9 @@ starter: `page`, `collector`, `command`, `effect`, `provider`,
 `component`, `advisory`, `skill` or `panel`. A provider takes `--capability` for what it
 implements: `snapshots` (the default; its
 example marks a one-file tree under `fixtures/tree`; the `contents`
-feature adds `read_at`),
+feature adds `read_at`), `filesystem` or
 `agent_harness` (a harness that tells its subagents apart also declares
-the `subagents` feature; see the provider protocol) or `knowledge` (its example writes a page). Each
+the `subagents` feature; see the provider protocol). Each
 scaffold checks clean and passes `test` as written; an `advisory` or
 `skill` has no example `test` can run (it runs pages, collectors,
 commands, effects and providers), so `test` notes that and nothing more.

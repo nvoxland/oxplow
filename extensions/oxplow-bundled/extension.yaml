@@ -449,7 +449,7 @@ datasets:
       - { name: title, type: TEXT, doc: "The page's title." }
       - { name: body, type: TEXT, doc: "Its body." }
       - { name: stream_id, type: TEXT, doc: "Always NULL: a page is project-wide." }
-      - { name: version, type: TEXT, doc: "Changes whenever the page's text does (its `updated_at`): a recompute reads the text of rows whose version moved only." }
+      - { name: version, type: TEXT, doc: "Changes whenever the page does (its `updated_at`, its title and how long its body is): a recompute reads the text of rows whose version moved only." }
   - name: request_link
     version: 1
     description: "the tasks each request worked on, in `v_oxplow_request_link`'s shape (request, task, basis, turn, thread_id, at, turns, started_at, last_ended_at, request_id), over the `request_task` model. `basis` keeps the model's names: `filed` and `edited` are core's `command`."

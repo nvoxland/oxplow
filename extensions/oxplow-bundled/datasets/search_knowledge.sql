@@ -6,6 +6,6 @@ SELECT CAST(k.uri AS TEXT) AS uri,
        CAST(NULL AS TEXT) AS stream_id,
        -- The time alone misses a page whose store gave it another title or
        -- text with the time it had.
-       CAST(k.updated_at || ' ' || coalesce(k.title, '') || ' ' || length(coalesce(k.body, ''))
+       CAST(coalesce(k.updated_at, '') || ' ' || coalesce(k.title, '') || ' ' || length(coalesce(k.body, ''))
             AS TEXT) AS version
 FROM ref('knowledge_record') k

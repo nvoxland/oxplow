@@ -273,7 +273,7 @@ into a URI: a URI passes through when its resource is declared; one of
 a store's ids → its task; `git:abc1234` and a bare sha → a
 commit; `dir:src/` → `dir?path=src`; `finding:fnd-1`; a declared
 `wikilink.prefix` (`pr:12` → `oxplow:github/pr?id=12`); `src/a.rs@HEAD:42`
-→ `file?path=src/a.rs&rev=git:HEAD#lines=42`; a kebab slug → an oxwiki page; `<store>:<id>` with an enabled store's id → that store's page.
+→ `file?path=src/a.rs&rev=git:HEAD#lines=42-42`; a kebab slug → an oxwiki page; `<store>:<id>` with an enabled store's id → that store's page.
 `word:tail` with no declared prefix is not a slug; it names nothing.
 `ClassifiedWikilink` carries `canonical` and the typed `Reference`, so the
 graph writer and the link checker never drift. An interior is read in

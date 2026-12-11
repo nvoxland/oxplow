@@ -177,7 +177,9 @@ against an edit (or a delete), and keeping both versions would resolve a
 true overlap (the re-parse guard can't see it: duplicate declarations
 parse). Imports (`import::`) and standalone comments (`#comment::`) are
 keyed by their text too, and follow the same rule (`keyed_by_text`): what
-the two sides only *add* still commutes.
+the two sides only *add* still commutes. When the added item most like the
+dropped one (`shared_ends`) is on both sides, they made the same edit, and
+what else a side added is an addition.
 
 ## Tier 2 — AST structural merge (SCOPED)
 

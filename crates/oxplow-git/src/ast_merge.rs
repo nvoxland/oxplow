@@ -549,27 +549,44 @@ fn merge_with_reconstruct(
 }
 
 /// The base items with no name both sides may have edited: such an item (an
-/// import and a standalone comment too) is keyed by its text, so an edit reads as "drop it, add another". When
-/// both sides dropped one and a side added another of its kind that the
-/// other side lacks, that is an edit against an edit or a delete: a true
-/// overlap, not two new items.
+/// import and a standalone comment too) is keyed by its text, so an edit
+/// reads as "drop it, add another". When both sides dropped one and a side
+/// added another of its kind that the other side lacks, that is an edit
+/// against an edit or a delete: a true overlap, not two new items. Unless
+/// the added item most like it is on both sides: they made the same edit.
 fn edited_unnamed(
     bmap: &BTreeMap<&str, &Item>,
     omap: &BTreeMap<&str, &Item>,
     tmap: &BTreeMap<&str, &Item>,
 ) -> Vec<String> {
-    let added = |side: &BTreeMap<&str, &Item>, other: &BTreeMap<&str, &Item>, kind: &str| {
-        side.keys().any(|k| {
-            keyed_by_text(k) == Some(kind) && !bmap.contains_key(k) && !other.contains_key(k)
-        })
+    let overlaps = |dropped: &str, kind: &str| {
+        let added: Vec<&str> = (omap.keys())
+            .chain(tmap.keys())
+            .copied()
+            .filter(|k| keyed_by_text(k) == Some(kind) && !bmap.contains_key(k))
+            .collect();
+        let both = |k: &str| omap.contains_key(k) && tmap.contains_key(k);
+        // Of two as like it, the one only one side has: that may be an edit.
+        let edit = added
+            .iter()
+            .max_by_key(|k| (shared_ends(dropped, k), !both(k)));
+        added.iter().any(|k| !both(k)) && !edit.is_some_and(|k| both(k))
     };
     bmap.keys()
         .filter(|k| !omap.contains_key(*k) && !tmap.contains_key(*k))
-        .filter(|k| {
-            keyed_by_text(k).is_some_and(|kind| added(omap, tmap, kind) || added(tmap, omap, kind))
-        })
+        .filter(|k| keyed_by_text(k).is_some_and(|kind| overlaps(k, kind)))
         .map(|k| k.to_string())
         .collect()
+}
+
+/// How much of two texts is the same at their starts and ends, in bytes: an
+/// edited item keeps more of its text than an unrelated one has in common.
+fn shared_ends(a: &str, b: &str) -> usize {
+    let same =
+        |pairs: &mut dyn Iterator<Item = (u8, u8)>| pairs.take_while(|(x, y)| x == y).count();
+    let head = same(&mut a.bytes().zip(b.bytes()));
+    let tail = same(&mut a.bytes().rev().zip(b.bytes().rev()));
+    (head + tail).min(a.len()).min(b.len())
 }
 
 /// Index items by identity key. `None` if a key repeats within one side
@@ -823,6 +840,33 @@ mod tests {
             "{text}"
         );
         assert!(!text.contains("TIMEOUT = 10"), "{text}");
+    }
+
+    /// The same edit on both sides is one edit, whatever else a side adds.
+    #[test]
+    fn the_same_edit_on_both_sides_stays_one_beside_an_addition() {
+        let base = "use std::fmt;\nuse app::{b};\n\nfn f() {}\n";
+        let theirs = base.replace("{b}", "{b, c}");
+        let ours = theirs.replace("use std::fmt;\n", "use std::fmt;\nuse std::io;\n");
+        for (a, b) in [(&ours, &theirs), (&theirs, &ours)] {
+            let merged = merge_top_level(base, a, b, &lang("rust"));
+            let AstMerge::Resolved(text) = merged else {
+                panic!("the same edit must resolve: {merged:?}");
+            };
+            assert_eq!(text.matches("use app::{b, c};").count(), 1, "{text}");
+            assert!(text.contains("use std::io;"), "{text}");
+            assert!(!text.contains("use app::{b};"), "{text}");
+        }
+
+        // Control: the same addition on both sides explains no edit of another.
+        let added = |s: &str| s.replace("use std::fmt;\n", "use std::fmt;\nuse std::io;\n");
+        let merged = merge_top_level(
+            base,
+            &added(&base.replace("{b}", "{b, c}")),
+            &added(&base.replace("{b}", "{b, d}")),
+            &lang("rust"),
+        );
+        assert!(matches!(merged, AstMerge::Conflict(_)), "{merged:?}");
     }
 
     /// An import or a standalone comment both sides edited is one item edited
