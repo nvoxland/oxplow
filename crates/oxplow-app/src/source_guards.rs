@@ -1118,6 +1118,7 @@ fn only_harness_implementations_name_a_harness() {
 /// reads the language set.
 #[rustfmt::skip]
 const LANGUAGE_NAMERS: &[(&str, &str)] = &[
+    ("crates/oxplow-app/src/collection.rs", "`shell_script_of`: `bash` the program, which runs the command it is given"),
     ("crates/oxplow-code-metrics/src/spec.rs", "`native_grammar`: the one table of the grammars compiled into oxplow"),
     ("crates/oxplow-domain/src/language_id.rs", "highlighting fallback for undeclared extensions"),
 ];

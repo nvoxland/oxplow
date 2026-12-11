@@ -542,6 +542,17 @@ await hooks["tool.execute.after"](
   {{ tool: "read", sessionID: "ses_child", callID: "call_3", args: {{ filePath: "b.txt" }} }},
   {{ title: "b.txt", output: "y", metadata: {{}} }},
 );
+// A tool that throws gets no `after`: its part ends in an error, told more
+// than once. The answered call's part, and one that finished, say nothing new.
+const ended = (callID, status) => hooks.event({{ event: {{ type: "message.part.updated", properties: {{ part: {{
+  type: "tool", sessionID: "ses1", callID, tool: "read",
+  state: {{ status, input: {{ filePath: "gone.txt" }}, error: "File not found", time: {{ start: 1, end: 2 }} }},
+}} }} }} }});
+await hooks["tool.execute.before"]({{ tool: "read", sessionID: "ses1", callID: "call_4" }}, {{ args: {{ filePath: "gone.txt" }} }});
+await ended("call_4", "running");
+await ended("call_4", "error");
+await ended("call_4", "error");
+await ended("call_1", "error");
 console.log(JSON.stringify(posts));
 "#,
                 bridge = serde_json::to_string(&format!("file://{}", bridge.display())).unwrap()
@@ -590,6 +601,16 @@ console.log(JSON.stringify(posts));
                 kind: Some("task".into()),
             })
         );
+
+        assert_eq!(posts.len(), 6, "{posts:#?}");
+        assert_eq!(posts[5]["event"], "PostToolUseFailure");
+        let threw = tool(5);
+        assert_eq!(threw.call_id.as_deref(), Some("call_4"));
+        assert_eq!(
+            (threw.ok, threw.paths),
+            (Some(false), vec!["gone.txt".to_string()])
+        );
+        assert_eq!(threw.output, Some(serde_json::json!("File not found")));
     }
 
     /// The bridge hands what oxplow answers to the model — a prompt hook's

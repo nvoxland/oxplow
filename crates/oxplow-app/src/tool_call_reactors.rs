@@ -102,6 +102,10 @@ impl EventConsumer for ToolCallProjection {
                 &call,
                 env.cause.as_ref().map(|c| c.as_str()),
             )?;
+            // An edit that failed changed none of the files it names.
+            if call.kind == "edit" && call.ok == Some(false) {
+                return Ok(());
+            }
             // The files it changed, every one, as its finish reports them.
             oxplow_db::tool_call_store::record_paths_tx(
                 conn,
@@ -306,6 +310,10 @@ mod tests {
         };
         // Named by an edit tool first.
         ingest(json!({"tool_name": "Edit", "tool_input": {"file_path": abs("named.rs")}, "tool_response": {}}))
+            .await
+            .unwrap();
+        // One that failed changed nothing.
+        ingest(json!({"tool_name": "Edit", "tool_input": {"file_path": abs("missed.rs")}, "error": "String to replace not found"}))
             .await
             .unwrap();
         // A shell call reporting two files (one already named) and one not.

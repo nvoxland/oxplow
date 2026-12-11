@@ -104,7 +104,7 @@ pub enum Incoming {
         call: Box<ToolCall>,
     },
     /// The turn in flight finished (or failed).
-    TurnEnded(Result<TurnEnd, String>),
+    TurnEnded(TurnEnd),
 }
 
 /// A child agent's change of state.
@@ -119,8 +119,10 @@ pub enum SubagentChange {
 /// How a turn ended.
 #[derive(Debug, Clone, PartialEq)]
 pub struct TurnEnd {
-    /// `end_turn`, `cancelled`, `completed`, `interrupted`, …
+    /// `end_turn`, `cancelled`, `completed`, `interrupted`, `failed`, …
     pub stop_reason: String,
+    /// What a turn that failed failed with, in the agent's words.
+    pub error: Option<String>,
     /// Per-turn token counts, when the agent reports them.
     pub usage: Option<TurnTokens>,
     /// The model and effort the turn ran on, when the agent reports them.

@@ -201,7 +201,9 @@ hook + MCP wiring):
 - **Passive** — the PostToolUse Bash hook detects a test run (the enabled
   extensions' `run_patterns:` + `testing.runPatterns` + the two commands) and/or a
   static-analysis run (the extensions' `kind: analysis` patterns + `testing.analysisPatterns`, via
-  `detect_analysis_run`) and records the matching observation(s) against
+  `detect_analysis_run`; a pattern only mentioned in a heredoc's body, a
+  quoted text or a reading command's arguments is no run, and `bash -c "…"` is
+  read as the command it runs) and records the matching observation(s) against
   the turn the tool call ran in, so its request. It then runs **every** report collector whose `on_run`
   is that kind of run and whose report the run wrote (its mtime inside the
   run's freshness window) — `read_run_reports` in `collection.rs`, each

@@ -80,8 +80,8 @@ impl ObserverHost for Host {
     fn context_changes(&self) -> Option<tokio::sync::watch::Receiver<u64>> {
         self.changes.as_ref().map(|s| s.subscribe())
     }
-    async fn turn_started(&self, _t: &ThreadId, _s: &str, prompt: &str, _h: Option<&str>) {
-        self.log.lock().push(format!("turn_started {prompt}"));
+    async fn prompted(&self, _t: &ThreadId, _s: &str, prompt: &str, _h: Option<&str>) {
+        self.log.lock().push(format!("prompted {prompt}"));
     }
     async fn tool_started(&self, _t: &ThreadId, _s: &str, tool: &ToolUse) {
         self.log
@@ -215,7 +215,7 @@ impl Script {
     }
 
     fn end(&self, stop_reason: &str, usage: Option<(u64, u64)>) {
-        self.send(Incoming::TurnEnded(Ok(TurnEnd {
+        self.send(Incoming::TurnEnded(TurnEnd {
             stop_reason: stop_reason.into(),
             usage: usage.map(|(input, output)| TurnTokens {
                 input,
@@ -223,7 +223,8 @@ impl Script {
                 ..Default::default()
             }),
             run: None,
-        })));
+            error: None,
+        }));
     }
 
     /// The agent goes away.
@@ -336,11 +337,32 @@ async fn a_prompt_in_the_agents_ui_is_a_recorded_turn() {
     assert_eq!(
         rig.recorded(),
         [
-            "turn_started fix it",
+            "prompted fix it",
             "tool_started edit",
             "check src/a.rs",
             "tool edit",
             "turn_ended 3/4 answer=hello"
+        ]
+    );
+}
+
+/// What the person types while a turn runs is a prompt too: it is recorded,
+/// in the turn it landed in, and the answer is what the agent says after it.
+#[tokio::test]
+async fn a_message_typed_in_a_running_turn_is_recorded() {
+    let rig = open(Host::default()).await;
+    rig.agent.prompt("fix it");
+    rig.agent.say("on it");
+    rig.agent.prompt("and the docs");
+    rig.agent.say("both done");
+    rig.agent.end("end_turn", None);
+    rig.until("turn_ended", 1).await;
+    assert_eq!(
+        rig.recorded(),
+        [
+            "prompted fix it",
+            "prompted and the docs",
+            "turn_ended  answer=both done"
         ]
     );
 }
@@ -385,7 +407,16 @@ async fn a_cancelled_turn_is_interrupted_and_a_failed_one_errored() {
     rig.agent.prompt("one");
     rig.agent.end("interrupted", None);
     rig.agent.prompt("two");
-    rig.agent.send(Incoming::TurnEnded(Err("boom".into())));
+    rig.agent.send(Incoming::TurnEnded(TurnEnd {
+        stop_reason: "failed".into(),
+        error: Some("boom".into()),
+        usage: Some(TurnTokens {
+            input: 5,
+            output: 6,
+            ..Default::default()
+        }),
+        run: None,
+    }));
     rig.until("turn_ended", 2).await;
     let ends: Vec<String> = rig
         .host
@@ -397,7 +428,7 @@ async fn a_cancelled_turn_is_interrupted_and_a_failed_one_errored() {
         ends,
         [
             "turn_ended  outcome=interrupted",
-            "turn_ended  outcome=errored"
+            "turn_ended 5/6 outcome=errored"
         ]
     );
 }
@@ -420,11 +451,12 @@ async fn a_replay_records_nothing_but_its_name() {
             locations: vec!["a.rs".into()],
             ..Default::default()
         }))));
-        replay.push(Incoming::TurnEnded(Ok(TurnEnd {
+        replay.push(Incoming::TurnEnded(TurnEnd {
             stop_reason: "end_turn".into(),
             usage: None,
             run: None,
-        })));
+            error: None,
+        }));
     }
     let (rig, r) = open_with(Host::default(), agent).await;
     r.unwrap();
@@ -860,7 +892,7 @@ mod codex {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
         assert_eq!(rig.host.count("turn_ended"), 1, "{:?}", rig.host.log());
-        assert_eq!(rig.host.count("turn_started"), 0, "{:?}", rig.host.log());
+        assert_eq!(rig.host.count("prompted"), 0, "{:?}", rig.host.log());
     }
 
     /// A recorded Codex session (a `tests/fixtures/codex/*.jsonl` file) pushed
@@ -947,7 +979,7 @@ mod codex {
                 "{name}: {log:?}"
             );
             assert_eq!(
-                log.iter().filter(|l| l.starts_with("turn_started")).count(),
+                log.iter().filter(|l| l.starts_with("prompted")).count(),
                 turns,
                 "{name}: {log:?}"
             );
@@ -1011,7 +1043,7 @@ mod codex {
         assert_eq!(
             tail,
             [
-                "turn_started sleep",
+                "prompted sleep",
                 "tool_started shell",
                 "turn_ended  outcome=interrupted",
                 "tool shell"
@@ -1140,7 +1172,7 @@ mod codex {
         injected_is(&fake, 1).await;
         changes.send_modify(|n| *n += 1);
         injected_is(&fake, 2).await;
-        assert_eq!(rig.host.count("turn_started"), 0, "no turn ran");
+        assert_eq!(rig.host.count("prompted"), 0, "no turn ran");
     }
 
     /// A prompt the person types into Codex's TUI is recorded as theirs:
@@ -1174,7 +1206,7 @@ mod codex {
         assert_eq!(
             rig.host.log()[1..],
             [
-                "turn_started list the files",
+                "prompted list the files",
                 "tool shell",
                 "turn_ended 40/7 answer=done"
             ]
@@ -1280,13 +1312,13 @@ mod codex {
                 "status": "inProgress", "commandActions": [{"type": "unknown", "command": "sleep 40"}]}}),
         ));
         for _ in 0..100 {
-            if rig.host.count("turn_started") > 0 {
+            if rig.host.count("prompted") > 0 {
                 break;
             }
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
         tokio::time::sleep(Duration::from_millis(150)).await;
-        assert_eq!(rig.host.count("turn_started"), 1, "{:?}", rig.host.log());
+        assert_eq!(rig.host.count("prompted"), 1, "{:?}", rig.host.log());
         fake.stop();
         drop(fake);
         tokio::time::timeout(Duration::from_secs(5), async {

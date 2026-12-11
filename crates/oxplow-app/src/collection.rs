@@ -37,8 +37,8 @@ use oxplow_script::{Collector, CollectorInput, CollectorKind, CollectorOutput, C
 use crate::file_ref_version;
 use crate::metric_engine::threshold_state;
 
-/// Does `command` look like a test run? Case-insensitive substring match
-/// against `patterns`: what the enabled extensions declare
+/// Does `command` run tests? Case-insensitive match of its sub-commands
+/// ([`matched_segments`]) against `patterns`: what the enabled extensions declare
 /// (`run_patterns:`) and the project's own ([`CollectionService::test_patterns`]).
 pub fn detect_test_run(command: &str, patterns: &[String]) -> bool {
     test_run_segment(command, patterns).is_some()
@@ -50,6 +50,7 @@ pub fn detect_test_run(command: &str, patterns: &[String]) -> bool {
 /// one.
 pub fn test_run_segment(command: &str, patterns: &[String]) -> Option<String> {
     matched_segments(command, &[], patterns)
+        .into_iter()
         .find(|sub| !sub.split_whitespace().any(|t| t == "--no-run"))
 }
 
@@ -106,18 +107,17 @@ fn matches_any(command: &str, builtins: &[&str], extras: &[String]) -> bool {
 
 /// The first sub-command of `command` that [`matches_any`] matched.
 fn matched_segment(command: &str, builtins: &[&str], extras: &[String]) -> Option<String> {
-    matched_segments(command, builtins, extras).next()
+    matched_segments(command, builtins, extras)
+        .into_iter()
+        .next()
 }
 
 /// Every sub-command of `command` that invokes a pattern, in order:
-/// operator-split, heredoc bodies left out (they are data — a script fed
-/// to an interpreter, a file written with `cat` — not commands), and
-/// read-only executables skipped.
-fn matched_segments(
-    command: &str,
-    builtins: &[&str],
-    extras: &[String],
-) -> impl Iterator<Item = String> {
+/// operator-split, heredoc bodies and quoted text left out (they are data
+/// — a script fed to an interpreter, a file written with `cat`, a commit's
+/// message — not commands), and read-only executables skipped. What a shell
+/// is given to run (`bash -c "…"`, `eval "…"`) is read as a command itself.
+fn matched_segments(command: &str, builtins: &[&str], extras: &[String]) -> Vec<String> {
     let pats: Vec<String> = builtins
         .iter()
         .map(|s| s.to_ascii_lowercase())
@@ -125,15 +125,109 @@ fn matched_segments(
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
         .collect();
-    split_shell_commands(&without_heredoc_bodies(command))
-        .into_iter()
-        .filter(|sub| {
-            let lower = sub.to_ascii_lowercase();
-            pats.iter().any(|p| contains_command(&lower, p)) && !subcommand_is_read_only(sub)
-        })
-        .map(|sub| sub.trim().to_string())
-        .collect::<Vec<_>>()
-        .into_iter()
+    let mut found = Vec::new();
+    push_matched_segments(command, &pats, &mut found);
+    found
+}
+
+fn push_matched_segments(command: &str, pats: &[String], found: &mut Vec<String>) {
+    for sub in split_shell_commands(&without_heredoc_bodies(command)) {
+        let words = shell_words(&sub);
+        let bare = words.iter().map(|w| w.bare.as_str()).collect::<Vec<_>>();
+        let bare = bare.join(" ");
+        if subcommand_is_read_only(&bare) {
+            continue;
+        }
+        if let Some(script) = shell_script_of(&words) {
+            push_matched_segments(script, pats, found);
+            continue;
+        }
+        let (bare, raw) = (bare.to_ascii_lowercase(), sub.to_ascii_lowercase());
+        // A pattern with a quote in it is looked for as written.
+        let runs =
+            |p: &String| contains_command(if p.contains(['"', '\'']) { &raw } else { &bare }, p);
+        if pats.iter().any(runs) {
+            found.push(sub.trim().to_string());
+        }
+    }
+}
+
+/// One word of a sub-command.
+#[derive(Default)]
+struct ShellWord {
+    /// With its quotes resolved.
+    text: String,
+    /// The same without its quoted phrases: a quoted text with a blank in
+    /// it is an argument's content, never a command's words. One with a
+    /// command substitution (`"$(…)"`) runs what it holds, and stays.
+    bare: String,
+}
+
+/// `sub` split into words at the blanks outside its quotes.
+fn shell_words(sub: &str) -> Vec<ShellWord> {
+    let mut words = Vec::new();
+    let mut word: Option<ShellWord> = None;
+    let mut chars = sub.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            c if c.is_whitespace() => words.extend(word.take()),
+            '\'' | '"' => {
+                let mut quoted = String::new();
+                while let Some(q) = chars.next() {
+                    match q {
+                        _ if q == c => break,
+                        '\\' if c == '"' => quoted.extend(chars.next()),
+                        _ => quoted.push(q),
+                    }
+                }
+                let word = word.get_or_insert_default();
+                let runs = c == '"' && (quoted.contains("$(") || quoted.contains('`'));
+                if runs || !quoted.contains(char::is_whitespace) {
+                    word.bare.push_str(&quoted);
+                }
+                word.text.push_str(&quoted);
+            }
+            c => {
+                let c = if c == '\\' { chars.next() } else { Some(c) };
+                let word = word.get_or_insert_default();
+                word.text.extend(c);
+                word.bare.extend(c);
+            }
+        }
+    }
+    words.extend(word);
+    words
+}
+
+/// The script a sub-command gives a shell to run: what follows the `-c` of
+/// `bash -lc '…'` (after a wrapper too: `timeout 60 sh -c '…'`), or `eval`.
+fn shell_script_of(words: &[ShellWord]) -> Option<&str> {
+    let mut words = words.iter().map(|w| w.text.as_str());
+    let shell = words.find(|w| {
+        let name = w.rsplit('/').next().unwrap_or(w);
+        matches!(
+            name,
+            "sh" | "bash" | "zsh" | "dash" | "ksh" | "fish" | "eval"
+        )
+    })?;
+    if shell == "eval" {
+        return words.next();
+    }
+    while let Some(flag) = words.next() {
+        match flag.strip_prefix('-') {
+            Some(letters) if !letters.starts_with('-') && letters.contains('c') => {
+                return words.next();
+            }
+            // `-o pipefail`: the option's name is its own word.
+            Some(letters) if !letters.starts_with('-') && letters.ends_with('o') => {
+                words.next();
+            }
+            Some(_) => {}
+            // A script file: what comes after are its arguments.
+            None => return None,
+        }
+    }
+    None
 }
 
 /// `command` split at the shell operators `&&`, `||`, `;`, `|` and newlines,
@@ -4553,6 +4647,42 @@ mod tests {
             &extra
         ));
         assert!(detect_test_run(r"echo a\;b; bun run test:collect", &extra));
+    }
+
+    /// Text in quotes is an argument, not a command, unless it is what a
+    /// shell is told to run. A quoted word is still that word.
+    #[test]
+    fn a_test_command_only_mentioned_in_quotes_is_not_a_run() {
+        for said in [
+            r#"git commit -m "Run cargo test in CI""#,
+            "git commit -m 'fix: cargo test -p x hung'",
+            r#"python3 -c "print('cargo test')""#,
+            r#"gh pr create --title="Make cargo test fast""#,
+            r#"NOTE="see cargo test" ls"#,
+        ] {
+            assert!(!detect_test_run(said, &[]), "{said}");
+        }
+        for ran in [
+            r#"bash -lc "cd app && cargo test -p x""#,
+            "timeout 60 sh -o pipefail -c 'cargo test | tail -3'",
+            r#"eval "cargo test""#,
+            r#"out="$(cargo test 2>&1)""#,
+            r#"cargo "test" -p x"#,
+            r#"RUSTFLAGS="-C debuginfo=0 -C x" cargo test"#,
+        ] {
+            assert!(detect_test_run(ran, &[]), "{ran}");
+        }
+        assert!(!detect_test_run(
+            "bash -c 'grep -r \"cargo test\" docs'",
+            &[]
+        ));
+        assert_eq!(
+            test_run_segment(r#"bash -lc "cd app && cargo test -p x""#, &[]).as_deref(),
+            Some("cargo test -p x")
+        );
+        // A pattern that has quotes itself is looked for as written.
+        let quoted = [r#"./check "all tests""#.to_string()];
+        assert!(detect_test_run(r#"./check "all tests" -v"#, &quoted));
     }
 
     #[test]

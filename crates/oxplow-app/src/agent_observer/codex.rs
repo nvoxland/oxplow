@@ -137,10 +137,6 @@ impl Counts {
         }
     }
 
-    fn minus_last(self, last: Option<Counts>) -> Counts {
-        last.map_or(self, |l| self.since(l))
-    }
-
     /// As a turn's tokens: input is what wasn't read from the cache.
     fn tokens(self) -> TurnTokens {
         TurnTokens {
@@ -622,9 +618,12 @@ fn on_notification(method: &str, p: &Value, state: &mut State) -> Vec<Incoming> 
             let total = p.pointer("/tokenUsage/total").and_then(Counts::of);
             let last = p.pointer("/tokenUsage/last").and_then(Counts::of);
             if let (None, Some(total)) = (state.tokens_at_turn_start, total) {
-                // The first reading since the thread opened: the turn's
-                // start is before its last request.
-                state.tokens_at_turn_start = Some(total.minus_last(last));
+                // The first reading since the thread opened. With no turn
+                // running it is what the thread came with (a resume, a
+                // fork's parent); in a turn, that turn started before its
+                // last request.
+                let spent = last.filter(|_| state.running).unwrap_or_default();
+                state.tokens_at_turn_start = Some(total.since(spent));
             }
             state.tokens_now = total.or(state.tokens_now);
             let used = p
@@ -662,31 +661,29 @@ fn on_notification(method: &str, p: &Value, state: &mut State) -> Vec<Incoming> 
                 .pointer("/turn/status")
                 .and_then(Value::as_str)
                 .unwrap_or("completed");
-            let done = match status {
-                "failed" => {
-                    let said = p
-                        .pointer("/turn/error/message")
-                        .and_then(Value::as_str)
-                        .unwrap_or("the turn failed");
-                    // Codex's own class for it (`codexErrorInfo`: a string, or
-                    // an object keyed by it), ahead of its message.
-                    let info = p.pointer("/turn/error/codexErrorInfo").and_then(|i| {
-                        i.as_str()
-                            .map(str::to_string)
-                            .or_else(|| i.as_object()?.keys().next().cloned())
-                    });
-                    Err(match info {
-                        Some(info) => format!("{info}: {said}"),
-                        None => said.to_string(),
-                    })
+            let error = (status == "failed").then(|| {
+                let said = p
+                    .pointer("/turn/error/message")
+                    .and_then(Value::as_str)
+                    .unwrap_or("the turn failed");
+                // Codex's own class for it (`codexErrorInfo`: a string, or
+                // an object keyed by it), ahead of its message.
+                let info = p.pointer("/turn/error/codexErrorInfo").and_then(|i| {
+                    i.as_str()
+                        .map(str::to_string)
+                        .or_else(|| i.as_object()?.keys().next().cloned())
+                });
+                match info {
+                    Some(info) => format!("{info}: {said}"),
+                    None => said.to_string(),
                 }
-                _ => Ok(TurnEnd {
-                    stop_reason: status.to_string(),
-                    usage: tokens,
-                    run: (state.run != TurnRun::default()).then(|| state.run.clone()),
-                }),
-            };
-            vec![Incoming::TurnEnded(done)]
+            });
+            vec![Incoming::TurnEnded(TurnEnd {
+                stop_reason: status.to_string(),
+                error,
+                usage: tokens,
+                run: (state.run != TurnRun::default()).then(|| state.run.clone()),
+            })]
         }
         "thread/settings/updated" => {
             let setting = |k: &str| {
@@ -1093,8 +1090,10 @@ mod tests {
             for incoming in on_message(&message, &mut state) {
                 log.push(match incoming {
                     Incoming::TurnStarted(_) => "turn started".to_string(),
-                    Incoming::TurnEnded(Ok(end)) => format!("turn ended {}", end.stop_reason),
-                    Incoming::TurnEnded(Err(e)) => format!("turn failed {e}"),
+                    Incoming::TurnEnded(end) => match end.error {
+                        Some(e) => format!("turn failed {e}"),
+                        None => format!("turn ended {}", end.stop_reason),
+                    },
                     Incoming::Waiting(Some(q)) => format!("waiting {q}"),
                     Incoming::Waiting(None) => "waiting cleared".to_string(),
                     Incoming::Subagent { change, id, .. } => match change {
@@ -1254,7 +1253,7 @@ mod tests {
                 _ => {}
             }
             for incoming in out {
-                if let Incoming::TurnEnded(Ok(end)) = incoming {
+                if let Incoming::TurnEnded(end) = incoming {
                     ended_on = end.run;
                 }
             }
@@ -1818,7 +1817,7 @@ mod tests {
         let ends: Vec<&TurnEnd> = got
             .iter()
             .filter_map(|i| match i {
-                Incoming::TurnEnded(Ok(end)) => Some(end),
+                Incoming::TurnEnded(end) => Some(end),
                 _ => None,
             })
             .collect();
@@ -1857,7 +1856,7 @@ mod tests {
         )
         .remove(0)
         {
-            Incoming::TurnEnded(Ok(end)) => end.run,
+            Incoming::TurnEnded(end) => end.run,
             _ => panic!("not a turn end"),
         };
         let run = |model: &str, effort: &str| {
@@ -1919,12 +1918,60 @@ mod tests {
             &mut state,
         )
         .remove(0);
-        let Incoming::TurnEnded(Ok(end)) = ended else {
+        let Incoming::TurnEnded(end) = ended else {
             panic!("not a turn end");
         };
         let run = end.run.unwrap();
         assert_eq!(run.context_tokens, Some(52_000));
         assert_eq!(run.context_window, Some(200_000));
+    }
+
+    /// A fork opens with its parent's counts said while no turn runs: they
+    /// are where its first turn starts, its parent's last request no part
+    /// of it. Counts first said inside a turn started before its last
+    /// request. A turn that failed spent what it spent.
+    #[test]
+    fn a_turn_counts_its_own_tokens_after_a_fork_and_when_it_fails() {
+        let said = |state: &mut State, total: u64, last: u64| {
+            let counts = |n: u64| json!({"inputTokens": n, "outputTokens": 0});
+            let usage = json!({"tokenUsage": {"total": counts(total), "last": counts(last)}});
+            on_notification("thread/tokenUsage/updated", &usage, state);
+        };
+        let start = |state: &mut State| {
+            on_notification("turn/started", &json!({"turn": {"id": "u"}}), state);
+        };
+        let end = |state: &mut State, turn: Value| match on_notification(
+            "turn/completed",
+            &json!({ "turn": turn }),
+            state,
+        )
+        .remove(0)
+        {
+            Incoming::TurnEnded(end) => end,
+            _ => panic!("not a turn end"),
+        };
+
+        let mut fork = State::default();
+        said(&mut fork, 900, 300);
+        start(&mut fork);
+        said(&mut fork, 1000, 100);
+        let done = end(&mut fork, json!({"id": "u", "status": "completed"}));
+        assert_eq!(done.usage.unwrap().input, 100);
+
+        start(&mut fork);
+        said(&mut fork, 1250, 250);
+        fork.run.model = Some("gpt-5.6".into());
+        let failed = json!({"id": "u", "status": "failed", "error": {"message": "quota"}});
+        let failed = end(&mut fork, failed);
+        assert_eq!(failed.error.as_deref(), Some("quota"));
+        assert_eq!(failed.usage.unwrap().input, 250);
+        assert_eq!(failed.run.unwrap().model.as_deref(), Some("gpt-5.6"));
+
+        let mut mid_turn = State::default();
+        start(&mut mid_turn);
+        said(&mut mid_turn, 900, 300);
+        let done = end(&mut mid_turn, json!({"id": "u", "status": "completed"}));
+        assert_eq!(done.usage.unwrap().input, 300);
     }
 
     /// A finished `contextCompaction` item is the thread's context being
@@ -1946,7 +1993,9 @@ mod tests {
             &json!({"threadId": "t", "turn": {"id": "u", "status": "failed", "error": {"message": "quota"}}}),
             &mut state,
         );
-        assert!(matches!(&done[0], Incoming::TurnEnded(Err(e)) if e == "quota"));
+        assert!(
+            matches!(&done[0], Incoming::TurnEnded(end) if end.error.as_deref() == Some("quota"))
+        );
         let call = tool_call(
             &json!({"type": "mcpToolCall", "id": "m1", "server": "oxplow", "tool": "oxplow_read", "status": "completed", "arguments": {"uri": "oxplow:oxplow/knowledge?id=x&store=oxwiki"}, "result": {"content": []}}),
             "m1".into(),
@@ -2067,16 +2116,14 @@ mod tests {
             &mut state,
         );
         assert!(
-            matches!(&failed[0], Incoming::TurnEnded(Err(e)) if e == "usageLimitExceeded: quota")
+            matches!(&failed[0], Incoming::TurnEnded(end) if end.error.as_deref() == Some("usageLimitExceeded: quota"))
         );
         let cut = on_notification(
             "turn/completed",
             &json!({"threadId": "t", "turn": {"id": "u2", "status": "interrupted"}}),
             &mut state,
         );
-        assert!(
-            matches!(&cut[0], Incoming::TurnEnded(Ok(end)) if end.stop_reason == "interrupted")
-        );
+        assert!(matches!(&cut[0], Incoming::TurnEnded(end) if end.stop_reason == "interrupted"));
     }
 
     /// A call is open from `item/started` and Codex's `durationMs` rides

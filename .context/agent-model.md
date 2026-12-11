@@ -526,7 +526,8 @@ one no longer offered is removed, a person's own stay.
   `oxplow.agents.claude.mcpServers: strict` setting (`all` is the default;
   anything else is a config error), falling back to `~/.claude/local/claude` when no
   `claude` resolves. Its HTTP hooks (`HOOK_EVENTS`) are `PreToolUse`,
-  `PostToolUse` (matcher `"*"`), `UserPromptSubmit`, `SessionStart`,
+  `PostToolUse` and `PostToolUseFailure` (matcher `"*"`; Claude posts the
+  second, never the first, for a call that failed), `UserPromptSubmit`, `SessionStart`,
   `SessionEnd`, `Stop`, `Notification`, `SubagentStart`, `SubagentStop`,
   `PreCompact`, `PostCompact` (logged, see "Compaction"), plus `TaskCreated` /
   `TaskCompleted`, acked unread. Each
@@ -562,7 +563,9 @@ one no longer offered is removed, a person's own stay.
   works; lowercase tool names and `filePath` become Claude's
   `Edit`/`Write`/… and `file_path`); `tool.execute.after` → `PostToolUse`
   (`callID` as `tool_use_id` so a call's two hooks pair, its bash tool's
-  `metadata.exit` as `exit_code`); `session.idle` → `Stop` (with the last assistant message's `model`, `variant` and `tokens`); `session.compacted` →
+  `metadata.exit` as `exit_code`); a `message.part.updated` whose tool part
+  ended in an error → `PostToolUseFailure` (a tool that throws has no
+  `after`); `session.idle` → `Stop` (with the last assistant message's `model`, `variant` and `tokens`); `session.compacted` →
   `PostCompact`. A child session (`parentID` set) posts no
   `UserPromptSubmit`/`Stop`; its tool hooks are posted as the parent's
   with `agent_id: <child>` and `agent_type: "task"`, read by
@@ -708,12 +711,12 @@ the person asked for: no prompt, no permission answer, no file request.
 - **`agent_observer/session.rs`** — one actor task per session owns the connection
   and records, through `ObserverHost`, what a hooked turn records: the session
   start and the conversation's id; a prompt the person typed in the
-  agent's UI as a `UserPromptSubmit` (only with no turn in flight; a turn
-  that starts with no prompt is nobody's); each tool call at its start
+  agent's UI as a `UserPromptSubmit` (it opens a turn, or lands in the one
+  that runs; a turn that starts with no prompt is nobody's); each tool call at its start
   (`PreToolUse`) and once at its finish (`PostToolUse`), a finished write
   also checked against the policy (`check_tool`), so a denial is on the
   record although the agent's UI approved it; the turn's end (`Stop`)
-  with its tokens, model and effort, and its answer — the agent's last
+  with its tokens, model and effort, a failed turn's too, and its answer — the agent's last
   run of text, which a tool call or a thought ends; waits, compaction,
   child agents and names; `Interrupt` when the agent goes away. A replay
   (a resumed thread's turns) records nothing but its name. It keeps no
@@ -1349,8 +1352,12 @@ more than the stream would even when it's sometimes wrong.
   **PostToolUse** → `agent.tool.finished@4`, caused by its request. Both
   carry the harness's call id (`call`), the finish the harness's own
   timing (`duration_ms`, Claude Code's PostToolUse field). Paths, detail,
-  `ok` and `exit_code` are computed here against the thread's worktree;
-  input and output go to `event_content` by hash. The harness's
+  `ok` and `exit_code` are computed here against the thread's worktree.
+  **PostToolUseFailure** is the same event with `ok` false: the body's `error`
+  is the output, and a shell call's exit code is on its first line (`Exit
+  code 1`). Its answer carries context under its own event
+  name. An edit that failed names no changed file, and a read that failed is
+  no read of a page. Input and output go to `event_content` by hash. The harness's
   `tool_use_id` is the dedupe key, so a re-posted hook logs once. **A
   call's row follows its whole life** (`tool_call.project`): it opens at
   the request, `running` (or `denied`, ended at once: it never ran),

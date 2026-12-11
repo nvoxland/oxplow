@@ -531,7 +531,7 @@ fn user_prompt(msg: &serde_json::Value) -> Option<String> {
 /// `usage` blocks accumulate into the current one; tool-result messages
 /// fold in. Assistant lines before any prompt form a leading prompt-less
 /// turn. Blank and malformed lines are skipped, so a partly written tail
-/// line never poisons the sum.
+/// line never poisons the sum; so are the lines `/branch` copied.
 ///
 /// `after` is the id of the message the read before ended on: its lines
 /// at the head of this chunk are already counted. Returns the turns and
@@ -545,6 +545,10 @@ fn transcript_turns(content: &str, after: Option<&str>) -> (Vec<Turn>, Option<St
         let Ok(v) = serde_json::from_str::<serde_json::Value>(line) else {
             continue;
         };
+        // A line `/branch` copied was counted in the conversation it left.
+        if v.get("forkedFrom").is_some() {
+            continue;
+        }
         let Some(msg) = v.get("message") else {
             continue;
         };
@@ -630,6 +634,8 @@ fn stop_failure(body: &serde_json::Value) -> bool {
 const HOOK_EVENTS: &[&str] = &[
     "PreToolUse",
     "PostToolUse",
+    // Posted instead of PostToolUse when the call failed.
+    "PostToolUseFailure",
     "UserPromptSubmit",
     "SessionStart",
     "SessionEnd",
@@ -699,9 +705,9 @@ fn build_hooks_json(hook_base_url: &str) -> serde_json::Value {
             },
             "allowedEnvVars": HOOK_ENV_VARS,
         });
-        // PreToolUse / PostToolUse have a per-tool matcher; everything
-        // else is unconditional.
-        let outer = if matches!(*event, "PreToolUse" | "PostToolUse") {
+        // The tool hooks have a per-tool matcher; everything else is
+        // unconditional.
+        let outer = if matches!(*event, "PreToolUse" | "PostToolUse" | "PostToolUseFailure") {
             json!([{ "matcher": "*", "hooks": [entry] }])
         } else {
             json!([{ "hooks": [entry] }])
@@ -2028,6 +2034,14 @@ mod tests {
         assert!(HOOK_EVENTS.contains(&"StopFailure"));
     }
 
+    /// Claude posts `PostToolUseFailure`, not `PostToolUse`, for a call that
+    /// failed: it is asked for, for every tool.
+    #[test]
+    fn a_failed_calls_hook_is_registered_for_every_tool() {
+        let hooks = build_hooks_json("http://127.0.0.1:1/hook");
+        assert_eq!(hooks["hooks"]["PostToolUseFailure"][0]["matcher"], "*");
+    }
+
     #[test]
     fn a_stop_names_the_effort_and_the_transcript_names_the_model() {
         let h = harness("oxplow:claude-code", "claude");
@@ -2114,6 +2128,29 @@ mod tests {
             transcript_turns("", Some("msg_b")).1.as_deref(),
             Some("msg_b")
         );
+    }
+
+    /// `/branch` starts a transcript with a copy of the conversation it
+    /// leaves, each line naming the one it copies (`forkedFrom`): those
+    /// tokens are counted where they were spent.
+    #[test]
+    fn the_lines_a_branch_copied_are_not_counted_again() {
+        let copied = |line: String| {
+            let mut v: serde_json::Value = serde_json::from_str(&line).unwrap();
+            v["forkedFrom"] = json!({"sessionId": "s0", "messageUuid": "m0"});
+            v.to_string()
+        };
+        let content = [
+            copied(user_line("before")),
+            copied(assistant_id_line("msg_a", 10, 583)),
+            user_line("after"),
+            assistant_id_line("msg_b", 1, 5),
+        ]
+        .join("\n");
+        let (turns, _) = transcript_turns(&content, None);
+        assert_eq!(turns.len(), 1, "{turns:?}");
+        assert_eq!(turns[0].prompt.as_deref(), Some("after"));
+        assert_eq!(turns[0].usage.output_tokens, 5);
     }
 
     /// Lines Claude writes as `user` that are no prompt a person typed

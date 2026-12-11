@@ -133,7 +133,8 @@ impl crate::event_pump::EventConsumer for RecordFileReads {
         else {
             return Ok(());
         };
-        if tool.kind != oxplow_domain::agent::tool::ToolKind::Read || tool.paths.is_empty() {
+        let read = tool.kind == oxplow_domain::agent::tool::ToolKind::Read;
+        if !read || tool.ok == Some(false) || tool.paths.is_empty() {
             return Ok(());
         }
         let registry = self.models.current();
@@ -251,14 +252,18 @@ mod tests {
             .unwrap();
         let vocabulary = fx.svc.vocabulary.current();
         let absolute = root.join(".oxplow/shelves/dune.md").display().to_string();
-        for paths in [
-            vec![".oxplow/shelves/dune.md".to_string()],
-            vec![absolute],
-            vec![
-                "src/lib.rs".to_string(),
-                ".oxplow/shelves/never-there.md".to_string(),
-                ".oxplow/shelves/dune.txt".to_string(),
-            ],
+        let dune = vec![".oxplow/shelves/dune.md".to_string()];
+        let other = vec![
+            "src/lib.rs".to_string(),
+            ".oxplow/shelves/never-there.md".to_string(),
+            ".oxplow/shelves/dune.txt".to_string(),
+        ];
+        // The last read failed: nothing was read.
+        for (paths, ok) in [
+            (dune.clone(), true),
+            (vec![absolute], true),
+            (other, true),
+            (dune, false),
         ] {
             let env = oxplow_db::EventCtx {
                 vocabulary: &vocabulary,
@@ -273,7 +278,7 @@ mod tests {
                 paths,
                 detail: None,
                 command: None,
-                ok: Some(true),
+                ok: Some(ok),
                 exit_code: None,
                 input: None,
                 output: None,

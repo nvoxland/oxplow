@@ -276,10 +276,11 @@ impl Actor {
         }
     }
 
-    /// A prompt the person typed in the agent's own UI: it opens a turn.
+    /// A prompt the person typed in the agent's own UI: it opens a turn, or
+    /// lands in the one that runs. The answer is what the agent says next.
     async fn person_prompt(&mut self, text: String) {
         self.host
-            .turn_started(
+            .prompted(
                 self.thread(),
                 &self.session_id,
                 &text,
@@ -359,17 +360,14 @@ impl Actor {
                 self.inject_due = true;
             }
             Incoming::TurnEnded(_) if self.replaying => {}
-            Incoming::TurnEnded(result) => self.on_turn_end(result).await,
+            Incoming::TurnEnded(end) => self.on_turn_end(end).await,
         }
     }
 
     async fn on_update(&mut self, update: ChatUpdate) {
         match update {
-            // One with no turn in flight is a prompt the person typed in the
-            // agent's own UI: theirs, and the turn it starts is recorded as
-            // any other.
             ChatUpdate::UserChunk(text) => {
-                if !self.replaying && !self.turn {
+                if !self.replaying {
                     self.person_prompt(text).await;
                 }
             }
@@ -448,30 +446,21 @@ impl Actor {
             .await;
     }
 
-    async fn on_turn_end(&mut self, result: Result<TurnEnd, String>) {
+    async fn on_turn_end(&mut self, end: TurnEnd) {
         self.turn = false;
         self.harness_turn = None;
         self.inject_due = true;
         // How the agent says it ended: a turn it cancelled is interrupted, a
         // turn that failed is errored with the agent's words.
-        let (tokens, run) = match &result {
-            Ok(end) => {
-                let mut run = end.run.clone();
-                if matches!(end.stop_reason.as_str(), "cancelled" | "interrupted") {
-                    run.get_or_insert_with(Default::default).outcome =
-                        Some(oxplow_domain::hook::TurnOutcome::Interrupted);
-                }
-                (end.usage.clone(), run)
-            }
-            Err(e) => (
-                None,
-                Some(oxplow_domain::hook::TurnRun {
-                    outcome: Some(oxplow_domain::hook::TurnOutcome::Errored),
-                    error: Some(e.clone()),
-                    ..Default::default()
-                }),
-            ),
-        };
+        let mut run = end.run;
+        if let Some(error) = end.error {
+            let run = run.get_or_insert_with(Default::default);
+            run.outcome = Some(oxplow_domain::hook::TurnOutcome::Errored);
+            run.error = Some(error);
+        } else if matches!(end.stop_reason.as_str(), "cancelled" | "interrupted") {
+            run.get_or_insert_with(Default::default).outcome =
+                Some(oxplow_domain::hook::TurnOutcome::Interrupted);
+        }
         let answer = std::mem::take(&mut self.answer);
         self.answering = false;
         let answer = (!answer.trim().is_empty()).then_some(answer);
@@ -480,7 +469,7 @@ impl Actor {
                 self.thread(),
                 &self.session_id,
                 answer.as_deref(),
-                tokens.as_ref(),
+                end.usage.as_ref(),
                 run.as_ref(),
             )
             .await;

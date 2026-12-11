@@ -52,9 +52,9 @@ pub trait ObserverHost: Send + Sync + 'static {
     fn context_changes(&self) -> Option<tokio::sync::watch::Receiver<u64>> {
         None
     }
-    /// The person's prompt opened a turn (`harness_turn`: the agent's own
-    /// id for it, when it said first).
-    async fn turn_started(
+    /// The person's prompt: it opens a turn (`harness_turn`: the agent's own
+    /// id for it, when it said first), or lands in the one that runs.
+    async fn prompted(
         &self,
         thread: &ThreadId,
         session_id: &str,
@@ -274,7 +274,7 @@ impl ObserverHost for ServicesObserverHost {
         Some(self.svc.upgrade()?.context_changes.subscribe())
     }
 
-    async fn turn_started(
+    async fn prompted(
         &self,
         thread: &ThreadId,
         session_id: &str,

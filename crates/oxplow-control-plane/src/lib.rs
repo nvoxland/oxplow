@@ -571,7 +571,7 @@ async fn handle_hook_inner(
     // A tool hook's call in oxplow's vocabulary, as the bearer's harness
     // maps its body: what the policy, the ingest and the context read.
     let tool = match (kind, body_value.as_ref()) {
-        (HookKind::PreToolUse | HookKind::PostToolUse, Some(body)) => {
+        (kind, Some(body)) if kind == HookKind::PreToolUse || kind.finishes_tool() => {
             match ctx.services.harnesses.get(&principal.harness) {
                 Ok(h) => h.tool_use(body).await,
                 Err(_) => None,
@@ -660,7 +660,7 @@ async fn handle_hook_inner(
     // collection — pump reactors on the event the ingest logged) and
     // hand back any context for the agent (the thread's undelivered
     // nudges).
-    if kind == HookKind::PostToolUse {
+    if kind.finishes_tool() {
         if let Some(thread_id) = envelope_for_resume.thread_id.as_ref() {
             let agent = &ctx.services.agent_context;
             let nudges = agent
@@ -689,7 +689,7 @@ async fn handle_hook_inner(
                     &ctx.services.harnesses,
                     harness,
                     &HookAnswer::Context {
-                        event: HookKind::PostToolUse,
+                        event: kind,
                         text: context,
                     },
                 )
@@ -776,6 +776,7 @@ fn parse_hook_kind(event: &str) -> Option<HookKind> {
     match event {
         "PreToolUse" => Some(HookKind::PreToolUse),
         "PostToolUse" => Some(HookKind::PostToolUse),
+        "PostToolUseFailure" => Some(HookKind::PostToolUseFailure),
         "UserPromptSubmit" => Some(HookKind::UserPromptSubmit),
         // Claude posts StopFailure instead of Stop when an API error ends
         // the turn: its harness reads the error (`turn_run`).

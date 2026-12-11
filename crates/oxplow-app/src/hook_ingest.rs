@@ -449,7 +449,7 @@ impl HookIngestService {
         session: Option<oxplow_domain::AgentSessionId>,
         kind: HookKind,
     ) {
-        if !matches!(kind, HookKind::PreToolUse | HookKind::PostToolUse) {
+        if kind != HookKind::PreToolUse && !kind.finishes_tool() {
             return;
         }
         let current = {
@@ -840,7 +840,7 @@ fn record_tx(
             open_if_none(&mut applied, &opening)?;
             status = Some((AgentStatusState::Running, None));
         }
-        HookKind::PreToolUse | HookKind::PostToolUse => {
+        HookKind::PreToolUse | HookKind::PostToolUse | HookKind::PostToolUseFailure => {
             // The call as its harness mapped it: the sender's reading (the
             // hook route maps the body by the bearer's harness, the Codex
             // observer by the protocol's item kinds).
@@ -873,7 +873,7 @@ fn record_tx(
             // A body that names no tool records nothing.
             if let Some(tool) = &tool {
                 let seq = log_tool_tx(conn, ev, thread, &row, env, tool, session)?;
-                if env.kind == HookKind::PostToolUse {
+                if env.kind.finishes_tool() {
                     applied.finished_tool_seq = seq;
                 }
                 // A call that started a background job opens its record: the
@@ -901,7 +901,7 @@ fn record_tx(
             if let (HookKind::PreToolUse, Some(tool)) = (env.kind, &asking) {
                 // A question or a plan put to the person waits on them.
                 status = Some((AgentStatusState::AwaitingUser, Some(asked_of(tool))));
-            } else if env.kind == HookKind::PostToolUse
+            } else if env.kind.finishes_tool()
                 && (asks
                     || last_status_tx(conn, ev.vocabulary, thread, slot)?
                         .is_some_and(|s| s.state == AgentStatusState::AwaitingUser))

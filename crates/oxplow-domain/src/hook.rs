@@ -19,6 +19,11 @@ pub enum HookKind {
     UserPromptSubmit,
     PreToolUse,
     PostToolUse,
+    /// A tool call that failed, where its harness posts that apart
+    /// (Claude's `PostToolUseFailure`, opencode's bridge): a finished call
+    /// like a PostToolUse's ([`Self::finishes_tool`]), answered by its own
+    /// name.
+    PostToolUseFailure,
     Stop,
     /// Emitted by the Codex observer when the agent goes away.
     Interrupt,
@@ -44,6 +49,13 @@ pub enum HookKind {
     /// `PostCompact`; opencode's `session.compacted`, through its bridge;
     /// Codex's `contextCompaction` item, from the chat host).
     PostCompact,
+}
+
+impl HookKind {
+    /// Whether a tool call finished, whatever its result.
+    pub fn finishes_tool(self) -> bool {
+        matches!(self, HookKind::PostToolUse | HookKind::PostToolUseFailure)
+    }
 }
 
 #[derive(

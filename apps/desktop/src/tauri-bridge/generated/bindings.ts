@@ -2854,7 +2854,14 @@ export type HookEnvelope = {
  */
 export type HookKind =
 /**  Renderer/agent paste, run-command, etc. */
-"user_prompt_submit" | "pre_tool_use" | "post_tool_use" | "stop" |
+"user_prompt_submit" | "pre_tool_use" | "post_tool_use" |
+/**
+ *  A tool call that failed, where its harness posts that apart
+ *  (Claude's `PostToolUseFailure`, opencode's bridge): a finished call
+ *  like a PostToolUse's ([`Self::finishes_tool`]), answered by its own
+ *  name.
+ */
+"post_tool_use_failure" | "stop" |
 /**  Emitted by the Codex observer when the agent goes away. */
 "interrupt" |
 /**

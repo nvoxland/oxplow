@@ -19,6 +19,9 @@
 ///   tool.execute.after  -> PostToolUse  (an answer's `additionalContext` is
 ///                          appended to the tool's result, which the model
 ///                          reads)
+///   event message.part.updated -> PostToolUseFailure, for a tool part that
+///                          ended in an error (it threw, so it has no
+///                          `tool.execute.after`)
 ///   event session.idle  -> Stop         (closes the turn; never refused;
 ///                          carries the agent's last message and its
 ///                          `model` / `variant` / `tokens`)
@@ -274,6 +277,8 @@ export const OxplowHooks = async ({ client }) => {
       });
       const decision = res?.hookSpecificOutput?.permissionDecision;
       if (decision === "deny") {
+        // Refused, not run: its part's error is no finish.
+        toolStarts.delete(input.callID);
         throw new Error(
           res.hookSpecificOutput.permissionDecisionReason || "Blocked by oxplow runtime",
         );
@@ -382,6 +387,20 @@ export const OxplowHooks = async ({ client }) => {
         const part = props.part;
         if (part?.type === "compaction" && props.sessionID) {
           compactions.set(props.sessionID, part.auto ? "auto" : "manual");
+        }
+        // A tool that threw has no `tool.execute.after`: its part ends in an
+        // error. Once, and only for a call that was started and not ended.
+        if (part?.type === "tool" && part.state?.status === "error" && toolStarts.has(part.callID)) {
+          const startedAt = toolStarts.get(part.callID);
+          toolStarts.delete(part.callID);
+          await post("PostToolUseFailure", {
+            ...(await whose(part.sessionID)),
+            tool_use_id: part.callID,
+            tool_name: toolName(part.tool),
+            tool_input: toolInput(part.state.input),
+            duration_ms: Date.now() - startedAt,
+            error: typeof part.state.error === "string" ? part.state.error : "The tool failed",
+          });
         }
         return;
       }

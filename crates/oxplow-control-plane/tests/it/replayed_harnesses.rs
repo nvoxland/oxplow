@@ -195,6 +195,19 @@ async fn a_recorded_shell_calls_reported_files_are_on_its_tool_call() {
     );
 }
 
+/// A command that fails (Claude's documented `PostToolUseFailure` body) is
+/// a finished call, with its exit code: what it ran is collected, and it
+/// doesn't read as running until its turn ends.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_failed_claude_call_is_finished_with_its_exit_code() {
+    let r = replayed("claude/failed_call.jsonl", "claude").await;
+    let finished = events_of(&r, "agent.tool.finished").await;
+    assert_eq!(finished.len(), 1, "{finished:#?}");
+    assert_eq!(finished[0]["ok"], false);
+    assert_eq!(finished[0]["exit_code"], 1);
+    assert_eq!(finished[0]["duration_ms"], 4187);
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_recorded_opencode_session_is_recorded_canonically() {
     let r = replay("opencode/hooks.jsonl", "opencode", "opencode.txt").await;

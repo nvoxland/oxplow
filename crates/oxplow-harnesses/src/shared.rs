@@ -149,6 +149,7 @@ fn event_name(kind: HookKind) -> &'static str {
         HookKind::UserPromptSubmit => "UserPromptSubmit",
         HookKind::PreToolUse => "PreToolUse",
         HookKind::PostToolUse => "PostToolUse",
+        HookKind::PostToolUseFailure => "PostToolUseFailure",
         HookKind::Stop => "Stop",
         HookKind::Interrupt => "Interrupt",
         HookKind::SessionStart => "SessionStart",
@@ -286,7 +287,7 @@ pub fn claude_shaped_reading(body: &serde_json::Value) -> oxplow_domain::hook::H
 }
 
 /// A tool hook's body in Claude Code's shape (`tool_name`, `tool_input`,
-/// `tool_response`, `tool_use_id`) mapped onto oxplow's vocabulary — what
+/// `tool_response`, or `error` for one that failed, `tool_use_id`) mapped onto oxplow's vocabulary — what
 /// Claude Code sends, and what opencode's bridge translates its calls to.
 pub fn claude_shaped_tool_use(body: &serde_json::Value) -> Option<ToolUse> {
     let name = body.get("tool_name")?.as_str()?.to_string();
@@ -337,11 +338,15 @@ pub fn claude_shaped_tool_use(body: &serde_json::Value) -> Option<ToolUse> {
         })
         .map(str::to_string);
     let response = body.get("tool_response").filter(|r| !r.is_null());
-    let exit_code = response.and_then(|r| {
-        ["exit_code", "exitCode", "returnCode", "code"]
-            .iter()
-            .find_map(|k| r.get(*k).and_then(|x| x.as_i64()))
-    });
+    let error = body.get("error").and_then(|e| e.as_str());
+    let exit_code = match error.filter(|_| kind == ToolKind::Shell) {
+        Some(error) => exit_code_of(error),
+        None => response.and_then(|r| {
+            ["exit_code", "exitCode", "returnCode", "code"]
+                .iter()
+                .find_map(|k| r.get(*k).and_then(|x| x.as_i64()))
+        }),
+    };
     let ok = response.map(|r| {
         let failed = r
             .get("is_error")
@@ -355,6 +360,7 @@ pub fn claude_shaped_tool_use(body: &serde_json::Value) -> Option<ToolUse> {
         (ToolKind::Shell, Some(true), None) => None,
         (_, ok, _) => ok,
     };
+    let ok = if error.is_some() { Some(false) } else { ok };
     Some(ToolUse {
         name,
         kind,
@@ -373,8 +379,17 @@ pub fn claude_shaped_tool_use(body: &serde_json::Value) -> Option<ToolUse> {
         question,
         subagent: subagent_of(body),
         input: body.get("tool_input").filter(|v| !v.is_null()).cloned(),
-        output: body.get("tool_response").filter(|v| !v.is_null()).cloned(),
+        output: response
+            .cloned()
+            .or_else(|| error.map(serde_json::Value::from)),
     })
+}
+
+/// The exit code a failed shell call's error names on its first line
+/// (`Exit code 1`), as Claude Code writes it.
+fn exit_code_of(error: &str) -> Option<i64> {
+    let first = error.lines().next()?;
+    first.strip_prefix("Exit code ")?.trim().parse().ok()
 }
 
 /// A runtime file that couldn't be written.
@@ -565,6 +580,26 @@ mod tests {
         }))
         .unwrap();
         assert_eq!(silent.ok, None, "no exit code: success unknown");
+        // A failed call (`PostToolUseFailure`) says why at the top, a shell
+        // command's exit code on its first line.
+        let failed = |tool: &str, error: &str| {
+            let body = json!({
+                "tool_name": tool, "tool_input": {"command": "npm test"},
+                "error": error, "is_interrupt": false, "duration_ms": 4187
+            });
+            claude_shaped_tool_use(&body).unwrap()
+        };
+        let text = "Exit code 1\nError: Cannot find module 'express'";
+        let test = failed("Bash", text);
+        assert_eq!((test.exit_code, test.ok), (Some(1), Some(false)));
+        assert_eq!(
+            (test.duration_ms, test.output),
+            (Some(4187), Some(json!(text)))
+        );
+        let unstarted = failed("Bash", "Exit code unknown");
+        assert_eq!((unstarted.exit_code, unstarted.ok), (None, Some(false)));
+        let edit = failed("Edit", "Exit code 3 is in the text");
+        assert_eq!((edit.exit_code, edit.ok), (None, Some(false)));
         let asked = claude_shaped_tool_use(&json!({
             "tool_name": "AskUserQuestion",
             "tool_input": {"questions": [{"question": "Which one?"}]}
