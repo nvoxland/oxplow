@@ -34,7 +34,9 @@ trait FileSystem {
   empty, never an error.
 - `list(Some(parent))` is one level (the root is `""`); `list(None)` is
   the whole tree, folders included. A folder's listing is exactly the
-  whole walk's rows with that parent.
+  whole walk's rows with that parent. The one exception is a folder the
+  walk names and doesn't enter (locally, a link to a folder, which may lead
+  back above itself): it has no rows in the walk, and lists on its own.
 - `FsStat { kind, size, modified_at, is_text, language }`: `is_text` is a
   NUL sniff of the first 8 KB, made in `stat` only (a reader that needs to
   know whether to show a file asks `stat` before `read`); `language` is

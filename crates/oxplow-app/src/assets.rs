@@ -754,19 +754,9 @@ impl SqlDatasetMaterializer {
         };
         self.db
             .transaction_labeled(format!("refill {}", self.view), move |tx| {
-                if print_of(tx, &table, diff.rowid)? != diff.print {
+                if !diff.write(tx, &table)? {
                     return Ok(None);
                 }
-                let mut st = tx
-                    .prepare(&format!(
-                        "DELETE FROM main.\"{table}\" WHERE {} = ?1",
-                        diff.rowid
-                    ))
-                    .map_err(oxplow_db::map_sql_err)?;
-                for row in &diff.gone {
-                    st.execute([row]).map_err(oxplow_db::map_sql_err)?;
-                }
-                insert_rows(tx, &table, &diff.new)?;
                 held(tx, &table, watermark.as_deref(), "full").map(Some)
             })
             .await
@@ -825,8 +815,8 @@ struct Diff {
     gone: Vec<i64>,
     /// The rows it has that the table doesn't.
     new: Vec<Vec<rusqlite::types::Value>>,
-    /// The table's rows as compared ([`print_of`]).
-    print: (i64, i64, i64),
+    /// The table's write count as compared (`table_generations::written_tx`).
+    written: i64,
 }
 
 impl Diff {
@@ -892,32 +882,35 @@ impl Diff {
                 _ => new.push(row),
             }
         }
-        let print = print_of(tx, table, rowid)?;
+        let written = oxplow_db::table_generations::written_tx(tx, table)?;
         tx.execute_batch(&format!("DROP TABLE temp.\"{scratch}\";"))
             .map_err(oxplow_db::map_sql_err)?;
         Ok(Self {
             rowid,
             gone,
             new,
-            print,
+            written,
         })
     }
-}
 
-/// Which rows `table` holds, by rowid: how many, the last and their sum.
-fn print_of(
-    tx: &rusqlite::Connection,
-    table: &str,
-    rowid: &str,
-) -> Result<(i64, i64, i64), DomainError> {
-    tx.query_row(
-        &format!(
-            "SELECT count(*), ifnull(max({rowid}), 0), ifnull(sum({rowid}), 0) FROM main.\"{table}\""
-        ),
-        [],
-        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-    )
-    .map_err(oxplow_db::map_sql_err)
+    /// Make `table` the answer; false, with nothing written, when it was
+    /// written since it was compared.
+    fn write(&self, tx: &rusqlite::Connection, table: &str) -> Result<bool, DomainError> {
+        if oxplow_db::table_generations::written_tx(tx, table)? != self.written {
+            return Ok(false);
+        }
+        let mut st = tx
+            .prepare(&format!(
+                "DELETE FROM main.\"{table}\" WHERE {} = ?1",
+                self.rowid
+            ))
+            .map_err(oxplow_db::map_sql_err)?;
+        for row in &self.gone {
+            st.execute([row]).map_err(oxplow_db::map_sql_err)?;
+        }
+        insert_rows(tx, table, &self.new)?;
+        Ok(true)
+    }
 }
 
 /// What a read of an append found: nothing to write, or the rows to write.
@@ -943,12 +936,14 @@ fn all_rows(
     .map_err(oxplow_db::map_sql_err)
 }
 
-/// Insert `rows` into `table`, each row's values in the table's column order.
+/// Insert `rows` into `table`, each row's values in the table's column
+/// order, and count the write (`table_generations::note_write_tx`).
 fn insert_rows(
     tx: &rusqlite::Connection,
     table: &str,
     rows: &[Vec<rusqlite::types::Value>],
 ) -> Result<(), DomainError> {
+    oxplow_db::table_generations::note_write_tx(tx, table)?;
     let Some(width) = rows.first().map(Vec::len) else {
         return Ok(());
     };
@@ -1865,6 +1860,32 @@ mod tests {
             text("SELECT ifnull(k, '~') || ifnull(v, '~') FROM m_v_some ORDER BY 1").await,
             ["a9", "twice2", "~~", "~~"]
         );
+    }
+
+    /// Two refills that compared the same table: the second to write finds
+    /// that it moved and writes nothing, also when the first left as many
+    /// rows as there were, under the same ids.
+    #[tokio::test]
+    async fn a_refill_writes_nothing_over_a_table_another_one_wrote() {
+        let db = Database::in_memory();
+        write(
+            &db,
+            "CREATE TABLE m_v_some (k INTEGER, v INTEGER, PRIMARY KEY (k));
+             INSERT INTO m_v_some VALUES (1, 1), (2, 2);"
+                .into(),
+        )
+        .await;
+        db.transaction(move |tx| {
+            let first = Diff::of(tx, "m_v_some", "SELECT 1 AS k, 1 AS v UNION SELECT 2, 3")?;
+            let second = Diff::of(tx, "m_v_some", "SELECT 1 AS k, 1 AS v UNION SELECT 2, 4")?;
+            assert!(first.write(tx, "m_v_some")?);
+            assert!(!second.write(tx, "m_v_some")?, "the table moved");
+            let rows = all_rows(tx, "SELECT v FROM m_v_some ORDER BY k", [])?;
+            assert_eq!(rows, [[1.into()], [3.into()]]);
+            Ok(())
+        })
+        .await
+        .unwrap();
     }
 
     /// A recompute runs its dataset's query outside the write lock: one that

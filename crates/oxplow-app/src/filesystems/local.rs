@@ -324,3 +324,30 @@ impl FileSystem for LocalFs {
             .map_err(workspace_error)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use oxplow_domain::filesystem::FsCx;
+
+    /// The worktree keeps the filesystem contract, a link to a folder in it
+    /// included: named by the walk, not entered, listed on its own.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn the_worktree_keeps_the_contract() {
+        let dir = tempfile::tempdir().unwrap();
+        crate::test_fixtures::init_git_repo(dir.path());
+        let far = tempfile::tempdir().unwrap();
+        std::fs::write(far.path().join("far.txt"), "far").unwrap();
+        std::fs::create_dir(dir.path().join("src")).unwrap();
+        std::fs::write(dir.path().join("src/a.txt"), "a").unwrap();
+        std::os::unix::fs::symlink(far.path(), dir.path().join("linked")).unwrap();
+        let svc = crate::Services::in_memory(dir.path()).await.unwrap();
+        let stream = svc.streams.ensure_primary().await.unwrap();
+        let cx = FsCx {
+            stream: Some(stream.id),
+        };
+        let fs = svc.filesystems.resolve(None).unwrap();
+        let run = crate::conformance::filesystem::suite(fs.as_ref(), &cx).await;
+        assert!(run.findings.is_empty(), "{:?}", run.findings);
+    }
+}

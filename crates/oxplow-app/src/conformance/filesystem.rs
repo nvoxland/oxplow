@@ -231,7 +231,10 @@ impl Run<'_> {
                             format!("the whole tree has the {kind} {path} and {name} doesn't"),
                         );
                     }
-                    if let Some((path, kind)) = got.difference(&want).next() {
+                    // A folder the walk names and doesn't enter (a link to
+                    // one) has no rows there, and lists on its own.
+                    let entered = parent.is_empty() || !want.is_empty();
+                    if let Some((path, kind)) = got.difference(&want).next().filter(|_| entered) {
                         self.fail(
                             CHECK,
                             format!(

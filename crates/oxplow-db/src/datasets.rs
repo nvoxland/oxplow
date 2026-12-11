@@ -1491,6 +1491,7 @@ fn materialize_table(
         t = quote(&table)
     ))
     .map_err(map_sql_err)?;
+    crate::table_generations::note_write_tx(conn, &table)?;
     // Its last recompute is gone with its rows: the next is its first
     // build, whatever its clock says.
     conn.execute("DELETE FROM asset_state WHERE asset = ?1", [view])

@@ -122,10 +122,10 @@ sqlite3 on this repo's real history (`git log --all --since=400.days`:
 2,351 commits, 19,336 file rows — the dev database here predates the
 commit index, so the rows were loaded from git): `co_change_pair`'s
 SELECT runs in **0.14 s** (18,392 pair rows, both ways round). It's
-`materialize: on_change`, refilled when the commit index moves (a refill
-writes only the rows that differ, `SqlDatasetMaterializer::refill`: the table
-reached 85,000 rows, and writing them all held the write lock for 0.4-1.2 s
-per commit in a debug build); a
+refilled on a clock (`materialize: { every: 1h }`), and a refill writes only
+the rows that differ (`SqlDatasetMaterializer::refill`: the table reached
+85,000 rows, and writing them all held the write lock for 0.4-1.2 s each
+time in a debug build); a
 change's surprises (`change_co_change`) are a live view over it, the
 last-touch lookup using `idx_git_commit_file_path`.
 

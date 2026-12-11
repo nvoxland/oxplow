@@ -101,22 +101,40 @@ pub fn generations_tx(
             )
             .map_err(map_sql_err)?;
         let gen = if tracked {
-            Some(
-                conn.query_row(
-                    "SELECT gen FROM table_generation WHERE name = ?1",
-                    [table],
-                    |r| r.get::<_, i64>(0),
-                )
-                .optional()
-                .map_err(map_sql_err)?
-                .unwrap_or(0),
-            )
+            Some(written_tx(conn, table)?)
         } else {
             None
         };
         out.insert(table.clone(), gen);
     }
     Ok(out)
+}
+
+/// Count a write of `table` that its writer tells of itself, tracked or
+/// not. In the transaction that writes.
+pub fn note_write_tx(conn: &Connection, table: &str) -> Result<(), DomainError> {
+    conn.execute(
+        "INSERT INTO table_generation (name, gen) VALUES (?1, 1)
+         ON CONFLICT (name) DO UPDATE SET gen = gen + 1",
+        [table],
+    )
+    .map_err(map_sql_err)?;
+    Ok(())
+}
+
+/// How often `table` was written, as far as its writers told
+/// ([`note_write_tx`]) and its triggers saw: equal counts mean the same rows
+/// only for a table whose every writer tells.
+pub fn written_tx(conn: &Connection, table: &str) -> Result<i64, DomainError> {
+    Ok(conn
+        .query_row(
+            "SELECT gen FROM table_generation WHERE name = ?1",
+            [table],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(map_sql_err)?
+        .unwrap_or(0))
 }
 
 /// This build of the program: the running executable's path, size and

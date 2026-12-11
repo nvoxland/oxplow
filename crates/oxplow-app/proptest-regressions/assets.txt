@@ -5,3 +5,4 @@
 # It is recommended to check this file in to source control so that
 # everyone who runs the test benefits from these saved cases.
 cc 5e308ef4ffcd3f3270b3c942990b9b666337a74c29d6c83e3692858a41b0ec3c # shrinks to ops = [Insert(0)]
+cc 7f153e8187997cce399838d439f8a1bb7cac9d068e0a66d4a99df356f5d9b092 # shrinks to ops = [Insert(1), Update(0, 13)]
