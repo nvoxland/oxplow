@@ -247,3 +247,9 @@ test("a custom range's popover takes Escape", () => {
   fireEvent.change(edit(), { target: { value: "__custom__" } });
   expect(fireEvent.keyDown(view.getByTestId("page-param-range-from"), { key: "Escape" })).toBe(false);
 });
+
+test("a range brushed on a chart shows its ends in local time", () => {
+  const at = new Date(2026, 9, 1, 20, 5);
+  const { edit } = setup(param({ name: "range", type: "date_range" }), `${at.toISOString()}..2026-10-20`);
+  expect(picked(edit())).toBe("2026-10-01 20:05 – 2026-10-20");
+});

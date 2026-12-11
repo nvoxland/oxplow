@@ -923,3 +923,11 @@ describe("pager", () => {
     expect(pagerItems(4, 20)).toEqual([1, 2, 3, 4, 5, 6, "gap", 20]);
   });
 });
+
+test("a timeline's entries are in the order of their times, not of the text that shows them", () => {
+  const out = timelineEntries(
+    { timeline: { at: "at", label: "w", uri: null } } as never,
+    { columns: ["at", "w"], rows: [["2026-12-01T12:00:00Z", "later"], ["2026-11-30T12:00:00Z", "first"], ["2026-09-30T12:00:00Z", "oldest"]], truncated: false } as never,
+  );
+  expect(out.map((e) => e.label)).toEqual(["oldest", "first", "later"]);
+});

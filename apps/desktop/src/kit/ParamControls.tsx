@@ -1,6 +1,7 @@
 import { createContext, useCallback, useContext, useEffect, useId, useRef, useState } from "react";
 
 import { querySql, type SqlCell, type SqlQueryResult } from "../api.js";
+import { formatWhen } from "../components/format.js";
 import { recordOpError } from "../opErrors.js";
 import { isDefaultValue, parseParamInput } from "../viz/vizModel.js";
 import { NO_READS, useRerunOnChange } from "../viz/rerun.js";
@@ -205,9 +206,9 @@ function text(value: SqlCell): string {
 }
 
 /** One end of a custom range as the row says it: a date as it is, a
- *  date-time (a chart's brush) to the minute. */
+ *  date-time (a chart's brush) to the minute, in local time as the chart is. */
 function rangeEnd(end: string): string {
-  return end === "" ? "…" : end.length > 10 ? end.slice(0, 16).replace("T", " ") : end;
+  return end === "" ? "…" : end.length > 10 ? (formatWhen(end) ?? end) : end;
 }
 
 /** What a row says its value is; null when it has none. A dynamic choice

@@ -914,6 +914,9 @@ function RowsBody({
   };
   const rowProps = (row: SqlCell[]): RowMenuProps => ({
     tabIndex: 0,
+    "data-viz-row": "",
+    // The focused row is the cursor's: the keys of the list act on it.
+    onFocus: () => rowNav.setCursor(drawnAt.get(row) ?? 0),
     onKeyDown: (e) => {
       if (picks && e.key === "Enter" && e.target === e.currentTarget) {
         e.preventDefault();
@@ -1149,6 +1152,39 @@ function RowsBody({
       </div>
     );
   };
+  // The keys that act on the cursor row or the marks; whether `e` was one.
+  const rowKeys = (e: React.KeyboardEvent): boolean => {
+    const at = drawn[rowNav.cursor];
+    // Space marks the cursor row; Escape clears the marks.
+    if (marks && e.key === " " && at) {
+      e.preventDefault();
+      const next = marksAfterClick(marks.keys, drawnKeys, rowNav.cursor, marks.anchor, { toggle: true, range: false });
+      marks.set(next.marks, next.anchor);
+      return true;
+    }
+    if (marks && e.key === "Escape" && marked.length > 0) {
+      e.preventDefault();
+      e.stopPropagation();
+      marks.set([], marks.anchor);
+      return true;
+    }
+    // A row action's key: on the marked rows when it is a bulk one and some
+    // are marked, else on the cursor row.
+    const keyed = e.metaKey || e.ctrlKey || e.altKey ? null : keyAction(viz.actions, e.key);
+    if (!keyed || !actions) return false;
+    e.preventDefault();
+    const targets = keyed.bulk && marked.length > 0 ? drawn.filter((r) => markedSet.has(rowKey(r))) : at ? [at] : [];
+    const records = targets.map(recordOf).filter((r) => actionOffered(keyed, r));
+    if (records.length > 0) actions.runMany(keyed, records);
+    return true;
+  };
+  // A key that is a control's in the row, not the row's: an input's, or one
+  // that presses the button or link it is on.
+  const controlKey = (e: React.KeyboardEvent): boolean => {
+    if (e.defaultPrevented || (e.target as Element).closest("input, select, textarea")) return true;
+    const on = (e.target as Element).closest("button, a")?.tagName;
+    return (e.key === "Enter" && on !== undefined) || (e.key === " " && on === "BUTTON");
+  };
   const rowsView: RowsView = {
     groups,
     onMore,
@@ -1163,35 +1199,19 @@ function RowsBody({
       listProps: {
         tabIndex: 0,
         onKeyDown: (e) => {
-          if (e.defaultPrevented || (e.target as Element).closest("input, select, textarea")) return;
-          // A row's own button or link is pressed, not the cursor row.
-          const on = (e.target as Element).closest("button, a")?.tagName;
-          if ((e.key === "Enter" && on) || (e.key === " " && on === "BUTTON")) return;
-          const at = drawn[rowNav.cursor];
-          // Space marks the cursor row; Escape clears the marks.
-          if (marks && e.key === " " && at) {
-            e.preventDefault();
-            const next = marksAfterClick(marks.keys, drawnKeys, rowNav.cursor, marks.anchor, { toggle: true, range: false });
-            marks.set(next.marks, next.anchor);
-            return;
-          }
-          if (marks && e.key === "Escape" && marked.length > 0) {
-            e.preventDefault();
-            e.stopPropagation();
-            marks.set([], marks.anchor);
-            return;
-          }
-          // A row action's key: on the marked rows when it is a bulk one
-          // and some are marked, else on the cursor row.
-          const keyed = e.metaKey || e.ctrlKey || e.altKey ? null : keyAction(viz.actions, e.key);
-          if (keyed && actions) {
-            e.preventDefault();
-            const targets = keyed.bulk && marked.length > 0 ? drawn.filter((r) => markedSet.has(rowKey(r))) : at ? [at] : [];
-            const records = targets.map(recordOf).filter((r) => actionOffered(keyed, r));
-            if (records.length > 0) actions.runMany(keyed, records);
-            return;
-          }
+          if (controlKey(e) || rowKeys(e)) return;
           rowNav.keyProps.onKeyDown(e);
+          // The arrows take the focus along when a row has it.
+          const step = e.key === "ArrowDown" ? 1 : e.key === "ArrowUp" ? -1 : 0;
+          if (step === 0 || document.activeElement?.closest("[data-viz-row]") !== document.activeElement) return;
+          const rows = e.currentTarget.querySelectorAll<HTMLElement>("[data-viz-row]");
+          rows[rowNav.cursor + step]?.focus();
+        },
+      },
+      treeProps: {
+        onKeyDown: (e) => {
+          // A made folder is no row: no key acts from it.
+          if (!controlKey(e) && (e.target as Element).closest("[data-viz-row]")) rowKeys(e);
         },
       },
       isCursor: (row) => drawnAt.get(row) === rowNav.cursor,
@@ -1273,6 +1293,8 @@ interface RowsView {
   /** The keyboard cursor over the drawn rows (list and table). */
   cursor: {
     listProps: React.HTMLAttributes<HTMLElement>;
+    /** A tree's: the keys that act on its focused row. */
+    treeProps: React.HTMLAttributes<HTMLElement>;
     isCursor(row: SqlCell[]): boolean;
     point(row: SqlCell[]): void;
   };
@@ -1345,6 +1367,8 @@ export const FORM_WIDTH = "36rem";
 
 type RowMenuProps = {
   tabIndex: number;
+  "data-viz-row": string;
+  onFocus(): void;
   onKeyDown(e: React.KeyboardEvent): void;
   onClick?(e: React.MouseEvent): void;
   onContextMenu(e: React.MouseEvent): void;
@@ -1431,6 +1455,7 @@ function Viz({
         <TreeViz
           nodes={tree!.nodes}
           lazyOpen={tree!.open}
+          listProps={rowsView.cursor.treeProps}
           cap={tree!.cap}
           onMore={tree!.onMore}
           problem={lazyTreeProblem(viz, result)}
@@ -1946,7 +1971,7 @@ interface TreeVizProps {
 }
 
 /** `tree`: nested rows, each branch collapsible. A branch the result
- *  nests is open by default (the closed ones, by index path, are this
+ *  nests is open by default (the closed ones, by `branchKey`, are this
  *  step's history state); a lazy branch (`tree.lazy`) is closed by default
  *  and opens by its id (`lazyOpen`), its row's click or Enter toggling it.
  *  With a `cap` (compact) it draws that many visible rows, in order, and
@@ -1954,11 +1979,12 @@ interface TreeVizProps {
 function TreeViz({
   nodes,
   lazyOpen,
+  listProps,
   problem,
   cap = null,
   onMore,
   ...rest
-}: TreeVizProps & { nodes: TreeNode[]; lazyOpen: CollapsedSet | null; problem: string | null; cap?: number | null; onMore?: (() => void) | undefined }) {
+}: TreeVizProps & { nodes: TreeNode[]; lazyOpen: CollapsedSet | null; listProps: React.HTMLAttributes<HTMLElement>; problem: string | null; cap?: number | null; onMore?: (() => void) | undefined }) {
   const closed = useCollapsedSet("viz-tree.closed");
   const isOpen = (n: TreeNode, path: string) => treeNodeOpen(n, path, closed, lazyOpen);
   // `reveal`: each revealed lazy folder opens once, of itself (a folder the
@@ -2011,7 +2037,7 @@ function TreeViz({
           {problem}
         </div>
       ) : null}
-      <ul ref={listRef} data-testid="viz-tree" style={treeListStyle}>
+      <ul ref={listRef} data-testid="viz-tree" style={treeListStyle} {...listProps}>
         {nodes.map((n, i) => (
           <TreeItem key={n.id ?? i} node={n} path={String(i)} closed={closed} lazyOpen={lazyOpen} shown={shown} revealAt={target?.path ?? null} {...rest} />
         ))}
@@ -2021,11 +2047,15 @@ function TreeViz({
   );
 }
 
+/** What says which branch is closed: its id, else its path, else (a tree
+ *  with neither) its place, so rows that come or go move no fold. */
+const branchKey = (n: TreeNode, path: string): string => n.id ?? n.path ?? path;
+
 /** Whether tree node `n` (at index path `path`) is open: a lazy branch by
  *  its id in `lazyOpen`, any other branch unless `closed` holds it. */
 function treeNodeOpen(n: TreeNode, path: string, closed: CollapsedSet, lazyOpen: CollapsedSet | null): boolean {
   const lazy = n.lazy && lazyOpen !== null && n.id !== null;
-  return lazy ? lazyOpen.has(n.id!) : n.branch && !closed.has(path);
+  return lazy ? lazyOpen.has(n.id!) : n.branch && !closed.has(branchKey(n, path));
 }
 
 /** The row after a compact viz's last: how many rows it doesn't show, a
@@ -2062,7 +2092,7 @@ function TreeItem({
   if (shown && !shown.has(path)) return null;
   const lazy = node.lazy && lazyOpen !== null && node.id !== null;
   const open = treeNodeOpen(node, path, closed, lazyOpen);
-  const toggle = () => (lazy ? lazyOpen!.toggle(node.id!) : closed.toggle(path));
+  const toggle = () => (lazy ? lazyOpen!.toggle(node.id!) : closed.toggle(branchKey(node, path)));
   const look = node.made ? NO_LOOK : rowLook(node.row);
   // A made folder opens and closes on a click; it is nothing to act on.
   const menu = node.made ? { onClick: toggle } : rowMenu(node.row);

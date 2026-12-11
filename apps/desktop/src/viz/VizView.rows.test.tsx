@@ -1,5 +1,5 @@
 import { afterAll, afterEach, expect, mock, test } from "bun:test";
-import { cleanup, fireEvent, render as rtlRender, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render as rtlRender, waitFor } from "@testing-library/react";
 
 import type { ReactElement, ReactNode } from "react";
 import type { VizConfig, ColumnLink, VizRun, SqlCell } from "../tauri-bridge/generated/bindings.js";
@@ -793,4 +793,46 @@ test("a page shows every row of every group", () => {
 // `mock.module` outlives this file: put the real modules back for the files that run after it.
 afterAll(() => {
   mock.module("../api.js", () => realApi);
+});
+
+// Focus is where the keys go: a row reached by Tab or a click is the cursor's,
+// and the arrows take the focus along.
+test("Space, a row action's key and Enter act on the focused row, and the arrows move it", async () => {
+  const actions = [
+    { id: "openit", label: "Open", command: "acme.open", input: {}, row: true, primary: true },
+    { id: "del", label: "Delete", command: "acme.del", input: {}, row: true, key: "Delete" },
+    { id: "done", label: "Done", command: "acme.done", input: {}, row: true, bulk: true },
+  ] as never;
+  for (const viz of ["list", "table"] as const) {
+    actionRuns.length = 0;
+    const view = render(<VizView run={runOf({ viz, columns: [{ key: "title", label: null, link: null, unit: null }] as never, actions })} onOpenPage={() => {}} />);
+    const row = (i: number) => view.getByTestId(`viz-row-${i}`);
+    const did = () => actionRuns.map((r) => `${r.action} ${(r.row as { title: string }).title}`);
+    act(() => row(2).focus());
+    fireEvent.keyDown(row(2), { key: "Delete" });
+    await waitFor(() => expect(did()).toEqual(["del Next"]));
+    fireEvent.keyDown(row(2), { key: " " });
+    expect([...view.container.querySelectorAll("[data-marked]")].map((r) => r.getAttribute("data-testid"))).toEqual(["viz-row-2"]);
+    fireEvent.keyDown(row(2), { key: "ArrowUp" });
+    expect(document.activeElement).toBe(row(1));
+    fireEvent.keyDown(row(1), { key: "Enter" });
+    await waitFor(() => expect(did()).toEqual(["del Next", "openit Child"]));
+    cleanup();
+  }
+});
+
+test("a row action's key works in a tree, on the focused row and never from a made folder", async () => {
+  actionRuns.length = 0;
+  const actions = [{ id: "del", label: "Delete", command: "acme.del", input: {}, row: true, key: "Delete" }] as never;
+  const files = { config: { ...base, viz: "tree", tree: { path: "path" }, actions }, params: {}, result: { columns: ["path"], rows: [["a.rs"], ["src/b.rs"]], truncated: false } } as unknown as VizRun;
+  const view = render(<VizView run={files} onOpenPage={() => {}} />);
+  const rows = view.getAllByTestId("viz-tree-row");
+  expect(rows).toHaveLength(3);
+  const bRow = view.getByText("b.rs").closest<HTMLElement>("[data-testid='viz-tree-row']")!;
+  act(() => bRow.focus());
+  fireEvent.keyDown(bRow, { key: "Delete" });
+  await waitFor(() => expect(actionRuns.map((r) => (r.row as { path: string }).path)).toEqual(["src/b.rs"]));
+  fireEvent.keyDown(view.getByLabelText("Collapse"), { key: "Delete" });
+  await new Promise((r) => setTimeout(r, 10));
+  expect(actionRuns).toHaveLength(1);
 });

@@ -928,14 +928,16 @@ export function timelineEntries(
   const labels = columnValues(result, viz.timeline?.label);
   if (!ats || !labels) return [];
   const refs = columnValues(result, viz.timeline?.uri);
+  const when = (i: number) => ats[i] ?? "";
   return ats
-    .map((at, i) => ({
-      at: formatCell(at),
+    .map((_, i) => i)
+    .sort((a, b) => (when(a) < when(b) ? -1 : when(a) > when(b) ? 1 : 0))
+    .map((i) => ({
+      at: formatCell(ats[i] ?? null),
       label: formatCell(labels[i] ?? null),
       ref: refs && refs[i] !== null && refs[i] !== undefined && refs[i] !== "" ? String(refs[i]) : null,
       row: result.rows[i]!,
-    }))
-    .sort((a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : 0));
+    }));
 }
 
 /** One subsection of a `sections` viz: a row. */

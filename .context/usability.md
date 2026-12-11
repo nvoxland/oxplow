@@ -728,7 +728,8 @@ branches, commit) stay on the Git page and the menu bar.
   (`GitMenuHost.status`, set by `App`). A stream with no VCS gets no
   Git ▸.
 - **The dialogs dock over the tab area** (`components/Git/GitDialogs.tsx`,
-  drawn once by `App`, opened through `gitDialogStore.ts` from any menu):
+  drawn once by `App`, opened through `gitDialogStore.ts` from any menu, for
+  one stream: the window showing another one closes them):
   - **Compare with…** has one search over the branches, the tags and the
     file's last 30 commits (`compareChoices`). Arrows move, Enter picks,
     and typed text that matches nothing is offered as a revision of its
@@ -1031,7 +1032,7 @@ mounts the kit's, so a page moving to the kit's viz (`viz: approvals`, params
   stored (beside the collapsed ids). Expand all /
   Collapse all handle both kinds.
 - **A page tree's branches**: one the result nests is open by default
-  (the closed ones, by index path, are history state); a lazy branch
+  (the closed ones, by the row's id or path, are history state); a lazy branch
   (`tree.lazy`, a folder loaded on demand) is closed by default and the
   opened ones, by the row's id, are history state — a folder left open
   under a closed one stays open for when its parent opens again. A lazy
@@ -1085,7 +1086,9 @@ its right-click menu.
   the input (`aria-activedescendant`). Don't hand-roll another.
 - **Every page table and list is keyboard-driven the same way.** Focus the
   table (Tab, or click a row) and ↑/↓ move the cursor (`data-cursor`, drawn
-  while the table has focus), Enter opens the cursor row's first link — with
+  while the table has focus); a row that takes the focus is the cursor's, and
+  the arrows take the focus along. A tree has the keys that act on its focused
+  row (Space, a row action's `key:`), not the arrows. Enter opens the cursor row's first link — with
   the column's rows as the opened page's origin — or, when the row has no
   link, runs its first row action. A row that picks a param (`select`) keeps
   its own Enter; keys typed into a control in a cell stay the control's.

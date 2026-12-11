@@ -255,7 +255,7 @@ test("detail and steps viz nodes", () => {
 // show the tree as it was left.
 test("a tree's closed branches are the step's history state", () => {
   const states: Record<string, unknown>[] = [];
-  const nav = { viewParams: {}, patchViewParams() {}, historyState: { "viz-tree.closed": ["0"] }, setHistoryState: (p: Record<string, unknown>) => states.push(p) } as unknown as PageNavigation;
+  const nav = { viewParams: {}, patchViewParams() {}, historyState: { "viz-tree.closed": ["a"] }, setHistoryState: (p: Record<string, unknown>) => states.push(p) } as unknown as PageNavigation;
   const tree = run(
     { viz: "tree", tree: { id: "id", parent: "p", label: "n" } },
     ["id", "p", "n"],
@@ -272,6 +272,17 @@ test("a tree's closed branches are the step's history state", () => {
   expect(container.querySelectorAll('[data-testid="viz-tree-node"]').length).toBe(1);
   fireEvent.click(getByLabelText("Expand"));
   expect(states).toEqual([{ "viz-tree.closed": [] }]);
+});
+
+test("a folded folder stays the one folded when rows come before it", () => {
+  const files = (paths: string[]) => run({ viz: "tree", tree: { path: "path" } as never }, ["path"], paths.map((p) => [p]));
+  const labels = (view: ReturnType<typeof render>) => view.getAllByTestId("viz-tree-label").map((l) => l.textContent);
+  const view = render(<VizView run={files(["docs/x.md", "src/a.rs"])} onOpenPage={() => {}} />);
+  expect(labels(view)).toEqual(["docs", "x.md", "src", "a.rs"]);
+  fireEvent.click(view.getByText("src"));
+  expect(labels(view)).toEqual(["docs", "x.md", "src"]);
+  view.rerender(<VizView run={files(["apps/n.ts", "docs/x.md", "src/a.rs"])} onOpenPage={() => {}} />);
+  expect(labels(view)).toEqual(["apps", "n.ts", "docs", "x.md", "src"]);
 });
 
 // A chart mark is a row: a column's `select` makes a click on a mark pick
