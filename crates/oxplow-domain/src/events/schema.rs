@@ -1617,26 +1617,64 @@ impl EventType for CodeDiagnosticsChanged {
     type Payload = CodeDiagnosticsChangedV2;
 }
 
-/// `contribution.disabled@1` (P7.C1): one of an extension's contributions —
+/// `contribution.disabled@2` (P7.C1): one of an extension's contributions —
 /// a provider instance, a collector, an effect — was stopped on this machine after
 /// repeated failures (or a provider whose handshake no longer matches what
 /// was approved), and stays off until a person enables it again
 /// (`oxplow.contribution.enable`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct ContributionDisabledV1 {
+pub struct ContributionDisabledV2 {
     /// The contribution (`oxplow:oxplow/collector?collector=<extension>/<id>`, `effect:…`,
     /// `provider:…`).
     pub contribution: String,
     /// What stopped it.
     pub reason: String,
+    pub by: DisabledBy,
+}
+
+/// Who turned a contribution off.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum DisabledBy {
+    /// oxplow, because it kept failing.
+    Oxplow,
+    /// A person, by hand: it stays off when every stopped one is started.
+    Person,
+}
+
+impl DisabledBy {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            DisabledBy::Oxplow => "oxplow",
+            DisabledBy::Person => "person",
+        }
+    }
 }
 
 pub struct ContributionDisabled;
 impl EventType for ContributionDisabled {
     const TYPE: &'static str = "contribution.disabled";
-    const V: u32 = 1;
-    type Payload = ContributionDisabledV1;
+    const V: u32 = 2;
+    type Payload = ContributionDisabledV2;
+    /// v1 said who only in its reason.
+    fn upcast(from_v: u32, mut payload: Value) -> Result<Value, DomainError> {
+        if from_v != 1 {
+            return Err(DomainError::Invalid(format!(
+                "contribution.disabled@{from_v} has no upcast"
+            )));
+        }
+        let by_hand = payload["reason"]
+            .as_str()
+            .is_some_and(|reason| reason.starts_with("turned off by "));
+        let by = if by_hand {
+            DisabledBy::Person
+        } else {
+            DisabledBy::Oxplow
+        };
+        payload["by"] = Value::String(by.as_str().into());
+        Ok(payload)
+    }
 }
 
 /// `contribution.enabled@1` (P7.C1): a person enabled a disabled contribution
@@ -1932,7 +1970,7 @@ mod tests {
                 ("command.executed", 6),
                 ("command.proposed", 4),
                 ("config.changed", 3),
-                ("contribution.disabled", 1),
+                ("contribution.disabled", 2),
                 ("contribution.enabled", 1),
                 ("contribution.job.completed", 2),
                 ("effect.result", 5),
@@ -1967,6 +2005,20 @@ mod tests {
 
     /// A switch logged when the local level was called `personal` reads
     /// as `local`.
+    #[test]
+    fn an_older_disable_says_who_by_its_reason() {
+        for (reason, by) in [
+            ("turned off by ui", "person"),
+            ("3 failures in a row; the last: boom", "oxplow"),
+        ] {
+            let payload = json!({ "contribution": "oxplow:x/y?id=z", "reason": reason });
+            let (v, payload) = EventSchemaRegistry::core()
+                .upcast_to_latest("contribution.disabled", 1, payload)
+                .unwrap();
+            assert_eq!((v, payload["by"].as_str()), (2, Some(by)), "{reason}");
+        }
+    }
+
     #[test]
     fn an_older_capability_switch_upcasts_personal_to_local() {
         let r = EventSchemaRegistry::core();

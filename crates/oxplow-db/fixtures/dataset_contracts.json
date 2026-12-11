@@ -21882,6 +21882,41 @@
         "id",
         "stream_id"
       ]
+    },
+    "4": {
+      "columns": [
+        {
+          "name": "owner",
+          "type": "TEXT",
+          "doc": "Whose job: a collector's extension, `project` or `built-in`; `core` for change analysis."
+        },
+        {
+          "name": "id",
+          "type": "TEXT",
+          "doc": "The collector's id within its owner, or `change/working/<stream>` / `change/request/<stream>/<request>`."
+        },
+        {
+          "name": "stream_id",
+          "type": "INTEGER",
+          "doc": "The stream it will run over: a fact collector waits once per stream. NULL for a collector over the whole project and for change analysis, whose id names its stream. (v3)"
+        },
+        {
+          "name": "event_seq",
+          "type": "INTEGER",
+          "doc": "The latest triggering event it will run for (v_event.seq)."
+        },
+        {
+          "name": "since",
+          "type": "TEXT",
+          "doc": "When its run was first deferred (RFC 3339)."
+        },
+        {
+          "name": "touched",
+          "type": "TEXT",
+          "doc": "When a triggering event last arrived for it (RFC 3339): what `settle` counts from."
+        }
+      ],
+      "key": []
     }
   },
   "bookmark": {

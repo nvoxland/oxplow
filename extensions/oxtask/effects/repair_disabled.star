@@ -37,7 +37,7 @@ SELECT (SELECT file || ':' || coalesce(line, 1) FROM v_contribution WHERE uri = 
            WHERE :kind = 'effect' AND effect = :namespace || '/' || :contribution
              AND latest = 1 AND retryable = 1
            ORDER BY id DESC LIMIT 5)) AS effect_errors,
-       h.last_error, h.disabled_by
+       h.last_error
   FROM (SELECT 1) LEFT JOIN v_contribution_health h
     ON h.namespace = :namespace AND h.contribution = :contribution AND h.kind = :kind
 """
@@ -63,6 +63,9 @@ def _write(batch):
 def transform(x):
     event = x["event"]
     p = event["payload"]
+    # The event says who: the contribution may be on again by now.
+    if p["by"] == "person":
+        return {"commands": []}
     named = uri.contribution(p["contribution"])
     # A contribution is named in its namespace; the extension that
     # declares it now is what a person checks and tests.
@@ -75,8 +78,6 @@ def transform(x):
         "sql": _FAILURES,
         "params": {"uri": p["contribution"], "namespace": namespace, "contribution": contribution, "kind": kind},
     })[0]
-    if found["disabled_by"] == "person":
-        return {"commands": []}
     extension = found["extension"] or namespace
     errors = _list(found["collector_errors"]) + _list(found["effect_errors"])
     if not errors and found["last_error"]:

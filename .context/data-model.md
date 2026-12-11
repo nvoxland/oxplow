@@ -2363,7 +2363,7 @@ runs now) plus the interval plus one scheduler tick
 (`contribution_health::next_due_ms`); `NULL` for one off any schedule (manual,
 `on:`, disabled, `syncMinutes: 0`). A rate-limited instance
 keeps its last plan. The policy is `oxplow-app/src/contribution_health.rs`:
-three failures in a row disable it, the row and `contribution.disabled@1` in
+three failures in a row disable it, the row and `contribution.disabled@2` in
 one transaction (a run oxplow itself couldn't do, its script worker missing,
 isn't counted); `oxplow.contribution.enable` clears it (`contribution.enabled@1`).
 `v_contribution_health` adds `dead_letters` (pending dead letters of its

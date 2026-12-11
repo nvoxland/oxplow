@@ -1,0 +1,10 @@
+# The contribution is on again by the time the effect reacts (an undo, a
+# backfill of an old event): the event still says a person turned it off.
+requires: [oxplow-bundled, oxtask]
+when:
+  event:
+    type: contribution.disabled
+    payload: { contribution: "oxplow:oxplow/collector?collector=work/hot", reason: "turned off by you", by: person }
+expect:
+  effects: [{ id: oxtask/repair-disabled, state: ok }]
+  commands: []

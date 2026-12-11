@@ -3,7 +3,7 @@
 //!
 //! [`ContributionHealth`] keeps each contribution's `contribution_health` row (V135,
 //! read as `v_contribution_health`). A failure counts; [`FAILURES_TO_DISABLE`]
-//! in a row disable it — the row and `contribution.disabled@1` commit together
+//! in a row disable it — the row and `contribution.disabled@2` commit together
 //! — and it stays off, across restarts, until a person runs
 //! `oxplow.contribution.enable` (`contribution.enabled@1`). A success starts the count over.
 //! What "off" means is the contribution's: the provider registry stops
@@ -17,7 +17,7 @@ use std::time::Duration;
 use oxplow_db::contribution_health_store::{self as store, ContributionHealthRow, ContributionKey};
 use oxplow_db::Database;
 use oxplow_domain::events::schema::{
-    ContributionDisabled, ContributionDisabledV1, ContributionEnabled, ContributionEnabledV1,
+    ContributionDisabled, ContributionDisabledV2, ContributionEnabled, ContributionEnabledV1,
 };
 use oxplow_domain::{CommandError, DomainError, Envelope};
 use serde::Deserialize;
@@ -59,12 +59,13 @@ fn now() -> String {
     oxplow_domain::Timestamp::now().to_string()
 }
 
-fn disabled_event(key: &ContributionKey, reason: &str, source: &str) -> Envelope {
+fn disabled_event(key: &ContributionKey, reason: &str, by: DisabledBy, source: &str) -> Envelope {
     Envelope::typed::<ContributionDisabled>(
         source,
-        &ContributionDisabledV1 {
+        &ContributionDisabledV2 {
             contribution: key.id().to_string(),
             reason: reason.to_string(),
+            by: by,
         },
     )
     .with_subject([key.id().to_string()])
@@ -76,7 +77,7 @@ impl ContributionHealth {
     }
 
     /// Count a failure. The [`FAILURES_TO_DISABLE`]th in a row disables it
-    /// (unless it already is), with the row and `contribution.disabled@1` in one
+    /// (unless it already is), with the row and `contribution.disabled@2` in one
     /// transaction.
     pub async fn failed(&self, key: &ContributionKey, error: &str) -> Result<Verdict, DomainError> {
         let (key, error, vocabulary) = (key.clone(), error.to_string(), self.vocabulary.clone());
@@ -142,14 +143,20 @@ impl ContributionHealth {
         let source = source.to_string();
         self.db
             .transaction(move |tx| {
-                if store::get_tx(tx, &key)?.is_some_and(|r| r.state == "disabled") {
+                let stopped = store::get_tx(tx, &key)?.filter(|r| r.state == "disabled");
+                if let Some(row) = stopped {
+                    // A person turning off one oxplow stopped makes it theirs:
+                    // it stays off when the stopped ones are started.
+                    if by == DisabledBy::Person && row.disabled_by.as_deref() != Some(by.as_str()) {
+                        store::disable_tx(tx, &key, &reason, by, &now())?;
+                    }
                     return Ok(());
                 }
                 store::disable_tx(tx, &key, &reason, by, &now())?;
                 oxplow_db::event_log_store::append_tx(
                     tx,
                     &vocabulary.current(),
-                    &disabled_event(&key, &reason, &source),
+                    &disabled_event(&key, &reason, by, &source),
                 )
                 .map(|_| ())
             })
@@ -358,7 +365,7 @@ pub fn enable_op(
 /// files parse no more and `v_language.enabled` says 0), a collector (it
 /// doesn't run) or an effect (it doesn't react). A provider instance is
 /// turned off in Settings, not here. The inverse is `oxplow.contribution.enable`.
-/// Human only; logs `contribution.disabled@1`.
+/// Human only; logs `contribution.disabled@2`.
 pub fn disable_op(
     health: ContributionHealth,
     activation: Weak<crate::extension::extension_activation::ExtensionActivation>,
@@ -642,6 +649,8 @@ mod enable_all_tests {
             }
         };
         let named = json!({ "namespace": "one", "kind": "collector", "contribution": "off" });
+        // oxplow stopped it first: turning it off by hand makes it the person's.
+        health.disable(&off, "3 failures in a row").await.unwrap();
         run("oxplow.contribution.disable", named.clone()).await;
         health
             .disable(&broken, "3 failures in a row")

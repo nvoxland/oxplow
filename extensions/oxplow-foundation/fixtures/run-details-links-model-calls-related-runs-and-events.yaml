@@ -16,6 +16,7 @@ given:
         payload:
           contribution: "oxplow:oxplow/collector?collector=work/hot"
           reason: Repeated failures
+          by: oxplow
   - command: oxplow.sql.query
     input:
       sql: |

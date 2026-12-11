@@ -82,7 +82,7 @@ in (a row's extension is `v_contribution`'s for its `uri`; Enable takes
   is marked `RunContext::failed_in_oxplow`, recorded `failed` with its
   error, and its store counts nothing against the contribution.
 - **Disabling.** The third failure in a row disables it on this machine
-  and logs `contribution.disabled@1` in that same transaction. A
+  and logs `contribution.disabled@2` in that same transaction. A
   provider instance stops. A disabled collector doesn't run: the
   scheduler, the `collector.triggers` consumer and the snapshot sweep skip
   it, and `oxplow.collector.sync` refuses it with its reason (`Invalid` at
@@ -91,7 +91,7 @@ in (a row's extension is `v_contribution`'s for its `uri`; Enable takes
   included, a lost race to another delivery not; `skipped` and `proposed`
   never do, and a reaction whose commands ran starts the count over. Nothing cascades: a page over its view still runs.
 - **Repairing.** Core detects and reports (the health row,
-  `contribution.disabled@1`, the Extensions page), with or without a task
+  `contribution.disabled@2`, the Extensions page), with or without a task
   store. Filing the repair task is **oxtask's** effect `oxtask/repair-disabled`
   (`extensions/oxtask/effects/repair_disabled.star`, on `contribution.disabled`,
   `needs: [sql.read]`; nothing for one a person turned off): it composes `oxtask.task.create`, titled `Repair
@@ -116,7 +116,8 @@ in (a row's extension is `v_contribution`'s for its `uri`; Enable takes
   appear once oxtask is enabled** and its effect approved; disabling the effect
   stops new ones. It runs as an anchorless effect (the event has no thread),
   so the thread gate doesn't apply. oxplow never sends the task to an agent.
-- **The events** are `contribution.disabled@1 { contribution, reason }` and
+- **The events** are `contribution.disabled@2 { contribution, reason, by }` (`by`: `oxplow`
+  or `person`) and
   `contribution.enabled@1 { contribution }`, `contribution` the URI
   (`collector:triage/todos`, `effect:…`, `provider:…`).
 - **Enabling.** `oxplow.contribution.enable { extension, kind,

@@ -1,0 +1,42 @@
+{
+  "$defs": {
+    "DisabledBy": {
+      "description": "Who turned a contribution off.",
+      "oneOf": [
+        {
+          "const": "oxplow",
+          "description": "oxplow, because it kept failing.",
+          "type": "string"
+        },
+        {
+          "const": "person",
+          "description": "A person, by hand: it stays off when every stopped one is started.",
+          "type": "string"
+        }
+      ]
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "`contribution.disabled@2` (P7.C1): one of an extension's contributions —\na provider instance, a collector, an effect — was stopped on this machine after\nrepeated failures (or a provider whose handshake no longer matches what\nwas approved), and stays off until a person enables it again\n(`oxplow.contribution.enable`).",
+  "properties": {
+    "by": {
+      "$ref": "#/$defs/DisabledBy"
+    },
+    "contribution": {
+      "description": "The contribution (`oxplow:oxplow/collector?collector=<extension>/<id>`, `effect:…`,\n`provider:…`).",
+      "type": "string"
+    },
+    "reason": {
+      "description": "What stopped it.",
+      "type": "string"
+    }
+  },
+  "required": [
+    "contribution",
+    "reason",
+    "by"
+  ],
+  "title": "ContributionDisabledV2",
+  "type": "object"
+}

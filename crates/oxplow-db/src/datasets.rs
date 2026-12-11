@@ -3856,6 +3856,29 @@ datasets:
             .flatten()
     }
 
+    /// A job of the whole project waits with no stream: that breaks none of
+    /// the dataset's own tests (its key's columns are never null).
+    #[test]
+    fn a_waiting_job_with_no_stream_breaks_no_test_of_its_dataset() {
+        let mut conn = fresh();
+        conn.execute_batch(
+            "INSERT INTO pending_run (owner, id, event_seq, since, touched)
+               VALUES ('acme', 'whole', 1, 't', 't');",
+        )
+        .unwrap();
+        let sources: Vec<_> = core_sources()
+            .unwrap()
+            .into_iter()
+            .filter(|s| s.decl.name == "pending_run")
+            .collect();
+        compile(&mut conn, "t", &sources, &view).unwrap();
+        let results = run_tests(&conn, &sources, &view).unwrap();
+        assert!(!results.is_empty());
+        for r in results {
+            assert_eq!(r.state, "passed", "{}", r.test);
+        }
+    }
+
     #[test]
     fn declared_tests_record_what_passes_and_what_breaks() {
         let mut conn = fresh();

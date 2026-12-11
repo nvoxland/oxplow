@@ -1618,8 +1618,7 @@ datasets:
   tests:
     - { not_null: last_run_id }
 - name: pending_run
-  version: 3
-  key: [owner, id, stream_id]
+  version: 4
   description: "Runs deferred by pacing: a collector whose trigger sets `settle`, `at_most` or `idle`, or core's change analysis of a working tree or running request (`owner` `core`, `id` `change/<kind>/<target>`). Each waiting job, the latest event it'll run for, and since when; a view showing its result can say it's updating while the row is here, and the row goes once the run happens."
   fields:
     - { name: "owner", type: "TEXT", doc: "Whose job: a collector's extension, `project` or `built-in`; `core` for change analysis." }
@@ -1628,6 +1627,9 @@ datasets:
     - { name: "event_seq", type: "INTEGER", doc: "The latest triggering event it will run for (v_event.seq)." }
     - { name: "since", type: "TEXT", doc: "When its run was first deferred (RFC 3339)." }
     - { name: "touched", type: "TEXT", doc: "When a triggering event last arrived for it (RFC 3339): what `settle` counts from." }
+  tests:
+    # No `key:`: a job of the whole project has no stream.
+    - { sql: "SELECT 1 FROM v_pending_run GROUP BY owner, id, stream_id HAVING count(*) > 1" }
 - name: contribution
   version: 14
   key: [uri]

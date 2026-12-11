@@ -15,7 +15,7 @@
 //! failure policy is the one every extension contribution shares
 //! ([`crate::contribution_health`]): a start or call that fails (not a refused
 //! input) counts, three in a row stop the instance and log
-//! `contribution.disabled@1`, and it stays off — across restarts, since
+//! `contribution.disabled@2`, and it stays off — across restarts, since
 //! `contribution_health` says so — until a person runs `oxplow.contribution.enable`.
 
 use oxplow_config::layout::Layout;
@@ -3392,7 +3392,7 @@ impl ProviderRegistry {
     }
 
     /// Stop `instance` and keep it off on this machine until a person
-    /// enables it, for `reason` (`contribution.disabled@1`) — when `made_by` is
+    /// enables it, for `reason` (`contribution.disabled@2`) — when `made_by` is
     /// given, only while it is the one running.
     pub(super) async fn disable(&self, instance: &str, made_by: Option<&Instance>, reason: String) {
         let mut running = self.running.lock().await;

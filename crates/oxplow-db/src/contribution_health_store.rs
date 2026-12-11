@@ -9,7 +9,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::database::map_sql_err;
 use crate::Database;
-use oxplow_domain::events::schema::{ContributionDisabled, ContributionDisabledV1};
+pub use oxplow_domain::events::schema::DisabledBy;
+use oxplow_domain::events::schema::{ContributionDisabled, ContributionDisabledV2};
 use oxplow_domain::run::Outcome;
 use oxplow_domain::vocabulary::Vocabulary;
 use oxplow_domain::{DomainError, Envelope, Timestamp};
@@ -46,9 +47,10 @@ pub fn count_failure_tx(
     let uri = key.id().to_string();
     let event = Envelope::typed::<ContributionDisabled>(
         "system:extensions",
-        &ContributionDisabledV1 {
+        &ContributionDisabledV2 {
             contribution: uri.clone(),
             reason: reason.clone(),
+            by: DisabledBy::Oxplow,
         },
     )
     .with_subject([uri]);
@@ -94,24 +96,6 @@ impl ContributionKey {
             .find(|k| k.segment() == self.kind)
             .expect("a health row's kind is a kind of contribution");
         oxplow_domain::contribution::ContributionId::new(&self.namespace, kind, &self.contribution)
-    }
-}
-
-/// Who turned a contribution off.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum DisabledBy {
-    /// oxplow, because it kept failing.
-    Oxplow,
-    /// A person, by hand: it stays off when every stopped one is started.
-    Person,
-}
-
-impl DisabledBy {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            DisabledBy::Oxplow => "oxplow",
-            DisabledBy::Person => "person",
-        }
     }
 }
 
