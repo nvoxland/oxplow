@@ -538,10 +538,14 @@ impl OxplowMcp {
             ));
         }
         let actor = self.verified_actor(caller).await?;
+        let mut input = params.input;
+        if let Some(schema) = self.services.commands.input_schema(&params.id) {
+            lenient_params::fold_to_schema(&mut input, &schema);
+        }
         let outcome = match self
             .services
             .commands
-            .run(&actor, &params.id, params.input, false)
+            .run(&actor, &params.id, input, false)
             .await
         {
             Ok(outcome) => outcome,
@@ -1533,6 +1537,28 @@ mod tests {
             input: serde_json::json!({}),
             ..Default::default()
         };
+        // A field in camelCase is the one the command's schema names.
+        let restore = |input| {
+            let server = &server;
+            async move {
+                let caller = McpCaller {
+                    session_id: None,
+                    thread_id: Some(thread.id),
+                    stream_id: None,
+                };
+                let params = RunCommandParams {
+                    id: "oxplow.snapshot.restore_file".into(),
+                    input,
+                    ..Default::default()
+                };
+                let err = server.run_command_as(&caller, params).await.unwrap_err();
+                err.to_string()
+            }
+        };
+        assert_eq!(
+            restore(serde_json::json!({ "fileSnapshot": 999 })).await,
+            restore(serde_json::json!({ "file_snapshot": 999 })).await
+        );
         let err = server
             .run_command_as(
                 &McpCaller {

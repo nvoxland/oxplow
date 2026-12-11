@@ -347,11 +347,10 @@ implementation owns is commands, offered only while it's active
 
 **Parameter names are lenient at the top.** A core tool's own camelCase or
 kebab-case argument is taken for the snake_case one, and a missing one is a
-clear `McpError` (`lenient_from_object`, `to_snake_case`). What is inside an
-argument (`run_command`'s `input`) is the command's, and reaches it as sent.
-A declared tool's
-input reaches a command whose schema refuses unknown keys, so there a
-top-level camelCase key is *renamed* to the schema property it stands for
+clear `McpError` (`lenient_from_object`, `to_snake_case`). A command's input
+(`run_command`'s `input`, a declared tool's arguments) is refused for a key
+its schema doesn't name, so there a top-level camelCase key is *renamed* to
+the schema property it stands for, and what is inside a field is left as sent
 (`fold_to_schema`). Inferable fields are optional and inferred in the
 handler where safe.
 

@@ -506,8 +506,9 @@ impl<'a> PageRunner<'a> {
                         "slow page loader"
                     );
                 }
-                // Downstream SQL temp tables and flowing params only see
-                // admitted rows, never a result beyond this run's budget.
+                // Flowing params, and a query over a loader that wasn't read
+                // whole, only see admitted rows. One read whole (`whole`)
+                // isn't sent, and has a bound of its own.
                 if budget.admit(&mut run.result)? {
                     // A dependent memo key must distinguish this admitted
                     // prefix from the full result (and other prefixes).
