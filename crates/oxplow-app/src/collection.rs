@@ -71,6 +71,68 @@ const READ_ONLY_EXECUTABLES: &[&str] = &[
     "fd", "stat", "jq", "yq", "column",
 ];
 
+/// Executables that act on files, processes or a repository by name, and
+/// run nothing they name.
+const NAMING_EXECUTABLES: &[&str] = &[
+    "git", "gh", "which", "whereis", "type", "man", "pkill", "killall", "pgrep", "rm", "mv", "cp",
+    "ln", "mkdir", "touch", "chmod", "du", "tree",
+];
+
+/// Package managers, and what one does with a package it is told of without
+/// running it. (`npm run …`, `uv run …`, `npx …` do run.)
+const PACKAGE_MANAGERS: &[&str] = &[
+    "pip", "pip3", "pipx", "uv", "poetry", "conda", "npm", "pnpm", "yarn", "bun", "brew", "apt",
+    "apt-get", "dnf", "cargo", "gem", "bundle", "go", "composer",
+];
+const PACKAGE_VERBS: &[&str] = &[
+    "install",
+    "i",
+    "add",
+    "remove",
+    "rm",
+    "uninstall",
+    "un",
+    "update",
+    "upgrade",
+    "info",
+    "show",
+    "view",
+    "search",
+    "why",
+    "outdated",
+];
+
+/// Whether a sub-command only names what it is given: it installs, stages,
+/// finds or kills a tool.
+fn only_names(sub: &str) -> bool {
+    let assigns = |w: &&str| w.split_once('=').is_some_and(|(k, _)| !k.contains('/'));
+    let mut words = sub
+        .split_whitespace()
+        .skip_while(|w| assigns(w) || matches!(*w, "sudo" | "env" | "time"))
+        .peekable();
+    let Some(first) = words.next() else {
+        return false;
+    };
+    let mut exec = first.rsplit(['/', '\\']).next().unwrap_or(first);
+    match exec {
+        // `git bisect run <command>` runs it.
+        "git" => return words.next() != Some("bisect"),
+        "command" => return matches!(words.next(), Some("-v" | "-V")),
+        _ if exec.starts_with("python") && words.next_if(|w| *w == "-m").is_some() => {
+            exec = words.next().unwrap_or_default();
+        }
+        // `uv pip install` is pip's.
+        "uv" if words.peek() == Some(&"pip") => {
+            words.next();
+        }
+        _ => {}
+    }
+    let verb = || words.find(|w| !w.starts_with('-'));
+    NAMING_EXECUTABLES.contains(&exec)
+        || (PACKAGE_MANAGERS.contains(&exec) && { verb }()
+            .is_some_and(|verb| PACKAGE_VERBS.contains(&verb)))
+}
+
 /// The leading executable of one (operator-split) sub-command: lowercased,
 /// basename only, skipping leading `VAR=val` env assignments (so a
 /// `RUST_LOG=debug` prefix doesn't mask the real command).
@@ -133,9 +195,13 @@ fn matched_segments(command: &str, builtins: &[&str], extras: &[String]) -> Vec<
 fn push_matched_segments(command: &str, pats: &[String], found: &mut Vec<String>) {
     for sub in split_shell_commands(&without_heredoc_bodies(command)) {
         let words = shell_words(&sub);
-        let bare = words.iter().map(|w| w.bare.as_str()).collect::<Vec<_>>();
+        // What a shell is given to run is read by itself, below.
+        let scripts = scripts_of(&words);
+        let own = words.iter().enumerate();
+        let bare = own.filter(|(at, _)| !scripts.contains(at));
+        let bare = bare.map(|(_, w)| w.bare.as_str()).collect::<Vec<_>>();
         let bare = bare.join(" ");
-        if subcommand_is_read_only(&bare) {
+        if subcommand_is_read_only(&bare) || only_names(&bare) {
             continue;
         }
         let (bare, raw) = (bare.to_ascii_lowercase(), sub.to_ascii_lowercase());
@@ -146,8 +212,8 @@ fn push_matched_segments(command: &str, pats: &[String], found: &mut Vec<String>
             found.push(sub.trim().to_string());
             continue;
         }
-        for script in scripts_of(&words) {
-            push_matched_segments(script, pats, found);
+        for at in scripts {
+            push_matched_segments(&words[at].text, pats, found);
         }
     }
 }
@@ -208,10 +274,10 @@ fn shell_words(sub: &str) -> Vec<ShellWord> {
 /// shell: `ssh host '…'`, `nix-shell --run "…"`, `su -c "…"`, `watch '…'`.
 const COMMAND_RUNNERS: &[&str] = &["ssh", "su", "script", "watch", "nix-shell", "nix", "flock"];
 
-/// The commands a sub-command gives another program to run as text: what
-/// follows the `-c` of `bash -lc '…'` (after a wrapper too: `timeout 60 sh
+/// The words of a sub-command that another program is given to run as a
+/// command, by their place: what follows the `-c` of `bash -lc '…'` (after a wrapper too: `timeout 60 sh
 /// -c '…'`) or `eval`, and a `COMMAND_RUNNERS`' quoted arguments.
-fn scripts_of(words: &[ShellWord]) -> Vec<&str> {
+fn scripts_of(words: &[ShellWord]) -> Vec<usize> {
     let name = |w: &ShellWord| w.text.rsplit('/').next().unwrap_or_default().to_string();
     let Some(at) = words.iter().position(|w| {
         let name = name(w);
@@ -223,19 +289,22 @@ fn scripts_of(words: &[ShellWord]) -> Vec<&str> {
     }) else {
         return Vec::new();
     };
-    let (runner, args) = (name(&words[at]), &words[at + 1..]);
+    let runner = name(&words[at]);
+    let mut args = words.iter().enumerate().skip(at + 1);
     if COMMAND_RUNNERS.contains(&runner.as_str()) {
-        let quoted = args.iter().filter(|w| w.text.contains(char::is_whitespace));
-        return quoted.map(|w| w.text.as_str()).collect();
+        let quoted = args.filter(|(_, w)| w.text.contains(char::is_whitespace));
+        return quoted.map(|(at, _)| at).collect();
     }
-    let mut args = args.iter().map(|w| w.text.as_str());
+    let mut args = args.by_ref().map(|(at, w)| (at, w.text.as_str()));
     if runner == "eval" {
-        return args.next().into_iter().collect();
+        // Unquoted, its words are the command's own.
+        let first = args.next().filter(|(_, w)| w.contains(char::is_whitespace));
+        return first.into_iter().map(|(at, _)| at).collect();
     }
-    while let Some(flag) = args.next() {
+    while let Some((_, flag)) = args.next() {
         match flag.strip_prefix('-') {
             Some(letters) if !letters.starts_with('-') && letters.contains('c') => {
-                return args.next().into_iter().collect();
+                return args.next().into_iter().map(|(at, _)| at).collect();
             }
             // `-o pipefail`: the option's name is its own word.
             Some(letters) if !letters.starts_with('-') && letters.ends_with('o') => {
@@ -304,18 +373,30 @@ fn normalized_report_path(path: &str) -> String {
         .join("/")
 }
 
+/// The extensions a program's own file has.
+const PROGRAM_EXTENSIONS: &[&str] = &[
+    "exe", "cmd", "bat", "ps1", "sh", "js", "cjs", "mjs", "py", "phar",
+];
+
 /// Whether `pattern` occurs in `command` as a command and not inside a
 /// longer word: `go vet` is in `go vet ./...` and `sudo go vet`, not in
 /// `cargo vet`, and `go test` is not in `go testing`. A boundary is the start
 /// or end of the text, or a character that can't continue a name
 /// (a letter, digit, `_` or `-`): a path separator or a `:` does not continue
-/// one (`./gradlew test`, `npm run test:unit`).
+/// one (`./gradlew test`, `npm run test:unit`). A `.` and an extension makes
+/// it a file's name (`jest.config.js`), unless that is the program's own
+/// (`jest.js`, `pytest.exe`).
 fn contains_command(command: &str, pattern: &str) -> bool {
     let name = |c: char| c.is_alphanumeric() || c == '_' || c == '-';
     command.match_indices(pattern).any(|(at, found)| {
         let before = command[..at].chars().next_back();
-        let after = command[at + found.len()..].chars().next();
-        !before.is_some_and(name) && !after.is_some_and(name)
+        let rest = &command[at + found.len()..];
+        let file = rest.strip_prefix('.').is_some_and(|ext| {
+            let ext = ext.split(|c: char| !name(c) && c != '.').next();
+            let ext = ext.unwrap_or_default();
+            !ext.trim_matches('.').is_empty() && !PROGRAM_EXTENSIONS.contains(&ext)
+        });
+        !before.is_some_and(name) && !rest.starts_with(name) && !file
     })
 }
 
@@ -997,6 +1078,27 @@ impl CollectionService {
         })
     }
 
+    /// `read` with the files it names by less than their path found in the
+    /// checkout ([`oxplow_coverage::CoverageReport::placed`]): the ones the
+    /// head has and the ones changed since.
+    async fn placed_coverage(
+        &self,
+        read: oxplow_coverage::CoverageReport,
+        root: &std::path::Path,
+        report: &str,
+    ) -> oxplow_coverage::CoverageReport {
+        if !read.misses_files(root) {
+            return read;
+        }
+        let head = self.vcs.files_at(root, "HEAD").await.unwrap_or_default();
+        let mut files: BTreeSet<String> = head.into_keys().collect();
+        if let Ok(status) = self.vcs.status(root).await {
+            files.extend(status.entries.into_iter().map(|entry| entry.path));
+        }
+        let files: Vec<String> = files.into_iter().collect();
+        read.placed(root, report, &files)
+    }
+
     /// Read one report collector's report: when `window` is given,
     /// only a report written inside it (the run's own). A disabled
     /// collector, an unapproved program or a report that isn't there runs
@@ -1082,23 +1184,32 @@ impl CollectionService {
                     .unwrap_or(parser.name())
                     .to_string();
                 // Paths as the checkout the report came from names them.
-                let root = root.to_path_buf();
-                tokio::task::spawn_blocking(move || {
-                    parser.run(&content).map(|output| output.relative_to(&root))
+                let (at, report) = (root.to_path_buf(), path.clone());
+                let parsed = tokio::task::spawn_blocking(move || {
+                    let output = parser.run(&content);
+                    output.map(|output| output.relative_to(&at, &report))
                 })
-                .await
-                .map_err(|e| format!("parser task failed: {e}"))
-                .and_then(|r| {
-                    r.map_err(|e| {
-                        // A worker that couldn't start is oxplow's failure,
-                        // not the parser's: its health doesn't count it.
-                        if e.is_oxplows() {
-                            run.failed_in_oxplow(e.to_string());
-                        }
-                        e.to_string()
+                .await;
+                let parsed = match parsed {
+                    Ok(Ok(CollectorOutput::Coverage(read))) => {
+                        let placed = self.placed_coverage(read, root, &path).await;
+                        Ok(Ok(CollectorOutput::Coverage(placed)))
+                    }
+                    other => other,
+                };
+                parsed
+                    .map_err(|e| format!("parser task failed: {e}"))
+                    .and_then(|r| {
+                        r.map_err(|e| {
+                            // A worker that couldn't start is oxplow's failure,
+                            // not the parser's: its health doesn't count it.
+                            if e.is_oxplows() {
+                                run.failed_in_oxplow(e.to_string());
+                            }
+                            e.to_string()
+                        })
                     })
-                })
-                .map(|output| (output, exec, label))
+                    .map(|output| (output, exec, label))
             }
         };
         let elapsed = i64::try_from(started.elapsed().as_millis()).unwrap_or(i64::MAX);
@@ -1849,18 +1960,26 @@ impl CollectionService {
     /// twice, `ingest_coverage`/`ingest_analysis` called again) dedupes to the
     /// same capture instead of double-counting additive facts. `None` when
     /// there's no payload to identify by — such a capture always inserts fresh.
+    ///
+    /// A run an event caused is that event's: told of again it is the same
+    /// one, and a later run that found the same is another.
     fn ingest_idempotency_key(
         producer: &str,
+        cause: Option<&RunCause>,
         vcs_rev: Option<&str>,
         snapshot_id: Option<i64>,
         detail_json: Option<&str>,
     ) -> Option<String> {
         let detail = detail_json?;
-        let identity = format!(
-            "{producer}|{}|{}|{detail}",
-            vcs_rev.unwrap_or(""),
-            snapshot_id.map(|s| s.to_string()).unwrap_or_default(),
-        );
+        let of = match cause {
+            Some(cause) => cause.event_id.clone(),
+            None => format!(
+                "{}|{}",
+                vcs_rev.unwrap_or(""),
+                snapshot_id.map(|s| s.to_string()).unwrap_or_default(),
+            ),
+        };
+        let identity = format!("{producer}|{of}|{detail}");
         Some(crate::blob_store::BlobStore::hash(identity.as_bytes()))
     }
 
@@ -1879,8 +1998,9 @@ impl CollectionService {
         vcs_rev: Option<String>,
         vcs_rev_exact: bool,
         detail: Option<serde_json::Value>,
-        turn: Option<i64>,
+        origin: RunOrigin<'_>,
     ) -> Result<Option<i64>, DomainError> {
+        let turn = origin.turn();
         let Some(stream_val) = oxplow_domain::StreamId::try_from_str(stream_id).map(|s| s.value())
         else {
             return Ok(None);
@@ -1952,6 +2072,7 @@ impl CollectionService {
             capture.detail_json = capture_detail_json;
             capture.idempotency_key = Self::ingest_idempotency_key(
                 &analyzer,
+                origin.cause(),
                 vcs_rev.as_deref(),
                 snapshot_id,
                 capture.detail_json.as_deref(),
@@ -2107,6 +2228,7 @@ impl CollectionService {
                 capture.detail_json = Self::capture_detail("coverage-detail", &payload);
                 capture.idempotency_key = Self::ingest_idempotency_key(
                     "coverage",
+                    origin.cause(),
                     version.closest_vcs_rev.as_deref(),
                     snapshot_id,
                     capture.detail_json.as_deref(),
@@ -2803,7 +2925,7 @@ impl CollectionService {
                 closest_vcs_rev.clone(),
                 vcs_rev_exact,
                 Some(serde_json::Value::Object(payload.clone())),
-                origin.turn(),
+                origin,
             )
             .await?
         } else {
@@ -4720,9 +4842,64 @@ mod tests {
             test_run_segment(r#"bash -lc "cd app && cargo test -p x""#, &[]).as_deref(),
             Some("cargo test -p x")
         );
+        // A substitution in the script doesn't make the script one command.
+        assert_eq!(
+            test_run_segment(r#"bash -lc "cd $(pwd)/app && cargo test -p x""#, &[]).as_deref(),
+            Some("cargo test -p x")
+        );
+        for said in [
+            r#"bash -lc "cd $(git rev-parse --show-toplevel) && grep -rn 'cargo test' docs""#,
+            r#"bash -lc "cd $(pwd) && cargo test --no-run""#,
+            r#"bash -lc "echo `date`; echo remember to run cargo test later""#,
+        ] {
+            assert!(!detect_test_run(said, &[]), "{said}");
+        }
         // A pattern that has quotes itself is looked for as written.
         let quoted = [r#"./check "all tests""#.to_string()];
         assert!(detect_test_run(r#"./check "all tests" -v"#, &quoted));
+    }
+
+    /// Installing, staging, finding or killing a tool names it and runs no
+    /// test; neither does a file named after it.
+    #[test]
+    fn a_command_that_only_names_a_tool_is_not_a_run() {
+        for named in [
+            "pip install pytest",
+            "python3 -m pip install -U pytest",
+            "uv pip install pytest",
+            "uv add --dev pytest",
+            "npm install -D vitest",
+            "sudo npm i -g jest",
+            "pnpm add -D vitest",
+            "brew install bats-core pytest",
+            "git add jest.config.js",
+            "git rm -r src/jest",
+            "which pytest",
+            "command -v pytest",
+            "pkill -f vitest",
+            "rm -rf .cache/jest",
+            "cp jest.config.js old/",
+            "node scripts/jest.setup.js",
+        ] {
+            assert!(!detect_test_run(named, &[]), "{named}");
+        }
+        for named in ["pip install ruff", "git add eslint.config.js"] {
+            assert!(!detect_analysis_run(named, &[]), "{named}");
+        }
+        for ran in [
+            "python3 -m pytest -x",
+            "uv run pytest",
+            "npm run vitest",
+            "npx jest --ci",
+            "node node_modules/jest/bin/jest.js",
+            "command pytest",
+            "env CI=1 pytest",
+            "git bisect run pytest",
+            "vitest run -c vitest.config.ts",
+            "pip install pytest && pytest",
+        ] {
+            assert!(detect_test_run(ran, &[]), "{ran}");
+        }
     }
 
     #[test]
@@ -5622,6 +5799,34 @@ mod tests {
             assert!(cov[0].branch.is_some(), "fact inherits the capture branch");
             assert_eq!(cov[0].provenance, "observed");
             assert_eq!(cov[0].source, "coverage-report");
+        }
+
+        /// A report that names a file by its package's folder is about the
+        /// file of the checkout that ends so, committed or new.
+        #[tokio::test]
+        async fn a_file_named_from_its_source_root_is_the_checkouts() {
+            for committed in [true, false] {
+                let report = COBERTURA_50PCT.replace("src/foo.rs", "com/acme/foo.rs");
+                assert_ne!(report, COBERTURA_50PCT);
+                let h = build_full(Some(&report), true).await;
+                let dir = h.tmp.path().join("app/src/main/com/acme");
+                std::fs::create_dir_all(&dir).unwrap();
+                std::fs::write(dir.join("foo.rs"), "one\n").unwrap();
+                if committed {
+                    git_in(h.tmp.path(), &["add", "app"]);
+                    git_commit(h.tmp.path(), "a");
+                }
+                sync_coverage(&h).await;
+                let facts = oxplow_db::SqliteFactStore::new(h.db.clone());
+                let measure = facts.get_measure("oxplow.coverage").await.unwrap();
+                let found = facts.facts_for_measure(measure.unwrap().id).await.unwrap();
+                assert_eq!(found.len(), 1);
+                let subject = found[0].subject.as_deref().unwrap();
+                assert!(
+                    subject.contains("app/src/main/com/acme/foo.rs"),
+                    "{subject}"
+                );
+            }
         }
 
         #[tokio::test]
@@ -9163,6 +9368,37 @@ mod tests {
                 .await
                 .unwrap();
             assert_eq!(stamped, Some(TURN));
+        }
+
+        /// Each run of an analyzer is its own, also one that found what an
+        /// earlier one did: clean, broken, clean again ends clean. One run
+        /// delivered twice is one.
+        #[tokio::test]
+        async fn a_run_that_finds_what_an_earlier_one_did_is_recorded() {
+            let h = build(None).await;
+            let clean = oxplow_coverage::AnalysisReport { findings: vec![] };
+            let analyzers = ["eslint".to_string()];
+            let mut runs = Vec::new();
+            for event in ["evt-1", "evt-2", "evt-2"] {
+                let cause = RunCause {
+                    event_id: event.into(),
+                    seq: 0,
+                    anchors: in_turn(),
+                    at: Timestamp::now(),
+                    started: None,
+                };
+                let run = h.service.record_static_analysis_caused(
+                    &h.thread,
+                    "eslint .",
+                    Some(&clean),
+                    &analyzers,
+                    "analysis-report",
+                    RunOrigin::Event(&cause),
+                );
+                runs.push(run.await.unwrap().expect("a capture"));
+            }
+            assert_ne!(runs[0], runs[1]);
+            assert_eq!(runs[1], runs[2]);
         }
 
         /// a report path or a parser entry that a symlink takes

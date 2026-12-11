@@ -1542,9 +1542,14 @@ line).
 
 One behaviour differs at the margins: a `DA` whose line isn't a whole
 number (`2.5`, `-1`) is skipped, where the program passed it on and the
-typed coercion then failed the whole report. The other bundled parsers
-(junit, cobertura, jacoco, clippy, eslint) read XML or JSON and were not
-measured as costly.
+typed coercion then failed the whole report.
+
+The XML formats cost memory instead: the element tree and its JSON copy were
+about twenty times the report (a 25 MB junit, or a cobertura or jacoco of
+about 40,000 lines, ran out of a worker's 512 MB, and three such failures
+disable the collector). `junit`, `cobertura` and `jacoco` are native too
+(`helpers::junit_tests`, `cobertura_coverage`, `jacoco_coverage`), each held
+to its jq program by a test.
 
 ## Bulk fact reads leave `detail` out (measured 2026-10-09)
 

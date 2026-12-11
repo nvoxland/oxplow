@@ -144,13 +144,6 @@ pub fn lcov_coverage(content: &str) -> oxplow_coverage::CoverageReport {
     use oxplow_coverage::{CoverageReport, FileCoverage};
     use std::collections::BTreeMap;
 
-    /// A number the way jq's `tonumber?` reads one that must be a count.
-    fn count(text: &str) -> Option<u32> {
-        let n: f64 = text.parse().ok()?;
-        (n.is_finite() && n >= 0.0 && n.fract() == 0.0 && n <= f64::from(u32::MAX))
-            .then_some(n as u32)
-    }
-
     #[derive(Default)]
     struct Record {
         any: bool,
@@ -379,19 +372,6 @@ pub fn junit_tests(content: &str) -> Result<oxplow_coverage::TestReport, HelperE
         text: String,
     }
 
-    fn attr(e: &BytesStart, key: &str) -> Result<Option<String>, HelperError> {
-        for a in e.attributes() {
-            let a = a.map_err(|er| HelperError::Xml(er.to_string()))?;
-            if a.key.as_ref() == key {
-                let v = a
-                    .normalized_value(XmlVersion::Implicit1_0)
-                    .map_err(|er| HelperError::Xml(er.to_string()))?;
-                return Ok(Some(v.into_owned()));
-            }
-        }
-        Ok(None)
-    }
-
     let mut suites: Vec<TestSuiteJson> = Vec::new();
     let mut stack: Vec<Open> = Vec::new();
     let mut reader = Reader::from_str(content);
@@ -540,6 +520,263 @@ pub fn junit_tests(content: &str) -> Result<oxplow_coverage::TestReport, HelperE
         return Err(HelperError::Xml("no root element".into()));
     }
     Ok(TestReportJson { suites }.into())
+}
+
+/// `e`'s attribute `key`.
+fn attr(e: &BytesStart, key: &str) -> Result<Option<String>, HelperError> {
+    for a in e.attributes() {
+        let a = a.map_err(|er| HelperError::Xml(er.to_string()))?;
+        if a.key.as_ref() == key {
+            let v = a
+                .normalized_value(XmlVersion::Implicit1_0)
+                .map_err(|er| HelperError::Xml(er.to_string()))?;
+            return Ok(Some(v.into_owned()));
+        }
+    }
+    Ok(None)
+}
+
+/// A number the way jq's `tonumber?` reads one that must be a count.
+fn count(text: &str) -> Option<u32> {
+    let n: f64 = text.parse().ok()?;
+    (n.is_finite() && n >= 0.0 && n.fract() == 0.0 && n <= f64::from(u32::MAX)).then_some(n as u32)
+}
+
+/// Whether a number (an attribute, absent as 0) is above 0.
+fn above_zero(text: Option<String>) -> bool {
+    text.and_then(|t| t.parse::<f64>().ok())
+        .is_some_and(|n| n > 0.0)
+}
+
+/// Read `content`'s elements in one pass, with the names of the open ones:
+/// `open(element, names)` as each opens (its own name last), `text` for a
+/// text in the last of them, `close` before it goes.
+fn each_element<S>(
+    content: &str,
+    state: &mut S,
+    open: impl Fn(&mut S, &BytesStart, &[String]) -> Result<(), HelperError>,
+    text: impl Fn(&mut S, &str, &[String]),
+    close: impl Fn(&mut S, &[String]),
+) -> Result<(), HelperError> {
+    let mut reader = Reader::from_str(content);
+    let mut names: Vec<String> = Vec::new();
+    let mut seen_root = false;
+    loop {
+        match reader
+            .read_event()
+            .map_err(|e| HelperError::Xml(e.to_string()))?
+        {
+            Event::Start(e) => {
+                seen_root = true;
+                names.push(e.name().as_ref().to_owned());
+                open(state, &e, &names)?;
+            }
+            Event::Empty(e) => {
+                seen_root = true;
+                names.push(e.name().as_ref().to_owned());
+                open(state, &e, &names)?;
+                close(state, &names);
+                names.pop();
+            }
+            Event::Text(e) => text(state, &e, &names),
+            Event::CData(e) => text(state, &e, &names),
+            Event::GeneralRef(e) => {
+                let ch = e
+                    .resolve_char_ref()
+                    .map_err(|er| HelperError::Xml(er.to_string()))?;
+                let mut reference = String::new();
+                push_reference(&mut reference, ch, &e);
+                text(state, &reference, &names);
+            }
+            Event::End(_) => {
+                close(state, &names);
+                names.pop();
+            }
+            Event::Eof => break,
+            _ => {}
+        }
+    }
+    if !seen_root {
+        return Err(HelperError::Xml("no root element".into()));
+    }
+    Ok(())
+}
+
+/// A Cobertura report as the bundled `cobertura` collector reads it: what
+/// `oxplow-config`'s `parsers/cobertura.jq` makes of the element tree (a test
+/// holds them together), without building that tree, which ran a project of
+/// 40,000 lines out of a worker's memory.
+///
+/// - every `line` with a `number` anywhere under a `class` with a `filename`
+///   is that file's, covered when its `hits` is above 0;
+/// - its branches are the `(covered/total)` of the `condition-coverage` on
+///   the class's own `lines` (a method repeats them);
+/// - its functions are the `method`s under the class, hit when their
+///   `line-rate` is above 0;
+/// - a file in two classes is both; `sources` are the `source` texts.
+pub fn cobertura_coverage(content: &str) -> Result<oxplow_coverage::CoverageReport, HelperError> {
+    #[derive(Default)]
+    struct State {
+        report: oxplow_coverage::CoverageReport,
+        /// The open class with a file: its depth and path.
+        class: Option<(usize, String)>,
+        source: String,
+    }
+    let mut state = State::default();
+    each_element(
+        content,
+        &mut state,
+        |s, e, names| {
+            let tag = names.last().expect("the element's own");
+            if tag == "class" && s.class.is_none() {
+                if let Some(path) = attr(e, "filename")? {
+                    s.report.files.entry(path.clone()).or_default();
+                    s.class = Some((names.len(), path));
+                }
+                return Ok(());
+            }
+            let Some((depth, path)) = &s.class else {
+                return Ok(());
+            };
+            let file = s.report.files.entry(path.clone()).or_default();
+            if tag == "method" {
+                file.functions_found = file.functions_found.saturating_add(1);
+                if above_zero(attr(e, "line-rate")?) {
+                    file.functions_hit = file.functions_hit.saturating_add(1);
+                }
+            } else if tag == "line" {
+                if let Some(n) = attr(e, "number")?.as_deref().and_then(count) {
+                    file.instrumented.insert(n);
+                    if above_zero(attr(e, "hits")?) {
+                        file.covered.insert(n);
+                    }
+                }
+                if names.len() == depth + 2 && names[*depth] == "lines" {
+                    let of = attr(e, "condition-coverage")?;
+                    let of = of.as_deref().and_then(|c| c.split('(').nth(1));
+                    let of = of.unwrap_or_default();
+                    let of = of.strip_suffix(')').unwrap_or(of);
+                    let mut parts = of.split('/').map(|n| count(n).unwrap_or(0));
+                    let hit = parts.next().unwrap_or(0);
+                    let found = parts.next().unwrap_or(0);
+                    file.branches_hit = file.branches_hit.saturating_add(hit);
+                    file.branches_found = file.branches_found.saturating_add(found);
+                }
+            }
+            Ok(())
+        },
+        |s, text, names| {
+            if names.last().is_some_and(|tag| tag == "source") {
+                s.source.push_str(text);
+            }
+        },
+        |s, names| {
+            if names.last().is_some_and(|tag| tag == "source") {
+                let source = std::mem::take(&mut s.source);
+                if !source.trim().is_empty() {
+                    s.report.sources.push(source.trim().to_string());
+                }
+            }
+            if s.class
+                .as_ref()
+                .is_some_and(|(depth, _)| *depth == names.len())
+            {
+                s.class = None;
+            }
+        },
+    )?;
+    Ok(state.report)
+}
+
+/// A JaCoCo report as the bundled `jacoco` collector reads it: what
+/// `oxplow-config`'s `parsers/jacoco.jq` makes of the element tree (a test
+/// holds them together), without building that tree.
+///
+/// - every `line` with an `nr` in a `package`'s `sourcefile` is of the file
+///   `<package>/<sourcefile>`, covered when its `ci` is above 0;
+/// - the file's branches and functions are its first `BRANCH` and `METHOD`
+///   `counter`; a file named twice keeps the last one's, and both's lines.
+pub fn jacoco_coverage(content: &str) -> Result<oxplow_coverage::CoverageReport, HelperError> {
+    #[derive(Default)]
+    struct State {
+        report: oxplow_coverage::CoverageReport,
+        /// The open package: its depth and name.
+        package: Option<(usize, String)>,
+        /// The open source file: its depth, path and which counters it had.
+        file: Option<(usize, String, [bool; 2])>,
+    }
+    let mut state = State::default();
+    each_element(
+        content,
+        &mut state,
+        |s, e, names| {
+            let tag = names.last().expect("the element's own").as_str();
+            if tag == "package" && s.package.is_none() {
+                let name = attr(e, "name")?.unwrap_or_default();
+                s.package = Some((names.len(), name));
+                return Ok(());
+            }
+            let Some((_, package)) = &s.package else {
+                return Ok(());
+            };
+            if tag == "sourcefile" && s.file.is_none() {
+                if let Some(name) = attr(e, "name")? {
+                    let path = match package.as_str() {
+                        "" => name,
+                        p => format!("{}/{name}", p.strip_suffix('/').unwrap_or(p)),
+                    };
+                    let file = s.report.files.entry(path.clone()).or_default();
+                    (file.branches_found, file.branches_hit) = (0, 0);
+                    (file.functions_found, file.functions_hit) = (0, 0);
+                    s.file = Some((names.len(), path, [false; 2]));
+                }
+                return Ok(());
+            }
+            let Some((_, path, counted)) = &mut s.file else {
+                return Ok(());
+            };
+            let file = s.report.files.entry(path.clone()).or_default();
+            if tag == "line" {
+                if let Some(n) = attr(e, "nr")?.as_deref().and_then(count) {
+                    file.instrumented.insert(n);
+                    if above_zero(attr(e, "ci")?) {
+                        file.covered.insert(n);
+                    }
+                }
+            } else if tag == "counter" {
+                let which = match attr(e, "type")?.as_deref() {
+                    Some("BRANCH") => 0,
+                    Some("METHOD") => 1,
+                    _ => return Ok(()),
+                };
+                if std::mem::replace(&mut counted[which], true) {
+                    return Ok(());
+                }
+                let of = |key: &str| -> Result<u32, HelperError> {
+                    Ok(attr(e, key)?.as_deref().and_then(count).unwrap_or(0))
+                };
+                let (hit, missed) = (of("covered")?, of("missed")?);
+                let found = hit.saturating_add(missed);
+                if which == 0 {
+                    (file.branches_hit, file.branches_found) = (hit, found);
+                } else {
+                    (file.functions_hit, file.functions_found) = (hit, found);
+                }
+            }
+            Ok(())
+        },
+        |_, _, _| {},
+        |s, names| {
+            let here = names.len();
+            if s.file.as_ref().is_some_and(|(depth, ..)| *depth == here) {
+                s.file = None;
+            }
+            if s.package.as_ref().is_some_and(|(depth, _)| *depth == here) {
+                s.package = None;
+            }
+        },
+    )?;
+    Ok(state.report)
 }
 
 /// A `&…;` reference in text: a numeric one as its character, a predefined

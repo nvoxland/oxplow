@@ -4,6 +4,7 @@
 #![allow(clippy::unwrap_used)]
 
 mod corpus_fixtures;
+mod coverage_native;
 mod fixtures;
 mod junit_native;
 mod lcov_cost;

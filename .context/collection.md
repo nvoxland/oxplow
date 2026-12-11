@@ -115,21 +115,26 @@ section for the column.
   BUNDLED_PARSERS`): each one's name, what it records, how its
   report is pre-parsed and its jq program (`oxplow-config/src/parsers/
   *.jq`). The config check and the runtime (`Collector::bundled`, which
-  reads it) can't disagree. `lcov` and `junit` are the exceptions in *how*
+  reads it) can't disagree. `lcov`, `junit`, `cobertura` and `jacoco` are the exceptions in *how*
   they run: the jq program is the reference, and the collector runs a native
-  parser (`helpers::lcov_coverage`, `helpers::junit_tests`: in process, one
-  linear pass) that a test holds to the program's reading. The `lcov`
+  parser (`helpers::lcov_coverage`, `junit_tests`, `cobertura_coverage`,
+  `jacoco_coverage`: in process, one linear pass) that a test holds to the program's reading. The `lcov`
   program took seconds on a 12 MB report ([performance.md](./performance.md)
   "Reading a big lcov"); the `junit` one held about twenty times its report
   (explicit tree, then JSON, then jq values), so a 25 MB report ran out of a
-  worker's 512 MB cap. Any other `entry` is the extension's `jaq` / `starlark` (or, the own extension's, `exec`)
+  worker's 512 MB cap (the two coverage ones a project of 40,000 lines). Any
+  other `entry` is the extension's `jaq` / `starlark` (or, the own extension's, `exec`)
   parser (its path relative to the extension folder) (`runtime:`, `report.format` = the host pre-parse). There
   is no format registry: a collector names its parser. A parser writes
   paths as the report has them (`cargo llvm-cov` and eslint write absolute
   ones); `read_report` maps every coverage file and finding path to
   repo-relative against the checkout the report came from
   (`CollectorOutput::relative_to`, `oxplow_coverage::repo_relative`)
-  and drops files outside it, so diffs and facts always name repo files.
+  and drops files outside it, so diffs and facts always name repo files. A
+  coverage path that isn't from the checkout's root is the repo's file too:
+  one under the nearest folder above the report (a package's lcov), else the
+  one file that ends with it (`CoverageReport::placed`: JaCoCo's
+  `com/acme/Foo.java`); one that several files answer stays as written.
   That checkout is the **thread's own worktree** (`WorktreeRouter`):
   a worktree stream's report paths, parser entries,
   branch and commits are read there, never in the primary
@@ -254,7 +259,8 @@ hook + MCP wiring):
   a multi-MB lcov parse) and always completes; a crash re-delivers the
   event. **Redelivery records nothing twice:** the test-run capture's
   `idempotency_key` is `test-run:<event id>` (coverage and analysis captures
-  were already keyed by their report's content, a coverage failure by
+  are keyed by the event and their report's content, so a later run that
+  found the same is recorded; a coverage failure by
   `coverage-failure:<event id>`), and nudges are unique by `(cause, kind)`.
   **The turn the command ran in owns the run** — the event's turn
   anchor — so a run the reactor records after the turn closed still lands
@@ -444,12 +450,14 @@ shell operators; a sub-command led by a read-only executable (`grep`,
 `echo`, `cat`, …) only mentions a pattern, a heredoc's body is data (a
 script fed to `python3 -`, a file written with `cat > f <<EOF`) and is
 left out, a comment is skipped (its apostrophe quotes nothing), and a
-`--no-run` invocation only builds. A quoted text is no command unless
+`--no-run` invocation only builds. One that only names a tool runs nothing
+(`only_names`: `pip install pytest`, `git add`, `which`, `pkill`), nor does a
+file named after it (`jest.config.js`). A quoted text is no command unless
 something runs it: a shell's `-c`, `eval`, a `"$(…)"`, or a quoted
 argument of a `COMMAND_RUNNERS` program (`ssh`, `nix-shell --run`,
-`watch`, …); the command's own words are looked at first, so a shell's
-name that is an argument (`go test ./internal/sh -count=1`) hides
-nothing. Each of these used to
+`watch`, …); the command's own words are looked at first (what the shell is
+given left out), so a shell's name that is an argument
+(`go test ./internal/sh -count=1`) hides nothing. Each of these used to
 fire the nudge.
 
 **The runner itself wrote no report.** When the run was the project's

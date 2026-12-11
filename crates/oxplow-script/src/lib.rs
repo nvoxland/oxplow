@@ -197,9 +197,10 @@ impl CollectorOutput {
     /// checkout the run ran in (coverage files and analysis findings;
     /// see [`oxplow_coverage::repo_relative`]). A test report names no
     /// files.
-    pub fn relative_to(self, root: &std::path::Path) -> Self {
+    /// `report` is the report's own path, repo-relative.
+    pub fn relative_to(self, root: &std::path::Path, report: &str) -> Self {
         match self {
-            Self::Coverage(r) => Self::Coverage(r.relative_to(root)),
+            Self::Coverage(r) => Self::Coverage(r.relative_to(root, report)),
             Self::Analysis(r) => Self::Analysis(r.relative_to(root)),
             Self::Test(r) => Self::Test(r),
         }
@@ -408,27 +409,23 @@ impl Collector {
             Records::Coverage => CollectorKind::Coverage,
             Records::Analysis => CollectorKind::Analysis,
         };
-        // The report formats whose size makes the jq program the cost have
-        // a native parser, tested against the program (which stays the
-        // reference): `lcov` read in seconds on a 12 MB report.
-        if p.name == "lcov" {
+        // The report formats a whole project's size makes large have a
+        // native parser, tested against the jq program (which stays the
+        // reference): it read a 12 MB lcov in seconds, and held about twenty
+        // times the size of an XML report, past a worker's 512 MB.
+        let native: Option<fn(&str) -> Result<CollectorOutput, CollectError>> = match p.name {
+            "lcov" => Some(|c| Ok(CollectorOutput::Coverage(helpers::lcov_coverage(c)))),
+            "cobertura" => Some(|c| Ok(CollectorOutput::Coverage(helpers::cobertura_coverage(c)?))),
+            "jacoco" => Some(|c| Ok(CollectorOutput::Coverage(helpers::jacoco_coverage(c)?))),
+            "junit" => Some(|c| Ok(CollectorOutput::Test(helpers::junit_tests(c)?))),
+            _ => None,
+        };
+        if let Some(parse) = native {
             return Some(Self::new(
                 format!("oxplow.{}", p.name),
                 kind,
                 CollectorRuntime::Jaq,
-                Runner::Native(|content| {
-                    Ok(CollectorOutput::Coverage(helpers::lcov_coverage(content)))
-                }),
-            ));
-        }
-        // `junit` likewise: the jq program held about twenty times the
-        // report's size (a 25 MB report ran out of a worker's 512 MB).
-        if p.name == "junit" {
-            return Some(Self::new(
-                format!("oxplow.{}", p.name),
-                kind,
-                CollectorRuntime::Jaq,
-                Runner::Native(|content| Ok(CollectorOutput::Test(helpers::junit_tests(content)?))),
+                Runner::Native(parse),
             ));
         }
         let input = CollectorInput::named(p.format)?;

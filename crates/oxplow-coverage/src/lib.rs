@@ -81,9 +81,19 @@ impl CoverageReport {
     /// The report with every path repo-relative to `root` (the checkout
     /// the run ran in), files outside it dropped. A relative path is read
     /// under the first of `sources` it is a file in (dropped when that
-    /// source is outside the checkout), else as written. Two spellings of
-    /// one file merge as [`Self::merge`] does.
-    pub fn relative_to(self, root: &Path) -> Self {
+    /// source is outside the checkout), else under the nearest folder above
+    /// the report (`report`, repo-relative) it is a file in (a package's
+    /// tests write paths from the package), else as written. Two spellings
+    /// of one file merge as [`Self::merge`] does.
+    pub fn relative_to(self, root: &Path, report: &str) -> Self {
+        let beside = |path: &str| -> Option<String> {
+            let rel = repo_relative(path, root).filter(|_| !Path::new(path).is_absolute())?;
+            let mut above = folders_above(report);
+            above.find_map(|dir| {
+                let at = format!("{dir}/{rel}");
+                root.join(&at).is_file().then_some(at)
+            })
+        };
         let mut files: BTreeMap<String, FileCoverage> = BTreeMap::new();
         for (path, fc) in self.files {
             // The first source that holds the file: `Some(None)` when it is
@@ -108,7 +118,7 @@ impl CoverageReport {
                 Some(rel) => rel,
                 // No source on this machine holds it (a container's mount):
                 // the path as written.
-                None => repo_relative(&path, root),
+                None => beside(&path).or_else(|| repo_relative(&path, root)),
             };
             let Some(path) = path else {
                 continue;
@@ -119,6 +129,57 @@ impl CoverageReport {
             files,
             sources: Vec::new(),
         }
+    }
+
+    /// Whether a file of the report (its paths repo-relative) isn't there:
+    /// [`Self::placed`] may know where it is.
+    pub fn misses_files(&self, root: &Path) -> bool {
+        self.files.keys().any(|path| !root.join(path).is_file())
+    }
+
+    /// The report with each file that isn't at its path as the one file of
+    /// the checkout (`files`, repo-relative) that ends with it: JaCoCo names
+    /// a source by its package (`com/acme/Foo.java`), not by its folder
+    /// (`src/main/java/…`). Of several, the one nearest `report`; a path
+    /// that no one file answers stays as written.
+    pub fn placed(self, root: &Path, report: &str, files: &[String]) -> Self {
+        fn name(path: &str) -> &str {
+            path.rsplit('/').next().unwrap_or(path)
+        }
+        let mut by_name: BTreeMap<&str, Vec<&String>> = BTreeMap::new();
+        for file in files {
+            by_name.entry(name(file)).or_default().push(file);
+        }
+        let find = |path: &str| -> Option<String> {
+            let tail = format!("/{path}");
+            let ends = |f: &&&String| f.ends_with(&tail) && root.join(f.as_str()).is_file();
+            let all: Vec<&String> = by_name
+                .get(name(path))?
+                .iter()
+                .filter(ends)
+                .copied()
+                .collect();
+            let near = folders_above(report).map(|dir| {
+                let under = format!("{dir}/");
+                let under = all.iter().filter(|f| f.starts_with(&under));
+                under.copied().collect::<Vec<_>>()
+            });
+            let mut nearest = near.chain([all.clone()]).filter(|found| !found.is_empty());
+            match nearest.next()?.as_slice() {
+                [one] => Some((*one).clone()),
+                _ => None,
+            }
+        };
+        let mut out = Self {
+            sources: self.sources,
+            ..Self::default()
+        };
+        for (path, fc) in self.files {
+            let missing = !root.join(&path).is_file();
+            let at = missing.then(|| find(&path)).flatten().unwrap_or(path);
+            out.files.entry(at).or_default().absorb(fc);
+        }
+        out
     }
 
     /// Fold `other` in: line sets union and the branch/function counters
@@ -140,6 +201,12 @@ impl FileCoverage {
         self.functions_found = self.functions_found.saturating_add(other.functions_found);
         self.functions_hit = self.functions_hit.saturating_add(other.functions_hit);
     }
+}
+
+/// The folders above `report`, nearest first, the root left out.
+fn folders_above(report: &str) -> impl Iterator<Item = &str> {
+    let above = Path::new(report).ancestors().skip(1);
+    above.filter_map(Path::to_str).filter(|dir| !dir.is_empty())
 }
 
 /// `path`, as a report wrote it, repo-relative to `root`: an absolute path
@@ -260,7 +327,7 @@ mod tests {
                 files: BTreeMap::from([(path.to_string(), FileCoverage::default())]),
                 sources: sources.to_vec(),
             }
-            .relative_to(root);
+            .relative_to(root, "coverage.xml");
             report.files.into_keys().collect::<Vec<_>>()
         };
         let pkgs = [
@@ -279,6 +346,56 @@ mod tests {
         assert_eq!(read(&["lib".into()], "a.c"), vec!["lib/a.c"]);
     }
 
+    /// A package's test run writes paths from the package's folder, and JaCoCo
+    /// from the source root: each is the repo's one file it names.
+    #[test]
+    fn a_path_from_a_package_or_a_source_root_is_the_repos_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let files = [
+            "src/foo.ts",
+            "packages/web/src/foo.ts",
+            "one/src/main/java/com/acme/Foo.java",
+            "two/src/main/java/com/acme/Foo.java",
+            "two/src/main/java/com/acme/Bar.java",
+            "two/src/main/java/org/com/acme/XBar.java",
+        ];
+        for f in files {
+            std::fs::create_dir_all(root.join(f).parent().unwrap()).unwrap();
+            std::fs::write(root.join(f), "").unwrap();
+        }
+        let files = files.map(str::to_string);
+        let read = |report: &str, path: &str| {
+            let read = CoverageReport {
+                files: BTreeMap::from([(path.to_string(), FileCoverage::default())]),
+                sources: vec![],
+            }
+            .relative_to(root, report)
+            .placed(root, report, &files);
+            read.files.into_keys().next().unwrap()
+        };
+        let web = "packages/web/coverage/lcov.info";
+        assert_eq!(read(web, "src/foo.ts"), "packages/web/src/foo.ts");
+        assert_eq!(read("coverage/lcov.info", "src/foo.ts"), "src/foo.ts");
+        let absolute = root.join("src/foo.ts");
+        assert_eq!(read(web, absolute.to_str().unwrap()), "src/foo.ts");
+
+        let jacoco = |module: &str| format!("{module}/target/site/jacoco/jacoco.xml");
+        for module in ["one", "two"] {
+            assert_eq!(
+                read(&jacoco(module), "com/acme/Foo.java"),
+                format!("{module}/src/main/java/com/acme/Foo.java")
+            );
+        }
+        assert_eq!(
+            read(&jacoco("one"), "com/acme/Bar.java"),
+            "two/src/main/java/com/acme/Bar.java"
+        );
+        // Two files it may be, or none: as written.
+        assert_eq!(read("all.xml", "com/acme/Foo.java"), "com/acme/Foo.java");
+        assert_eq!(read("all.xml", "com/acme/Gen.java"), "com/acme/Gen.java");
+    }
+
     /// A file a source outside the checkout holds (a sibling checkout, an
     /// editable install) is that source's, not the checkout's file of the
     /// same name.
@@ -295,7 +412,7 @@ mod tests {
             files: BTreeMap::from([("utils.py".to_string(), FileCoverage::default())]),
             sources: vec![sibling.display().to_string()],
         }
-        .relative_to(&root);
+        .relative_to(&root, "coverage.xml");
         assert!(report.files.is_empty(), "{:?}", report.files.keys());
     }
 
@@ -336,7 +453,7 @@ mod tests {
             ]),
             sources: Vec::new(),
         }
-        .relative_to(root);
+        .relative_to(root, "coverage.xml");
         assert_eq!(report.files.keys().collect::<Vec<_>>(), vec!["src/a.rs"]);
         let a = &report.files["src/a.rs"];
         assert_eq!(a.instrumented, BTreeSet::from([1, 2]));
