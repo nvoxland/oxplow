@@ -1,7 +1,8 @@
 -- A change's surprising files. Dormant first: in the `coChange.dormantDays`
 -- days before the change no commit touched it (never touched counts as that
--- many). A commit's time is its own, a request's its start, uncommitted
--- work's now: the change's own commits are never what touched a file.
+-- many). A commit's time is its own, a request's or a turn's its start, a
+-- range's the time of its base, uncommitted work's now: the change's own
+-- commits are never what touched a file.
 -- Otherwise, its usual partners — its top three co-changers in
 -- `co_change_pair` — are all absent from the change.
 -- One select over the change's own files: the last commit touching a path
@@ -35,6 +36,10 @@ FROM (
                CASE ch.kind
                  WHEN 'commit' THEN (SELECT julianday(c.committed_at) FROM ref('commit') c WHERE c.sha = ch.target)
                  WHEN 'request' THEN (SELECT julianday(r.started_at) FROM ref('request') r WHERE r.id = CAST(ch.target AS INTEGER))
+                 WHEN 'turn' THEN (SELECT julianday(t.started_at) FROM ref('agent_turn') t WHERE t.id = CAST(ch.target AS INTEGER))
+                 WHEN 'range' THEN coalesce(
+                   (SELECT julianday(c.committed_at) FROM ref('commit') c WHERE ch.base_revision LIKE 'git:%' AND c.sha = substr(ch.base_revision, 5)),
+                   (SELECT julianday(s.created_at) FROM ref('snapshot') s WHERE ch.base_revision LIKE 'snap:%' AND s.id = CAST(substr(ch.base_revision, 6) AS INTEGER)))
                END,
                julianday('now')) AS made_at
       FROM ref('change_file') cf JOIN ref('change') ch ON ch.id = cf.change_id

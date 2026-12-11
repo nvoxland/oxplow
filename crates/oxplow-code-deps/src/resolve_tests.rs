@@ -37,6 +37,23 @@ fn a_relative_import_is_a_file_beside_its_importer() {
     );
 }
 
+/// `lib.rs` and `main.rs` of one folder are two crates: an item of the one
+/// is never looked for in the other.
+#[test]
+fn an_item_of_a_crates_root_is_the_roots_own() {
+    for root in ["crates/d/src/lib.rs", "crates/d/src/main.rs"] {
+        for own in ["self", "crate"] {
+            let c = candidates(ImportResolve::RustModule, root, own);
+            assert!(c.exact.is_empty(), "{root} {own}: {:?}", c.exact);
+        }
+        let item = candidates(ImportResolve::RustModule, root, "crate::Daemon");
+        assert_eq!(
+            item.exact,
+            exact(&["crates/d/src/Daemon.rs", "crates/d/src/Daemon/mod.rs"])
+        );
+    }
+}
+
 /// `crate::a::b::C` is the longest module path that is a file under the
 /// crate's `src/`; `self::` and `super::` start from the importer's module;
 /// another name is first a module of the importer's own module (the only

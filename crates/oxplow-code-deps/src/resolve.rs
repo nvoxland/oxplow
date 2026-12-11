@@ -159,7 +159,14 @@ fn rust_module(importer: &str, module: &str) -> Candidates {
     }
     // An item of the module file itself (`crate::Services` in `lib.rs`,
     // `super::Handler` in the parent module's file) is last.
-    if base == root.trim_end_matches('/') {
+    // A crate has one root file: `lib.rs` and `main.rs` beside each other are
+    // two crates, neither of them the other's.
+    let is_root = [format!("{root}lib.rs"), format!("{root}main.rs")]
+        .iter()
+        .any(|file| file == importer);
+    if base == root.trim_end_matches('/') && is_root {
+        // The item is in the importer itself.
+    } else if base == root.trim_end_matches('/') {
         exact.push(format!("{base}/lib.rs"));
         exact.push(format!("{base}/main.rs"));
     } else {

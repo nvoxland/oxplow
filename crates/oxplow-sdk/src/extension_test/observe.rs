@@ -7,7 +7,7 @@ use super::*;
 ///   and delivered, the extension's effects reacting.
 /// - `commit: { sha, at?, subject, files?, .. }`: a commit the indexer read
 ///   (a file's `blob` links it to the requests that left the file so).
-/// - `change: { kind?, target, files?, functions? }`: a change's analysis,
+/// - `change: { kind?, target, base?, files?, functions? }`: a change's analysis,
 ///   as the change analysis stores it (`kind` is `commit` by default).
 /// - `test_run: { turn, at?, cases?: [{ name, status, suite?, classname? }], asserted_failed? }`:
 ///   a test run a turn made, as a run recorder writes it.
@@ -146,13 +146,14 @@ pub(super) async fn first_stream(host: &Host) -> Result<oxplow_domain::StreamId,
         .ok_or_else(|| "no stream".to_string())
 }
 
-/// `change: { kind?, target, files?: [{ path, status?, additions?,
+/// `change: { kind?, target, base?, files?: [{ path, status?, additions?,
 /// deletions?, is_test?, staged?, untracked? }], functions?: [{ path, symbol, name?, status?,
 /// container?, signature_changed?, body_changed?, start_line?, visibility?,
 /// is_test?, length?, params_before?, params_after?, complexity?, complexity_delta? }] }`:
 /// what the change analysis stored for a change (`SqliteChangeStore::
 /// store_results`). A `working` change's head is the working
-/// tree; a `commit`'s is the commit `target`.
+/// tree; a `commit`'s is the commit `target`. `base` is the commit it starts
+/// from.
 pub(super) async fn observe_change(host: &Host, body: &Value) -> Result<(), String> {
     use oxplow_db::{ChangeFileRow, ChangeFunctionRow, ChangeResults};
     use oxplow_domain::vcs::Revision;
@@ -163,6 +164,7 @@ pub(super) async fn observe_change(host: &Host, body: &Value) -> Result<(), Stri
         "working" => Revision::Working,
         _ => Revision::git(target.clone()),
     };
+    let base = text(body, "base").map(Revision::git);
     let int = |v: &Value, key: &str| v.get(key).and_then(Value::as_i64);
     let flag = |v: &Value, key: &str| v.get(key).and_then(Value::as_bool).unwrap_or(false);
     let list = |key: &str| {
@@ -212,7 +214,7 @@ pub(super) async fn observe_change(host: &Host, body: &Value) -> Result<(), Stri
     let (row, _) = host
         .svc
         .change_store
-        .get_or_create(stream.value(), &kind, &target, None, &head)
+        .get_or_create(stream.value(), &kind, &target, base.as_ref(), &head)
         .await
         .map_err(|e| e.to_string())?;
     host.svc
