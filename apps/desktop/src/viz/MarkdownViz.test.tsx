@@ -29,8 +29,11 @@ mock.module("../contextBasket.js", () => ({
 const { VizView } = await import("./VizView.js");
 
 // A viz presses through the page that draws it: a runner stands in for it.
+// `answers` holds an answer back or refuses.
+let answers: () => Promise<void> = async () => {};
 const press: VizActionRunner = async (_id, action, _p, row, _s, _c, input) => {
   saves.push({ action, row, input });
+  await answers();
   return { result: null, command_run_id: 1, event_id: null, inverse: null };
 };
 const wrapper = ({ children }: { children: ReactNode }) => <VizActionRunnerContext.Provider value={press}>{children}</VizActionRunnerContext.Provider>;
@@ -39,6 +42,7 @@ const render = (ui: ReactElement) => rtlRender(ui, { wrapper });
 afterEach(() => {
   cleanup();
   saves.length = 0;
+  answers = async () => {};
   added.length = 0;
 });
 
@@ -141,6 +145,84 @@ test("Discard puts the saved text back", async () => {
   expect(state["markdown:x/page"]).toBeNull();
   await waitFor(() => expect(editor.textContent).toBe("Old text."));
   expect((view.getByTestId("viz-markdown-save") as HTMLButtonElement).disabled).toBe(true);
+});
+
+/** The editor on `saved`, its saved text changeable as a re-read does. */
+async function editing(saved: string, state: Record<string, unknown> = {}) {
+  const tab = (text: string) => (
+    <Tab state={state}>
+      <VizView run={runOf(text)} onOpenPage={() => {}} />
+    </Tab>
+  );
+  const view = render(tab(saved));
+  const button = (what: "save" | "discard") => view.getByTestId(`viz-markdown-${what}`) as HTMLButtonElement;
+  return {
+    view,
+    state,
+    editor: await editorOf(view),
+    button,
+    reread: (text: string) => act(async () => view.rerender(tab(text))),
+    click: (what: "save" | "discard") => act(async () => void fireEvent.click(button(what))),
+  };
+}
+
+test("what is typed while a save runs stays a draft over the saved text", async () => {
+  let answer = () => {};
+  answers = () => new Promise((done) => (answer = done));
+  const e = await editing("Old.");
+  await typeAt(e.editor, "New ");
+  await e.click("save");
+  await typeAt(e.editor, "More ");
+  await act(async () => answer());
+  await waitFor(() => expect(e.button("save").disabled).toBe(false));
+  expect(e.editor.textContent).toBe("More New Old.");
+  // The re-read brings the text that was saved: no one else's change.
+  await e.reread("New Old.");
+  answers = async () => {};
+  await e.click("save");
+  expect(saves.map((s) => s.input)).toEqual([{ body: "New Old." }, { body: "More New Old." }]);
+});
+
+test("a refused save can be pressed again, and Discard still brings the saved text", async () => {
+  answers = async () => {
+    throw new Error("a link doesn't resolve");
+  };
+  const e = await editing("Old.");
+  await typeAt(e.editor, "New ");
+  await e.click("save");
+  await waitFor(() => expect(e.button("save").disabled).toBe(false));
+  await e.click("save");
+  expect(saves.length).toBe(2);
+  await waitFor(() => expect(e.button("discard").disabled).toBe(false));
+  await e.click("discard");
+  await waitFor(() => expect(e.editor.textContent).toBe("Old."));
+});
+
+test("a save over a text someone else changed since asks first", async () => {
+  const e = await editing("Old.");
+  await typeAt(e.editor, "Mine ");
+  await e.reread("Theirs.");
+  expect(e.view.getByTestId("viz-markdown-changed").textContent).toContain("changed after you started");
+  await e.click("save");
+  expect(saves).toEqual([]);
+  await act(async () => void fireEvent.click(e.view.getByTestId("viz-markdown-confirm-cancel")));
+  expect(e.editor.textContent).toBe("Mine Old.");
+  await e.click("save");
+  await act(async () => void fireEvent.click(e.view.getByTestId("viz-markdown-confirm-run")));
+  expect(saves).toEqual([{ action: "save", row: { slug: "notes", body: "Theirs." }, input: { body: "Mine Old." } }]);
+  await waitFor(() => expect(e.state["markdown:x/page"]).toBeNull());
+});
+
+test("Discard takes the text someone else saved, and the next edit is over it", async () => {
+  const e = await editing("Old.");
+  await typeAt(e.editor, "Mine ");
+  await e.reread("Theirs.");
+  await e.click("discard");
+  await waitFor(() => expect(e.editor.textContent).toBe("Theirs."));
+  expect(e.view.queryByTestId("viz-markdown-changed")).toBeNull();
+  await typeAt(e.editor, "And ");
+  await e.click("save");
+  expect(saves.map((s) => s.input)).toEqual([{ body: "And Theirs." }]);
 });
 
 test("a re-read keeps a draft; a clean editor follows the saved text", async () => {

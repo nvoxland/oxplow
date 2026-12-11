@@ -3,7 +3,8 @@ import type { CSSProperties, MouseEvent as ReactMouseEvent } from "react";
 import { EditorContent, useEditor } from "@tiptap/react";
 import type { Editor } from "@tiptap/core";
 import { Pencil } from "lucide-react";
-import { getMarkdown, richTextExtensions } from "./richTextExtensions.js";
+import { richTextExtensions } from "./richTextExtensions.js";
+import { loadedText, storedText, type LoadedText } from "./keepSource.js";
 import { addToContext } from "../../contextBasket.js";
 import { SelectionToolbar } from "./SelectionToolbar.js";
 import { ContextMenu } from "../ContextMenu.js";
@@ -17,6 +18,8 @@ import type { RefSearch } from "./refOptions.js";
 import { useOptionalPageNavigation } from "../../tabs/PageNavigationContext.js";
 import { copyText, PASTE_WITH_KEYBOARD, readText } from "../../clipboard.js";
 import { showToast } from "../toastStore.js";
+import { useResources } from "../../resources.js";
+import { useRecordStores } from "../../recordStoresLoader.js";
 
 /** Put `refs` in at `pos` as their links (`refLinkOf`), a space between
  *  them and before them when the text there doesn't end in one. */
@@ -37,8 +40,8 @@ export function insertRefLinks(editor: Editor, pos: number, refs: readonly RefLi
  * (title saves to one field, description to another, etc.) — the page
  * composes them at the React level.
  *
- * Storage stays markdown. tiptap-markdown handles GFM round-trip on
- * mount and on save; the `FencedBlock` NodeView paints rendered SVG
+ * Storage stays markdown: the text is read on mount, and an edit writes
+ * only the blocks it changed (`keepSource.ts`); the `FencedBlock` NodeView paints rendered SVG
  * over the editable fenced code, so users see the diagram unless they
  * click into it.
  *
@@ -56,6 +59,9 @@ export function insertRefLinks(editor: Editor, pos: number, refs: readonly RefLi
  * — that's the visual signal "this is for reading."
  */
 export interface RichTextFieldProps {
+  /** The markdown, as stored (`[[…]]` links as they are written). What is
+   *  handed back is the same text with the changed blocks written again
+   *  (`keepSource.ts`). */
   value: string;
   /** The text, 300ms after typing stops, on blur and on unmount. */
   onCommit?: (markdown: string) => void;
@@ -108,6 +114,13 @@ export function RichTextField({
   refSearch,
 }: RichTextFieldProps) {
   const lastCommittedRef = useRef(value);
+  // The text the editor was last given.
+  const loadedRef = useRef<LoadedText | null>(null);
+  loadedRef.current ??= loadedText(value);
+  const textOf = (ed: Editor) => storedText(ed, loadedRef.current!);
+  // What a `[[…]]` names: its links are read again when these change.
+  const refKinds = useResources();
+  const recordStores = useRecordStores();
   const debounceRef = useRef<number | null>(null);
   // The owner's latest callbacks: the editor is made once.
   const owner = useRef({ onCommit, onChange, onSubmitShortcut, onSaveShortcut, onEscape, refSearch });
@@ -144,7 +157,7 @@ export function RichTextField({
           }
         : undefined,
     }),
-    content: value,
+    content: loadedRef.current.shown,
     autofocus: autofocus ? "end" : false,
     editorProps: {
       attributes: {
@@ -153,7 +166,7 @@ export function RichTextField({
       },
       handleKeyDown(view, event) {
         const mod = event.metaKey || event.ctrlKey;
-        const md = () => getMarkdown(editorRef.current!);
+        const md = () => textOf(editorRef.current!);
         if (mod && event.key === "Enter" && owner.current.onSubmitShortcut) {
           event.preventDefault();
           owner.current.onSubmitShortcut(md());
@@ -192,13 +205,13 @@ export function RichTextField({
     },
     onUpdate({ editor }) {
       if (owner.current.onChange) {
-        owner.current.onChange(getMarkdown(editor));
+        owner.current.onChange(textOf(editor));
       }
       if (!owner.current.onCommit) return;
       if (debounceRef.current != null) window.clearTimeout(debounceRef.current);
       debounceRef.current = window.setTimeout(() => {
         debounceRef.current = null;
-        commit(getMarkdown(editor));
+        commit(textOf(editor));
       }, 300);
     },
     onBlur({ editor, event }) {
@@ -209,7 +222,7 @@ export function RichTextField({
         window.clearTimeout(debounceRef.current);
         debounceRef.current = null;
       }
-      if (owner.current.onCommit) commit(getMarkdown(editor));
+      if (owner.current.onCommit) commit(textOf(editor));
     },
   });
   const editorRef = useRef(editor);
@@ -224,21 +237,30 @@ export function RichTextField({
   // (FencedBlock), which Tiptap renders with flushSync — illegal while
   // React is still committing this effect. Guards re-run at apply time
   // since focus or the editor itself may have changed in between.
+  const syncedRef = useRef(value);
   useEffect(() => {
     if (!editor) return;
+    const sameValue = syncedRef.current === value;
+    syncedRef.current = value;
     queueMicrotask(() => {
       if (editor.isDestroyed) return;
-      // Already what the editor holds (an echo of its own text).
-      if (value === getMarkdown(editor)) return;
+      const held = textOf(editor);
+      const next = loadedText(value);
+      // Already what the editor holds (an echo of its own text), its links
+      // read as they are now.
+      if (value === held && (held !== loadedRef.current!.stored || next.shown === loadedRef.current!.shown)) return;
+      // Only what its links name changed, under an edit not handed out yet.
+      if (sameValue && held !== loadedRef.current!.stored) return;
       // While the person types, a value from outside is skipped for an
       // owner that saves on commit (a late echo mustn't clobber typing);
       // an owner that hears every change echoes exactly what it heard, so
       // anything else is a reset it means (Discard, Escape).
       if (editor.isFocused && !owner.current.onChange) return;
       lastCommittedRef.current = value;
-      editor.commands.setContent(value, { emitUpdate: false });
+      loadedRef.current = next;
+      editor.commands.setContent(next.shown, { emitUpdate: false });
     });
-  }, [editor, value]);
+  }, [editor, value, refKinds, recordStores]);
 
   // On unmount, commit what the last pause didn't reach (an edit is never
   // lost to a closed tab).
@@ -247,7 +269,7 @@ export function RichTextField({
       if (debounceRef.current != null) {
         window.clearTimeout(debounceRef.current);
         const ed = editorRef.current;
-        if (ed && !ed.isDestroyed) commit(getMarkdown(ed));
+        if (ed && !ed.isDestroyed) commit(textOf(ed));
       }
     };
     // commit reads only refs.

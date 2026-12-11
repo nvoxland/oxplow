@@ -100,11 +100,27 @@ set**, and a surface never builds its own:
   `PageHost`) offers Add Selection to Context. See `.context/agent-model.md` "The
   context basket".
 
-The editor reads and writes markdown **as stored**: the component runs
-`preprocessWikilinks` on the way in and `postprocessWikilinks` on the
-way out, so no owner sees the editor's spelling; an owner's echo of the
-text it was handed maps back to the editor's own text, so typing is
-never reset.
+The editor reads and writes markdown **as stored**, and an edit writes
+only the blocks it changed (`keepSource.ts`). The editor's document can't
+hold all of markdown (a list's own marker, a wrapped line, a link's
+definition, HTML), so a text is never written back whole: `loadedText`
+keeps the text the editor was given, `storedText` compares the document's
+top-level blocks with that text's and takes the lines of each untouched
+one, and what is between them, as they were. A field nobody typed in hands
+back its value byte for byte. Never save `getMarkdown(editor)`.
+
+- **What an edited block keeps** is `markdownNodes.ts`: images, inline HTML
+  (the `rawHtml` mark, shown as written; *typed* text that looks like a tag
+  is escaped), a task's `[ ]` (as text), `|` in a table's cell (code too), a
+  cell's lines (`<br>`), a column's alignment, marks around code, a fence
+  around a fence. Its wrapped lines are joined and its list marker becomes
+  `-`: it's written anew.
+- **Front matter** isn't shown in the rich view, and stays as written; edit
+  it in Source.
+- **Links**: `preprocessWikilinks` on the way in, `postprocessWikilinks` on
+  the way out, both over `mapProse` (`markdownCode.ts`), the one rule for
+  what is code (fences of either kind, indented blocks, spans). A link whose
+  text is its target comes back bare; in a table's row its `|` is `\|`.
 
 ## Who saves: two owners
 
@@ -156,7 +172,10 @@ page uses: with an `edit: true` action it keeps a draft in the tab's
 history state (`markdown:<page id>`, through `onChange`), enables Save
 only when the draft differs from the saved text, runs the action with the
 text laid over its edited field, and shows the text it saved until the
-re-read brings it; Discard clears the draft. The page's rail lists the
+re-read brings it; Discard clears the draft. A save that fails keeps the
+draft, and so does text typed while one runs. The draft remembers the saved
+text it began from (`markdown:<id>:from`): when someone else changes that
+text meanwhile, the editor says so and Save asks before it replaces theirs. The page's rail lists the
 headings.
 
 Every markdown surface: the `markdown` viz and markdown nodes of a

@@ -11364,6 +11364,91 @@
     return null;
   }
 
+  // src/components/Markdown/markdownCode.ts
+  var FENCE = /^(?:\s|>|[-*+]\s|\d{1,9}[.)]\s)*(`{3,}|~{3,})(.*)$/;
+  var LIST_ITEM = /^ {0,3}(?:[-*+]|\d{1,9}[.)])(?:\s|$)/;
+  function mapProse(body, rewrite) {
+    let out = "";
+    let prose = "";
+    let fence = null;
+    let indentedCode = false;
+    let inList = false;
+    let afterBlank = true;
+    const flush = () => {
+      if (prose)
+        out += mapOutsideSpans(prose, rewrite);
+      prose = "";
+    };
+    for (const line of body.split(/(?<=\n)/)) {
+      const text = line.replace(/\r?\n$/, "");
+      const blank = text.trim() === "";
+      const run = FENCE.exec(text);
+      if (fence) {
+        out += line;
+        if (run && run[1][0] === fence.char && run[1].length >= fence.length && run[2].trim() === "")
+          fence = null;
+        afterBlank = false;
+        continue;
+      }
+      if (run && !(run[1][0] === "`" && run[2].includes("`"))) {
+        flush();
+        out += line;
+        fence = { char: run[1][0], length: run[1].length };
+        continue;
+      }
+      if (blank) {
+        flush();
+        out += line;
+        afterBlank = true;
+        continue;
+      }
+      if (LIST_ITEM.test(text))
+        inList = true;
+      else if (afterBlank && !/^\s/.test(text))
+        inList = false;
+      indentedCode = !inList && /^(?: {4}| {0,3}\t)/.test(text) && (afterBlank || indentedCode);
+      afterBlank = false;
+      if (indentedCode) {
+        flush();
+        out += line;
+      } else {
+        prose += line;
+      }
+    }
+    flush();
+    return out;
+  }
+  function mapOutsideSpans(text, rewrite) {
+    let out = "";
+    let from = 0;
+    let at = 0;
+    while (at < text.length) {
+      if (text[at] === "\\") {
+        at += 2;
+        continue;
+      }
+      if (text[at] !== "`") {
+        at += 1;
+        continue;
+      }
+      const run = /^`+/.exec(text.slice(at))[0].length;
+      let close = -1;
+      for (const m of text.slice(at + run).matchAll(/`+/g)) {
+        if (m[0].length === run) {
+          close = at + run + m.index + run;
+          break;
+        }
+      }
+      if (close === -1) {
+        at += run;
+        continue;
+      }
+      out += rewrite(text.slice(from, at)) + text.slice(at, close);
+      from = at = close;
+    }
+    return out + rewrite(text.slice(from));
+  }
+
   // src/pages/renderers.ts
   var RENDERER_VIEW_KEY = "oxplow.renderer";
 
@@ -11514,6 +11599,10 @@
     }
     return out.join("/");
   }
+  var LABEL = String.raw`(?:\\.|[^\]\\\n])+`;
+  function escapeLabel(text) {
+    return text.replace(/[\\`*[\]<>~|]|(?<![A-Za-z0-9])_|_(?![A-Za-z0-9])|&(?=#?\w+;)/g, "\\$&");
+  }
   function fileTargetUri(target) {
     let body = target;
     let rev = null;
@@ -11553,61 +11642,52 @@
     return ext.length > 0 && ext !== "md" && /^[a-z0-9]+$/i.test(ext);
   }
   function preprocessWikilinks(body) {
-    const segments = body.split(/(```[\s\S]*?```)/g);
-    return segments.map((seg, idx) => {
-      if (idx % 2 === 1)
-        return seg;
-      return rewriteWikilinksOutsideInlineCode(seg);
-    }).join("");
+    return mapProse(body, expandWikilinks);
   }
-  function rewriteWikilinksOutsideInlineCode(text) {
-    const parts = text.split(/(`[^`\n]*`)/g);
-    return parts.map((part, idx) => {
-      if (idx % 2 === 1)
-        return part;
-      return part.replace(/\[\[([^\[\]\n|]+)(?:\|([^\[\]\n]+))?\]\]/g, (_match, rawTarget, label) => {
-        const target = rawTarget.trim();
-        const display = (label ?? "").trim() || target;
-        if (!target)
-          return _match;
-        const sha = parseGitRefTarget(target);
-        if (sha) {
-          const shortDisplay = label ? display : sha.slice(0, 7);
-          return `[${shortDisplay}](${linkTarget(commitUri(sha))})`;
+  var WIKILINK = /\[\[((?:[^[\]\n|]|\[[^[\]\n|]*\])+?)(?:\\?\|([^[\]\n]+))?\]\]/g;
+  function expandWikilinks(text) {
+    return text.replace(WIKILINK, (_match, rawTarget, label) => {
+      const target = rawTarget.trim();
+      const display = (label ?? "").trim() || escapeLabel(target);
+      if (!target)
+        return _match;
+      const sha = parseGitRefTarget(target);
+      if (sha) {
+        const shortDisplay = label ? display : sha.slice(0, 7);
+        return `[${shortDisplay}](${linkTarget(commitUri(sha))})`;
+      }
+      const dirTarget = target.startsWith("dir:") ? target.slice("dir:".length) : null;
+      if (dirTarget !== null) {
+        const dir = dirTarget.trim().replace(/\/+$/, "");
+        if (dir) {
+          const dirDisplay = label ? display : escapeLabel(dir);
+          return `[${dirDisplay}](${linkTarget(dirUri(dir))})`;
         }
-        const dirTarget = target.startsWith("dir:") ? target.slice("dir:".length) : null;
-        if (dirTarget !== null) {
-          const dir = dirTarget.trim().replace(/\/+$/, "");
-          if (dir) {
-            const dirDisplay = label ? display : dir;
-            return `[${dirDisplay}](${linkTarget(dirUri(dir))})`;
-          }
-        }
-        if (recordOf(target)) {
-          return `[${display}](${linkTarget(identityOf(target) ?? target)})`;
-        }
-        const loose = recordOfBareId(target, true);
-        if (loose)
-          return `[${display}](${linkTarget(loose)})`;
-        const extensionRef = extensionWikilinkRef(target);
-        if (extensionRef) {
-          return `[${display}](${linkTarget(extensionRef)})`;
-        }
-        const colon = target.indexOf(":");
-        if (colon > 0 && colon < target.length - 1) {
-          const named = recordOfStoreId(target.slice(0, colon), target.slice(colon + 1));
-          if (named)
-            return `[${display}](${linkTarget(named)})`;
-        }
-        if (looksLikeFilePath(target)) {
-          return `[${display}](${linkTarget(fileTargetUri(target))})`;
-        }
-        const bare = recordOfBareId(target.endsWith(".md") ? target.slice(0, -3) : target, false);
-        if (bare)
-          return `[${display}](${linkTarget(bare)})`;
-        return `[${display}](${INVALID_LINK}${encodeURIComponent(target)})`;
-      });
-    }).join("");
+      }
+      if (recordOf(target)) {
+        return `[${display}](${linkTarget(identityOf(target) ?? target)})`;
+      }
+      const loose = recordOfBareId(target, true);
+      if (loose)
+        return `[${display}](${linkTarget(loose)})`;
+      const extensionRef = extensionWikilinkRef(target);
+      if (extensionRef) {
+        return `[${display}](${linkTarget(extensionRef)})`;
+      }
+      const colon = target.indexOf(":");
+      if (colon > 0 && colon < target.length - 1) {
+        const named = recordOfStoreId(target.slice(0, colon), target.slice(colon + 1));
+        if (named)
+          return `[${display}](${linkTarget(named)})`;
+      }
+      if (looksLikeFilePath(target)) {
+        return `[${display}](${linkTarget(fileTargetUri(target))})`;
+      }
+      const bare = recordOfBareId(target.endsWith(".md") ? target.slice(0, -3) : target, false);
+      if (bare)
+        return `[${display}](${linkTarget(bare)})`;
+      return `[${display}](${INVALID_LINK}${encodeURIComponent(target)})`;
+    });
   }
   function titledRef(parsed) {
     return parsed.kind === "ref" ? parsed.ref : null;

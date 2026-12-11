@@ -127,3 +127,25 @@ test("Cmd/Ctrl+Shift+M switches to Source and back; a one-line field has none", 
   await settle();
   expect(title.queryByTestId("markdown-source-toggle")).toBeNull();
 });
+
+test("the editor hands back every block it didn't change as it was written", async () => {
+  const changes: string[] = [];
+  const value = "* a\n* b\n\n<details>\n\nSee [[src/__init__.py]].\n";
+  const view = render(<Markdown value={value} onChange={(md) => changes.push(md)} testId="md" />);
+  await settle();
+  const editable = view.getByTestId("md") as HTMLElement & { editor?: { state: { doc: { content: { size: number } } }; commands: { insertContentAt(pos: number, text: string): boolean } } };
+  await act(async () => {
+    editable.editor?.commands.insertContentAt(editable.editor.state.doc.content.size - 1, " End.");
+  });
+  expect(changes.at(-1)).toBe("* a\n* b\n\n<details>\n\nSee [[src/__init__.py]]. End.\n");
+});
+
+test("leaving a field nobody typed in saves nothing", async () => {
+  const commits: string[] = [];
+  const view = render(<Markdown value={"* a\n\n<b>x</b>"} onCommit={(md) => commits.push(md)} testId="md" />);
+  await settle();
+  fireEvent.focus(view.getByTestId("md"));
+  fireEvent.blur(view.getByTestId("md"));
+  await settle();
+  expect(commits).toEqual([]);
+});

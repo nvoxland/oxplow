@@ -8,6 +8,7 @@
  */
 import { fileRef, directoryRef, gitCommitRef } from "../../tabs/pageRefs.js";
 import { recordLabel, recordLinkText, recordOf, recordOfAnyBareId, recordOfBareId, recordOfStoreId } from "../../recordStores.js";
+import { mapProse } from "./markdownCode.js";
 import { WORKING, gitRevision, revisionFromSlot, revisionSlot } from "../../revision.js";
 import { dirUri, fileLinesUri, fileUri, identityOf, isOxplowScheme, linkTarget, commitUri, parseUri, typeOf, withUriView } from "../../uri/uri.js";
 import { RENDERER_VIEW_KEY } from "../../pages/renderers.js";
@@ -232,38 +233,48 @@ export function relativeFilePath(basePath: string, href: string): string {
  * `preprocessWikilinks`'s skip pattern.
  */
 export function postprocessWikilinks(body: string): string {
-  const segments = body.split(/(```[\s\S]*?```)/g);
-  return segments.map((seg, idx) => {
-    if (idx % 2 === 1) return seg;
-    return collapseLinksOutsideInlineCode(seg);
-  }).join("");
+  return mapProse(body, collapseLinks);
 }
 
-function collapseLinksOutsideInlineCode(text: string): string {
-  const parts = text.split(/(`[^`\n]*`)/g);
-  return parts.map((part, idx) => {
-    if (idx % 2 === 1) return part;
-    // First clean up the editor's escaped-bracket round-trip of bare
-    // wikilinks: markdown-it rejects `file:` URLs in its default
-    // `validateLink`, so `[label](file:path)` ends up stored as
-    // literal text in Tiptap; on serialize the outer brackets get
-    // escaped, leaving `\[[target|label\]]` on disk. Strip that
-    // escaping back to a real wikilink before everything else runs.
-    const unmangled = part.replace(
-      /\\\[\[([^\]\n|]+)\|([^\]\n]+)\\\]\]/g,
-      (_m, target: string, label: string) =>
-        target === label ? `[[${target}]]` : `[[${target}|${label}]]`,
-    );
-    // Then collapse `[label](url)` for our internal schemes — but
-    // NOT `![alt](url)` (images).
-    return unmangled.replace(
-      /(^|[^!])\[([^\]\n]+)\]\(([^)\s]+)\)/g,
-      (_match, lead: string, label: string, url: string) => {
-        const collapsed = isOxplowScheme(url) || url.startsWith(INVALID_LINK) ? collapseInternalLink(label, url) : null;
-        return collapsed == null ? _match : `${lead}${collapsed}`;
-      },
-    );
-  }).join("");
+/** What a link's label may hold: anything but a bare bracket. */
+const LABEL = String.raw`(?:\\.|[^\]\\\n])+`;
+
+function collapseLinks(text: string): string {
+  // First clean up the editor's escaped-bracket round-trip of bare
+  // wikilinks: markdown-it rejects `file:` URLs in its default
+  // `validateLink`, so `[label](file:path)` ends up stored as
+  // literal text in Tiptap; on serialize the outer brackets get
+  // escaped, leaving `\[[target|label\]]` on disk. Strip that
+  // escaping back to a real wikilink before everything else runs.
+  const unmangled = text.replace(
+    /\\\[\[([^\]\n|]+)\|([^\]\n]+)\\\]\]/g,
+    (_m, target: string, label: string) =>
+      target === label ? `[[${target}]]` : `[[${target}|${label}]]`,
+  );
+  // Then collapse `[label](url)` for our internal schemes — but
+  // NOT `![alt](url)` (images).
+  return unmangled.replace(
+    new RegExp(String.raw`(^|[^!\\])\[(${LABEL})\]\(([^)\s]+)\)`, "g"),
+    (match, lead: string, label: string, url: string, at: number) => {
+      const ours = isOxplowScheme(url) || url.startsWith(INVALID_LINK);
+      const collapsed = ours ? collapseInternalLink(label, url) : null;
+      if (collapsed == null) return match;
+      // In a table's row the label's `|` is escaped, or it ends the cell.
+      const row = /^\s*\|/.test(unmangled.slice(unmangled.lastIndexOf("\n", at) + 1));
+      return `${lead}${row ? collapsed.replace(/(?<!\\)\|/g, "\\|") : collapsed}`;
+    },
+  );
+}
+
+/** A link's text with its markdown escapes read (`src/\_\_init\_\_.py`). */
+function unescapeMarkdown(text: string): string {
+  return text.replace(/\\([!-/:-@[-`{-~])/g, "$1");
+}
+
+/** `text` so markdown reads it as plain text in a link's label. A `_`
+ *  inside a word is text already. */
+function escapeLabel(text: string): string {
+  return text.replace(/[\\`*[\]<>~|]|(?<![A-Za-z0-9])_|_(?![A-Za-z0-9])|&(?=#?\w+;)/g, "\\$&");
 }
 
 /**
@@ -297,14 +308,21 @@ export function refLinkOf(uri: string, title: string): { href: string; text: str
   return { href, text: title };
 }
 
-function collapseInternalLink(label: string, url: string): string | null {
-  if (recordOf(url)) {
-    // A bare `[[tsk42]]` (or the whole URI) renders with what was written
-    // as its text (the title swap is a render-time overlay, not stored), so
-    // a label equal to it collapses to the bare form.
-    const text = recordLinkText(url);
-    const whole = identityOf(url) ?? url;
-    return label === text || label === whole ? `[[${text}]]` : `[[${text}|${label}]]`;
+/** The `[[…]]` of the link `[text](url)`: bare when its text is the target's
+ *  own spelling, else with the text as its label. Null for a URL with no
+ *  such form. */
+function collapseInternalLink(text: string, url: string): string | null {
+  const label = unescapeMarkdown(text);
+  const link = (target: string, bare: boolean) => (bare ? `[[${target}]]` : `[[${target}|${text}]]`);
+  const record = recordOf(url);
+  if (record) {
+    // A bare `[[tsk42]]`, `[[store:id]]` or whole URI renders with what was
+    // written as its text (the title swap is a render-time overlay, not
+    // stored), so a label equal to one collapses to the bare form.
+    const own = recordLinkText(url);
+    const named = `${record.store}:${record.id}`;
+    if (label === named) return link(named, true);
+    return link(own, label === own || label === (identityOf(url) ?? url));
   }
   const uri = parseUri(url);
   if (uri !== null) {
@@ -316,11 +334,11 @@ function collapseInternalLink(label: string, url: string): string | null {
         // The authoring form: `path[@rev][:line]`, a git revision as its
         // bare token.
         const target = `${p.path}${p.rev ? `@${p.rev.startsWith("git:") ? p.rev.slice(4) : p.rev}` : ""}${line ? `:${line}` : ""}`;
-        return label === target ? `[[${target}]]` : `[[${target}|${label}]]`;
+        return link(target, label === target);
       }
       case "oxplow/dir": {
         if (!p.path) return null;
-        return label === p.path ? `[[dir:${p.path}]]` : `[[dir:${p.path}|${label}]]`;
+        return link(`dir:${p.path}`, label === p.path);
       }
       case "oxplow/commit": {
         const sha = p.sha;
@@ -329,7 +347,7 @@ function collapseInternalLink(label: string, url: string): string | null {
         // renders as the short 7-char SHA), drop the label and emit the
         // bare wikilink. Otherwise preserve it.
         const labelIsHexPrefix = /^[0-9a-f]{7,40}$/i.test(label) && sha.toLowerCase().startsWith(label.toLowerCase());
-        return labelIsHexPrefix ? `[[git:${sha}]]` : `[[git:${sha}|${label}]]`;
+        return link(`git:${sha}`, labelIsHexPrefix);
       }
       default:
         return null;
@@ -341,7 +359,7 @@ function collapseInternalLink(label: string, url: string): string | null {
     // author still needs to see and fix it.
     const target = decodeURIComponent(url.slice(INVALID_LINK.length));
     if (!target) return null;
-    return label === target ? `[[${target}]]` : `[[${target}|${label}]]`;
+    return link(target, label === target);
   }
   return null;
 }
@@ -410,82 +428,77 @@ function looksLikeFilePath(target: string): boolean {
  * documentation about the syntax itself doesn't get rewritten.
  */
 export function preprocessWikilinks(body: string): string {
-  // Split out fenced code blocks (```...```) and protect them.
-  const segments = body.split(/(```[\s\S]*?```)/g);
-  return segments.map((seg, idx) => {
-    if (idx % 2 === 1) return seg; // fenced block — leave alone
-    return rewriteWikilinksOutsideInlineCode(seg);
-  }).join("");
+  return mapProse(body, expandWikilinks);
 }
 
-function rewriteWikilinksOutsideInlineCode(text: string): string {
-  // Split on inline backtick spans. Even-index = prose, odd = code.
-  const parts = text.split(/(`[^`\n]*`)/g);
-  return parts.map((part, idx) => {
-    if (idx % 2 === 1) return part;
-    return part.replace(/\[\[([^\[\]\n|]+)(?:\|([^\[\]\n]+))?\]\]/g, (_match, rawTarget: string, label?: string) => {
-      const target = rawTarget.trim();
-      const display = (label ?? "").trim() || target;
-      if (!target) return _match;
-      const sha = parseGitRefTarget(target);
-      if (sha) {
-        // Display short sha when the user didn't supply a label and the
-        // raw target is the full hex (avoid 40-char inline link text).
-        const shortDisplay = label ? display : sha.slice(0, 7);
-        return `[${shortDisplay}](${linkTarget(commitUri(sha))})`;
+/** `[[target]]` or `[[target|label]]`. The target may hold brackets of its
+ *  own (`src/[id]/page.tsx`); in a table's cell the `|` is `\|`. */
+const WIKILINK = /\[\[((?:[^[\]\n|]|\[[^[\]\n|]*\])+?)(?:\\?\|([^[\]\n]+))?\]\]/g;
+
+function expandWikilinks(text: string): string {
+  return text.replace(WIKILINK, (_match, rawTarget: string, label?: string) => {
+    const target = rawTarget.trim();
+    // A target shown as itself is text, not markup (`__init__.py`).
+    const display = (label ?? "").trim() || escapeLabel(target);
+    if (!target) return _match;
+    const sha = parseGitRefTarget(target);
+    if (sha) {
+      // Display short sha when the user didn't supply a label and the
+      // raw target is the full hex (avoid 40-char inline link text).
+      const shortDisplay = label ? display : sha.slice(0, 7);
+      return `[${shortDisplay}](${linkTarget(commitUri(sha))})`;
+    }
+    // Directory form: explicit `dir:` prefix (mirrors `git:`).
+    // Trailing slash on the path is tolerated and stripped.
+    const dirTarget = target.startsWith("dir:") ? target.slice("dir:".length) : null;
+    if (dirTarget !== null) {
+      const dir = dirTarget.trim().replace(/\/+$/, "");
+      if (dir) {
+        // When no label was supplied, default to showing the bare
+        // path (without the `dir:` prefix) so the rendered link
+        // reads as a directory rather than a URL-shaped token.
+        const dirDisplay = label ? display : escapeLabel(dir);
+        return `[${dirDisplay}](${linkTarget(dirUri(dir))})`;
       }
-      // Directory form: explicit `dir:` prefix (mirrors `git:`).
-      // Trailing slash on the path is tolerated and stripped.
-      const dirTarget = target.startsWith("dir:") ? target.slice("dir:".length) : null;
-      if (dirTarget !== null) {
-        const dir = dirTarget.trim().replace(/\/+$/, "");
-        if (dir) {
-          // When no label was supplied, default to showing the bare
-          // path (without the `dir:` prefix) so the rendered link
-          // reads as a directory rather than a URL-shaped token.
-          const dirDisplay = label ? display : dir;
-          return `[${dirDisplay}](${linkTarget(dirUri(dir))})`;
-        }
-      }
-      // A record of a store: its whole URI (`[[oxplow:…]]`). The rendered
-      // text defaults to the token; the row's title is swapped in at render
-      // time (`useRefLinkTitle`).
-      if (recordOf(target)) {
-        return `[${display}](${linkTarget(identityOf(target) ?? target)})`;
-      }
-      // A bare id of a store whose ids are loose (`tsk42`): its record,
-      // ahead of a path or a slug.
-      const loose = recordOfBareId(target, true);
-      if (loose) return `[${display}](${linkTarget(loose)})`;
-      // An extension's ref kind, by its kind or its `wikilink:` prefix.
-      const extensionRef = extensionWikilinkRef(target);
-      if (extensionRef) {
-        return `[${display}](${linkTarget(extensionRef)})`;
-      }
-      // `[[store:id]]`: a record of any store of a shared model (the bare
-      // `[[id]]` is the first store whose id pattern matches it, below).
-      const colon = target.indexOf(":");
-      if (colon > 0 && colon < target.length - 1) {
-        const named = recordOfStoreId(target.slice(0, colon), target.slice(colon + 1));
-        if (named) return `[${display}](${linkTarget(named)})`;
-      }
-      if (looksLikeFilePath(target)) {
-        // The target may carry `@<version>` and `:<line>`; the file URI
-        // names them (`rev`, `#lines`) and parseMarkdownLink reads them
-        // back at click time.
-        return `[${display}](${linkTarget(fileTargetUri(target))})`;
-      }
-      // A bare id another store's id pattern matches (a slug) →
-      // that store's record, as its URI like every other ref: the editor
-      // keeps it as a link and `postprocessWikilinks` gives the `[[id]]`
-      // back. Anything else matches no known ref shape (e.g. the GitHub
-      // `[[#13]]` form) → a broken link the renderer shows as non-clickable.
-      // Encode the target so an odd interior can't break the markdown link.
-      const bare = recordOfBareId(target.endsWith(".md") ? target.slice(0, -3) : target, false);
-      if (bare) return `[${display}](${linkTarget(bare)})`;
-      return `[${display}](${INVALID_LINK}${encodeURIComponent(target)})`;
-    });
-  }).join("");
+    }
+    // A record of a store: its whole URI (`[[oxplow:…]]`). The rendered
+    // text defaults to the token; the row's title is swapped in at render
+    // time (`useRefLinkTitle`).
+    if (recordOf(target)) {
+      return `[${display}](${linkTarget(identityOf(target) ?? target)})`;
+    }
+    // A bare id of a store whose ids are loose (`tsk42`): its record,
+    // ahead of a path or a slug.
+    const loose = recordOfBareId(target, true);
+    if (loose) return `[${display}](${linkTarget(loose)})`;
+    // An extension's ref kind, by its kind or its `wikilink:` prefix.
+    const extensionRef = extensionWikilinkRef(target);
+    if (extensionRef) {
+      return `[${display}](${linkTarget(extensionRef)})`;
+    }
+    // `[[store:id]]`: a record of any store of a shared model (the bare
+    // `[[id]]` is the first store whose id pattern matches it, below).
+    const colon = target.indexOf(":");
+    if (colon > 0 && colon < target.length - 1) {
+      const named = recordOfStoreId(target.slice(0, colon), target.slice(colon + 1));
+      if (named) return `[${display}](${linkTarget(named)})`;
+    }
+    if (looksLikeFilePath(target)) {
+      // The target may carry `@<version>` and `:<line>`; the file URI
+      // names them (`rev`, `#lines`) and parseMarkdownLink reads them
+      // back at click time.
+      return `[${display}](${linkTarget(fileTargetUri(target))})`;
+    }
+    // A bare id another store's id pattern matches (a slug) →
+    // that store's record, as its URI like every other ref: the editor
+    // keeps it as a link and `postprocessWikilinks` gives the `[[id]]`
+    // back. Anything else matches no known ref shape (e.g. the GitHub
+    // `[[#13]]` form) → a broken link the renderer shows as non-clickable.
+    // Encode the target so an odd interior can't break the markdown link.
+    const bare = recordOfBareId(target.endsWith(".md") ? target.slice(0, -3) : target, false);
+    if (bare) return `[${display}](${linkTarget(bare)})`;
+    return `[${display}](${INVALID_LINK}${encodeURIComponent(target)})`;
+  });
 }
 
 /** The ref a parsed link names that has a title: none for a link with no

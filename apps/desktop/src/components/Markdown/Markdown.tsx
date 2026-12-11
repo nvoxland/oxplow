@@ -10,8 +10,8 @@
  * Contents lists.
  *
  * The editor reads and writes markdown as it is stored: `[[…]]` links go
- * in as links and come out as `[[…]]` again, so an owner never sees the
- * editor's own spelling. Its Source view (the corner toggle, or
+ * in as links and come out as `[[…]]` again, and an edit writes only the
+ * blocks it changed (`keepSource.ts`). Its Source view (the corner toggle, or
  * Cmd/Ctrl+Shift+M) shows that stored text to edit as it is; the owner
  * hears the same `onChange` / `onCommit` from either view.
  */
@@ -22,11 +22,8 @@ import type { CSSProperties } from "react";
 
 import { searchSite } from "../../api.js";
 import { useVizStream } from "../../viz/VizStream.js";
-import { useResources } from "../../resources.js";
 import { readWorkspaceIndex } from "../../workspaceFiles.js";
-import { useRecordStores } from "../../recordStoresLoader.js";
 import { MarkdownView } from "./MarkdownView.js";
-import { postprocessWikilinks, preprocessWikilinks } from "./markdownLinks.js";
 import { RichTextField } from "./RichTextField.js";
 import { isStoreFile } from "../../recordStores.js";
 import { fileOptions, mergeRefOptions, type RefSearch } from "./refOptions.js";
@@ -93,50 +90,33 @@ function MarkdownEditor({
   className,
   style,
 }: MarkdownProps) {
-  const refKinds = useResources();
-  const recordStores = useRecordStores();
   const refSearch = useRefSearch();
-  // The last text handed out, as stored and as the editor spelled it: the
-  // owner's echo of it is the editor's own text, not a change to apply. A
-  // value from outside (not that echo) replaces it.
-  const lastOut = useRef<{ stored: string; editor: string } | null>(null);
+  // The last text handed out: an owner that saves late still has the old
+  // one when the view switches. A value from outside (not that text's
+  // echo) replaces it.
+  const lastOut = useRef<string | null>(null);
   const seenValue = useRef(value);
   if (value !== seenValue.current) {
     seenValue.current = value;
-    if (lastOut.current && value !== lastOut.current.stored) lastOut.current = null;
+    if (value !== lastOut.current) lastOut.current = null;
   }
-  const preprocess = useCallback((md: string) => preprocessWikilinks(md), [recordStores]);
   // The Source view: the stored text in a plain box (not in a one-line field).
   const [sourceView, setSourceView] = useState(false);
   const shown = useMemo(
-    // What the editor last handed out, until a value from outside replaces it.
-    () => lastOut.current?.editor ?? preprocess(value),
-    // The ref kinds change what a `[[…]]` names; leaving Source shows what
-    // it was given.
+    () => lastOut.current ?? value,
+    // Leaving Source shows what it was given.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [value, refKinds, recordStores, sourceView],
+    [value, sourceView],
   );
   const out = useCallback(
     (handler: ((md: string) => void) | undefined) =>
       handler
         ? (md: string) => {
-            const stored = postprocessWikilinks(md);
-            lastOut.current = { stored, editor: md };
-            handler(stored);
+            lastOut.current = md;
+            handler(md);
           }
         : undefined,
     [],
-  );
-  // Source hands out the stored text itself.
-  const outStored = useCallback(
-    (handler: ((md: string) => void) | undefined) =>
-      handler
-        ? (stored: string) => {
-            lastOut.current = { stored, editor: preprocess(stored) };
-            handler(stored);
-          }
-        : undefined,
-    [preprocess],
   );
   const canSource = !inlineOnly;
   const toggleSource = () => setSourceView((v) => !v);
@@ -147,11 +127,11 @@ function MarkdownEditor({
   };
   const field = sourceView ? (
     <MarkdownSource
-      value={lastOut.current?.stored ?? value}
-      onChange={outStored(onChange)}
-      onCommit={outStored(onCommit)}
-      onSubmitShortcut={outStored(onSubmitShortcut)}
-      onSaveShortcut={outStored(onSaveShortcut)}
+      value={shown}
+      onChange={out(onChange)}
+      onCommit={out(onCommit)}
+      onSubmitShortcut={out(onSubmitShortcut)}
+      onSaveShortcut={out(onSaveShortcut)}
       onEscape={onEscape}
       followOutside={!!onChange}
     />

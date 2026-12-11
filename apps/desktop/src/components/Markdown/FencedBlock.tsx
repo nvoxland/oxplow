@@ -7,6 +7,7 @@ import { renderMermaidInto } from "./mermaidRender.js";
 import { InlineView } from "./InlineView.js";
 import { CopyCodeButton } from "./CopyCodeButton.js";
 import { lowlight } from "./codeHighlight.js";
+import { writeCodeBlock } from "./markdownNodes.js";
 
 /**
  * Tiptap node that renders fenced `mermaid` code blocks as live SVG
@@ -209,6 +210,9 @@ function PageNodeView({ node, editor, getPos }: NodeViewProps) {
 // decorations over the editable text, so the stored fence is unchanged.
 export const FencedBlock = CodeBlockLowlight.configure({ lowlight }).extend({
   name: "codeBlock",
+  addStorage() {
+    return { ...this.parent?.(), markdown: { serialize: writeCodeBlock } };
+  },
   addNodeView() {
     return ReactNodeViewRenderer((props) => {
       const lang = (props.node.attrs as { language?: string | null }).language;

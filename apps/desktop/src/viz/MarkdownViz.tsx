@@ -6,12 +6,14 @@
  * changed") — the draft is the tab's history state (`markdown:<viz id>`),
  * Save is enabled only when it differs from the saved text, Discard puts
  * the saved text back, Cmd/Ctrl+S saves, and a re-read never wipes a
- * draft while a clean editor follows the saved text. The text is laid over
+ * draft while a clean editor follows the saved text. A draft remembers the
+ * saved text it began from: one changed by someone else since is replaced
+ * only when the person confirms it. The text is laid over
  * the action's edited field (`editField`) as a form action's input;
  * Save keeps the page.
  */
 import { InlineError } from "../kit/InlineError.js";
-import { useContext, useState } from "react";
+import { useContext, useRef, useState } from "react";
 
 import type { VizRun } from "../api.js";
 import { useVizActionRunner } from "./vizActionRunner.js";
@@ -71,6 +73,20 @@ function MarkdownEditor({ run, streamId, action, saved }: { run: VizRun; streamI
   // What the person typed, this step of the tab's; null: untouched, the
   // editor shows the saved text, whatever it is now.
   const [draft, setDraft, clearDraft] = useDraft<string | null>(`markdown:${run.config.id}`, null);
+  // The saved text the draft was started from.
+  const [from, setFrom, clearFrom] = useDraft<string | null>(`markdown:${run.config.id}:from`, null);
+  const typed = useRef(draft);
+  typed.current = draft;
+  const keep = (md: string | null, over: string) => {
+    typed.current = md;
+    if (md === null) {
+      clearDraft();
+      clearFrom();
+      return;
+    }
+    if (draft === null || over !== shownSaved) setFrom(over);
+    setDraft(md);
+  };
   // Just saved: shown until the re-read brings it, so the editor doesn't
   // flash the text from before the save.
   const [justSaved, setJustSaved] = useState<{ text: string; over: string } | null>(null);
@@ -78,27 +94,48 @@ function MarkdownEditor({ run, streamId, action, saved }: { run: VizRun; streamI
   const field = action.editField ?? "";
   const row = run.result.rows[0] ? rowRecord(run.result.columns, run.result.rows[0]) : null;
   const press = useVizActionRunner();
+  const sent = useRef({ text: "", over: "" });
   const form = useFormSubmit(
     action.label,
     (input, confirmed) => press(run.config.id, action.id, run.params, row, streamId, confirmed, input),
-    (outcome) => {
-      void outcome;
-      clearDraft();
+    () => {
+      setJustSaved(sent.current);
+      // What was typed while it ran stays, a draft over what was sent.
+      const now = typed.current;
+      keep(now === sent.current.text ? null : now, sent.current.text);
     },
   );
-  const note = (md: string) => setDraft(md === shownSaved ? null : md);
-  const save = (md: string) => {
-    if (md === shownSaved || form.busy) return;
-    setJustSaved({ text: md, over: saved });
+  const note = (md: string) => keep(md === shownSaved ? null : md, shownSaved);
+  const dirty = draft !== null;
+  // Someone else saved a text since the draft began: it is replaced only
+  // when the person says so.
+  const changed = dirty && from !== null && from.trim() !== shownSaved.trim();
+  const [asks, setAsks] = useState<string | null>(null);
+  const send = (md: string) => {
+    setAsks(null);
+    sent.current = { text: md, over: saved };
     void form.submit({ [field]: md }, false);
   };
-  const dirty = draft !== null;
+  const save = (md: string) => {
+    if (md === shownSaved || form.busy) return;
+    if (changed) setAsks(md);
+    else send(md);
+  };
   // The tab's ● and the menu's Save.
   useTabEditing({ dirty, save: () => draft !== null && save(draft) });
   const error = form.serverErrors?.[field] ?? null;
   return (
     <div data-testid="viz-markdown" className="ox-markdown-editor">
-      {form.pending ? (
+      {asks !== null ? (
+        <CommandConfirm
+          label={action.label}
+          command={action.command ?? ""}
+          onConfirm={() => send(asks)}
+          onCancel={() => setAsks(null)}
+          details={["This text was changed after you started to edit it. Your text replaces that change."]}
+          testIdPrefix="viz-markdown-confirm"
+        />
+      ) : form.pending ? (
         <CommandConfirm
           label={action.label}
           command={action.command ?? ""}
@@ -126,11 +163,16 @@ function MarkdownEditor({ run, streamId, action, saved }: { run: VizRun; streamI
       ) : form.failure ? (
         <InlineError failure={form.failure} testId="viz-markdown-error" />
       ) : null}
+      {changed ? (
+        <p data-testid="viz-markdown-changed" role="alert" className="ox-warning">
+          This text changed after you started to edit it. {action.label} replaces that change with your text; Discard shows it.
+        </p>
+      ) : null}
       <div className="ox-markdown-editor-actions">
         <button type="button" data-testid="viz-markdown-save" disabled={!dirty || form.busy} onClick={() => draft !== null && save(draft)}>
           {action.label}
         </button>
-        <button type="button" data-testid="viz-markdown-discard" disabled={!dirty || form.busy} onClick={clearDraft}>
+        <button type="button" data-testid="viz-markdown-discard" disabled={!dirty || form.busy} onClick={() => keep(null, shownSaved)}>
           Discard
         </button>
       </div>
