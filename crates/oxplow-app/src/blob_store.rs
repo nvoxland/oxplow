@@ -15,6 +15,7 @@
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::SystemTime;
 
 use thiserror::Error;
 use xxhash_rust::xxh3::Xxh3;
@@ -60,8 +61,8 @@ impl BlobStore {
     }
 
     /// Persist `bytes` under their content hash and return the hash.
-    /// Idempotent — re-writing the same bytes is a no-op (the file's
-    /// mtime is bumped but contents are unchanged).
+    /// Idempotent: the same bytes again only make the file new again
+    /// ([`Self::gc`] spares a new one).
     pub fn write(&self, bytes: &[u8]) -> Result<String, BlobStoreError> {
         self.write_hashed(&Self::hash(bytes), bytes)
     }
@@ -73,8 +74,10 @@ impl BlobStore {
         debug_assert_eq!(hash, Self::hash(bytes));
         let hash = hash.to_string();
         let path = self.path_for(&hash);
-        if path.exists() {
-            return Ok(hash);
+        match set_modified(&path, SystemTime::now()) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(_) if !path.exists() => {}
+            _ => return Ok(hash),
         }
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
@@ -147,11 +150,17 @@ impl BlobStore {
         Ok(total)
     }
 
-    /// Delete every blob whose hash isn't in `keep`. Returns the
-    /// number of files removed. Tolerant of a missing root dir
+    /// Delete every blob whose hash isn't in `keep` and that nothing wrote
+    /// since `before`: a blob is written before the row that names it is
+    /// recorded, so a keep-set never names the newest ones. Returns the
+    /// number of blobs removed. Tolerant of a missing root dir
     /// (returns 0) and of individual file removal failures (logged
     /// + counted separately).
-    pub fn gc(&self, keep: &std::collections::HashSet<String>) -> Result<u64, BlobStoreError> {
+    pub fn gc(
+        &self,
+        keep: &std::collections::HashSet<String>,
+        before: SystemTime,
+    ) -> Result<u64, BlobStoreError> {
         if !self.root.exists() {
             return Ok(0);
         }
@@ -168,18 +177,34 @@ impl BlobStore {
                 }
                 let name = entry.file_name();
                 let name = name.to_string_lossy();
-                // Skip stray .tmp leftovers from a crashed write.
-                if name.ends_with(".tmp") {
-                    let _ = std::fs::remove_file(entry.path());
+                if keep.contains(name.as_ref()) {
                     continue;
                 }
-                if !keep.contains(name.as_ref()) && std::fs::remove_file(entry.path()).is_ok() {
+                let old = entry
+                    .metadata()
+                    .and_then(|m| m.modified())
+                    .is_ok_and(|at| at < before);
+                // An old `.tmp` is a crashed write's leftover, no blob.
+                if old && std::fs::remove_file(entry.path()).is_ok() && !name.ends_with(".tmp") {
                     removed += 1;
                 }
             }
         }
         Ok(removed)
     }
+
+    /// Make `hash`'s file as old as one that a cleanup may remove.
+    #[cfg(test)]
+    pub(crate) fn backdate_for_test(&self, hash: &str) {
+        set_modified(&self.path_for(hash), SystemTime::UNIX_EPOCH).unwrap();
+    }
+}
+
+fn set_modified(path: &std::path::Path, at: SystemTime) -> std::io::Result<()> {
+    std::fs::File::options()
+        .append(true)
+        .open(path)?
+        .set_modified(at)
 }
 
 #[cfg(test)]
@@ -220,6 +245,33 @@ mod tests {
         let h = store.write(b"y").unwrap();
         assert!(store.has(&h));
         assert!(!store.has("deadbeef"));
+    }
+
+    /// A blob is written before the row that names it is recorded, so the
+    /// keep-set can't name a fresh one: only a file older than `before` goes.
+    /// Bytes written again are fresh again, whenever they were first stored.
+    #[test]
+    fn gc_keeps_what_was_written_since() {
+        let dir = tempdir().unwrap();
+        let store = BlobStore::new(dir.path().join("blobs"));
+        let (old, again, new) = (
+            store.write(b"old").unwrap(),
+            store.write(b"again").unwrap(),
+            store.write(b"new").unwrap(),
+        );
+        let tmp = |h: &str| store.path_for(h).with_file_name(format!("{h}.7.tmp"));
+        std::fs::write(tmp(&old), b"o").unwrap();
+        std::fs::write(tmp(&new), b"n").unwrap();
+        let long_ago = SystemTime::now() - std::time::Duration::from_secs(3600);
+        for f in [store.path_for(&old), store.path_for(&again), tmp(&old)] {
+            set_modified(&f, long_ago).unwrap();
+        }
+        store.write(b"again").unwrap();
+        let before = SystemTime::now() - std::time::Duration::from_secs(60);
+        assert_eq!(store.gc(&Default::default(), before).unwrap(), 1);
+        assert!(!store.has(&old) && store.has(&again) && store.has(&new));
+        assert!(!tmp(&old).exists(), "a crashed write's leftover");
+        assert!(tmp(&new).exists(), "a write under way");
     }
 
     #[test]

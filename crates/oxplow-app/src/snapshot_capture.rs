@@ -1230,9 +1230,12 @@ impl SnapshotCaptureService {
         let cutoff = Timestamp::from_unix_ms(
             Timestamp::now().unix_ms() - (retention_days as i64) * 86_400_000,
         );
+        // A take or a sweep writes its blobs first and its rows when it is
+        // done, so a blob of the last day may have a row to come.
+        let before = std::time::SystemTime::now() - Duration::from_secs(86_400);
         let keep = self.inner.store.retained_blob_hashes(cutoff).await?;
         let blobs = self.inner.blobs.clone();
-        let removed = tokio::task::spawn_blocking(move || blobs.gc(&keep)).await??;
+        let removed = tokio::task::spawn_blocking(move || blobs.gc(&keep, before)).await??;
         Ok(removed)
     }
 
@@ -1963,6 +1966,8 @@ impl SnapshotCaptureService {
                 //   exists, no prior, aged   → capture content
                 //   missing, has prior       → deletion row
                 //   missing, no prior        → drop (transient temp)
+                // A path that holds anything but a file (a folder, a link,
+                // wherever it points) has no file: it is missing.
                 let outcomes: Vec<Outcome> = unstaged_entries
                     .into_par_iter()
                     .filter_map(|(path, entry)| {
@@ -1970,7 +1975,8 @@ impl SnapshotCaptureService {
                         let prior = latest.get(&rel);
                         let has_prior = prior.is_some();
                         let prior_gone = prior.is_none_or(|p| p.storage.is_deleted());
-                        let metadata = match std::fs::metadata(&path) {
+                        let metadata = match std::fs::symlink_metadata(&path) {
+                            Ok(m) if !m.is_file() => None,
                             Ok(_) if case_renamed.contains(&rel)
                                 && !spelled_as_listed(&project_dir, Path::new(&rel)) =>
                             {
@@ -2000,9 +2006,6 @@ impl SnapshotCaptureService {
                                 content_hash: None,
                             })),
                             (Some(metadata), has_prior) => {
-                                if !metadata.is_file() {
-                                    return None;
-                                }
                                 // Settle gate: only applies when this
                                 // path has never been captured before.
                                 // Established paths skip straight to
@@ -3230,6 +3233,49 @@ mod tests {
         );
     }
 
+    /// A link is no file of the stream's, as a sweep has it: one made is not
+    /// recorded, and a file that a link or a folder took the place of is gone.
+    #[tokio::test]
+    async fn a_link_or_folder_in_a_files_place_is_recorded_as_its_deletion() {
+        let project = tempdir().unwrap();
+        let root = project.path();
+        for f in ["target.txt", "linked.txt", "folder"] {
+            std::fs::write(root.join(f), f).unwrap();
+        }
+        let (svc, store) = svc_for(root).await;
+        svc.enqueue_startup_diff().await.unwrap();
+        svc.request_snapshot(SnapshotTrigger::Startup)
+            .await
+            .unwrap();
+        std::fs::remove_file(root.join("linked.txt")).unwrap();
+        std::fs::remove_file(root.join("folder")).unwrap();
+        std::fs::create_dir(root.join("folder")).unwrap();
+        for link in ["linked.txt", "new-link.txt"] {
+            std::os::unix::fs::symlink(root.join("target.txt"), root.join(link)).unwrap();
+        }
+        let bypass = Instant::now() - Duration::from_secs(60);
+        for f in ["linked.txt", "new-link.txt", "folder"] {
+            svc.inner.dirty.lock().unwrap().insert(
+                root.join(f),
+                DirtyEntry {
+                    staging: None,
+                    first_seen: bypass,
+                    last_kind: WatchEventKind::Other,
+                    changed: None,
+                },
+            );
+        }
+        svc.request_snapshot(SnapshotTrigger::Quiet).await.unwrap();
+        let latest = store.latest_stat_per_path(StreamId::new(1)).await.unwrap();
+        let mut held: Vec<&str> = latest
+            .iter()
+            .filter(|(_, r)| !r.storage.is_deleted())
+            .map(|(p, _)| p.as_str())
+            .collect();
+        held.sort();
+        assert_eq!(held, ["target.txt"]);
+    }
+
     /// A change heard after a sweep staged a file is what the take stores:
     /// the staged row is the file as the sweep read it, older than the
     /// change.
@@ -4325,6 +4371,14 @@ mod tests {
             Timestamp::from_unix_ms(0),
         )
         .await;
+        let v1 = store.list_for_path("a.txt").await.unwrap().remove(1);
+        let v1 = v1.blob_hash.unwrap();
+        assert_eq!(
+            svc.run_cleanup(1).await.unwrap(),
+            0,
+            "a blob just written may be one whose row isn't recorded yet"
+        );
+        svc.inner.blobs.backdate_for_test(&v1);
         let blobs = svc.run_cleanup(1).await.unwrap();
         assert_eq!(
             blobs, 1,
@@ -4763,7 +4817,10 @@ mod tests {
             Err(SnapshotFileError::NoContents { .. })
         ));
         // A kept file whose blob retention pruned is expired, not never kept.
-        svc.inner.blobs.gc(&Default::default()).unwrap();
+        svc.inner
+            .blobs
+            .gc(&Default::default(), std::time::SystemTime::now())
+            .unwrap();
         assert!(matches!(
             files.read_file_at_snapshot(kept, "kept.txt").await,
             Err(SnapshotFileError::Expired)

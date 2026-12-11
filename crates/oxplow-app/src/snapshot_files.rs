@@ -145,6 +145,11 @@ impl SnapshotFiles {
             if let Some(parent) = target.parent() {
                 std::fs::create_dir_all(parent)?;
             }
+            // A link there is replaced by the file: written through, the
+            // bytes would land in whatever it points at.
+            if std::fs::symlink_metadata(&target).is_ok_and(|m| m.is_symlink()) {
+                std::fs::remove_file(&target)?;
+            }
             std::fs::write(&target, &bytes).map(|()| target)
         })
         .await
@@ -286,6 +291,15 @@ mod tests {
         assert_eq!(restored.path, "notes.txt");
         assert_eq!(std::fs::read_to_string(&file).unwrap(), "original");
         assert!(!f.svc.layout.project_dir.join("notes.txt").exists());
+
+        // A link now in its place is replaced, never written through.
+        let other = worktree.path().join("other.txt");
+        std::fs::write(&other, "another file").unwrap();
+        std::fs::remove_file(&file).unwrap();
+        std::os::unix::fs::symlink(&other, &file).unwrap();
+        files.restore_file_snapshot(row.id).await.unwrap();
+        assert_eq!(std::fs::read_to_string(&other).unwrap(), "another file");
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "original");
 
         // Its stream archived, the file has nowhere of its own to go: the
         // restore is refused rather than written into the primary checkout.

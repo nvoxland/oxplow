@@ -5408,7 +5408,7 @@ mod tests {
             sync_coverage(&h).await;
             let keep = std::collections::HashSet::from([BlobStore::hash(NEW_FOO.as_bytes())]);
             BlobStore::new(h.tmp.path().join(".oxplow/snapshots"))
-                .gc(&keep)
+                .gc(&keep, std::time::SystemTime::now())
                 .unwrap();
             assert_eq!(diff_pct(&h).await, None);
         }

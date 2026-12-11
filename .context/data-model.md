@@ -1129,7 +1129,10 @@ every 24h) GCs `<state>/snapshots/objects/` down to
 `retained_blob_hashes(cutoff)`: every row inside the retention window
 (default 7 days, `snapshotRetentionDays` in `.oxplow/project.yaml`)
 plus each `(stream, path)`'s newest row at ANY age — so every
-worktree's current tree stays viewable/rollbackable forever. Older
+worktree's current tree stays viewable/rollbackable forever. A blob (or a
+`.tmp`) written in the last day stays too, whatever the rows say: takes and
+sweeps write blobs before the rows that name them, and bytes written again
+make their blob's file new again. Older
 content reads degrade to "expired": reading a snapshot's file (`read` of a file URI with `rev=snap:<id>`, the IPC read) → `None`
 (`SnapshotFileError::Expired` in `oxplow_app::snapshot_files`), restores
 refuse with an explicit message, never a half-restore.
@@ -1297,7 +1300,7 @@ the new HEAD. The paths that moved are marked dirty for that same take, and lose
 staging a sweep made against the old HEAD (`mark_head_moved`). A take that runs in
 the middle of a merge, before HEAD moves, still sees the merged files as the
 worktree's; when HEAD moves they yield to it. A
-path that is a symlink in the worktree is left out (a sweep never records one). A git object's content hash is in `git_blob_hash`, hashed once
+path that is a symlink in the worktree is left out (neither a sweep nor a take records one: a file that a link or a folder took the place of is recorded as deleted, and a restore replaces the link). A git object's content hash is in `git_blob_hash`, hashed once
 whichever stream asks (`SqliteSnapshotStore::git_content_hashes`), so a HEAD file
 joins what was parsed from the same bytes anywhere. Hashing an object updates the
 log's unhashed git rows of it through `file_snapshot_unhashed_git` (V106), never by
