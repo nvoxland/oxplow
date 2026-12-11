@@ -50,7 +50,7 @@ datasets:
       - { name: other, type: TEXT, doc: "A file committed with it." }
       - { name: together, type: "", doc: "How many commits they shared." }
   - name: change_co_change
-    version: 2
+    version: 3
     description: "Files in a change that history says are surprising: untouched for the 90 days before the change or more, or changed without any of their usual partners (top three co-changers)."
     fields:
       - { name: change_id, type: INTEGER, doc: "The change (v_change.id)." }
@@ -442,7 +442,7 @@ datasets:
       - { name: latest_snapshot_id, type: INT, doc: "The latest primary snapshot of it." }
       - { name: stale, type: INT, doc: "1 when it changed after the pin." }
   - name: search_knowledge
-    version: 1
+    version: 2
     description: "what site search indexes for each knowledge page, in `v_oxplow_search_knowledge`'s shape: its title and its body."
     fields:
       - { name: uri, type: TEXT, doc: "The page's canonical ref: what a hit opens." }
