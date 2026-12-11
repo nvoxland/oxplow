@@ -479,3 +479,21 @@ describe("beside", () => {
     expect(besideSlot(parseSession(stale)!)).toBeNull();
   });
 });
+
+test("opening another page keeps the tab beside", () => {
+  const s = setBeside(open(open(emptySession(), e(a)), e(b)), slotOf(open(emptySession(), e(a)), a.id));
+  const beside = besideSlot(s);
+  expect(beside).not.toBeNull();
+  expect(besideSlot(open(s, e(c)))).toBe(beside);
+  expect(besideSlot(setStrip(s, [a, b, c]))).toBe(beside);
+});
+
+test("going back to a page another tab shows closes that tab, as going to it does", () => {
+  let s = open(emptySession(), e(a));
+  const first = s.active!;
+  s = open(navigate(s, first, e(b)), e(a));
+  expect(refsOf(s)).toHaveLength(2);
+  s = back(s, first);
+  expect(refsOf(s).map((r) => r.id)).toEqual([a.id]);
+  expect(current(forward(s, first).tabs[0]!).ref.id).toBe(b.id);
+});

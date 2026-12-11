@@ -236,7 +236,9 @@ two render modes:
 
 - **Revision backed.** `leftVersion` / `rightVersion`, each a `Revision`
   (`working`, `snap:<id>`, `git:<rev>`; `apps/desktop/src/revision.ts`).
-  Each side is read through `readAt`.
+  Each side is read through `readAt`; a `working` side is read again when
+  its file changes on disk (`useDiskVersion`, `watchDisk.ts`), in the same
+  models, so the scroll and cursor stay.
 - **Inline content.** Optional `leftContent`/`rightContent` strings that
   bypass git/workspace reads. Used by the editor's "Compare with
   Clipboard" action — left = selection, right = clipboard text.

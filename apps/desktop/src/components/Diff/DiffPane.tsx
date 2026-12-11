@@ -1,7 +1,8 @@
 import React, { useEffect, useRef, useState } from "react";
 import { readAt } from "../../api.js";
 import { languageForPath } from "../../editor-language.js";
-import type { Revision } from "../../revision.js";
+import { WORKING, type Revision } from "../../revision.js";
+import { useDiskVersion } from "../../watchDisk.js";
 import { selectionUri } from "../../agent-context-ref.js";
 import { addToContext } from "../../contextBasket.js";
 import { diffAskTarget } from "./diffAsk.js";
@@ -128,9 +129,16 @@ export function DiffPane({ streamId, spec, visible, onJumpToSource }: Props) {
     };
   }, []);
 
+  // A working side is the file as it is now: read again as it changes.
+  const working =
+    (spec.leftContent === undefined && spec.leftVersion === WORKING) || (spec.rightContent === undefined && spec.rightVersion === WORKING);
+  const diskVersion = useDiskVersion(streamId, working ? spec.path : null);
+  const shownRef = useRef<string | null>(null);
+
   useEffect(() => {
     if (!editorReady) return;
     let cancelled = false;
+    const diff = JSON.stringify([streamId, spec]);
     (async () => {
       try {
         const leftPromise = spec.leftContent !== undefined
@@ -144,12 +152,21 @@ export function DiffPane({ streamId, spec, visible, onJumpToSource }: Props) {
         const monaco = monacoRef.current;
         const editor = editorRef.current;
         if (!monaco || !editor) return;
+        const now = modelsRef.current;
+        if (now && shownRef.current === diff) {
+          // The same diff read again: only its text changes, the view stays.
+          if (now.left.getValue() !== (leftContent ?? "")) now.left.setValue(leftContent ?? "");
+          if (now.right.getValue() !== (rightContent ?? "")) now.right.setValue(rightContent ?? "");
+          setError(null);
+          return;
+        }
         const language = languageForPath(spec.path) ?? "plaintext";
         const left = monaco.editor.createModel(leftContent ?? "", language);
         const right = monaco.editor.createModel(rightContent ?? "", language);
         const previous = modelsRef.current;
         editor.setModel({ original: left, modified: right });
         modelsRef.current = { left, right };
+        shownRef.current = diff;
         previous?.left?.dispose();
         previous?.right?.dispose();
         setError(null);
@@ -185,6 +202,7 @@ export function DiffPane({ streamId, spec, visible, onJumpToSource }: Props) {
     spec.leftContent,
     spec.rightContent,
     spec.revealLine,
+    diskVersion,
   ]);
 
   // Refresh the change list whenever Monaco recomputes the diff, and

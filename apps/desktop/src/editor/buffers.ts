@@ -402,7 +402,11 @@ export function createBufferStore(io: BufferIO): BufferStore {
       if (h.buffer.readOnly !== read.readOnly) set(h, { readOnly: read.readOnly });
       const disk = read.text;
       const b = h.buffer;
-      if (disk === b.saved) return;
+      if (disk === b.saved) {
+        // Put back since it was asked about: there is nothing to decide.
+        if (b.conflict !== null) set(h, { conflict: null });
+        return;
+      }
       if (disk === b.draft) {
         set(h, { saved: disk, conflict: null });
         return;

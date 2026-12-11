@@ -4,7 +4,8 @@
 /// at the file's URI, a stream's LSP mirror (`lspMirror.ts`), and the
 /// worktree followed (a change on disk; `window/useWindowTabs.ts` tells the
 /// store of renames and deletes, which its tabs follow too).
-import { onRemoteReconnect, readBytesAt, runCommand, runCommandForCall, statFile, subscribeWorkspaceEvents, type Stream } from "../api.js";
+import { readBytesAt, runCommand, runCommandForCall, statFile, type Stream } from "../api.js";
+import { watchDisk } from "../watchDisk.js";
 import { languageForPath } from "../editor-language.js";
 import { registerLspProviders } from "../components/editor-lsp-providers.js";
 import { LspClient, registerLspApplyEditHandler, streamFileUri } from "../lsp.js";
@@ -125,38 +126,6 @@ function answerApplyEdit(stream: Stream, status: (message: string | null) => voi
   });
 }
 
-/** Follow `streamId`'s worktree: a file changed on disk (debounced per
- *  path), or the daemon came back, and what changed meanwhile went unsaid. */
-function watch(
-  streamId: string,
-  on: {
-    changed(path: string): void;
-    everythingChanged(): void;
-  },
-): () => void {
-  const timers = new Map<string, ReturnType<typeof setTimeout>>();
-  const offDisk = subscribeWorkspaceEvents(streamId, (event) => {
-    if (event.overflow) on.everythingChanged();
-    for (const path of event.paths) {
-      const t = timers.get(path);
-      if (t) clearTimeout(t);
-      timers.set(
-        path,
-        setTimeout(() => {
-          timers.delete(path);
-          on.changed(path);
-        }, 75),
-      );
-    }
-  });
-  const offReconnect = onRemoteReconnect(() => on.everythingChanged());
-  return () => {
-    offDisk();
-    offReconnect();
-    for (const t of timers.values()) clearTimeout(t);
-  };
-}
-
 export const buffers = createBufferStore({
   // `stat` first: a binary or too-large file is unshown, never read.
   read: async (stream, path) => {
@@ -207,5 +176,5 @@ export const buffers = createBufferStore({
       applyEdit: answerApplyEdit,
     });
   },
-  watch,
+  watch: watchDisk,
 });

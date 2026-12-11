@@ -162,7 +162,7 @@ export function open(s: Session, entry: Entry, opts: { pinned?: boolean } = {}):
   }
   const slot = `t${s.next}`;
   const tab: Tab = { slot, entries: [entry], at: 0, ...(opts.pinned ? { pinned: true as const } : {}) };
-  return { tabs: [...s.tabs, tab], active: slot, mru: touched(s.mru, slot), next: s.next + 1 };
+  return { ...s, tabs: [...s.tabs, tab], active: slot, mru: touched(s.mru, slot), next: s.next + 1 };
 }
 
 /** Go to `entry` in `slot`, as a browser does: pushed after the current
@@ -197,9 +197,16 @@ export function navigate(s: Session, slot: string, entry: Entry, opts: { replace
   }
   const kept = opts.replace ? tab.entries.slice(0, tab.at) : tab.entries.slice(0, tab.at + 1);
   const moved: Tab = { ...tab, entries: [...kept, step], at: kept.length };
-  const others = s.tabs.filter((t) => t.slot !== slot && showingOf(current(t).ref.id) === shown).map((t) => t.slot);
-  const out = withTab(s, slot, () => moved);
-  return others.reduce(close, out);
+  return onlyShowing(withTab(s, slot, () => moved), slot);
+}
+
+/** `s` with every other tab that shows `slot`'s page in its mode closed: a
+ *  page shows once per mode, however a tab came to it. */
+function onlyShowing(s: Session, slot: string): Session {
+  const tab = s.tabs.find((t) => t.slot === slot);
+  if (!tab) return s;
+  const shown = showingOf(current(tab).ref.id);
+  return s.tabs.filter((t) => t.slot !== slot && showingOf(current(t).ref.id) === shown).reduce((out, t) => close(out, t.slot), s);
 }
 
 /** Keep `state` as the history state of `slot`'s current entry. */
@@ -251,11 +258,11 @@ export function patchHistoryState(s: Session, slot: string, patch: Record<string
 }
 
 export function back(s: Session, slot: string): Session {
-  return withTab(s, slot, (t) => (t.at > 0 ? { ...t, at: t.at - 1 } : t));
+  return onlyShowing(withTab(s, slot, (t) => (t.at > 0 ? { ...t, at: t.at - 1 } : t)), slot);
 }
 
 export function forward(s: Session, slot: string): Session {
-  return withTab(s, slot, (t) => (t.at < t.entries.length - 1 ? { ...t, at: t.at + 1 } : t));
+  return onlyShowing(withTab(s, slot, (t) => (t.at < t.entries.length - 1 ? { ...t, at: t.at + 1 } : t)), slot);
 }
 
 /** Show item `index` of the current entry's origin in its place: Up and
@@ -322,7 +329,7 @@ export function setStrip(s: Session, refs: TabRef[]): Session {
   const kept = (slot: string) => tabs.some((t) => t.slot === slot);
   const mru = s.mru.filter(kept);
   const active = s.active !== null && kept(s.active) ? s.active : (mru[0] ?? null);
-  return { tabs, active, mru, next };
+  return { ...s, tabs, active, mru, next };
 }
 
 /** The page `slot` shows is gone (its record was deleted): go back,

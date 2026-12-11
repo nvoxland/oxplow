@@ -333,3 +333,14 @@ test("retainOnly keeps a file whose open is still loading", async () => {
   store.retainOnly([]);
   expect(store.get("str1", "b.rs")).toBeUndefined();
 });
+
+test("a disk change put back before the person answers is no conflict any more", async () => {
+  const { store, models, disk } = fixture({ "a.rs": "A" });
+  await store.open(stream, "a.rs");
+  models.get("a.rs")!.type("mine");
+  disk["a.rs"] = "theirs";
+  await store.diskChanged("str1", "a.rs");
+  disk["a.rs"] = "A";
+  await store.diskChanged("str1", "a.rs");
+  expect(store.get("str1", "a.rs")).toMatchObject({ conflict: null, saved: "A", draft: "mine" });
+});
