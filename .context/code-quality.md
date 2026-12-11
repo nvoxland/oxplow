@@ -320,7 +320,7 @@ git-integration.md "Commit indexer"), holds each pair of files that
 shared at least 3 commits of 50 files or fewer (mass renames and
 formatter sweeps drown the signal) in the last 180 days; its
 `change_co_change` dataset flags a change's files that are dormant (no
-commit in 90 days; never touched counts as 90) — checked first — or whose
+commit in the 90 days before the change, its own left out; never touched counts as 90) — checked first — or whose
 top three co-changers are all absent from the change. Measured on this
 repo's history (2,351 commits, 19k file rows): the pairs compute in
 0.14 s ([performance.md](./performance.md)).

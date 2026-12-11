@@ -1,7 +1,9 @@
--- A change's surprising files. Dormant first: no commit touched it in
--- `coChange.dormantDays` days (never touched counts as that many). Otherwise, its usual partners — its
--- top three co-changers in `co_change_pair` — are all absent from the
--- change.
+-- A change's surprising files. Dormant first: in the `coChange.dormantDays`
+-- days before the change no commit touched it (never touched counts as that
+-- many). A commit's time is its own, a request's its start, uncommitted
+-- work's now: the change's own commits are never what touched a file.
+-- Otherwise, its usual partners — its top three co-changers in
+-- `co_change_pair` — are all absent from the change.
 -- One select over the change's own files: the last commit touching a path
 -- and its top partners are looked up by path (the commit index is indexed
 -- by it, and the pair table's key starts with it), so a filter on `change_id` reads only that
@@ -19,13 +21,24 @@ SELECT i.change_id, i.path,
 FROM (
   SELECT d.change_id, d.path,
          CASE WHEN d.last_touched IS NULL THEN config('/coChange/dormantDays')
-              ELSE CAST(julianday('now') - d.last_touched AS INTEGER) END AS days
+              ELSE CAST(d.made_at - d.last_touched AS INTEGER) END AS days
   FROM (
-    SELECT cf.change_id, cf.path,
+    SELECT m.change_id, m.path, m.made_at,
            (SELECT max(julianday(c.committed_at))
               FROM ref('commit_file') f JOIN ref('commit') c ON c.sha = f.sha
-             WHERE f.path = cf.path) AS last_touched
-    FROM ref('change_file') cf
+             WHERE f.path = m.path AND f.sha IS NOT m.own_commit
+               AND julianday(c.committed_at) <= m.made_at) AS last_touched
+    FROM (
+      SELECT cf.change_id, cf.path,
+             CASE ch.kind WHEN 'commit' THEN ch.target END AS own_commit,
+             coalesce(
+               CASE ch.kind
+                 WHEN 'commit' THEN (SELECT julianday(c.committed_at) FROM ref('commit') c WHERE c.sha = ch.target)
+                 WHEN 'request' THEN (SELECT julianday(r.started_at) FROM ref('request') r WHERE r.id = CAST(ch.target AS INTEGER))
+               END,
+               julianday('now')) AS made_at
+      FROM ref('change_file') cf JOIN ref('change') ch ON ch.id = cf.change_id
+    ) m
   ) d
 ) i
 WHERE i.days >= config('/coChange/dormantDays')

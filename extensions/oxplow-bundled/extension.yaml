@@ -51,13 +51,13 @@ datasets:
       - { name: together, type: "", doc: "How many commits they shared." }
   - name: change_co_change
     version: 2
-    description: "Files in a change that history says are surprising: untouched for 90 days or more, or changed without any of their usual partners (top three co-changers)."
+    description: "Files in a change that history says are surprising: untouched for the 90 days before the change or more, or changed without any of their usual partners (top three co-changers)."
     fields:
       - { name: change_id, type: INTEGER, doc: "The change (v_change.id)." }
       - { name: path, type: TEXT, doc: "The surprising file." }
       - { name: reason, type: "", doc: "`dormant` or `usual-co-changers-absent`." }
       - { name: expected, type: "", doc: "Its usual partners, a JSON array of paths, the most frequent first (for `usual-co-changers-absent`)." }
-      - { name: dormant_days, type: "", doc: "Days since a commit last touched it (for `dormant`; 90 when never)." }
+      - { name: dormant_days, type: "", doc: "Days from the last commit that touched it to the change: a commit's time, a request's start, now for uncommitted work (for `dormant`; 90 when never)." }
   - name: deviation
     version: 2
     description: "Files each request changed outside the area its tasks name: a file is in the area when a task's title or body names it, or one of its directories at least two levels deep (`src/ui`). A request whose tasks name no area has none."

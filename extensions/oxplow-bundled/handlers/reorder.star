@@ -1,10 +1,12 @@
 # oxplow.tasks.reorder { uri, before?, after? }: a task's place in its
 # assignee's queue (or among the unassigned): before or after another task
 # of that queue. A drop names both neighbours where it has them: `before`
-# (the row it lands above) places it then; at the end only `after` is given. Its rank goes between the neighbours'; when a neighbour
-# has no rank yet (the queue came from starts, not from this command) the
-# whole queue is numbered 0, 1, … in its shown order, the task in its new
-# place. The undo writes every rank it changed back.
+# (the row it lands above) places it then; at the end only `after` is given.
+# Its rank goes between the neighbours'; when a neighbour has no rank yet
+# (the queue came from starts, not from this command), or no number is
+# between the two (they share a rank, or are as close as two numbers get),
+# the whole queue is numbered 0, 1, … in its shown order, the task in its
+# new place. The undo writes every rank it changed back.
 
 def _set(uri, rank):
     return {"name": "oxplow.model.set_fields", "input": {
@@ -45,6 +47,8 @@ def transform(x):
     low = others[slot - 1]["rank"] if slot > 0 else None
     high = others[slot]["rank"] if slot < len(others) else None
     ranked = (slot == 0 or low != None) and (slot == len(others) or high != None)
+    if ranked and low != None and high != None:
+        ranked = low < (low + high) / 2.0 and (low + high) / 2.0 < high
     if ranked:
         if low == None and high == None:
             rank = 0.0

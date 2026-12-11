@@ -1,0 +1,17 @@
+# How long a file was untouched is counted up to its change, over the commits
+# before it: a commit's own commit doesn't make its files touched yesterday,
+# and an old commit's files aren't dormant because it is the last to touch
+# them.
+given:
+  - observe: { commit: { sha: c0, at: "2026-01-01T00:00:00Z", files: [{ path: src/quiet.rs, status: added }, { path: src/busy.rs, status: added }] } }
+  - observe: { commit: { sha: c1, at: "2026-06-20T00:00:00Z", files: [{ path: src/busy.rs, status: modified }] } }
+  - observe: { commit: { sha: c2, at: "2026-07-01T00:00:00Z", files: [{ path: src/quiet.rs, status: modified }, { path: src/busy.rs, status: modified }] } }
+  - observe:
+      change:
+        kind: commit
+        target: c2
+        files: [{ path: src/quiet.rs, additions: 1 }, { path: src/busy.rs, additions: 1 }]
+when:
+  sql: SELECT path, reason, dormant_days FROM v_oxplow_change_co_change ORDER BY path
+expect:
+  rows: [{ path: src/quiet.rs, reason: dormant, dormant_days: 181 }]

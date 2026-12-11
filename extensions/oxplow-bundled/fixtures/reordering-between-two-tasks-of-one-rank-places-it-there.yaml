@@ -1,0 +1,26 @@
+# Two tasks of a queue may have one rank: A's unassign is undone after B took
+# the place A had. Nothing is between the two ranks, so a drop there numbers
+# the queue again, with the task where it was dropped.
+requires: [oxtask]
+given:
+  - { command: oxtask.task.create, input: { title: Dropped, stage: ready } }
+  - { command: oxtask.task.create, input: { title: A, stage: ready } }
+  - { command: oxtask.task.create, input: { title: B, stage: ready } }
+  - { command: oxplow.tasks.assign, input: { uri: "oxplow:oxplow/task?id=tsk2&provider=oxtask", to: "oxplow:oxplow/thread?id=thr1" } }
+when: { command: oxplow.tasks.assign, input: { uri: "oxplow:oxplow/task?id=tsk2&provider=oxtask", to: null } }
+expect: { ok: true }
+steps:
+  - given:
+      - observe: { turn: { prompt: Start B, during: [{ command: oxtask.task.move, input: { id: tsk3, stage: in_progress }, as: agent }] } }
+  - when: { undo: oxplow.tasks.assign }
+    expect: { ok: true }
+  - given:
+      - { command: oxplow.tasks.assign, input: { uri: "oxplow:oxplow/task?id=tsk1&provider=oxtask", to: "oxplow:oxplow/thread?id=thr1" } }
+  - when: { sql: "SELECT title, rank FROM v_oxplow_task ORDER BY title" }
+    expect: { rows: [{ title: A, rank: 0 }, { title: B, rank: 0 }, { title: Dropped, rank: 1 }] }
+  - when:
+      command: oxplow.tasks.reorder
+      input: { uri: "oxplow:oxplow/task?id=tsk1&provider=oxtask", before: "oxplow:oxplow/task?id=tsk3&provider=oxtask", after: "oxplow:oxplow/task?id=tsk2&provider=oxtask" }
+    expect: { ok: true, result: { rank: 1 } }
+  - when: { sql: "SELECT title, rank FROM v_oxplow_task ORDER BY rank" }
+    expect: { rows: [{ title: A, rank: 0 }, { title: Dropped, rank: 1 }, { title: B, rank: 2 }] }
