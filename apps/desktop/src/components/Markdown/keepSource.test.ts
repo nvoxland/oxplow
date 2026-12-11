@@ -127,6 +127,37 @@ test("an edited block keeps what it holds", () => {
   expect(edited("| a |\n| --- |\n| [[src/a.ts\\|the file]] z |", "z")).toBe("| a |\n| --- |\n| [[src/a.ts\\|the file]] Xz |");
 });
 
+test("a wrapped line keeps a space where it broke, whatever is before the break", () => {
+  for (const before of ["`code`", "**bold**", "[a](https://example.com)", "[[src/a.ts]]", "<kbd>K</kbd>", "plain"]) {
+    const { editor: ed, text } = open(`See ${before}\nthen one lookup.\n`);
+    typeBefore(ed, "lookup", "quick ");
+    expect(text()).toBe(`See ${before} then one quick lookup.\n`);
+    ed.destroy();
+  }
+});
+
+test("a quote's later paragraph that starts with a mark keeps its line and its mark", () => {
+  for (const [stored, saved] of [
+    ["> **A.** Done.\n>\n> **Why.** So.\n", "> **A.** X Done.\n>\n> **Why.** So.\n"],
+    ["> Is Done.\n>\n> *Why* so.\n", "> Is X Done.\n>\n> *Why* so.\n"],
+    ["> Is Done.\\\n> **Why** so.\n", "> Is X Done.\\\n> **Why** so.\n"],
+  ] as const) {
+    const { editor: ed, text } = open(stored);
+    typeBefore(ed, "Done", "X ");
+    expect(text()).toBe(saved);
+    ed.destroy();
+  }
+});
+
+test("a text whose blocks can't be told apart is the stored text until it is edited", () => {
+  const stored = "1. ```sh\n   make\n   ```\n2. then run it\n\n<kbd>K</kbd> [a][r]\n\n[r]: https://example.com\n";
+  const { editor: ed, text } = open(stored);
+  expect(text()).toBe(stored);
+  typeBefore(ed, "then run", "and ");
+  expect(text()).toContain("and then run it");
+  expect(text()).toContain("make");
+});
+
 test("code keeps the marks around it", () => {
   for (const line of ["a **b `c_d` e** f", "a [`c`](https://x/y) f", "a *`c`* f", "a ~~b `c`~~ f"]) {
     const { editor: ed, text } = open(line);

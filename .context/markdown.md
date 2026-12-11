@@ -113,8 +113,11 @@ back its value byte for byte. Never save `getMarkdown(editor)`.
   (the `rawHtml` mark, shown as written; *typed* text that looks like a tag
   is escaped), a task's `[ ]` (as text), `|` in a table's cell (code too), a
   cell's lines (`<br>`), a column's alignment, marks around code, a fence
-  around a fence. Its wrapped lines are joined and its list marker becomes
-  `-`: it's written anew.
+  around a fence. Its wrapped lines are joined with a space and its list
+  marker becomes `-`: it's written anew.
+- **A text whose blocks can't be told apart** (a list item that starts with
+  a fence, which the editor takes out of its list) is `whole`: stored as it
+  is until an edit, which writes all of it anew.
 - **Front matter** isn't shown in the rich view, and stays as written; edit
   it in Source.
 - **Links**: `preprocessWikilinks` on the way in, `postprocessWikilinks` on

@@ -30,6 +30,9 @@ interface SourceBlocks {
   /** What is between them: `gaps[i]` is before block `i`, the last one
    *  after the last block. Blank lines and link definitions. */
   gaps: string[];
+  /** Whether the lines can't be told apart by block: `text` and `gaps` are
+   *  empty, and an edit writes the whole text again. */
+  whole?: boolean;
 }
 
 /** `key: value` lines between two `---`, at the top. */
@@ -49,6 +52,9 @@ export function storedText(editor: Editor, loaded: LoadedText): string {
   if (kept.length === source.nodes.length && now.length === source.nodes.length) return loaded.stored;
 
   const eol = loaded.stored.includes("\r\n") ? "\r\n" : "\n";
+  if (source.whole) {
+    return loaded.front + write(editor, now).replace(/\n/g, eol) + /\s*$/.exec(loaded.stored)![0];
+  }
   let out = loaded.front;
   let wrote = false;
   // The blocks of the source, and of the document, that are written.
@@ -107,8 +113,9 @@ function blocksOf(doc: DocNode): DocNode[] {
 }
 
 /** The blocks of the text the editor was given, with the lines of each. A
- *  text whose lines can't be told apart by block is one block: nothing is
- *  lost until it is edited. */
+ *  text whose lines can't be told apart by block (a list item that starts with
+ *  a fence, which the editor takes out of its list) is `whole`: it stays as it
+ *  is until it is edited. */
 function sourceBlocks(editor: Editor, loaded: LoadedText): SourceBlocks {
   const { parser } = editor.storage.markdown;
   const doc = createDocument(parser.parse(loaded.shown), editor.schema);
@@ -123,7 +130,7 @@ function sourceBlocks(editor: Editor, loaded: LoadedText): SourceBlocks {
     // A list's lines run on over the blank ones after it.
     ranges.push([from, from + body.slice(from, offset(token.map[1])).trimEnd().length]);
   }
-  if (ranges.length !== nodes.length) return { nodes: [doc], text: [body], gaps: ["", ""] };
+  if (ranges.length !== nodes.length) return { nodes, text: [], gaps: [], whole: true };
   let end = 0;
   const gaps = ranges.map(([from, to]) => {
     const gap = body.slice(end, from);

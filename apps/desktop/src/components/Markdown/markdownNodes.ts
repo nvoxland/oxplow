@@ -62,6 +62,9 @@ export const RawHtml = Mark.create({
               state.pos += html.length;
               return true;
             });
+            // A wrapped line's end is a space. As a line end, the parser
+            // would drop it after any element (code, a mark, a link).
+            md.renderer.rules.softbreak = () => " ";
             md.renderer.rules.raw_html = (tokens: Array<{ content: string }>, at: number) =>
               `<span data-raw-html>${md.utils.escapeHtml(tokens[at]!.content)}</span>`;
           },
@@ -105,11 +108,21 @@ const WRITERS: Record<string, (state: MarkdownState, node: DocNode, parent: DocN
     state.itemStart = node.firstChild;
     state.renderContent(node);
   },
+  paragraph(state, node) {
+    // What comes before its line (the gap, a quote's `> `) is written before
+    // a mark opens it: the serializer takes a mark to start where the text
+    // ended when it was opened.
+    if (node.childCount > 0) state.write();
+    state.renderInline(node);
+    state.closeBlock(node);
+  },
   hardBreak(state, node, parent, index) {
     // The last ones break nothing.
     for (let i = index + 1; i < parent.childCount; i += 1) {
       if (parent.child(i).type === node.type) continue;
       state.write(state.inTable ? "<br>" : "\\\n");
+      // The next line's `> `, before a mark opens on it.
+      state.write();
       return;
     }
   },
